@@ -202,31 +202,23 @@ it.effect("passes the live turn so requesting approval can interrupt it", () => 
   });
 });
 
-it.effect("auto-approves in Full access in any mode, even another chat's turn", () => {
-  for (const mode of ["default", "plan", "agent"] as const) {
-    const harness = run(
-      mode,
-      { status: "pending", requestId },
-      undefined,
-      { kind: "chat", senderThreadId: ThreadId.make("thread-asking-chat") },
-      null,
-      false,
-      "full-access",
-    );
-    Effect.runSync(
-      harness.effect.pipe(
-        Effect.tap((result) =>
-          Effect.sync(() =>
-            expect(result).toEqual({ status: "approved", approvalMode: "full-access" }),
-          ),
-        ),
-        Effect.orDie,
-      ),
-    );
-    expect(harness.request).not.toHaveBeenCalled();
-  }
-  return Effect.void;
-});
+it.effect("auto-approves in Full access in any mode, even another chat's turn", () =>
+  Effect.gen(function* () {
+    for (const mode of ["default", "plan", "agent"] as const) {
+      const harness = run(
+        mode,
+        { status: "pending", requestId },
+        undefined,
+        { kind: "chat", senderThreadId: ThreadId.make("thread-asking-chat") },
+        null,
+        false,
+        "full-access",
+      );
+      expect(yield* harness.effect).toEqual({ status: "approved", approvalMode: "full-access" });
+      expect(harness.request).not.toHaveBeenCalled();
+    }
+  }),
+);
 
 it.effect("still asks outside Full access when Agent mode is off", () => {
   const harness = run(

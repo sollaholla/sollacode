@@ -5,6 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
+import repairStringifiedModelOptions from "./100_RepairStringifiedModelOptions.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
 
@@ -446,6 +447,69 @@ layer("026_CanonicalizeModelSelectionOptions", (it) => {
       // Events with no modelSelection at all are untouched.
       assert.isUndefined(payloads["event-activity-append"].modelSelection);
       assert.isUndefined(payloads["event-activity-append"].defaultModelSelection);
+
+      // Reproduce the old SQLite result on each storage surface, then run the
+      // repair against the already-migrated rows.
+      yield* sql`
+        UPDATE projection_threads
+        SET model_selection_json = json_set(
+          model_selection_json, '$.options',
+          json_extract(model_selection_json, '$.options') || ''
+        )
+        WHERE thread_id = 'thread-legacy'
+      `;
+      yield* sql`
+        UPDATE projection_projects
+        SET default_model_selection_json = json_set(
+          default_model_selection_json, '$.options',
+          json_extract(default_model_selection_json, '$.options') || ''
+        )
+        WHERE project_id = 'project-legacy'
+      `;
+      yield* sql`
+        UPDATE orchestration_events
+        SET payload_json = json_set(
+          payload_json, '$.modelSelection.options',
+          json_extract(payload_json, '$.modelSelection.options') || ''
+        )
+        WHERE event_id = 'event-thread-created'
+      `;
+      yield* sql`
+        UPDATE orchestration_events
+        SET payload_json = json_set(
+          payload_json, '$.defaultModelSelection.options',
+          json_extract(payload_json, '$.defaultModelSelection.options') || ''
+        )
+        WHERE event_id = 'event-project-created'
+      `;
+      yield* repairStringifiedModelOptions;
+      const repairedProjects = yield* sql<{ selection: string | null }>`
+        SELECT default_model_selection_json AS selection FROM projection_projects ORDER BY project_id
+      `;
+      assert.deepStrictEqual(
+        repairedProjects.map(({ selection }) =>
+          selection === null ? null : JSON.parse(selection),
+        ),
+        projectRows.map(({ defaultModelSelection }) =>
+          defaultModelSelection === null ? null : JSON.parse(defaultModelSelection),
+        ),
+      );
+      const repairedThreads = yield* sql<{ selection: string }>`
+        SELECT model_selection_json AS selection FROM projection_threads ORDER BY thread_id
+      `;
+      assert.deepStrictEqual(
+        repairedThreads.map(({ selection }) => JSON.parse(selection)),
+        threadRows.map(({ modelSelection }) => JSON.parse(modelSelection!)),
+      );
+      const repairedEvents = yield* sql<{ eventId: string; payloadJson: string }>`
+        SELECT event_id AS "eventId", payload_json AS "payloadJson" FROM orchestration_events ORDER BY event_id
+      `;
+      assert.deepStrictEqual(
+        Object.fromEntries(
+          repairedEvents.map(({ eventId, payloadJson }) => [eventId, JSON.parse(payloadJson)]),
+        ),
+        payloads,
+      );
     }),
   );
 });

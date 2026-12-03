@@ -365,7 +365,7 @@ function ConnectedAgentsSection(props: {
   ) => Promise<void>;
 }) {
   return (
-    <SettingsSection title="Connected agents">
+    <SettingsSection id="messages-connected-agents" title="Connected agents">
       {props.agents.length === 0 ? (
         <p className="px-3 text-sm text-muted-foreground sm:px-4">
           Add a computer in Connections and turn on Share connected computers to use its agents
@@ -1586,7 +1586,7 @@ function ContactsSection(props: {
     CONTACTS_APPROVAL_OPTIONS[0]!;
 
   return (
-    <SettingsSection title="Contacts">
+    <SettingsSection id="messages-contacts" title="Contacts">
       <SettingsRow
         title="Agent contact updates"
         description={activeOption.description}

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Claude Code hook callbacks are plain async functions.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeOS from "node:os";
 
 import type { ThreadId } from "@t3tools/contracts";
 
@@ -48,19 +49,23 @@ export function runProjectCheck(
   check: ProjectCheck,
   options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
 ): Promise<ProjectCheckResult> {
+  const { signal, timeoutMs = PROJECT_CHECK_TIMEOUT_MS } = options;
+  if (signal?.aborted) return Promise.resolve({ exitCode: null, output: "", timedOut: false });
+
   return new Promise((resolve) => {
     let output = "";
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString("utf8")).slice(-PROJECT_CHECK_OUTPUT_CHARS * 2);
     };
-    const timeoutMs = options.timeoutMs ?? PROJECT_CHECK_TIMEOUT_MS;
+    // eslint-disable-next-line t3code/no-global-process-runtime -- The native SDK callback runs outside Effect and spawns on this host.
+    const windows = NodeOS.platform() === "win32";
     const child = NodeChildProcess.spawn(check.command, {
       cwd: check.cwd,
       env: { ...process.env, ...check.env },
       shell: true,
+      detached: !windows,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: timeoutMs,
-      ...(options.signal ? { signal: options.signal } : {}),
     });
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
@@ -68,16 +73,43 @@ export function runProjectCheck(
     const finish = (exitCode: number | null, timedOut: boolean) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       resolve({ exitCode, output: output.slice(-PROJECT_CHECK_OUTPUT_CHARS), timedOut });
     };
+    const stop = (timedOut: boolean) => {
+      const pid = child.pid;
+      if (pid !== undefined && pid > 1) {
+        // Killing the shell alone leaves its children running with the output pipes open.
+        if (windows) {
+          const taskkill = NodeChildProcess.spawn(
+            "taskkill.exe",
+            ["/pid", String(pid), "/t", "/f"],
+            { stdio: "ignore", windowsHide: true },
+          );
+          taskkill.once("error", () => child.kill("SIGKILL"));
+          taskkill.unref();
+        } else {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch {
+            // The check may have already exited.
+          }
+        }
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(null, timedOut);
+    };
+    const abort = () => stop(false);
+    // @effect-diagnostics-next-line globalTimers:off - This deadline owns the process started by the plain Promise API.
+    const timer = setTimeout(() => stop(true), timeoutMs);
+    signal?.addEventListener("abort", abort, { once: true });
     child.once("error", (error) => {
       output += `\n${error.message}`;
       finish(null, false);
     });
-    // The spawn timeout and an abort are the only things that signal it.
-    child.once("close", (code, signal) =>
-      finish(code, signal !== null && options.signal?.aborted !== true),
-    );
+    child.once("close", (code) => finish(code, false));
   });
 }
 

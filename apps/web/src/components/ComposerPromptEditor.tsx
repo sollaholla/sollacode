@@ -1498,6 +1498,11 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
             const inserted = `${precedingChar.length > 0 && !/\s/.test(precedingChar) ? " " : ""}${link} `;
             const nextPrompt = prompt.slice(0, start) + inserted + prompt.slice(end);
             const nextCursor = start + inserted.length;
+            emittedEchoesRef.current = rememberComposerEmittedValue(
+              emittedEchoesRef.current,
+              nextPrompt,
+              performance.now(),
+            );
             onChangeRef.current(
               nextPrompt,
               collapseExpandedComposerCursor(nextPrompt, nextCursor),

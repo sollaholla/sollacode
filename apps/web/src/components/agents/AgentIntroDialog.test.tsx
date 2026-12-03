@@ -37,6 +37,7 @@ it("walks from meeting the cast to a named, created agent", async () => {
     "IntersectionObserver",
     class {
       observe() {}
+      unobserve() {}
       disconnect() {}
     },
   );

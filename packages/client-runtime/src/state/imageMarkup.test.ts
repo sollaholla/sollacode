@@ -5,7 +5,7 @@ import {
   FULL_IMAGE_CROP,
   isFullImageCrop,
   moveCropHandle,
-} from "./imageMarkup";
+} from "./imageMarkup.ts";
 
 describe("chat image markup", () => {
   it("can resize a crop from its edge and drag back out to the original bounds", () => {

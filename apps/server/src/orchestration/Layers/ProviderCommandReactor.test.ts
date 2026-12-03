@@ -15978,42 +15978,38 @@ describe("ProviderCommandReactor", () => {
     const now = "2026-01-01T00:00:00.000Z";
     const requestId = asApprovalRequestId("action-approval:durable-request-1");
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-durable-action-approval-requested"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-durable-action-approval-requested"),
-          tone: "approval",
-          kind: "user-input.requested",
-          summary: "Action approval requested",
-          payload: {
-            requestId,
-            questions: [],
-            actionApproval: {
-              actionKind: "publish_content",
-              summary: "Publish a video to YouTube",
-              preview: "Destination: @MyChannel\nTitle: Rainy Cottage",
-            },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-durable-action-approval-requested"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-durable-action-approval-requested"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Action approval requested",
+        payload: {
+          requestId,
+          questions: [],
+          actionApproval: {
+            actionKind: "publish_content",
+            summary: "Publish a video to YouTube",
+            preview: "Destination: @MyChannel\nTitle: Rainy Cottage",
           },
-          turnId: null,
-          createdAt: now,
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-durable-action-approval-respond"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_action_approval: "Approve" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-durable-action-approval-respond"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_action_approval: "Approve" },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
@@ -16051,42 +16047,38 @@ describe("ProviderCommandReactor", () => {
 
     // 1. Custom reply on a response-approval card resolves it and delivers the user's exact reply.
     const replyRequestId = asApprovalRequestId("response-approval:assistant:msg-reply");
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-resp-approval-req-1"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("act-resp-approval-req-1"),
-          tone: "approval",
-          kind: "user-input.requested",
-          summary: "Waiting for approval",
-          payload: {
-            requestId: replyRequestId,
-            questions: [],
-            responseApproval: {
-              messageId: "assistant:msg-reply",
-              question: "Which option do you want?",
-              context: "Draft 1 or Draft 2.\n\nWhich option do you want?",
-            },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-resp-approval-req-1"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-resp-approval-req-1"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Waiting for approval",
+        payload: {
+          requestId: replyRequestId,
+          questions: [],
+          responseApproval: {
+            messageId: "assistant:msg-reply",
+            question: "Which option do you want?",
+            context: "Draft 1 or Draft 2.\n\nWhich option do you want?",
           },
-          turnId: null,
-          createdAt: now,
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-resp-approval-answer-1"),
-        threadId: ThreadId.make("thread-1"),
-        requestId: replyRequestId,
-        answers: { t3_response_approval: "Use draft 2 and ask about timing" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-resp-approval-answer-1"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: replyRequestId,
+      answers: { t3_response_approval: "Use draft 2 and ask about timing" },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
@@ -16106,42 +16098,38 @@ describe("ProviderCommandReactor", () => {
 
     // 2. Dismissing a response-approval card resolves it WITHOUT starting a new turn.
     const dismissRequestId = asApprovalRequestId("response-approval:assistant:msg-dismiss");
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-resp-approval-req-2"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("act-resp-approval-req-2"),
-          tone: "approval",
-          kind: "user-input.requested",
-          summary: "Waiting for approval",
-          payload: {
-            requestId: dismissRequestId,
-            questions: [],
-            responseApproval: {
-              messageId: "assistant:msg-dismiss",
-              question: "Want me to continue?",
-              context: "All drafts ready.\n\nWant me to continue?",
-            },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-resp-approval-req-2"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-resp-approval-req-2"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Waiting for approval",
+        payload: {
+          requestId: dismissRequestId,
+          questions: [],
+          responseApproval: {
+            messageId: "assistant:msg-dismiss",
+            question: "Want me to continue?",
+            context: "All drafts ready.\n\nWant me to continue?",
           },
-          turnId: null,
-          createdAt: now,
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-resp-approval-dismiss-2"),
-        threadId: ThreadId.make("thread-1"),
-        requestId: dismissRequestId,
-        answers: { t3_response_approval: "Dismiss" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-resp-approval-dismiss-2"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: dismissRequestId,
+      answers: { t3_response_approval: "Dismiss" },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
@@ -16167,48 +16155,44 @@ describe("ProviderCommandReactor", () => {
 
     // 3. Sending a normal chat message auto-resolves any open response-approval card.
     const chatRequestId = asApprovalRequestId("response-approval:assistant:msg-chat");
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-resp-approval-req-3"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("act-resp-approval-req-3"),
-          tone: "approval",
-          kind: "user-input.requested",
-          summary: "Waiting for approval",
-          payload: {
-            requestId: chatRequestId,
-            questions: [],
-            responseApproval: {
-              messageId: "assistant:msg-chat",
-              question: "Which do you want?",
-              context: "Two choices.\n\nWhich do you want?",
-            },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-resp-approval-req-3"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-resp-approval-req-3"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Waiting for approval",
+        payload: {
+          requestId: chatRequestId,
+          questions: [],
+          responseApproval: {
+            messageId: "assistant:msg-chat",
+            question: "Which do you want?",
+            context: "Two choices.\n\nWhich do you want?",
           },
-          turnId: null,
-          createdAt: now,
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.turn.start",
-        commandId: CommandId.make("cmd-normal-chat-reply-clears-approval"),
-        threadId: ThreadId.make("thread-1"),
-        message: {
-          messageId: MessageId.make("user-msg-direct-reply"),
-          role: "user",
-          text: "Yeah ask if they catch up the company share",
-          attachments: [],
-        },
-        interactionMode: "default",
-        runtimeMode: "full-access",
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-normal-chat-reply-clears-approval"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user-msg-direct-reply"),
+        role: "user",
+        text: "Yeah ask if they catch up the company share",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
@@ -16229,42 +16213,38 @@ describe("ProviderCommandReactor", () => {
     const now = "2026-01-01T00:00:00.000Z";
     const requestId = asApprovalRequestId("credential-request:durable-request-1");
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-credential-request-requested"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-credential-request-requested"),
-          tone: "approval",
-          kind: "user-input.requested",
-          summary: "Sign-in requested",
-          payload: {
-            requestId,
-            questions: [],
-            credentialRequest: {
-              origin: "https://app.example.com",
-              mode: "password",
-              reason: "Acme billing needs a login",
-            },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-credential-request-requested"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-credential-request-requested"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Sign-in requested",
+        payload: {
+          requestId,
+          questions: [],
+          credentialRequest: {
+            origin: "https://app.example.com",
+            mode: "password",
+            reason: "Acme billing needs a login",
           },
-          turnId: null,
-          createdAt: now,
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-credential-request-respond"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_credential_request: "Entered and saved", t3_credential_id: "vault-entry-1" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-credential-request-respond"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_credential_request: "Entered and saved", t3_credential_id: "vault-entry-1" },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
@@ -16301,50 +16281,44 @@ describe("ProviderCommandReactor", () => {
     const now = "2026-01-01T00:00:00.000Z";
     const threadId = ThreadId.make("thread-1");
     harness.respondToRequest.mockImplementation(() => Effect.fail(input.failure));
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-for-codex-approval"),
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-for-codex-approval"),
+      threadId,
+      session: {
         threadId,
-        session: {
-          threadId,
-          status: "running",
-          providerName: "codex",
-          runtimeMode: "approval-required",
-          activeTurnId: input.activeTurnId === null ? null : asTurnId(input.activeTurnId),
-          lastError: null,
-          updatedAt: now,
-        },
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: input.activeTurnId === null ? null : asTurnId(input.activeTurnId),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-codex-approval-requested"),
+      threadId,
+      activity: {
+        id: EventId.make("activity-codex-approval-requested"),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Command approval requested",
+        payload: { requestId: "codex-approval-1", requestKind: "command" },
+        turnId: input.requestTurnId === null ? null : asTurnId(input.requestTurnId),
         createdAt: now,
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-codex-approval-requested"),
-        threadId,
-        activity: {
-          id: EventId.make("activity-codex-approval-requested"),
-          tone: "approval",
-          kind: "approval.requested",
-          summary: "Command approval requested",
-          payload: { requestId: "codex-approval-1", requestKind: "command" },
-          turnId: input.requestTurnId === null ? null : asTurnId(input.requestTurnId),
-          createdAt: now,
-        },
-        createdAt: now,
-      }),
-    );
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.approval.respond",
-        commandId: CommandId.make("cmd-codex-approval-respond"),
-        threadId,
-        requestId: asApprovalRequestId("codex-approval-1"),
-        decision: "accept",
-        createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.approval.respond",
+      commandId: CommandId.make("cmd-codex-approval-respond"),
+      threadId,
+      requestId: asApprovalRequestId("codex-approval-1"),
+      decision: "accept",
+      createdAt: now,
+    });
     const failed = async () =>
       (await harness.readModel()).threads
         .find((entry) => entry.id === threadId)
@@ -16413,55 +16387,49 @@ describe("ProviderCommandReactor", () => {
       ),
     );
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set-for-approval-error"),
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-for-approval-error"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
         threadId: ThreadId.make("thread-1"),
-        session: {
-          threadId: ThreadId.make("thread-1"),
-          status: "running",
-          providerName: "codex",
-          runtimeMode: "approval-required",
-          activeTurnId: null,
-          lastError: null,
-          updatedAt: now,
-        },
-        createdAt: now,
-      }),
-    );
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-approval-requested"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-approval-requested"),
-          tone: "approval",
-          kind: "approval.requested",
-          summary: "Command approval requested",
-          payload: {
-            requestId: "approval-request-1",
-            requestKind: "command",
-          },
-          turnId: null,
-          createdAt: now,
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-approval-requested"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-approval-requested"),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Command approval requested",
+        payload: {
+          requestId: "approval-request-1",
+          requestKind: "command",
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.approval.respond",
-        commandId: CommandId.make("cmd-approval-respond-stale"),
-        threadId: ThreadId.make("thread-1"),
-        requestId: asApprovalRequestId("approval-request-1"),
-        decision: "acceptForSession",
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.approval.respond",
+      commandId: CommandId.make("cmd-approval-respond-stale"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("approval-request-1"),
+      decision: "acceptForSession",
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const readModel = await harness.readModel();
@@ -16508,69 +16476,63 @@ describe("ProviderCommandReactor", () => {
       ),
     );
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set-for-user-input-error"),
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-for-user-input-error"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
         threadId: ThreadId.make("thread-1"),
-        session: {
-          threadId: ThreadId.make("thread-1"),
-          status: "running",
-          providerName: "claudeAgent",
-          runtimeMode: "approval-required",
-          activeTurnId: null,
-          lastError: null,
-          updatedAt: now,
-        },
-        createdAt: now,
-      }),
-    );
+        status: "running",
+        providerName: "claudeAgent",
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-user-input-requested"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-user-input-requested"),
-          tone: "info",
-          kind: "user-input.requested",
-          summary: "User input requested",
-          payload: {
-            requestId: "user-input-request-1",
-            questions: [
-              {
-                id: "sandbox_mode",
-                header: "Sandbox",
-                question: "Which mode should be used?",
-                options: [
-                  {
-                    label: "workspace-write",
-                    description: "Allow workspace writes only",
-                  },
-                ],
-              },
-            ],
-          },
-          turnId: null,
-          createdAt: now,
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-requested"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-requested"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: "user-input-request-1",
+          questions: [
+            {
+              id: "sandbox_mode",
+              header: "Sandbox",
+              question: "Which mode should be used?",
+              options: [
+                {
+                  label: "workspace-write",
+                  description: "Allow workspace writes only",
+                },
+              ],
+            },
+          ],
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-user-input-respond-stale"),
-        threadId: ThreadId.make("thread-1"),
-        requestId: asApprovalRequestId("user-input-request-1"),
-        answers: {
-          sandbox_mode: "workspace-write",
-        },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-user-input-respond-stale"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("user-input-request-1"),
+      answers: {
+        sandbox_mode: "workspace-write",
+      },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const readModel = await harness.readModel();
@@ -16640,44 +16602,40 @@ describe("ProviderCommandReactor", () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-user-input-requested-no-session"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-user-input-requested-no-session"),
-          tone: "info",
-          kind: "user-input.requested",
-          summary: "Agent asked a question",
-          payload: {
-            requestId: "user-input-request-no-session",
-            questions: [
-              {
-                id: "budget",
-                header: "Budget",
-                question: "What monthly budget should I assume?",
-                options: [{ label: "60", description: "Sixty per month" }],
-              },
-            ],
-          },
-          turnId: null,
-          createdAt: now,
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-requested-no-session"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-requested-no-session"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Agent asked a question",
+        payload: {
+          requestId: "user-input-request-no-session",
+          questions: [
+            {
+              id: "budget",
+              header: "Budget",
+              question: "What monthly budget should I assume?",
+              options: [{ label: "60", description: "Sixty per month" }],
+            },
+          ],
         },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("server:agent-mode-answer:user-input-request-no-session"),
-        threadId: ThreadId.make("thread-1"),
-        requestId: asApprovalRequestId("user-input-request-no-session"),
-        answers: { budget: "60 per month" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("server:agent-mode-answer:user-input-request-no-session"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("user-input-request-no-session"),
+      answers: { budget: "60 per month" },
+      createdAt: now,
+    });
 
     await waitFor(async () => {
       const readModel = await harness.readModel();
@@ -16732,44 +16690,40 @@ describe("ProviderCommandReactor", () => {
       ),
     );
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set-double-submit"),
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-double-submit"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
         threadId: ThreadId.make("thread-1"),
-        session: {
-          threadId: ThreadId.make("thread-1"),
-          status: "running",
-          providerName: "claudeAgent",
-          runtimeMode: "approval-required",
-          activeTurnId: null,
-          lastError: null,
-          updatedAt: now,
-        },
-        createdAt: now,
-      }),
-    );
+        status: "running",
+        providerName: "claudeAgent",
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
 
     // The answer already landed once: the adapter dropped its callback, so the
     // second submit reports the request as unknown even though the session is
     // healthy and mid-turn.
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.activity.append",
-        commandId: CommandId.make("cmd-activity-user-input-resolved"),
-        threadId: ThreadId.make("thread-1"),
-        activity: {
-          id: EventId.make("activity-user-input-resolved"),
-          tone: "info",
-          kind: "user-input.resolved",
-          summary: "User input resolved",
-          payload: { requestId: "user-input-request-2" },
-          turnId: null,
-          createdAt: now,
-        },
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-activity-user-input-resolved"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-resolved"),
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input resolved",
+        payload: { requestId: "user-input-request-2" },
+        turnId: null,
         createdAt: now,
-      }),
-    );
+      },
+      createdAt: now,
+    });
 
     await harness.dispatch({
       type: "thread.user-input.respond",

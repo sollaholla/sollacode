@@ -28,9 +28,12 @@ describe("runProjectCheck", () => {
   });
 
   it("stops a check that runs past its time", async () => {
-    const result = await runProjectCheck(check(`node -e "setInterval(() => {}, 1000)"`), {
-      timeoutMs: 200,
-    });
+    const result = await runProjectCheck(
+      check(`node -e "setInterval(() => {}, 1000)" && echo unexpected completion`),
+      {
+        timeoutMs: 200,
+      },
+    );
     expect(result.timedOut).toBe(true);
   });
 });

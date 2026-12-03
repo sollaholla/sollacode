@@ -65,44 +65,49 @@ const heldByUser = new Map<string, string | undefined>();
 let listedSessions: ReadonlyArray<Record<string, unknown>> = [];
 /** Completed when the stub's `list` is next read, so a test knows a wait has begun. */
 let listRead: Deferred.Deferred<void> | undefined;
-/** The stub's preview events: a test publishes a control change here. */
-const previewEvents = Effect.runSync(PubSub.unbounded<PreviewEvent>());
-const makeBroker = PreviewAutomationBroker.make.pipe(
-  Effect.provideService(
-    PreviewManager,
-    PreviewManager.of({
-      reportActivity: (input: {
-        threadId: string;
-        tabId: string;
-        interacted: boolean;
-        pageInput?: boolean;
-        requestControl?: string;
-      }) =>
-        Effect.sync(() => {
-          const { pageInput: _pageInput, requestControl, ...activity } = input;
-          activityReports.push(activity);
-          personReports.push(input);
-          if (requestControl === "user") heldByUser.set(input.tabId, "2026-11-18T00:00:30.000Z");
-        }),
-      noteAgentActivity: (input: { threadId: string; tabId: string; take: boolean }) =>
-        Effect.sync(() => {
-          agentClaims.push(input);
-          activityReports.push({ threadId: input.threadId, tabId: input.tabId, interacted: true });
-          return input.take && heldByUser.has(input.tabId)
-            ? { refused: true, userControlUntil: heldByUser.get(input.tabId) }
-            : { refused: false };
-        }),
-      list: () =>
-        Effect.gen(function* () {
-          if (listRead !== undefined) yield* Deferred.succeed(listRead, undefined);
-          return { sessions: listedSessions, serverEpoch: "epoch", revision: 0 };
-        }),
-      subscribeEvents: PubSub.subscribe(previewEvents),
-    } as never),
-  ),
-  Effect.provide(NodeServices.layer),
-  Effect.provideService(ProjectionSnapshotQuery, projectionsStub),
-);
+const makeBrokerWithEvents = (previewEvents: PubSub.PubSub<PreviewEvent>) =>
+  PreviewAutomationBroker.make.pipe(
+    Effect.provideService(
+      PreviewManager,
+      PreviewManager.of({
+        reportActivity: (input: {
+          threadId: string;
+          tabId: string;
+          interacted: boolean;
+          pageInput?: boolean;
+          requestControl?: string;
+        }) =>
+          Effect.sync(() => {
+            const { pageInput: _pageInput, requestControl, ...activity } = input;
+            activityReports.push(activity);
+            personReports.push(input);
+            if (requestControl === "user") heldByUser.set(input.tabId, "2026-11-18T00:00:30.000Z");
+          }),
+        noteAgentActivity: (input: { threadId: string; tabId: string; take: boolean }) =>
+          Effect.sync(() => {
+            agentClaims.push(input);
+            activityReports.push({
+              threadId: input.threadId,
+              tabId: input.tabId,
+              interacted: true,
+            });
+            return input.take && heldByUser.has(input.tabId)
+              ? { refused: true, userControlUntil: heldByUser.get(input.tabId) }
+              : { refused: false };
+          }),
+        list: () =>
+          Effect.gen(function* () {
+            if (listRead !== undefined) yield* Deferred.succeed(listRead, undefined);
+            return { sessions: listedSessions, serverEpoch: "epoch", revision: 0 };
+          }),
+        subscribeEvents: PubSub.subscribe(previewEvents),
+      } as never),
+    ),
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(ProjectionSnapshotQuery, projectionsStub),
+  );
+
+const makeBroker = PubSub.unbounded<PreviewEvent>().pipe(Effect.flatMap(makeBrokerWithEvents));
 
 const scope = {
   environmentId: EnvironmentId.make("environment-1"),
@@ -2074,7 +2079,8 @@ it.effect("refuses an agent's page action on a tab the person holds, before the 
 it.effect("answers a refused action as soon as the person hands the tab back", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const broker = yield* makeBroker;
+      const previewEvents = yield* PubSub.unbounded<PreviewEvent>();
+      const broker = yield* makeBrokerWithEvents(previewEvents);
       const seen = yield* serveHost(broker);
       const tabId = PreviewTabId.make("tab-handed-back");
       heldByUser.set(tabId, "2026-11-18T00:00:30.000Z");

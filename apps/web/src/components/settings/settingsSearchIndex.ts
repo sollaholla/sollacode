@@ -222,6 +222,10 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
       keywords: ["audio", "chime", "loudness", "volume", "sound"],
     },
     { title: "Sound cues", keywords: ["audio", "tones", "voice", "microphone", "beep"] },
+    {
+      title: "Play completion sound",
+      keywords: ["background chat", "active chat", "when", "chime"],
+    },
     { title: "Cue volume", keywords: ["audio", "loudness", "sound"] },
     {
       title: "Phone-line calls",
@@ -336,7 +340,17 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
       anchor: "messages-agents",
       keywords: ["imessage", "contacts", "note to self", "listen only", "reply", "send test"],
     },
+    {
+      title: "Connected agents",
+      anchor: "messages-connected-agents",
+      keywords: ["remote", "computers", "imessage"],
+    },
     { title: "Texting rules", anchor: "messages-rules", keywords: ["imessage", "rules", "agents"] },
+  ]).map((entry) => ({ ...entry, macHostOnly: true })),
+  ...entries("/settings/messages", "Messages (Mac)", "Contacts", [
+    { title: "Contacts", anchor: "messages-contacts", keywords: ["address book", "people"] },
+    { title: "Agent contact updates", keywords: ["add", "edit", "approval"] },
+    { title: "Contacts permission", keywords: ["macos", "privacy", "access"] },
   ]).map((entry) => ({ ...entry, macHostOnly: true })),
   ...entries("/settings/messages", "Messages (Mac)", "Privacy", [
     { title: "Messages connection", keywords: ["imessage", "turn off", "disconnect", "texts"] },

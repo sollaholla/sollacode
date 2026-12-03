@@ -195,7 +195,7 @@ describe("rightPanelStore", () => {
     });
   });
 
-  it("keeps valid persisted artifact surfaces and drops malformed revisions", () => {
+  it("keeps pinned and live artifact surfaces and drops malformed revisions", () => {
     expect(
       migratePersistedRightPanelState({
         byThreadKey: {
@@ -211,10 +211,17 @@ describe("rightPanelStore", () => {
                 title: "  Dashboard  ",
               },
               {
+                id: "artifact:live",
+                kind: "artifact",
+                resourceId: "live",
+                revision: 0,
+                title: "Live",
+              },
+              {
                 id: "artifact:broken",
                 kind: "artifact",
                 resourceId: "broken",
-                revision: 0,
+                revision: -1,
                 title: "Broken",
               },
             ],
@@ -233,6 +240,13 @@ describe("rightPanelStore", () => {
               resourceId: "dashboard",
               revision: 3,
               title: "Dashboard",
+            },
+            {
+              id: "artifact:live",
+              kind: "artifact",
+              resourceId: "live",
+              revision: 0,
+              title: "Live",
             },
           ],
         },

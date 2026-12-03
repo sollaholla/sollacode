@@ -164,6 +164,7 @@ describe("projectActivityPayload", () => {
       detail: "command_execution detail",
       status: "completed",
       requestKind: "command",
+      hasFullOutput: true,
       data: {
         item: {
           command: ["bash", "-lc", "pnpm test"],
@@ -188,11 +189,55 @@ describe("projectActivityPayload", () => {
     expect(projectActivityPayload(fixtures[4]!)).toBe(fixtures[4]);
   });
 
-  it("keeps current web and mobile derived output identical for every tool item type", () => {
+  it("preserves both clients' log display while deferring clipped tool output", () => {
     for (const activity of fixtures) {
       const projected = projectActivityPayload(activity);
-      expect(deriveWorkLogEntries([projected])).toEqual(deriveWorkLogEntries([activity]));
-      expect(comparableThreadFeed([projected])).toEqual(comparableThreadFeed([activity]));
+      const webEntry = deriveWorkLogEntries([projected])[0]!;
+      const [originalWebEntry] = deriveWorkLogEntries([activity]);
+      const mobileFeed = comparableThreadFeed([projected]);
+      const originalMobileFeed = comparableThreadFeed([activity]);
+      if (["command", "dynamic", "collab"].includes(activity.id)) {
+        const { fullOutput, hasFullOutput, fullOutputSourceActivityId, ...display } = webEntry;
+        const { fullOutput: originalOutput, ...originalDisplay } = originalWebEntry!;
+        if (activity.id === "command" || activity.id === "dynamic") {
+          expect(originalOutput).toBeTruthy();
+        }
+        expect(fullOutput).toBeUndefined();
+        expect(hasFullOutput).toBe(true);
+        expect(fullOutputSourceActivityId).toBe(activity.id);
+        expect(display).toEqual(originalDisplay);
+        const [group] = mobileFeed;
+        expect(group?.type).toBe("activity-group");
+        if (group?.type !== "activity-group") continue;
+        const [mobileActivity] = group.activities;
+        expect(mobileActivity).toMatchObject({
+          hasFullOutput: true,
+          fullOutputSourceActivityId: activity.id,
+        });
+        expect(mobileFeed).toEqual(
+          originalMobileFeed.map((entry) =>
+            entry.type === "activity-group"
+              ? {
+                  ...entry,
+                  activities: entry.activities.map((item) => ({
+                    ...item,
+                    hasFullOutput: true,
+                    fullOutputSourceActivityId: activity.id,
+                  })),
+                }
+              : entry,
+          ),
+        );
+      } else {
+        if (activity.id === "search") {
+          const { fullOutput, ...originalDisplay } = originalWebEntry!;
+          expect(fullOutput).toBe("ignored because totalFiles wins");
+          expect(webEntry).toEqual(originalDisplay);
+        } else {
+          expect(webEntry).toEqual(originalWebEntry);
+        }
+        expect(mobileFeed).toEqual(originalMobileFeed);
+      }
     }
   });
 

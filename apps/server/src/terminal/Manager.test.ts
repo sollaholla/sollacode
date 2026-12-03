@@ -1905,7 +1905,12 @@ it.layer(
         Effect.sync(() => process.writes.some((chunk) => chunk.includes("grok --resume sess-1"))),
         "2500 millis",
       );
-      expect(parseAgentCliResumeState(yield* readFileString(resumePath))).toEqual({
+      const readResumeState = readFileString(resumePath).pipe(Effect.map(parseAgentCliResumeState));
+      yield* waitFor(
+        readResumeState.pipe(Effect.map((state) => state?.resumeOnRestore === false)),
+        "2500 millis",
+      );
+      expect(yield* readResumeState).toEqual({
         command: "grok",
         sessionId: "sess-1",
         resumeOnRestore: false,

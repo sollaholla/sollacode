@@ -33,6 +33,7 @@ import Migration0095 from "./Migrations/095_ThreadArtifactRequests.ts";
 import Migration0096 from "./Migrations/096_ActivityFullOutputs.ts";
 import Migration0098 from "./Migrations/098_RemoteMessagesContacts.ts";
 import Migration0099 from "./Migrations/099_RemoteMessagesAttachments.ts";
+import Migration0100 from "./Migrations/100_RepairStringifiedModelOptions.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -224,6 +225,7 @@ export const migrationEntries = [
   [97, "RemoteMessages", Migration0097],
   [98, "RemoteMessagesContacts", Migration0098],
   [99, "RemoteMessagesAttachments", Migration0099],
+  [100, "RepairStringifiedModelOptions", Migration0100],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

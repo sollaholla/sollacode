@@ -326,7 +326,7 @@ describe("RightPanelEmptyState", () => {
 
     const withMenu = render(<div>Feature tour</div>);
     expect(withMenu).toContain("Artifacts");
-    expect(withMenu).toContain("Open something this thread published.");
+    expect(withMenu).toContain("Open or request an artifact for this thread.");
     expect(withMenu.match(/<button/g)).toHaveLength(8);
     // The choices wait in the popup until the card is pressed.
     expect(withMenu).not.toContain("Feature tour");
