@@ -170,16 +170,17 @@ it("reports user input with a trailing update, without treating page status as i
     mocks.emit(runtimeTabId, { ...state, lastInteractionAt: new Date().toISOString() }),
   );
   expect(mocks.reportActivity).toHaveBeenCalledOnce();
-  await act(async () => vi.advanceTimersByTime(5_000));
+  await act(async () => vi.advanceTimersByTime(2_000));
   await act(async () =>
     mocks.emit(runtimeTabId, { ...state, lastInteractionAt: new Date().toISOString() }),
   );
   expect(mocks.reportActivity).toHaveBeenCalledOnce();
-  await act(async () => vi.advanceTimersByTime(10_000));
+  // Reported every 5s at most: well inside a takeover's 30s hold.
+  await act(async () => vi.advanceTimersByTime(3_000));
   expect(mocks.reportActivity).toHaveBeenCalledTimes(2);
   expect(mocks.reportActivity).toHaveBeenLastCalledWith({
     environmentId: threadRef.environmentId,
-    input: { threadId: threadRef.threadId, tabId, interacted: true },
+    input: { threadId: threadRef.threadId, tabId, interacted: true, pageInput: true },
   });
 });
 

@@ -13,12 +13,18 @@ import { openPreviewSession } from "./openPreviewSession";
 export async function addBrowserSurface<E>(input: {
   readonly threadRef: ScopedThreadRef;
   readonly openPreview: OpenPreviewMutation<E>;
+  readonly openInSplit?: boolean;
 }): Promise<AtomCommandResult<void, E>> {
   const result = await openPreviewSession({
     openPreview: input.openPreview,
     threadRef: input.threadRef,
   });
   return mapAtomCommandResult(result, (snapshot) => {
-    useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId);
+    const store = useRightPanelStore.getState();
+    if (input.openInSplit) {
+      store.openBrowserInSplit(input.threadRef, snapshot.tabId);
+    } else {
+      store.openBrowser(input.threadRef, snapshot.tabId);
+    }
   });
 }

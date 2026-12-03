@@ -1,0 +1,8 @@
+// Defaults for anyone building Spark. Put your own signing in Local.xcconfig
+// (not committed): DEVELOPMENT_TEAM, SPARK_BUNDLE_ID, and for notifications
+// SPARK_ENTITLEMENTS = Spark/SparkPush.entitlements and SPARK_PUSH = YES.
+SPARK_BUNDLE_ID = com.example.spark
+SPARK_ENTITLEMENTS = Spark/Spark.entitlements
+SPARK_PUSH = NO
+SPARK_APNS_ENVIRONMENT = sandbox
+#include? "Local.xcconfig"

@@ -2,6 +2,8 @@ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
 import type * as EffectAcpSchema from "effect-acp/schema";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
+import { LOCAL_SERVER_POLICY } from "./sollaThreadTag.ts";
+import { SYSTEM_PROMPT_MEMORY_POLICY, WORKSPACE_STORAGE_POLICY } from "./workspaceStoragePolicy.ts";
 
 const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -14,6 +16,18 @@ ${T3_BROWSER_CONTROL_POLICY}
 Treat \`preview_open\` lifecycle results as authoritative. Resolve \`selection-required\` by reusing an offered tab ID or explicitly requesting a new tab. Close tabs reported as newly created with \`preview_close\` when their browsing task is finished, and never close a reused tab merely as cleanup.
 
 When \`thread_terminals\` is available, call \`list_terminals\` once. That response already includes each pane's thread title, whether it belongs to this chat's thread (\`belongsToThisChat\`), the running-command label, and a preview of what is on screen. A Grok or Claude CLI in this thread's terminal pane is a separate process — not this chat. Use \`read_terminal\` only for a longer tail than the preview.
+## Servers you start
+
+${LOCAL_SERVER_POLICY}
+
+## Storage and workspace organization
+
+${WORKSPACE_STORAGE_POLICY}
+
+## Standing instructions
+
+${SYSTEM_PROMPT_MEMORY_POLICY}
+
 `;
 
 export const GROK_PLAN_MODE_INSTRUCTIONS = `<collaboration_mode># Plan Mode

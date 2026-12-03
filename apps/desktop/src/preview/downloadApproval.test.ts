@@ -8,6 +8,10 @@ import {
   resolveDownloadApproval,
   resolveDownloadApprovalEffects,
   serializeDownloadAllowlist,
+  HELD_DOWNLOAD_NOTIFY_INTERVAL_MS,
+  MAX_HELD_DOWNLOADS,
+  admitHeldDownload,
+  heldDownloadNotice,
 } from "./downloadApproval.ts";
 
 describe("downloadDomain", () => {
@@ -160,5 +164,44 @@ describe("download allowlist file", () => {
       [],
     );
     expect(parseDownloadAllowlist(JSON.stringify({ version: 1, domains: "grok.com" }))).toEqual([]);
+  });
+});
+
+describe("holding many downloads", () => {
+  it("holds up to the ceiling, then refuses more", () => {
+    expect(admitHeldDownload({ heldCount: 0, lastNotifiedAtMs: null, nowMs: 0 }).admit).toBe(true);
+    expect(
+      admitHeldDownload({ heldCount: MAX_HELD_DOWNLOADS - 1, lastNotifiedAtMs: null, nowMs: 0 })
+        .admit,
+    ).toBe(true);
+    expect(
+      admitHeldDownload({ heldCount: MAX_HELD_DOWNLOADS, lastNotifiedAtMs: null, nowMs: 0 }),
+    ).toEqual({ admit: false, notify: false });
+  });
+
+  it("notifies once for a burst, and again once it has been quiet a while", () => {
+    expect(admitHeldDownload({ heldCount: 0, lastNotifiedAtMs: 1_000, nowMs: 1_500 }).notify).toBe(
+      true,
+    );
+    expect(admitHeldDownload({ heldCount: 3, lastNotifiedAtMs: 1_000, nowMs: 1_500 }).notify).toBe(
+      false,
+    );
+    expect(
+      admitHeldDownload({
+        heldCount: 3,
+        lastNotifiedAtMs: 1_000,
+        nowMs: 1_000 + HELD_DOWNLOAD_NOTIFY_INTERVAL_MS,
+      }).notify,
+    ).toBe(true);
+  });
+
+  it("names the file for one download and counts several", () => {
+    expect(heldDownloadNotice({ heldCount: 1, domain: "example.com", fileName: "a.pdf" })).toEqual({
+      title: "Download needs approval",
+      body: "example.com wants to save a.pdf. Allow or deny it in Solla Code.",
+    });
+    expect(
+      heldDownloadNotice({ heldCount: 7, domain: "example.com", fileName: "a.pdf" }).title,
+    ).toBe("7 downloads need approval");
   });
 });

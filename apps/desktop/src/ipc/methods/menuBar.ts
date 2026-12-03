@@ -6,6 +6,7 @@ import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
 const MenuBarStatsSchema = Schema.Struct({
+  notificationCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   working: Schema.Number,
   waiting: Schema.Number,
   paused: Schema.Number,

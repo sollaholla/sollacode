@@ -32,7 +32,7 @@ import {
   terminalWriteParsesStaleQueries,
   terminalViewportPreviewScale,
   terminalLayoutChangeClaimsGeometry,
-} from "./ThreadTerminalDrawer";
+} from "./ThreadTerminalDrawer.logic";
 
 describe("terminal viewport layout", () => {
   it("returns the remeasured grid in the same commit before reporting to the host", () => {
@@ -652,12 +652,12 @@ describe("right panel terminals", () => {
   });
 
   it("mounts the right panel as tabs with splitting off", () => {
-    const chatView = NodeFS.readFileSync(
-      NodeURL.fileURLToPath(new URL("./ChatView.tsx", import.meta.url)),
+    const terminalSurfaces = NodeFS.readFileSync(
+      NodeURL.fileURLToPath(new URL("./chat/PersistentThreadTerminal.tsx", import.meta.url)),
       "utf8",
     );
-    const mount = chatView.slice(
-      chatView.indexOf('<ThreadTerminalDrawerMount\n      mode="panel"'),
+    const mount = terminalSurfaces.slice(
+      terminalSurfaces.indexOf('<ThreadTerminalDrawerMount\n      mode="panel"'),
     );
     const panelMount = mount.slice(0, mount.indexOf("/>"));
     expect(panelMount).toContain('paneLayout="tabs"');

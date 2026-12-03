@@ -985,6 +985,7 @@ export const make = Effect.gen(function* RemoteControlBrokerMake() {
           sessionId: input.sessionId,
           sequence: input.sequence,
           applied: input.applied,
+          ...(input.clipboardText === undefined ? {} : { clipboardText: input.clipboardText }),
         });
       }),
     );
@@ -1064,12 +1065,18 @@ export const make = Effect.gen(function* RemoteControlBrokerMake() {
   const sendInput: RemoteControlBroker["Service"]["sendInput"] = Effect.fn(
     "RemoteControlBroker.sendInput",
   )(function* (input, controllerSessionId) {
+    // Receipts exist for a click (did it land) and a copy (what it copied).
     const acknowledge =
-      input.acknowledge === true && input.input.type === "pointer" && input.input.action === "down";
+      input.acknowledge === true &&
+      ((input.input.type === "pointer" && input.input.action === "down") ||
+        input.input.type === "copy-selection");
     // Retargeting capture is a screen concern, not an input one, so a
     // view-only grant can still switch monitors without gaining pointer rights.
+    // A copy is a key chord on the host, so it needs what typing needs.
     const requiredCapability: RemoteControlCapability =
-      input.input.type === "key" || input.input.type === "text"
+      input.input.type === "key" ||
+      input.input.type === "text" ||
+      input.input.type === "copy-selection"
         ? "keyboard"
         : input.input.type === "select-display" || input.input.type === "request-image-fallback"
           ? "screen"

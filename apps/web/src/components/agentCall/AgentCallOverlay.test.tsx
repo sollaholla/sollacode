@@ -8,7 +8,10 @@ import {
   AGENT_CALL_SESSION_PATH,
   AGENT_CALL_SESSION_RELEASE_PATH,
   AgentCallId,
+  ApprovalRequestId,
+  EnvironmentId,
   ThreadId,
+  VmAgentBlockerId,
   VmAgentId,
   type AgentCall,
   type AgentCallParticipant,
@@ -22,10 +25,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { VoiceSessionCallbacks, VoiceSessionOptions } from "~/orchestrator/realtimeSession";
 
+// The call reason can use Base UI's ScrollArea in happy-dom.
+if (typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
 const mocks = vi.hoisted(() => {
   const tokens = {
     place: Symbol.for("agent-call-place"),
     decline: Symbol.for("agent-call-decline"),
+    reply: Symbol.for("agent-call-reply"),
     end: Symbol.for("agent-call-end"),
     roster: Symbol.for("agent-call-roster"),
     add: Symbol.for("agent-call-add-participant"),
@@ -57,6 +66,9 @@ const mocks = vi.hoisted(() => {
     agents: [] as Array<{ readonly vmAgentId: string }>,
     placeCall: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
     declineCall: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+    replyToCall: vi.fn(
+      async (_request: unknown): Promise<unknown> => ({ _tag: "Success", value: undefined }),
+    ),
     endCall: vi.fn(async (_request: unknown) => ({ _tag: "Success" as const, value: undefined })),
     callRoster: vi.fn(async (_request: unknown) => ({ _tag: "Success" as const, value: roster })),
     addCallParticipant: vi.fn(
@@ -83,6 +95,7 @@ vi.mock("~/state/vmAgents", () => ({
   vmAgentEnvironment: {
     placeCall: mocks.tokens.place,
     declineCall: mocks.tokens.decline,
+    replyToCall: mocks.tokens.reply,
     endCall: mocks.tokens.end,
     callRoster: mocks.tokens.roster,
     addCallParticipant: mocks.tokens.add,
@@ -95,6 +108,7 @@ vi.mock("~/state/use-atom-command", () => ({
     new Map<unknown, unknown>([
       [mocks.tokens.place, mocks.placeCall],
       [mocks.tokens.decline, mocks.declineCall],
+      [mocks.tokens.reply, mocks.replyToCall],
       [mocks.tokens.end, mocks.endCall],
       [mocks.tokens.roster, mocks.callRoster],
       [mocks.tokens.add, mocks.addCallParticipant],
@@ -174,8 +188,10 @@ vi.mock("~/components/agentCall/AgentCallButton", () => ({
 }));
 
 import { AgentCallProvider } from "~/agentCall/AgentCallProvider";
+import { useNotificationHighlight } from "~/state/threadNotifications";
 import { AgentCallOverlay } from "./AgentCallOverlay";
 import { AgentCallRoute } from "./AgentCallRoute";
+import { ComposerAgentCall } from "./ComposerAgentCall";
 
 const ringingCall: AgentCall = {
   callId: AgentCallId.make("call-1"),
@@ -201,11 +217,17 @@ const nova = {
 let container: HTMLDivElement;
 let root: Root;
 
-function render(options: { readonly route?: boolean } = {}) {
+function render(options: { readonly route?: boolean; readonly composerThreadId?: ThreadId } = {}) {
   act(() => {
     root.render(
       <AgentCallProvider>
         {options.route ? <AgentCallRoute /> : null}
+        {options.composerThreadId ? (
+          <ComposerAgentCall
+            environmentId={EnvironmentId.make("host-1")}
+            threadId={options.composerThreadId}
+          />
+        ) : null}
         <AgentCallOverlay />
       </AgentCallProvider>,
     );
@@ -285,9 +307,25 @@ afterEach(() => {
   mocks.connected = true;
   mocks.connecting = Promise.resolve();
   delete (window as { ReactNativeWebView?: unknown }).ReactNativeWebView;
+  useNotificationHighlight.getState().show(null);
 });
 
 describe("incoming agent call", () => {
+  it("shows a focused direct call above the composer with no modal or ringtone", async () => {
+    const composerThreadId = ThreadId.make("thread-1");
+    mocks.calls = [{ ...ringingCall, reason: "request", composerThreadId }];
+    render({ composerThreadId });
+    expect(container.textContent).toContain("Nova is calling");
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(mocks.startRingtone).not.toHaveBeenCalled();
+    await act(async () => button("Decline call").click());
+    expect(mocks.declineCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1" },
+    });
+    expect(container.textContent).not.toContain("is calling");
+  });
+
   it("rings with Answer and Decline, and Decline declines it on the host", async () => {
     render();
     const sheet = container.querySelector('[data-testid="agent-call-incoming"]');
@@ -295,6 +333,7 @@ describe("incoming agent call", () => {
     expect(sheet?.textContent).toContain("The deploy needs your approval");
     expect(sheet?.textContent).toContain("Needs your approval");
     expect(button("Answer")).toBeTruthy();
+    expect(button("Go to chat")).toBeTruthy();
     expect(mocks.startRingtone).toHaveBeenCalledWith(
       expect.objectContaining({ tone: true, vibrate: true }),
     );
@@ -310,6 +349,136 @@ describe("incoming agent call", () => {
     expect(container.querySelector('[data-testid="agent-call-incoming"]')).toBeNull();
     expect(mocks.ringtoneStop).toHaveBeenCalled();
     expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
+  });
+
+  it("offers Go to chat even when a call has no requestTarget and opens the caller's chat", async () => {
+    render();
+
+    await act(async () => button("Go to chat").click());
+
+    expect(mocks.declineCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1" },
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: "/agents/$environmentId/$agentId",
+      params: { environmentId: "host-1", agentId: "agent-1" },
+    });
+    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
+    expect(mocks.replyToCall).not.toHaveBeenCalled();
+  });
+
+  it("stops ringing and opens the linked blocker without starting voice", async () => {
+    hostReports([
+      {
+        ...ringingCall,
+        reason: "blocker",
+        requestTarget: {
+          kind: "blocker",
+          threadId: ThreadId.make("thread-1"),
+          blockerId: VmAgentBlockerId.make("blocker-2"),
+          title: "Review the draft",
+        },
+      },
+    ]);
+
+    await act(async () => button("Go to chat").click());
+
+    expect(mocks.declineCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1" },
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "host-1", threadId: "thread-1" },
+    });
+    expect(useNotificationHighlight.getState().selected).toMatchObject({
+      kind: "blocker",
+      attention: { id: "blocker-2" },
+    });
+    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
+    expect(mocks.replyToCall).not.toHaveBeenCalled();
+  });
+
+  it("shows the whole reason, and Reply stops the ring and writes to the caller's chat", async () => {
+    const detail = `The deploy needs your approval. ${"It changes the billing tables. ".repeat(20)}`;
+    hostReports([{ ...ringingCall, context: detail.trim() }]);
+    const reason = container.querySelector('[data-testid="agent-call-reason"]');
+    expect(reason?.textContent).toBe(detail.trim());
+
+    await act(async () => {
+      button("Reply").click();
+    });
+    // The ring stops at once, so a slow reply cannot be cut off by it.
+    expect(mocks.declineCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1" },
+    });
+    expect(container.querySelector('[data-testid="agent-call-incoming"]')).toBeNull();
+    const composer = document.querySelector('[data-testid="agent-call-quick-reply"]');
+    expect(composer?.textContent).toContain("Reply to Nova");
+
+    const preset = [...document.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.startsWith("Hold off for now"),
+    );
+    await act(async () => {
+      preset!.click();
+    });
+    expect(mocks.replyToCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1", text: "Hold off for now. I'll get back to you." },
+    });
+    expect(document.querySelector('[data-testid="agent-call-quick-reply"]')).toBeNull();
+  });
+
+  it("renders markdown formatting cleanly in the incoming call reason", () => {
+    const markdownContext = [
+      "**Confirm deploy?**",
+      "1. Check `job.active == true` in [config.ts](file:///Users/me/app/config.ts#L10-L20).",
+      "2. Tap **`Finish now`** before starting a fresh run.",
+    ].join("\n");
+    hostReports([{ ...ringingCall, context: markdownContext }]);
+    const reason = container.querySelector('[data-testid="agent-call-reason"]');
+    expect(reason).not.toBeNull();
+    expect(reason?.querySelector("strong")?.textContent).toBe("Confirm deploy?");
+    expect(reason?.querySelector("code")?.textContent).toBe("job.active == true");
+    expect(reason?.querySelector("ol")).not.toBeNull();
+    expect(reason?.textContent).toContain("config.ts");
+    expect(reason?.textContent).not.toContain("file:///");
+    expect(reason?.textContent).not.toContain("**");
+  });
+
+  it("keeps the reply open with the host's reason when sending fails", async () => {
+    mocks.replyToCall.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("This call is too old to reply to. Write in the chat instead.")),
+    });
+    render();
+    await act(async () => {
+      button("Reply").click();
+    });
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Reply to Nova"]',
+    )!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!;
+      setValue.call(field, "Busy, later");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      [...document.querySelectorAll("button")]
+        .find((candidate) => candidate.textContent === "Send")!
+        .click();
+    });
+    expect(mocks.replyToCall).toHaveBeenCalledWith({
+      environmentId: "host-1",
+      input: { callId: "call-1", text: "Busy, later" },
+    });
+    const composer = document.querySelector('[data-testid="agent-call-quick-reply"]');
+    expect(composer?.textContent).toContain("This call is too old to reply to");
   });
 
   it("answers on the call's own GPT-Live routes, and End before connecting cancels the ring", async () => {
@@ -763,6 +932,49 @@ describe("inside the phone app", () => {
     expect(mocks.startRingtone).not.toHaveBeenCalled();
   });
 
+  it("hands a linked request to the native app by call id", async () => {
+    const app = phoneApp();
+    mocks.search = { embedded: "1", openRequest: 1 };
+    mocks.calls = [
+      {
+        ...ringingCall,
+        requestTarget: {
+          kind: "input",
+          threadId: ThreadId.make("side-chat"),
+          requestId: ApprovalRequestId.make("ask-2"),
+        },
+      },
+    ];
+    render({ route: true });
+
+    await act(async () => button("Go to chat").click());
+
+    expect(app.messages()).toContainEqual({
+      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
+      event: "open-request",
+      callId: "call-1",
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
+  });
+
+  it("hands Go to chat to the native app even when a call has no requestTarget", async () => {
+    const app = phoneApp();
+    mocks.search = { embedded: "1", openRequest: 1 };
+    mocks.calls = [ringingCall];
+    render({ route: true });
+
+    await act(async () => button("Go to chat").click());
+
+    expect(app.messages()).toContainEqual({
+      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
+      event: "open-request",
+      callId: "call-1",
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.createLiveVoiceSession).not.toHaveBeenCalled();
+  });
+
   it("answers its own call from the call page and tells the native screen it holds it", async () => {
     const app = phoneApp();
     render({ route: true });
@@ -1040,15 +1252,20 @@ describe("transfer by voice", () => {
 });
 
 describe("people on the call", () => {
+  const editorEntry: AgentCallRosterEntry = {
+    name: "Copy editor",
+    threadId: ThreadId.make("thread-5"),
+    vmAgentId: VmAgentId.make("agent-5"),
+  };
+
   it("teaches the voice who it can transfer to or add once the roster arrives", async () => {
-    mocks.roster.entries = [greggEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
     await goLive();
     const taught = mocks.session.instruct.mock.calls.map(([text]) => text);
     // One append each, the phrases before the names.
-    expect(taught).toHaveLength(5);
+    expect(taught).toHaveLength(4);
     expect(taught[0]).toContain("'Transferring you to <Name>.'");
-    expect(taught).toContain("Your transfer list: Gregg.");
-    expect(taught.at(-1)).toBe("Your call list: Gregg, Release notes.");
+    expect(taught.at(-1)).toBe("Your call list: Gregg, Copy editor.");
   });
 
   it("teaches nothing when there is no one to name, or the host can't say", async () => {
@@ -1058,36 +1275,36 @@ describe("people on the call", () => {
   });
 
   it("adds and removes whoever the voice names, and tells the voice once who joined or left", async () => {
-    mocks.roster.entries = [greggEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
     await goLive();
     // Past teaching the roster (see above).
     mocks.session.instruct.mockClear();
 
-    await voiceSays("Okay, adding release notes to the call.");
+    await voiceSays("Okay, adding copy editor to the call.");
     expect(mocks.addCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-3" },
+      input: { callId: "call-1", threadId: "thread-5" },
     });
     expect(mocks.session.instruct).not.toHaveBeenCalled();
-    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
     expect(mocks.session.instruct).toHaveBeenCalledOnce();
-    expect(mocks.session.instruct.mock.calls[0]![0]).toMatch(/^Release notes joined the call\./u);
+    expect(mocks.session.instruct.mock.calls[0]![0]).toMatch(/^Copy editor joined the call\./u);
     // The same snapshot again says nothing new.
-    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
     expect(mocks.session.instruct).toHaveBeenCalledOnce();
 
-    await voiceSays("Removing Release notes from the call.");
+    await voiceSays("Removing Copy editor from the call.");
     expect(mocks.removeCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-3" },
+      input: { callId: "call-1", threadId: "thread-5" },
     });
     hostReports([{ ...activeCall, participants: [] }]);
-    expect(mocks.session.instruct).toHaveBeenLastCalledWith("Release notes left the call.");
+    expect(mocks.session.instruct).toHaveBeenLastCalledWith("Copy editor left the call.");
     expect(mocks.session.instruct).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing when the voice only sounds like it is adding someone", async () => {
-    mocks.roster.entries = [greggEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
     await goLive();
     mocks.session.instruct.mockClear();
     await voiceSays("Gregg says the fetch fails, so he's adding a timeout to the call.");
@@ -1103,7 +1320,7 @@ describe("people on the call", () => {
       threadId: ThreadId.make("thread-4"),
       vmAgentId: VmAgentId.make("agent-4"),
     };
-    mocks.roster.entries = [greggEntry, notesEntry, nova];
+    mocks.roster.entries = [greggEntry, editorEntry, notesEntry, nova];
     await goLive();
     mocks.session.instruct.mockClear();
     const added = () =>
@@ -1111,15 +1328,15 @@ describe("people on the call", () => {
         ([request]) => (request as { input: { threadId: string } }).input.threadId,
       );
 
-    await voiceSays("Sure. Adding Gregg to the call. Adding the release notes chat to the call.");
-    expect(added()).toEqual(["thread-2", "thread-3"]);
+    await voiceSays("Sure. Adding Gregg to the call. Adding the copy editor to the call.");
+    expect(added()).toEqual(["thread-2", "thread-5"]);
     await voiceSays("Adding Gregg and Nova Bright to the call.");
-    expect(added()).toEqual(["thread-2", "thread-3", "thread-2", "thread-4"]);
+    expect(added()).toEqual(["thread-2", "thread-5", "thread-2", "thread-4"]);
     expect(mocks.session.instruct).not.toHaveBeenCalled();
 
     // A name nobody on the list has: shown, and the voice is told to put it
     // right, even when someone else in the same phrase was added.
-    await voiceSays("Okay, adding Release notes and Morgan to the call.");
+    await voiceSays("Okay, adding Copy editor and Morgan to the call.");
     expect(added()).toHaveLength(5);
     expect(callScreenText()).toContain("No one called Morgan is on the call list.");
     expect(mocks.session.instruct).toHaveBeenCalledWith(
@@ -1142,7 +1359,7 @@ describe("people on the call", () => {
   });
 
   it("lists who else is on the call, takes them off, and adds from the roster", async () => {
-    mocks.roster.entries = [greggEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
     await goLive();
     hostReports([{ ...activeCall, participants: [participantFor(greggEntry)] }]);
     expect(container.querySelector('[aria-label="Also on the call"]')?.textContent).toContain(
@@ -1158,7 +1375,7 @@ describe("people on the call", () => {
     });
 
     await act(async () => {
-      button("Add someone to the call").click();
+      button("Add an agent to the call").click();
     });
     const offered = await vi.waitFor(() => {
       const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -1166,13 +1383,13 @@ describe("people on the call", () => {
       return items;
     });
     // Gregg is already on the call.
-    expect(offered.map((item) => item.textContent)).toEqual(["Release notes"]);
+    expect(offered.map((item) => item.textContent)).toEqual(["Copy editor"]);
     await act(async () => {
       offered[0]!.click();
     });
     expect(mocks.addCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-3" },
+      input: { callId: "call-1", threadId: "thread-5" },
     });
   });
 
@@ -1181,10 +1398,11 @@ describe("people on the call", () => {
     await goLive();
     hostReports([{ ...activeCall, participants: [participantFor(greggEntry)] }]);
     await act(async () => {
-      button("Add someone to the call").click();
+      button("Add an agent to the call").click();
     });
     await vi.waitFor(() => {
-      if (!document.body.textContent?.includes("No one else to add")) throw new Error("Not shown");
+      if (!document.body.textContent?.includes("No other agents to add"))
+        throw new Error("Not shown");
     });
 
     const full = ["a", "b", "c", "d"].map((id) => ({
@@ -1193,13 +1411,13 @@ describe("people on the call", () => {
       vmAgentId: null,
     }));
     hostReports([{ ...activeCall, participants: full }]);
-    const add = button("Add someone to the call");
+    const add = button("Add an agent to the call");
     expect(add.disabled || add.hasAttribute("data-disabled")).toBe(true);
   });
 
   it("shows +N on the minimised call", async () => {
     await goLive();
-    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
     await act(async () => {
       button("Minimise call").click();
     });

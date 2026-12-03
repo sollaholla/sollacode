@@ -4,12 +4,24 @@ A thread artifact is a named, revisioned preview published by an agent in a chat
 be structured content, Markdown, an image, a PDF, or a small web bundle. Artifacts remain owned by
 the thread and environment that created them.
 
-## Opening artifacts
+## Opening and requesting artifacts
 
 On web and desktop, open the right drawer. With no tab selected, the **Artifacts** card among the
-surface choices lists what the thread published; the **Artifacts** submenu of the surface add menu
-offers the same list. Selecting an artifact opens its current revision. On mobile, choose
-**Artifacts** from the thread header.
+surface choices lists what the thread published and offers **New artifact…**; the **Artifacts**
+submenu of the surface add menu offers the same list. Selecting an artifact opens its current
+revision. On mobile, choose **Artifacts** from the thread header.
+
+To request a new artifact directly, choose **New artifact…** (or **New artifact** on mobile),
+describe what you want the agent to build (required), and optionally provide a title. Solla
+immediately opens a work-in-progress artifact page and sends a prompt in the chat asking the agent
+to finish any needed prerequisite work first, assign a title if you left it blank, and publish into
+that artifact. As soon as the agent publishes, the page renders the artifact automatically. You can
+cancel a pending request from the artifact page at any time.
+
+To ask for changes to an existing artifact, open it and choose **Revise**, then describe what
+should change. The current revision stays viewable under a **Revision in progress** banner until
+the agent publishes the updated revision, which then renders automatically (or choose **Dismiss**
+to clear the banner without removing the artifact).
 Links shaped like `/<environment>/<thread>?artifact=<artifact>` open the artifact directly.
 Tapping one in a chat or terminal opens the artifact preview in the current browser tab, including
 links using another LAN or Tailscale address for a connected environment. A link to another thread
@@ -44,6 +56,22 @@ Web artifacts can include video (`.mp4`, `.m4v`, `.mov`, `.webm`) and audio (`.m
 web, desktop, and the mobile app, can seek, and can go full screen. Clips a page builds in memory
 (`blob:` URLs) or inlines as `data:` URIs play too. Before 0.1.750 artifacts refused all media, so
 every player stayed black at 0:00.
+
+Since 0.1.868 Solla also checks the media when an agent publishes a web artifact. Problems come back
+to the agent in the publish result, so it can fix them before it tells you the videos are ready:
+
+- **H.264 a phone can't play:** 4:4:4, 4:2:2 or 10-bit colour. ffmpeg picks 4:4:4 by default when
+  it builds a clip from PNG frames, and iPhones and Safari leave it at 0:00. The agent is told the
+  ffmpeg command that fixes it (`-pix_fmt yuv420p`).
+- **Other codecs:** HEVC, AV1, MPEG-4 Part 2 and WebM don't play in every browser or on every phone.
+- **Unreachable clips:** a clip the page never mentions, so nobody can get to it.
+- **Video tags:** `autoplay` without `muted`, and a `<video>` without `playsinline`, which on an
+  iPhone plays only full screen.
+
+Every web artifact page is also served with one small rule that makes the `hidden` attribute win
+over the page's own styles. Without it, a rule like `.lightbox video { display: block }` kept a
+player the page meant to hide on screen. It showed as an empty video stuck at 0:00 under a still
+image.
 
 An open artifact keeps playing while your connection comes and goes: it holds its link for up to 12
 hours and is not reloaded when a fresh one is issued. The same goes for viewing through another

@@ -6,6 +6,7 @@ import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import { OPENAI_LIVE_MODEL } from "./orchestratorLive.ts";
 import { DEFAULT_TEXT_GENERATION_MODEL, ProviderOptionSelections } from "./model.ts";
 import { ModelSelection } from "./orchestration.ts";
+import { DEFAULT_SPARK_SUMMARY_CHARS, SparkSummaryChars } from "./spark.ts";
 import { ProviderInstanceConfig, ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderApiKeyAccountAction, ProviderApiKeyAccounts } from "./providerApiKeyAccounts.ts";
 import {
@@ -75,6 +76,10 @@ export const SoundCueVolume = Schema.Int.check(
 );
 export type SoundCueVolume = typeof SoundCueVolume.Type;
 export const DEFAULT_SOUND_CUE_VOLUME: SoundCueVolume = 100;
+export const DEFAULT_TASK_COMPLETION_SOUND_VOLUME: SoundCueVolume = 75;
+export const TaskCompletionSoundWhen = Schema.Literals(["always", "background"]);
+export type TaskCompletionSoundWhen = typeof TaskCompletionSoundWhen.Type;
+export const DEFAULT_TASK_COMPLETION_SOUND_WHEN: TaskCompletionSoundWhen = "always";
 export const EnvironmentIdentificationMode = Schema.Literals(["artwork", "pill", "none"]);
 export type EnvironmentIdentificationMode = typeof EnvironmentIdentificationMode.Type;
 export const DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE: EnvironmentIdentificationMode = "artwork";
@@ -90,6 +95,15 @@ export const AutoCompactionThresholdPercentage = Schema.Int.check(
 );
 export type AutoCompactionThresholdPercentage = typeof AutoCompactionThresholdPercentage.Type;
 
+/**
+ * What a Claude thread does about a large history whose prompt cache lapsed:
+ * compact it when the next message arrives, compact it shortly before the
+ * cache lapses, or leave it. See `@t3tools/shared/idleCompaction`.
+ */
+export const ClaudeIdleCompactionMode = Schema.Literals(["onReturn", "beforeCacheExpires", "off"]);
+export type ClaudeIdleCompactionMode = typeof ClaudeIdleCompactionMode.Type;
+export const DEFAULT_CLAUDE_IDLE_COMPACTION_MODE: ClaudeIdleCompactionMode = "onReturn";
+
 export const ClientSettingsSchema = Schema.Struct({
   // Master switch for the Agent Stack feature (named autonomous VM agents shown
   // in their own sidebar section below the orchestrator). On by default; turning
@@ -101,6 +115,17 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   autoOpenPlanSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * After an agent replies, the composer drafts the person's likely next
+   * message in their own voice as ghost text that Tab accepts. Off means no
+   * draft is ever requested, so no utility-model calls are made for it.
+   */
+  followUpSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Answers to an agent's questions carry a short note asking it to decide
+   * minor things itself and ask only when it truly needs the person.
+   */
+  askFewerQuestions: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoSendVoiceTranscription: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -185,6 +210,15 @@ export const ClientSettingsSchema = Schema.Struct({
   soundCues: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   soundCueVolume: SoundCueVolume.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SOUND_CUE_VOLUME)),
+  ),
+  // Gentle chime when a thread finishes a turn. Per-device so each machine can
+  // mute or tune its own completion alert independently of voice cues.
+  taskCompletionSound: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  taskCompletionSoundVolume: SoundCueVolume.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TASK_COMPLETION_SOUND_VOLUME)),
+  ),
+  taskCompletionSoundWhen: TaskCompletionSoundWhen.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TASK_COMPLETION_SOUND_WHEN)),
   ),
   // Agent calls sound like phone calls: the voice comes down a band-limited
   // line, and the agent's desk (typing, clicks) plays behind it while it
@@ -345,6 +379,18 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "~/.claude", clearWhenEmpty: "omit" },
       }),
     ),
+    shadowHomePath: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "Account folder",
+        description:
+          "Account-specific Claude config folder. Keeps this login separate while sharing conversations, settings and skills with CLAUDE_CONFIG_DIR.",
+        providerSettingsForm: {
+          placeholder: "~/.claude-accounts/work",
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
     customModels: Schema.Array(Schema.String).pipe(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -362,7 +408,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["binaryPath", "homePath", "launchArgs"],
+    order: ["binaryPath", "homePath", "shadowHomePath", "launchArgs"],
   },
 );
 export type ClaudeSettings = typeof ClaudeSettings.Type;
@@ -915,6 +961,19 @@ export const ServerSettings = Schema.Struct({
    * desktop app added, through this environment's relay.
    */
   shareConnectedComputers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Allow connected Solla devices to answer privileged elevation and
+   * verification prompts on this computer (Windows UAC via the opt-in
+   * elevation service, macOS sudo askpass and Xcode/codesign login keychain
+   * unlocks) through an interactive in-app card. Off by default.
+   */
+  remoteElevationApproval: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * When enabled, Solla-held browser passkeys pause and show an in-app
+   * approval card on connected devices before signing or registering instead
+   * of asserting automatically. Off by default.
+   */
+  passkeyApprovalRequired: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   automaticStorageCleanupEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -927,6 +986,15 @@ export const ServerSettings = Schema.Struct({
   claudeTokenOptimizerEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  claudeIdleCompaction: ClaudeIdleCompactionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CLAUDE_IDLE_COMPACTION_MODE)),
+  ),
+  // Threads the person chose to keep at full history. Replaced as a whole.
+  claudeIdleCompactionKeptThreadIds: Schema.Array(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  // Solla's own Claude skills (verify before done, fresh-eyes review, plan first).
+  sollaSkills: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   backgroundActivity: BackgroundActivitySettings,
@@ -951,6 +1019,24 @@ export const ServerSettings = Schema.Struct({
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
+  /**
+   * In a chat in Agent mode, Solla answers the agent's questions with the
+   * recommended option and approves its actions for the person. Off: they
+   * wait for the person, as in other modes.
+   */
+  agentModeAnswers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * In a chat in Agent mode, automatically approve `present_ship_it` deploy
+   * actions so the agent proceeds immediately instead of pausing for
+   * confirmation. Off: Agent mode shows the Ship it button and waits.
+   */
+  agentModeAutoShip: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Chats Solla starts on its own (side chats, delegated workers, the work
+   * chats of a call) begin in Agent mode. Off: Default mode, unless the
+   * request names a mode.
+   */
+  startChatsInAgentMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   textGenerationModelSelection: ModelSelection.pipe(
     Schema.withDecodingDefault(
@@ -962,6 +1048,22 @@ export const ServerSettings = Schema.Struct({
   ),
   sourceControlWritingStyle: SourceControlWritingStyleSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  /**
+   * Spark shows long agent updates that were not replies to the person as a
+   * short summary, written once per message by a fast model.
+   */
+  sparkSummariesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * The model that writes Spark summaries. Null picks a fast model from the
+   * agent's own provider (Claude or OpenAI).
+   */
+  sparkSummaryModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** The longest a Spark summary should be, in characters. */
+  sparkSummaryMaxChars: SparkSummaryChars.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPARK_SUMMARY_CHARS)),
   ),
   sourceControlWriterModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1167,10 +1269,15 @@ export const ServerSettingsPatch = Schema.Struct({
   // Server settings
   archivedThreadAutoDelete: Schema.optionalKey(Schema.Boolean),
   shareConnectedComputers: Schema.optionalKey(Schema.Boolean),
+  remoteElevationApproval: Schema.optionalKey(Schema.Boolean),
+  passkeyApprovalRequired: Schema.optionalKey(Schema.Boolean),
   automaticStorageCleanupEnabled: Schema.optionalKey(Schema.Boolean),
   attachmentRetentionHours: Schema.optionalKey(AttachmentRetentionHours),
   autoCompactionThresholdPercentage: Schema.optionalKey(AutoCompactionThresholdPercentage),
   claudeTokenOptimizerEnabled: Schema.optionalKey(Schema.Boolean),
+  claudeIdleCompaction: Schema.optionalKey(ClaudeIdleCompactionMode),
+  claudeIdleCompactionKeptThreadIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  sollaSkills: Schema.optionalKey(Schema.Boolean),
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
@@ -1186,6 +1293,9 @@ export const ServerSettingsPatch = Schema.Struct({
   backgroundActivityProfile: Schema.optionalKey(BackgroundActivityProfile),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
+  agentModeAnswers: Schema.optionalKey(Schema.Boolean),
+  agentModeAutoShip: Schema.optionalKey(Schema.Boolean),
+  startChatsInAgentMode: Schema.optionalKey(Schema.Boolean),
   addProjectBaseDirectory: Schema.optionalKey(TrimmedString),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   sourceControlWritingStyle: Schema.optionalKey(
@@ -1196,6 +1306,9 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  sparkSummariesEnabled: Schema.optionalKey(Schema.Boolean),
+  sparkSummaryModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  sparkSummaryMaxChars: Schema.optionalKey(SparkSummaryChars),
   observability: Schema.optionalKey(
     Schema.Struct({
       otlpTracesUrl: Schema.optionalKey(TrimmedString),
@@ -1229,6 +1342,8 @@ export const ClientSettingsPatch = Schema.Struct({
   agentStackEnabled: Schema.optionalKey(Schema.Boolean),
   agentDesktopNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   autoOpenPlanSidebar: Schema.optionalKey(Schema.Boolean),
+  askFewerQuestions: Schema.optionalKey(Schema.Boolean),
+  followUpSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   autoSendVoiceTranscription: Schema.optionalKey(Schema.Boolean),
   confirmThreadArchive: Schema.optionalKey(Schema.Boolean),
   confirmThreadDelete: Schema.optionalKey(Schema.Boolean),
@@ -1275,6 +1390,9 @@ export const ClientSettingsPatch = Schema.Struct({
   showResumeThreadsOnStartup: Schema.optionalKey(Schema.Boolean),
   soundCues: Schema.optionalKey(Schema.Boolean),
   soundCueVolume: Schema.optionalKey(SoundCueVolume),
+  taskCompletionSound: Schema.optionalKey(Schema.Boolean),
+  taskCompletionSoundVolume: Schema.optionalKey(SoundCueVolume),
+  taskCompletionSoundWhen: Schema.optionalKey(TaskCompletionSoundWhen),
   callPhoneLine: Schema.optionalKey(Schema.Boolean),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   wordWrap: Schema.optionalKey(Schema.Boolean),

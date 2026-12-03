@@ -33,7 +33,14 @@ import * as ConnectionSignalMailbox from "./signalMailbox.ts";
 
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 const CONNECTION_ESTABLISHMENT_TIMEOUT = "15 seconds";
-const BACKOFF_RESET_AFTER_MS = 30_000;
+/**
+ * A session that stayed up this long answered two heartbeats, so it was a
+ * working connection that dropped, not a host that accepts and closes; its
+ * loss retries after the first, shortest delay. At 30 s, each drop of a
+ * socket living 10-30 s (common for a phone on cellular) doubled the next
+ * wait, up to 16 s; a session closing sooner still escalates.
+ */
+const BACKOFF_RESET_AFTER_MS = 10_000;
 
 interface SupervisorIntent {
   readonly desired: boolean;

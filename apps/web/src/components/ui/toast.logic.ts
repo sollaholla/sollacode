@@ -129,3 +129,22 @@ export function shouldRenderThreadScopedToast(
 
   return activeThreadRef?.threadId === toastThreadId;
 }
+
+/** Show "Clear all" once at least this many notifications are open. */
+export const CLEAR_ALL_TOASTS_THRESHOLD = 2;
+
+/**
+ * The notifications "Clear all" closes: every open one in view, including
+ * those queued behind the visible three. Base UI keeps toasts past its limit
+ * hidden rather than dropping them, so closing them one by one meant one
+ * click for every notification an unattended agent had raised.
+ */
+export function clearableToastIds<
+  TToast extends { readonly id: string; readonly type?: string | undefined },
+>(toasts: readonly (TToast & ToastWithTransitionStatus)[]): string[] {
+  // A loading toast is still running: its owner updates it by id with the
+  // outcome, so clearing it would throw that result away.
+  return toasts
+    .filter((toast) => toast.transitionStatus !== "ending" && toast.type !== "loading")
+    .map((toast) => toast.id);
+}

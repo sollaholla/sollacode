@@ -17,7 +17,7 @@ import { isTerminalFocused } from "../lib/terminalFocus";
 import { resolveShortcutCommand } from "../keybindings";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
-import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPanelStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -59,7 +59,9 @@ function ChatRouteGlobalShortcuts() {
   // which we invoke via the action bus to avoid duplicating the rule.
   const previewOpen = useRightPanelStore((state) =>
     routeThreadRef
-      ? selectActiveRightPanel(state.byThreadKey, routeThreadRef) === "preview"
+      ? selectVisibleRightPanelSurfaces(state.byThreadKey, routeThreadRef).some(
+          (surface) => surface.kind === "preview",
+        )
       : false,
   );
   useEffect(() => {
@@ -172,7 +174,11 @@ function ChatRouteGlobalShortcuts() {
         command === "preview.focusUrl" ||
         command === "preview.zoomIn" ||
         command === "preview.zoomOut" ||
-        command === "preview.resetZoom"
+        command === "preview.resetZoom" ||
+        command === "preview.pickElement" ||
+        command === "preview.toggleDeviceToolbar" ||
+        command === "preview.toggleDevTools" ||
+        command === "preview.toggleConsole"
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -185,7 +191,15 @@ function ChatRouteGlobalShortcuts() {
                 ? "zoom-in"
                 : command === "preview.zoomOut"
                   ? "zoom-out"
-                  : "reset-zoom";
+                  : command === "preview.resetZoom"
+                    ? "reset-zoom"
+                    : command === "preview.pickElement"
+                      ? "pick-element"
+                      : command === "preview.toggleDeviceToolbar"
+                        ? "toggle-device-toolbar"
+                        : command === "preview.toggleDevTools"
+                          ? "toggle-devtools"
+                          : "toggle-console";
         dispatchPreviewAction(action);
       }
     };

@@ -1,8 +1,15 @@
 import { WebPush } from "./notifications/WebPush.ts";
+import { SparkPush } from "./spark/SparkPush.ts";
+import { SparkService } from "./spark/SparkService.ts";
+import { SparkInbox } from "./spark/SparkInbox.ts";
+import { AgentModeAutoAnswers } from "./agentMode/AgentModeAnswerReactor.ts";
+import { FollowUpSuggestions } from "./composer/FollowUpSuggestions.ts";
+import { SparkSummaries, type SparkSummaryChange } from "./spark/SparkSummaries.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "node:crypto";
+import * as NodeZlib from "node:zlib";
 import * as NodeOS from "node:os";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 
@@ -30,11 +37,15 @@ import {
   type OrchestrationProjectFolders,
   ORCHESTRATION_WS_METHODS,
   type PreviewEvent,
+  type ServerProvider,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ResolvedKeybindingRule,
   ThreadId,
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+  WEB_PAGE_LIFECYCLE_PATH,
+  type WebPageLifecycleReport,
   WS_METHODS,
   WsRpcGroup,
   EditorId,
@@ -82,6 +93,7 @@ import * as ServerConfig from "./config.ts";
 import { hostRepairWorkspaceName } from "./hostRepair.ts";
 import * as HttpResponseCompression from "./httpCompression/HttpResponseCompression.ts";
 import { makeRoutesLayer } from "./server.ts";
+import { HostApprovalAskpass } from "./hostApproval/sudoAskpass.ts";
 import {
   coalesceThreadStreamItems,
   resolveAvailableEditorsForConfig,
@@ -101,6 +113,8 @@ import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite.ts";
 import { OrchestrationCommandReceiptRepository } from "./persistence/Services/OrchestrationCommandReceipts.ts";
 import { PersistenceSqlError } from "./persistence/Errors.ts";
 import * as ProviderRegistry from "./provider/Services/ProviderRegistry.ts";
+import { ProviderInstanceRegistry } from "./provider/Services/ProviderInstanceRegistry.ts";
+import type { ProviderInstance } from "./provider/ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "./provider/providerMaintenance.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -123,6 +137,10 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as CodeGitService from "./code/CodeGitService.ts";
+import * as CodeLspService from "./code/CodeLspService.ts";
+import * as CodeDebugService from "./code/CodeDebugService.ts";
+import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsDriver from "./vcs/VcsDriver.ts";
@@ -141,14 +159,17 @@ import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryR
 import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
 import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts";
 import * as HostVitalsMonitor from "./hostVitals/HostVitalsMonitor.ts";
+import * as AppUpdateService from "./appUpdate/AppUpdateService.ts";
 import * as DeviceManager from "./devices/DeviceManager.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import * as AgentCalls from "./vm/AgentCalls.ts";
+import { AgentMessages } from "./messages/AgentMessages.ts";
 import { ThreadWorkObligationRepository } from "./persistence/Services/ThreadWorkObligations.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import * as ProjectFolderRemoval from "./project/ProjectFolderRemoval.ts";
 import * as ProjectFolderUsage from "./project/ProjectFolderUsage.ts";
 import * as DatabaseCompaction from "./persistence/DatabaseCompaction.ts";
+import * as ChatHistoryCleanup from "./persistence/ChatHistoryCleanup.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as Data from "effect/Data";
 
@@ -359,6 +380,7 @@ const buildAppUnderTest = (options?: {
   layers?: {
     keybindings?: Partial<Keybindings.Keybindings["Service"]>;
     providerRegistry?: Partial<ProviderRegistry.ProviderRegistry["Service"]>;
+    providerInstanceRegistry?: Partial<ProviderInstanceRegistry["Service"]>;
     serverSettings?: Partial<ServerSettings.ServerSettingsService["Service"]>;
     externalLauncher?: Partial<ExternalLauncher.ExternalLauncher["Service"]>;
     vcsDriver?: Partial<VcsDriver.VcsDriver["Service"]>;
@@ -549,6 +571,12 @@ const buildAppUnderTest = (options?: {
         Layer.provide(workspacePathsLayer),
         Layer.provide(workspaceEntriesLayer),
       ),
+      CodeGitService.layer.pipe(
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(workspacePathsLayer),
+      ),
+      CodeLspService.layer.pipe(Layer.provide(workspacePathsLayer)),
+      CodeDebugService.layer.pipe(Layer.provide(workspacePathsLayer)),
       ProjectFaviconResolver.layer.pipe(
         Layer.provide(workspacePathsLayer),
         Layer.provide(T3ProjectFileLoader.layer),
@@ -591,6 +619,13 @@ const buildAppUnderTest = (options?: {
     })
       .pipe(
         Layer.provide(
+          Layer.succeed(HostApprovalAskpass, {
+            token: "test-askpass-token",
+            scriptPath: null,
+            buildTerminalEnv: () => ({}),
+          }),
+        ),
+        Layer.provide(
           Layer.mock(Keybindings.Keybindings)({
             loadConfigState: Effect.succeed({
               keybindings: [],
@@ -601,19 +636,25 @@ const buildAppUnderTest = (options?: {
           }),
         ),
         Layer.provide(
-          Layer.mock(ProviderRegistry.ProviderRegistry)({
-            getProviders: Effect.succeed([]),
-            refresh: () => Effect.succeed([]),
-            refreshInstance: () => Effect.succeed([]),
-            getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-              Effect.succeed(
-                makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null }),
-              ),
-            setProviderMaintenanceActionState: () => Effect.succeed([]),
-            streamChanges: Stream.empty,
-            subscribeChanges: Effect.succeed(Stream.empty),
-            ...options?.layers?.providerRegistry,
-          }),
+          Layer.merge(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([]),
+              refresh: () => Effect.succeed([]),
+              refreshInstance: () => Effect.succeed([]),
+              refreshStale: () => Effect.succeed([]),
+              getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null }),
+                ),
+              setProviderMaintenanceActionState: () => Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.succeed(Stream.empty),
+              ...options?.layers?.providerRegistry,
+            }),
+            options?.layers?.providerInstanceRegistry
+              ? Layer.mock(ProviderInstanceRegistry)(options.layers.providerInstanceRegistry)
+              : Layer.empty,
+          ),
         ),
         Layer.provide(
           Layer.mock(ServerSettings.ServerSettingsService)({
@@ -797,6 +838,8 @@ const buildAppUnderTest = (options?: {
             ...options?.layers?.projectionSnapshotQuery,
           }),
         ),
+      )
+      .pipe(
         Layer.provide(
           Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({
             getTurnDiff: () =>
@@ -816,11 +859,20 @@ const buildAppUnderTest = (options?: {
             ...options?.layers?.checkpointDiffQuery,
           }),
         ),
-      )
-      .pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(WebPush)({}),
+            Layer.mock(SparkPush)({}),
+            Layer.mock(SparkService)({}),
+            Layer.mock(SparkInbox)({}),
+            Layer.mock(AgentModeAutoAnswers)({}),
+            Layer.mock(FollowUpSuggestions)({}),
+            Layer.effect(
+              SparkSummaries,
+              Effect.map(PubSub.unbounded<SparkSummaryChange>(), (changes) =>
+                SparkSummaries.of({ changes }),
+              ),
+            ),
             Layer.mock(PausedThreadResumer)({}),
             ThreadSubscriptionRegistryLive,
             Layer.mock(ThreadPendingWorkSignal.ThreadPendingWorkSignal)({
@@ -832,102 +884,89 @@ const buildAppUnderTest = (options?: {
         ),
       );
 
-    const appLayer = servedRoutesLayer.pipe(
-      Layer.provide(
-        Layer.mock(OrchestrationCommandReceiptRepository)({
-          getByCommandId: () => Effect.succeed(Option.none()),
-          upsert: () => Effect.void,
-          ...options?.layers?.commandReceipts,
-        }),
-      ),
-      Layer.provide(resourceTelemetryLayer),
-      Layer.provide(Layer.mock(HostVitalsMonitor.HostVitalsMonitor)({ stream: Stream.empty })),
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.mock(DeviceManager.DeviceManager)({}),
-          Layer.mock(RelayedEnvironments.RelayedEnvironments)({
-            list: Stream.make({ environments: [] }),
+    const appLayer = servedRoutesLayer
+      .pipe(
+        Layer.provide(
+          Layer.mock(OrchestrationCommandReceiptRepository)({
+            getByCommandId: () => Effect.succeed(Option.none()),
+            upsert: () => Effect.void,
+            ...options?.layers?.commandReceipts,
           }),
-          Layer.mock(AgentCalls.AgentCalls)({
-            changes: Stream.make({ type: "snapshot" as const, calls: [] }),
-          }),
-          // Agent-call voice routes read message delivery state.
-          Layer.mock(ThreadWorkObligationRepository)({}),
         ),
-      ),
-      Layer.provide(
-        Layer.mock(ImageThumbnails.ImageThumbnails)({
-          thumbnail: () => Effect.succeed(null),
-          ...options?.layers?.imageThumbnails,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(ProjectFolderRemoval.ProjectFolderRemoval)({
-          ...options?.layers?.projectFolderRemoval,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(ProjectFolderUsage.ProjectFolderUsage)({
-          stream: Stream.empty,
-          refresh: () => Effect.void,
-          ...options?.layers?.projectFolderUsage,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(DatabaseCompaction.DatabaseStorage)({
-          ...options?.layers?.databaseStorage,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(BrowserTraceCollector.BrowserTraceCollector)({
-          record: () => Effect.void,
-          ...options?.layers?.browserTraceCollector,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
-          publish: (event) => Effect.succeed({ ...(event as any), sequence: 1 }),
-          snapshot: Effect.succeed({ sequence: 0, events: [] }),
-          stream: Stream.empty,
-          ...options?.layers?.serverLifecycleEvents,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
-          awaitCommandReady: Effect.void,
-          markHttpListening: Effect.void,
-          enqueueCommand: (effect) => effect,
-          ...options?.layers?.serverRuntimeStartup,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-          reportClientActivity: () => Effect.void,
-          removeRpcClient: () => Effect.void,
-          registerConnection: () => Effect.void,
-          reportHostPowerState: () => Effect.void,
-          snapshot: Effect.succeed({
-            hostPower: {
-              source: "unknown",
-              idle: "unknown",
-              idleSeconds: null,
-              locked: "unknown",
-              suspended: false,
-              onBattery: "unknown",
-              lowPowerMode: "unknown",
-              thermalState: "unknown",
-              stale: true,
-              updatedAt: TEST_EPOCH,
-            },
-            leases: [],
-            activeForegroundLeaseCount: 0,
-            activeScopeKeys: [],
-            shouldRunOpportunisticWork: false,
-            updatedAt: TEST_EPOCH,
+        Layer.provide(resourceTelemetryLayer),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(HostVitalsMonitor.HostVitalsMonitor)({ stream: Stream.empty }),
+            Layer.mock(AppUpdateService.AppUpdateService)({ stream: Stream.empty }),
+          ),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(DeviceManager.DeviceManager)({}),
+            Layer.mock(RelayedEnvironments.RelayedEnvironments)({
+              list: Stream.make({ environments: [] }),
+            }),
+            Layer.mock(AgentCalls.AgentCalls)({
+              changes: Stream.make({ type: "snapshot" as const, calls: [] }),
+            }),
+            Layer.mock(AgentMessages)({}),
+            // Agent-call voice routes read message delivery state.
+            Layer.mock(ThreadWorkObligationRepository)({}),
+          ),
+        ),
+        Layer.provide(
+          Layer.mock(ImageThumbnails.ImageThumbnails)({
+            thumbnail: () => Effect.succeed(null),
+            favicon: () => Effect.succeed(null),
+            ...options?.layers?.imageThumbnails,
           }),
-          streamChanges: Stream.empty,
-          subscribe: Effect.succeed({
-            latest: {
+        ),
+        Layer.provide(
+          Layer.mock(ProjectFolderRemoval.ProjectFolderRemoval)({
+            ...options?.layers?.projectFolderRemoval,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectFolderUsage.ProjectFolderUsage)({
+            stream: Stream.empty,
+            refresh: () => Effect.void,
+            ...options?.layers?.projectFolderUsage,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(DatabaseCompaction.DatabaseStorage)({
+            ...options?.layers?.databaseStorage,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(BrowserTraceCollector.BrowserTraceCollector)({
+            record: () => Effect.void,
+            ...options?.layers?.browserTraceCollector,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+            publish: (event) => Effect.succeed({ ...(event as any), sequence: 1 }),
+            snapshot: Effect.succeed({ sequence: 0, events: [] }),
+            stream: Stream.empty,
+            ...options?.layers?.serverLifecycleEvents,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (effect) => effect,
+            ...options?.layers?.serverRuntimeStartup,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+            reportClientActivity: () => Effect.void,
+            removeRpcClient: () => Effect.void,
+            registerConnection: () => Effect.void,
+            reportHostPowerState: () => Effect.void,
+            snapshot: Effect.succeed({
               hostPower: {
                 source: "unknown",
                 idle: "unknown",
@@ -945,34 +984,55 @@ const buildAppUnderTest = (options?: {
               activeScopeKeys: [],
               shouldRunOpportunisticWork: false,
               updatedAt: TEST_EPOCH,
-            },
-            changes: Stream.empty,
+            }),
+            streamChanges: Stream.empty,
+            subscribe: Effect.succeed({
+              latest: {
+                hostPower: {
+                  source: "unknown",
+                  idle: "unknown",
+                  idleSeconds: null,
+                  locked: "unknown",
+                  suspended: false,
+                  onBattery: "unknown",
+                  lowPowerMode: "unknown",
+                  thermalState: "unknown",
+                  stale: true,
+                  updatedAt: TEST_EPOCH,
+                },
+                leases: [],
+                activeForegroundLeaseCount: 0,
+                activeScopeKeys: [],
+                shouldRunOpportunisticWork: false,
+                updatedAt: TEST_EPOCH,
+              },
+              changes: Stream.empty,
+            }),
+            hasDemand: () => Effect.succeed(false),
+            shouldRunScopeWork: () => Effect.succeed(false),
+            shouldRunOpportunisticWork: Effect.succeed(false),
           }),
-          hasDemand: () => Effect.succeed(false),
-          shouldRunScopeWork: () => Effect.succeed(false),
-          shouldRunOpportunisticWork: Effect.succeed(false),
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(ServerEnvironment.ServerEnvironment)({
-          getEnvironmentId: Effect.succeed(testEnvironmentDescriptor.environmentId),
-          getDescriptor: Effect.succeed(testEnvironmentDescriptor),
-          ...options?.layers?.serverEnvironment,
-        }),
-      ),
-      Layer.provide(
-        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
-          resolve: () => Effect.succeed(null),
-          ...options?.layers?.repositoryIdentityResolver,
-        }),
-      ),
-      Layer.provideMerge(makeAuthTestLayer()),
-      Layer.provideMerge(ServerSecretStore.layer),
-      Layer.provide(workspaceAndProjectServicesLayer),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(HttpResponseCompression.layerNode),
-      Layer.provide(layerConfig),
-    );
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(testEnvironmentDescriptor.environmentId),
+            getDescriptor: Effect.succeed(testEnvironmentDescriptor),
+            ...options?.layers?.serverEnvironment,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+            resolve: () => Effect.succeed(null),
+            ...options?.layers?.repositoryIdentityResolver,
+          }),
+        ),
+        Layer.provideMerge(makeAuthTestLayer()),
+        Layer.provide(ChatHistoryCleanup.layer.pipe(Layer.provide(SqlitePersistenceMemory))),
+        Layer.provideMerge(ServerSecretStore.layer),
+        Layer.provide(workspaceAndProjectServicesLayer),
+        Layer.provideMerge(FetchHttpClient.layer),
+      )
+      .pipe(Layer.provide(HttpResponseCompression.layerNode), Layer.provide(layerConfig));
 
     yield* Layer.build(appLayer);
     return config;
@@ -1296,6 +1356,7 @@ const assertBrowserApiCorsPreflightHeaders = (
   assertBrowserApiCorsResponseHeaders(headers, options);
   assert.deepEqual(splitHeaderTokens(headers["access-control-allow-methods"] ?? null), [
     "GET",
+    "HEAD",
     "OPTIONS",
     "POST",
   ]);
@@ -1304,6 +1365,10 @@ const assertBrowserApiCorsPreflightHeaders = (
     "b3",
     "content-type",
     "dpop",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "range",
     "traceparent",
   ]);
 };
@@ -1495,6 +1560,57 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("answers an unchanged icon with 304 instead of the whole file", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-etag-" });
+      yield* fileSystem.writeFile(path.join(staticDir, "favicon.ico"), new Uint8Array(4096));
+      yield* buildAppUnderTest({ config: { staticDir } });
+
+      const url = yield* getHttpServerUrl("/favicon.ico");
+      const first = yield* fetchEffect(url);
+      assert.equal(first.status, 200);
+      assert.equal(first.headers["cache-control"], "no-cache");
+      const etag = first.headers["etag"] ?? "";
+      assert.notEqual(etag, "");
+
+      const again = yield* fetchEffect(url, { headers: { "if-none-match": etag } });
+      assert.equal(again.status, 304);
+      assert.equal((yield* again.text).length, 0);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("sends the build's Brotli copy of a hashed asset to browsers that accept it", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-br-" });
+      yield* fileSystem.makeDirectory(path.join(staticDir, "assets"));
+      const script = `export const chat = "${"chat view ".repeat(500)}";\n`;
+      const scriptPath = path.join(staticDir, "assets", "ChatView-abc.js");
+      yield* fileSystem.writeFileString(scriptPath, script);
+      yield* fileSystem.writeFile(
+        `${scriptPath}.br`,
+        new Uint8Array(NodeZlib.brotliCompressSync(Buffer.from(script))),
+      );
+      yield* buildAppUnderTest({ config: { staticDir } });
+
+      const url = yield* getHttpServerUrl("/assets/ChatView-abc.js");
+      const brotli = yield* fetchEffect(url, { headers: { "accept-encoding": "gzip, br" } });
+      assert.equal(brotli.status, 200);
+      assert.equal(brotli.headers["content-encoding"], "br");
+      assert.equal(brotli.headers["vary"], "Accept-Encoding");
+      assert.equal(brotli.headers["cache-control"], "public, max-age=31536000, immutable");
+      assert.equal(yield* brotli.text, script);
+
+      // Without br (a plain-http LAN page never offers it) the gzip path still applies.
+      const gzip = yield* fetchEffect(url, { headers: { "accept-encoding": "gzip" } });
+      assert.equal(gzip.headers["content-encoding"], "gzip");
+      assert.equal(yield* gzip.text, script);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("includes CORS headers on public environment descriptor responses", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -1541,6 +1657,48 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       // Desktop, so port-scoped: instances scan for a free port and share
       // 127.0.0.1, and cookies are not scoped by port.
       assert.isTrue(body.auth.sessionCookieName.startsWith("t3_session_"));
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("accepts bounded iOS page lifecycle reports from a paired browser", () =>
+    Effect.gen(function* () {
+      yield* buildAppUnderTest();
+      const { cookie } = yield* bootstrapBrowserSession();
+      const url = yield* getHttpServerUrl(WEB_PAGE_LIFECYCLE_PATH);
+      const report = {
+        page: { version: "0.1.970", startedAt: 1_800_000_000_000, events: [] },
+        previous: null,
+        previousStorage: "none",
+        navigation: "navigate",
+        standalone: true,
+        discarded: null,
+        recoveryMarker: false,
+      } satisfies WebPageLifecycleReport;
+      const headers = { "content-type": "application/json", cookie: cookie?.split(";")[0] ?? "" };
+      const accepted = yield* fetchEffect(url, {
+        method: "POST",
+        headers,
+        body: jsonRequestBody(report),
+      });
+      assert.equal(accepted.status, 204);
+      const invalid = yield* fetchEffect(url, {
+        method: "POST",
+        headers,
+        body: jsonRequestBody({ ...report, navigation: "not a browser navigation" }),
+      });
+      assert.equal(invalid.status, 400);
+      const oversized = yield* fetchEffect(url, {
+        method: "POST",
+        headers,
+        body: jsonRequestBody({ ...report, excess: "x".repeat(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES) }),
+      });
+      assert.equal(oversized.status, 400);
+      const unauthenticated = yield* fetchEffect(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: jsonRequestBody(report),
+      });
+      assert.equal(unauthenticated.status, 401);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -2177,6 +2335,43 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("re-reads usage when a connected computer used a usage reset", () =>
+    Effect.gen(function* () {
+      const notices: Array<{ readonly driver: string; readonly email: string | null }> = [];
+      yield* buildAppUnderTest({
+        layers: {
+          providerRegistry: {
+            applyUsageResetNotice: (input) =>
+              Effect.sync(() => {
+                notices.push(input);
+                return [ProviderInstanceId.make("claudeAgent")];
+              }),
+          },
+        },
+      });
+
+      const unsigned = yield* HttpClient.post("/api/provider-usage/reset-notice", {
+        body: yield* HttpBody.json({ driver: "claudeAgent", email: "work@example.com" }),
+      });
+      assert.equal(unsigned.status, 401);
+
+      const bearerToken = yield* getAuthenticatedBearerSessionToken();
+      const malformed = yield* HttpClient.post("/api/provider-usage/reset-notice", {
+        headers: { authorization: `Bearer ${bearerToken}` },
+        body: yield* HttpBody.json({ email: "work@example.com" }),
+      });
+      assert.equal(malformed.status, 400);
+
+      const response = yield* HttpClient.post("/api/provider-usage/reset-notice", {
+        headers: { authorization: `Bearer ${bearerToken}` },
+        body: yield* HttpBody.json({ driver: "claudeAgent", email: "work@example.com" }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(yield* response.json, { refreshed: 1 });
+      assert.deepEqual(notices, [{ driver: "claudeAgent", email: "work@example.com" }]);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("rejects pairing credentials with an empty scope grant", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -2554,6 +2749,74 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("keeps one provider sign-in across websocket connections", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claude_account_2");
+      const snapshot = {
+        instanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude 2",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-11-10T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      } satisfies ServerProvider;
+      // Only what the account switch reads; the login command waits until cancelled.
+      const instance = {
+        instanceId,
+        driverKind: snapshot.driver,
+        displayName: snapshot.displayName,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed(snapshot),
+        } as unknown as ProviderInstance["snapshot"],
+        accountAuth: {
+          binaryPath: "/bin/sh",
+          environment: {},
+          logoutArgs: ["-c", "true"],
+          loginArgs: ["-c", "sleep 30"],
+          statusArgs: ["-c", "true"],
+          parseStatus: () => ({ loggedIn: false, accountLabel: null }),
+        },
+      } satisfies Partial<ProviderInstance> as unknown as ProviderInstance;
+      yield* buildAppUnderTest({
+        layers: {
+          providerInstanceRegistry: {
+            getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+          },
+        },
+      });
+
+      // A reload opens a new connection; the sign-in it started must still be found.
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const started = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverStartProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      const found = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverGetProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      assert.equal(found?.id, started.id);
+
+      yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverCancelProviderAccountSwitch]({
+            instanceId,
+            switchId: started.id,
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("accepts websocket rpc handshake with a bootstrapped browser session cookie", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();
@@ -2843,19 +3106,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
 
       assert.equal(response.status, 204);
-      assert.equal(response.headers["access-control-allow-origin"], "*");
-      assert.deepEqual(splitHeaderTokens(response.headers["access-control-allow-methods"]), [
-        "GET",
-        "OPTIONS",
-        "POST",
-      ]);
-      assert.deepEqual(splitHeaderTokens(response.headers["access-control-allow-headers"]), [
-        "authorization",
-        "b3",
-        "content-type",
-        "dpop",
-        "traceparent",
-      ]);
+      assertBrowserApiCorsPreflightHeaders(response.headers);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -3648,7 +3899,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
 
       assert.isTrue(response.listing.entries.some((entry) => entry.path === "src/index.ts"));
-      assert.deepEqual(response.file, {
+      const { mtimeMs, ...file } = response.file;
+      assert.isTrue(typeof mtimeMs === "number" && Number.isFinite(mtimeMs));
+      assert.deepEqual(file, {
         relativePath: "src/index.ts",
         contents: "export const answer = 42;\n",
         byteLength: 26,
@@ -4032,6 +4285,45 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("uses only the confirmed archive IDs and snapshot for bulk deletion", () =>
+    Effect.gen(function* () {
+      const dispatched: OrchestrationCommand[] = [];
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: {
+            getArchivedShellSnapshot: () => Effect.die("Cleanup must not relist the archive"),
+          },
+          orchestrationEngine: {
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command);
+                return { sequence: dispatched.length };
+              }),
+          },
+        },
+      });
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const confirmed = ThreadId.make("confirmed-archive");
+      const response = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[ORCHESTRATION_WS_METHODS.deleteArchivedThreads]({
+            snapshotSequence: 42,
+            threadIds: [confirmed, confirmed],
+          }),
+        ),
+      );
+
+      assert.deepEqual(response, { deleted: 1, skipped: 0 });
+      assert.lengthOf(dispatched, 1);
+      assert.include(dispatched[0], {
+        type: "thread.delete",
+        threadId: confirmed,
+        archiveSnapshotSequence: 42,
+      });
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("creates a missing workspace root during websocket project.create dispatch", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -4237,6 +4529,105 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect("asks existing project chats to clean storage with their own session settings", () =>
+    Effect.gen(function* () {
+      const now = DateTime.formatIso(TEST_EPOCH);
+      const project = makeDefaultOrchestrationReadModel().projects[0]!;
+      const cleanupProject = {
+        ...project,
+        id: ProjectId.make("maintenance"),
+        workspaceRoot: "/tmp/solla/maintenance/storage-cleanup",
+      };
+      const primary = makeDefaultOrchestrationThreadShell({
+        latestUserMessageAt: now,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+      const side = {
+        ...primary,
+        id: ThreadId.make("side"),
+        isSideChat: true,
+        sideChatParentThreadId: primary.id,
+        interactionMode: "agent" as const,
+      };
+      const orphanedSide = {
+        ...primary,
+        id: ThreadId.make("orphaned-side"),
+        isSideChat: true,
+        sideChatParentThreadId: ThreadId.make("deleted-parent"),
+      };
+      const archivedParent = { ...primary, id: ThreadId.make("archived"), archivedAt: now };
+      const archivedParentSide = {
+        ...primary,
+        id: ThreadId.make("archived-parent-side"),
+        isSideChat: true,
+        sideChatParentThreadId: archivedParent.id,
+      };
+      const commands = new Map<string, OrchestrationCommand>();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: {
+            getShellSnapshot: () =>
+              Effect.succeed({
+                snapshotSequence: 1,
+                projects: [project, cleanupProject],
+                threads: [
+                  primary,
+                  side,
+                  orphanedSide,
+                  archivedParentSide,
+                  { ...primary, id: ThreadId.make("waiting"), hasPendingUserInput: true },
+                  {
+                    ...primary,
+                    id: ThreadId.make("snoozed"),
+                    snoozedUntil: "2099-01-01T00:00:00.000Z",
+                  },
+                  archivedParent,
+                  { ...primary, id: ThreadId.make("draft"), latestUserMessageAt: null },
+                  { ...primary, id: ThreadId.make("maintenance"), projectId: cleanupProject.id },
+                ],
+                updatedAt: now,
+              }),
+          },
+          orchestrationEngine: {
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.set(command.commandId, command);
+                return { sequence: commands.size };
+              }),
+          },
+        },
+      });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const first = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          Effect.gen(function* () {
+            const ask = client[WS_METHODS.serverAskChatsToCleanStorage]({
+              commandId: CommandId.make("cleanup-batch"),
+            });
+            assert.deepEqual(yield* ask, { requested: 2, skipped: 5, failed: 0 });
+            const dispatched = [...commands.values()];
+            assert.deepEqual(yield* ask, { requested: 2, skipped: 5, failed: 0 });
+            assert.deepEqual([...commands.values()], dispatched);
+            return dispatched;
+          }),
+        ),
+      );
+      for (const [index, command] of first.entries()) {
+        assert.equal(command.type, "thread.turn.start");
+        if (command.type !== "thread.turn.start") continue;
+        const thread = index === 0 ? primary : side;
+        assert.equal(command.threadId, thread.id);
+        assert.equal(command.interactionMode, thread.interactionMode);
+        assert.equal(command.runtimeMode, thread.runtimeMode);
+        assert.isUndefined(command.modelSelection);
+        assert.include(command.message.text, "Check ownership and activity");
+        assert.equal(command.message.inputOrigin, "agent-loop");
+        assert.match(command.message.messageId, /^held-user-message:project-storage-cleanup:/u);
+      }
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("reads, schedules, and cancels database compaction over websocket", () =>
     Effect.gen(function* () {
       const idle: DatabaseStorageStatus = {
@@ -4286,6 +4677,36 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.deepEqual(cancelled, idle);
       assert.deepEqual(calls, ["status", "schedule", "cancel"]);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "previews empty chat history and rejects reuse of its confirmation over websocket",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const wsUrl = yield* getWsServerUrl("/ws");
+        yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.gen(function* () {
+              const preview = yield* client[WS_METHODS.serverPreviewChatHistoryCleanup]({
+                days: 30,
+              });
+              assert.equal(preview.chatCount, 0);
+              assert.equal(preview.estimatedDatabaseBytes, 0);
+              assert.equal(preview.estimatedAttachmentBytes, 0);
+              const input = { previewId: preview.previewId };
+              assert.deepEqual(yield* client[WS_METHODS.serverDeleteChatHistory](input), {
+                deletedCount: 0,
+                skippedCount: 0,
+              });
+              const rejected = yield* Effect.flip(
+                client[WS_METHODS.serverDeleteChatHistory](input),
+              );
+              assert.equal(rejected._tag, "ChatHistoryCleanupError");
+            }),
+          ),
+        );
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect("starts host repair through websocket and reuses its hostname workspace", () =>
@@ -4676,6 +5097,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             removeWorktree: () => Effect.void,
             createRef: (input) => Effect.succeed({ refName: input.refName }),
             switchRef: (input) => Effect.succeed({ refName: input.refName }),
+            discardFile: () => Effect.void,
           },
           vcsStatusBroadcaster: {
             refreshStatus: () =>
@@ -4816,6 +5238,15 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           client[WS_METHODS.vcsSwitchRef]({
             cwd: "/tmp/repo",
             refName: "main",
+          }),
+        ),
+      );
+
+      yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.vcsDiscardFile]({
+            cwd: "/tmp/repo",
+            relativePath: "src/app.ts",
           }),
         ),
       );
@@ -5422,10 +5853,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const original = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
       const thumbnail = new Uint8Array([255, 216, 255, 9]);
       const requested: Array<string> = [];
+      const sizes: Array<number | undefined> = [];
       const config = yield* buildAppUnderTest({
         layers: {
           imageThumbnails: {
-            thumbnail: (source) => Effect.sync(() => (requested.push(source), thumbnail)),
+            thumbnail: (source, maxPx) =>
+              Effect.sync(() => (requested.push(source), sizes.push(maxPx), thumbnail)),
+            favicon: () => Effect.succeed(null),
           },
         },
       });
@@ -5454,18 +5888,108 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal(full.status, 200);
       assert.deepEqual(new Uint8Array(yield* full.arrayBuffer), original);
       assert.deepEqual(requested, [attachmentPath]);
+      // An attachment never changes under its id, so a browser keeps it, and
+      // its small copy, instead of downloading it again each time it is shown.
+      assert.equal(full.headers["cache-control"], "private, max-age=3600, immutable");
+      assert.equal(small.headers["cache-control"], "private, max-age=3600, immutable");
+
+      // A client that still holds either picture is told so, without the bytes
+      // and without resizing again.
+      const smallTag = small.headers["etag"] ?? "";
+      const fullTag = full.headers["etag"] ?? "";
+      assert.notEqual(smallTag, "");
+      assert.notEqual(smallTag, fullTag);
+      const smallAgain = yield* HttpClient.get(`${thumbnailUrl.pathname}${thumbnailUrl.search}`, {
+        headers: { "if-none-match": smallTag },
+      });
+      assert.equal(smallAgain.status, 304);
+      assert.equal((yield* smallAgain.arrayBuffer).byteLength, 0);
+      const fullAgain = yield* HttpClient.get(relativeUrl, {
+        headers: { "if-none-match": fullTag },
+      });
+      assert.equal(fullAgain.status, 304);
+      assert.deepEqual(requested, [attachmentPath]);
+      const changed = yield* HttpClient.get(relativeUrl, {
+        headers: { "if-none-match": 'W/"something-else"' },
+      });
+      assert.equal(changed.status, 200);
+      assert.equal(fullAgain.headers["cache-control"], "private, max-age=3600, immutable");
+
+      // A full-width picture asks for a larger copy, tagged apart from the tile.
+      const wideUrl = new URL(thumbnailUrl);
+      wideUrl.searchParams.set("thumbnail", "1024");
+      const wide = yield* HttpClient.get(`${wideUrl.pathname}${wideUrl.search}`);
+      assert.equal(wide.status, 200);
+      assert.deepEqual(sizes, [320, 1024]);
+      assert.notEqual(wide.headers["etag"], smallTag);
+
+      // Asking for the link again gives the same address, so the browser's
+      // cached copy is found.
+      const again = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.assetsCreateUrl]({
+            resource: { _tag: "attachment", attachmentId: "thread-shot" },
+          }),
+        ),
+      );
+      assert.equal(again.relativeUrl, relativeUrl);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  it.effect("signs a file a chat names, and serves it as a read-only viewer response", () =>
+  it.effect("serves a project favicon cacheably, as its small copy when there is one", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-favicon-" });
+      const original = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+      const small = new Uint8Array([137, 80, 78, 71, 9]);
+      yield* fileSystem.writeFile(path.join(workspace, "favicon.png"), original);
+      let smallCopy: Uint8Array | null = small;
+      yield* buildAppUnderTest({
+        layers: {
+          imageThumbnails: {
+            thumbnail: () => Effect.succeed(null),
+            favicon: () => Effect.sync(() => smallCopy),
+          },
+        },
+      });
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const { relativeUrl } = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.assetsCreateUrl]({
+            resource: { _tag: "project-favicon", cwd: workspace },
+          }),
+        ),
+      );
+
+      const copy = yield* HttpClient.get(relativeUrl);
+      assert.equal(copy.status, 200);
+      assert.equal(copy.headers["content-type"], "image/png");
+      // The link names the icon's content, so a browser keeps it rather than
+      // downloading it again for every row that shows it.
+      assert.equal(copy.headers["cache-control"], "private, max-age=3600, immutable");
+      assert.deepEqual(new Uint8Array(yield* copy.arrayBuffer), small);
+
+      smallCopy = null;
+      const originalResponse = yield* HttpClient.get(relativeUrl);
+      assert.equal(originalResponse.headers["cache-control"], "private, max-age=3600, immutable");
+      assert.deepEqual(new Uint8Array(yield* originalResponse.arrayBuffer), original);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("signs only the exact file named by a chat message or file tool", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-file-" });
       const namedPath = path.join(outside, "report.html");
+      const toolPath = path.join(outside, "Sample.cs");
       const unnamedPath = path.join(outside, "unnamed.html");
       yield* fileSystem.writeFileString(namedPath, "<script>alert(1)</script>");
+      yield* fileSystem.writeFileString(toolPath, "public class Sample {}");
       yield* fileSystem.writeFileString(unnamedPath, "secret");
+      const activityId = EventId.make("read-sample");
       const searched: Array<ReadonlyArray<string>> = [];
       yield* buildAppUnderTest({
         layers: {
@@ -5476,6 +6000,26 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   ? Option.some(makeDefaultOrchestrationThreadShell({ id: defaultThreadId }))
                   : Option.none(),
               ),
+            getThreadAssetSource: (threadId, source) =>
+              Effect.succeed({
+                activity:
+                  threadId === defaultThreadId && source.activityId === activityId
+                    ? {
+                        id: activityId,
+                        kind: "tool.completed",
+                        tone: "tool",
+                        summary: "Read file",
+                        payload: {
+                          itemType: "file_read",
+                          input: { file_path: toolPath },
+                          output: { path: unnamedPath },
+                        },
+                        turnId: null,
+                        createdAt: "2026-11-01T00:00:00.000Z",
+                      }
+                    : null,
+                message: null,
+              }),
             listThreadAssistantMessagesMentioning: (_threadId, terms) =>
               Effect.sync(() => {
                 searched.push(terms);
@@ -5496,11 +6040,16 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
 
       const wsUrl = yield* getWsServerUrl("/ws");
-      const createUrl = (threadId: ThreadId, target: string) =>
+      const createUrl = (threadId: ThreadId, target: string, sourceActivityId?: EventId) =>
         Effect.scoped(
           withWsRpcClient(wsUrl, (client) =>
             client[WS_METHODS.assetsCreateUrl]({
-              resource: { _tag: "thread-file", threadId, path: target },
+              resource: {
+                _tag: "thread-file",
+                threadId,
+                path: target,
+                ...(sourceActivityId ? { sourceActivityId } : {}),
+              },
             }),
           ),
         );
@@ -5514,8 +6063,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       assert.equal(response.headers["x-content-type-options"], "nosniff");
       assert.equal(yield* response.text, "<script>alert(1)</script>");
 
-      const refused = yield* Effect.flip(createUrl(defaultThreadId, unnamedPath));
-      assertInclude(String(refused), "AssetThreadFileRefusedError");
+      const toolLink = yield* createUrl(defaultThreadId, toolPath, activityId);
+      const toolResponse = yield* HttpClient.get(toolLink.relativeUrl);
+      assert.equal(toolResponse.status, 200);
+      assert.equal(yield* toolResponse.text, "public class Sample {}");
+      for (const denied of [
+        createUrl(defaultThreadId, toolPath),
+        createUrl(defaultThreadId, toolPath, EventId.make("another-tool")),
+        createUrl(defaultThreadId, unnamedPath, activityId),
+      ]) {
+        const refused = yield* Effect.flip(denied);
+        assertInclude(String(refused), "AssetThreadFileRefusedError");
+      }
       const noThread = yield* Effect.flip(createUrl(ThreadId.make("thread-missing"), namedPath));
       assertInclude(String(noThread), "AssetWorkspaceContextNotFoundError");
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),

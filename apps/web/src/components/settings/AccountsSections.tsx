@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { useEnvironmentAgents } from "~/agentCall/agentCallData";
 import { threadForAccountOwner } from "~/browser/accountSignInTarget";
 import { useProjects, useThreadShells } from "~/state/entities";
 import { previewEnvironment } from "~/state/preview";
@@ -54,9 +55,10 @@ export type AccountsSource = Pick<
   "snapshot" | "signOut" | "link"
 >;
 
-function useOwnerLabel() {
+function useOwnerLabel(environmentId: EnvironmentId | null) {
   const projects = useProjects();
   const threadShells = useThreadShells();
+  const agents = useEnvironmentAgents(environmentId);
   return useCallback(
     (owner: PreviewAccountOwner): string => {
       if (owner.kind === "project") {
@@ -67,13 +69,17 @@ function useOwnerLabel() {
           )?.title ?? "a removed project"
         );
       }
+      // The agent's current name: its chat keeps the title it was created with
+      // on hosts from before 0.1.898, which never retitled it on a rename.
       return (
+        agents?.find((agent) => agent.threadId === owner.ownerId)?.name ??
         threadShells.find(
           (thread) => thread.environmentId === owner.environmentId && thread.id === owner.ownerId,
-        )?.title ?? "a removed agent"
+        )?.title ??
+        "a removed agent"
       );
     },
-    [projects, threadShells],
+    [agents, projects, threadShells],
   );
 }
 
@@ -81,6 +87,7 @@ function useOwnerLabel() {
 function useProfileTargets(environmentId: EnvironmentId | null) {
   const projects = useProjects();
   const threadShells = useThreadShells();
+  const agents = useEnvironmentAgents(environmentId);
   return useMemo(() => {
     if (environmentId === null) return { projects: [], agents: [] };
     return {
@@ -103,12 +110,12 @@ function useProfileTargets(environmentId: EnvironmentId | null) {
         )
         .map((thread) => ({
           key: `agent:${thread.id}`,
-          label: thread.title,
+          label: agents?.find((agent) => agent.threadId === thread.id)?.name ?? thread.title,
           ownerId: thread.id as string,
           profile: { kind: "agent", rootThreadId: thread.id } as PreviewBrowserProfile,
         })),
     };
-  }, [environmentId, projects, threadShells]);
+  }, [agents, environmentId, projects, threadShells]);
 }
 
 interface UseInTarget {
@@ -285,7 +292,7 @@ export function AccountsSections(props: {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const ownerLabel = useOwnerLabel();
+  const ownerLabel = useOwnerLabel(environmentId);
   const threadShells = useThreadShells();
   const navigate = useNavigate();
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
@@ -421,7 +428,7 @@ export function AccountsSections(props: {
           </Button>
         }
       >
-        <p className="mb-3 max-w-2xl px-3 text-sm text-muted-foreground sm:px-4">
+        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
           Each project and agent has its own browser. Sign in once and it holds there.
         </p>
         {error ? (

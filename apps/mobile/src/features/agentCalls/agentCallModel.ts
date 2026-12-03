@@ -32,13 +32,17 @@ export const AGENT_CALL_HOLD_GRACE_MS = 5_000;
 
 /**
  * The web page that hosts one call, as `EnvironmentWebScreen` loads it.
- * `embedded=1` hides the web client's chrome; the native modal is the frame.
+ * The native modal supplies the frame and can open a linked request itself.
  */
 export function agentCallPage(
   environmentId: string,
   callId: string,
+  answer = false,
 ): { readonly routePath: string; readonly query: string } {
-  return { routePath: agentCallRoutePath(environmentId, callId), query: "embedded=1" };
+  return {
+    routePath: agentCallRoutePath(environmentId, callId),
+    query: answer ? "embedded=1&openRequest=1&answer=1" : "embedded=1&openRequest=1",
+  };
 }
 
 /** Call ids are only unique per host, so device-side bookkeeping keys on both. */
@@ -58,12 +62,14 @@ export function agentCallKey(environmentId: string, callId: string): string {
  */
 export function selectIncomingCallToPresent(input: {
   readonly environmentId: string;
+  readonly composerThreadId?: string;
   readonly calls: ReadonlyArray<AgentCall>;
   readonly alreadyPresented: (key: string) => boolean;
   readonly nowMs: number;
 }): AgentCall | null {
   for (const call of input.calls) {
     if (call.direction !== "incoming" || call.status !== "ringing") continue;
+    if (call.composerThreadId !== input.composerThreadId) continue;
     if (call.expiresAt !== null && Date.parse(call.expiresAt) <= input.nowMs) continue;
     if (input.alreadyPresented(agentCallKey(input.environmentId, call.callId))) continue;
     return call;
@@ -392,6 +398,8 @@ export function applyAgentCallNativeMessage(
         transfer: null,
       };
     }
+    case "open-request":
+      return hold;
   }
 }
 
@@ -416,7 +424,13 @@ export function parseAgentCallNativeMessage(data: string): AgentCallNativeMessag
   const record = value as Readonly<Record<string, unknown>>;
   if (record.type !== AGENT_CALL_NATIVE_MESSAGE_TYPE) return null;
   const event = record.event;
-  if (event !== "held" && event !== "connected" && event !== "released" && event !== "failed")
+  if (
+    event !== "held" &&
+    event !== "connected" &&
+    event !== "released" &&
+    event !== "failed" &&
+    event !== "open-request"
+  )
     return null;
   const callId = typeof record.callId === "string" ? record.callId.trim() : "";
   if (callId.length === 0 || callId.length > MAX_CALL_ID_LENGTH) return null;

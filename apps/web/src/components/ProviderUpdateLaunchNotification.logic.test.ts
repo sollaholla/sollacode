@@ -78,6 +78,7 @@ function provider(input: {
       canUpdate: input.canUpdate ?? true,
       installCommand: null,
       canInstall: false,
+      uninstall: null,
       checkedAt,
       message: "Update available.",
     },

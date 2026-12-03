@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   sanitizeCorrectedVoiceTranscript,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
   toCodexJsonSchemaObject,
 } from "./TextGenerationUtils.ts";
 
@@ -114,5 +116,48 @@ describe("sanitizeCorrectedVoiceTranscript", () => {
     expect(
       sanitizeCorrectedVoiceTranscript(separateLiteralReference, separateLiteralReference),
     ).toBe(separateLiteralReference);
+  });
+});
+
+describe("sanitizeFollowUpSuggestion", () => {
+  it("keeps one plain line in the person's words", () => {
+    expect(sanitizeFollowUpSuggestion('  "Looks good,\n please ship it"  ')).toBe(
+      "Looks good, please ship it",
+    );
+    expect(sanitizeFollowUpSuggestion("Me: run the tests again")).toBe("run the tests again");
+    expect(sanitizeFollowUpSuggestion("\u201cThanks!\u201d")).toBe("Thanks!");
+  });
+
+  it("drops a draft too long to be a quick reply instead of cutting it", () => {
+    expect(sanitizeFollowUpSuggestion("word ".repeat(80))).toBe("");
+    expect(sanitizeFollowUpSuggestion("   ")).toBe("");
+  });
+});
+
+describe("sanitizeMessageSummary", () => {
+  it("keeps a short text and its line breaks", () => {
+    expect(sanitizeMessageSummary('  "Tests pass.\n  Want me to ship it?"  ')).toBe(
+      "Tests pass.\nWant me to ship it?",
+    );
+    expect(sanitizeMessageSummary("Summary: Done, **v2** is out")).toBe("Done, **v2** is out");
+  });
+
+  it("unwraps a summary the model put inside its own JSON, quotes and all", () => {
+    expect(
+      sanitizeMessageSummary(
+        '{"summary": "The task \\"Read the reply\\" is outdated, so decline it."}',
+      ),
+    ).toBe('The task "Read the reply" is outdated, so decline it.');
+    expect(sanitizeMessageSummary('{"summary": "The task "Read the reply" is outdated."}')).toBe(
+      'The task "Read the reply" is outdated.',
+    );
+    expect(sanitizeFollowUpSuggestion('{"suggestion": "Ship it"}')).toBe("Ship it");
+    expect(sanitizeMessageSummary("{curly} braces in prose stay")).toBe(
+      "{curly} braces in prose stay",
+    );
+  });
+
+  it("drops a summary too long for a text", () => {
+    expect(sanitizeMessageSummary("word ".repeat(120))).toBe("");
   });
 });

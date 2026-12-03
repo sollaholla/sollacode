@@ -22,6 +22,26 @@
 - `vp run dist:desktop:linux` - Builds a Linux AppImage into `./release`.
 - `vp run dist:desktop:win` - Builds a Windows NSIS installer into `./release`.
 
+### Running desktop builds at the same time
+
+Two desktop builds from one checkout, such as a Mac zip and a Windows installer, can run at once.
+Only the first phase writes shared files: `vp run build:desktop` writes `apps/*/dist`, and the brand
+step rewrites `apps/server/dist/client`. Each build then copies those into its own temporary stage
+and runs electron-builder from there. `scripts/build-desktop-artifact.ts` takes that phase in turns
+using the lock directory `release/.desktop-build.lock`. A second build logs `Waiting for another
+build's build phase to finish` and starts once the first logs `Build phase done; shared outputs
+released`, usually within a minute; the slow electron-builder phases then overlap. A lock left by a
+build that died is taken over automatically: when its process is gone, or after 20 minutes.
+
+- Give concurrent builds different `--output-dir`s. electron-builder writes its own files
+  (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
+  builds go to `release/mac/` and Windows installers to `release/win/`. Release retention keeps the
+  newest five of each.
+- Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
+  logs `Build phase done` never do. Finish editing before you start a build.
+- `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
+  this for the Mac after a successful Windows build). It still takes the lock while it copies.
+
 ### Build & Relaunch Release action
 
 The checked-in **Build & Relaunch Release** project action performs an optional Windows release
@@ -69,7 +89,8 @@ avoid repeating the download. The verified `pty.node` is also cached below `rele
 ## Building the Windows installer from macOS
 
 `vp run dist:desktop:win` works on a macOS host and produces
-`release/Solla-Code-<version>-x64.exe` (NSIS, unsigned). electron-builder's resource editing is pure
+`release/Solla-Code-<version>-x64.exe` (NSIS, unsigned; the Build & Relaunch Release action writes
+it to `release/win/` instead). electron-builder's resource editing is pure
 JS on macOS 10.15+, and NSIS uninstaller generation takes its own PE-parsing path there, so **wine is
 not needed**. node-pty ships `win32-x64` and `win32-arm64` prebuilds, and `npmRebuild` is off for
 Windows, so nothing native is compiled for the app itself.

@@ -70,7 +70,10 @@ export function previewAutomationThreadTabs(input: {
 }): ReadonlyArray<PreviewAutomationTabSummary> {
   const snapshots = { ...input.state.sessions, ...input.state.hostedSessions };
   return Object.values(snapshots)
-    .filter((snapshot) => !input.state.suppressedTabIds.has(snapshot.tabId))
+    .filter(
+      (snapshot) =>
+        !input.state.suppressedTabIds.has(snapshot.tabId) && snapshot.simulator === undefined,
+    )
     .map((snapshot) => {
       const runtimeTabId = previewRuntimeTabId(
         input.threadRef,
@@ -101,6 +104,7 @@ export function resolvePreviewAutomationThreadTarget(input: {
   readonly environmentId: EnvironmentId;
   readonly requestThreadRef: ScopedThreadRef;
   readonly requestedTabId: PreviewTabId | undefined;
+  readonly tabIdExplicit?: boolean | undefined;
   readonly previewByThreadKey: Readonly<Record<string, ThreadPreviewState>>;
   readonly presentationsByRuntimeTabId: Readonly<Record<string, BrowserSurfacePresentation>>;
   readonly profiles?: Readonly<Record<string, PreviewAutomationThreadProfile>>;
@@ -128,21 +132,28 @@ export function resolvePreviewAutomationThreadTarget(input: {
         state.sessions[requestedTabId] !== undefined ||
         state.hostedSessions[requestedTabId] !== undefined,
     );
-    if (owner && canReuse(owner.threadRef.threadId)) {
-      return { threadRef: owner.threadRef, tabId: requestedTabId };
-    }
-    if (owner) {
-      return {
-        threadRef: input.requestThreadRef,
-        tabId: undefined,
-        foreignAgentTabId: requestedTabId,
-      };
+    const ownerSnapshot =
+      owner?.state.sessions[requestedTabId] ?? owner?.state.hostedSessions[requestedTabId];
+    const ignoreImplicitSimulatorHint =
+      input.tabIdExplicit === false && ownerSnapshot?.simulator !== undefined;
+    if (!ignoreImplicitSimulatorHint) {
+      if (owner && canReuse(owner.threadRef.threadId)) {
+        return { threadRef: owner.threadRef, tabId: requestedTabId };
+      }
+      if (owner) {
+        return {
+          threadRef: input.requestThreadRef,
+          tabId: undefined,
+          foreignAgentTabId: requestedTabId,
+        };
+      }
     }
   }
 
   const presented = candidates.flatMap(({ threadRef, state }): PresentedPreviewTarget[] => {
     if (!canReuse(threadRef.threadId)) return [];
-    return Object.keys(state.hostedSessions).flatMap((tabId) => {
+    return Object.entries(state.hostedSessions).flatMap(([tabId, snapshot]) => {
+      if (snapshot.simulator !== undefined) return [];
       const runtimeTabId = previewRuntimeTabId(threadRef, state.serverEpoch, tabId);
       const presentation = input.presentationsByRuntimeTabId[runtimeTabId];
       return presentation?.visible ? [{ threadRef, tabId, presentation }] : [];

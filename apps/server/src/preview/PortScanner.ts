@@ -11,7 +11,15 @@
  * Polling is reference-counted via scoped `retain`. A single layer-scoped fiber
  * polls forever, but each tick is a no-op when the retain count is zero.
  */
-import { ThreadId, type DiscoveredLocalServer } from "@t3tools/contracts";
+import * as NodeOS from "node:os";
+
+import {
+  PreviewStopLocalServerError,
+  ThreadId,
+  type DiscoveredLocalServer,
+  type PreviewStopLocalServerInput,
+  type PreviewStopLocalServerResult,
+} from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Net from "@t3tools/shared/Net";
 import { LSOF_LOCAL_HOST_TOKENS } from "@t3tools/shared/preview";
@@ -25,6 +33,15 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 
 import * as ProcessRunner from "../processRunner.ts";
+import {
+  describeLocalServer,
+  parseLaunchctlList,
+  parseLsofCwd,
+  parsePsArgs,
+  parsePsThreadTags,
+  parseWindowsCommandLines,
+  type LocalServerDetails,
+} from "./localServerDetails.ts";
 
 export class PortDiscovery extends Context.Service<
   PortDiscovery,
@@ -43,6 +60,13 @@ export class PortDiscovery extends Context.Service<
       readonly threadId: string;
       readonly terminalId: string;
     }) => Effect.Effect<void>;
+    /**
+     * Stops the process listening on a port, if it is still the one the
+     * person saw. Asks politely first and kills it after a few seconds.
+     */
+    readonly stop: (
+      input: PreviewStopLocalServerInput,
+    ) => Effect.Effect<PreviewStopLocalServerResult, PreviewStopLocalServerError>;
   }
 >()("t3/preview/PortScanner/PortDiscovery") {}
 
@@ -51,6 +75,11 @@ export const COMMON_DEV_PORTS: ReadonlyArray<number> = Object.freeze([
 ]);
 
 const POLL_INTERVAL = Duration.seconds(3);
+const DETAILS_TIMEOUT_MS = 5_000;
+/** How long a server gets to exit after SIGTERM, and then after SIGKILL. */
+const STOP_GRACE_MS = 4_000;
+const KILL_GRACE_MS = 2_000;
+const STOP_POLL_MS = 150;
 const LSOF_TIMEOUT_MS = 5_000;
 const WINDOWS_LISTENER_TIMEOUT_MS = 5_000;
 
@@ -178,7 +207,13 @@ const serversEqual = (
       a.processName !== b.processName ||
       a.pid !== b.pid ||
       a.terminal?.threadId !== b.terminal?.threadId ||
-      a.terminal?.terminalId !== b.terminal?.terminalId
+      a.terminal?.terminalId !== b.terminal?.terminalId ||
+      a.label !== b.label ||
+      a.project !== b.project ||
+      a.command !== b.command ||
+      a.stoppable !== b.stoppable ||
+      a.kind !== b.kind ||
+      a.startedByThreadId !== b.startedByThreadId
     ) {
       return false;
     }
@@ -195,6 +230,134 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     listeners: new Set(),
     terminalProcesses: new Map(),
     retainCount: 0,
+  });
+
+  // Solla Code's own server, and the desktop app that started it. Stopping
+  // either would close the window the Stop button is in.
+  const protectedPids = new Set(
+    [process.pid, process.ppid].filter((pid) => Number.isInteger(pid) && pid > 1),
+  );
+  const home = (() => {
+    try {
+      return NodeOS.homedir();
+    } catch {
+      return null;
+    }
+  })();
+  // A process's command line and folder don't change while it runs, so each
+  // is read once per process instead of every three seconds.
+  const detailsCache = new Map<
+    number,
+    {
+      readonly processName: string | null;
+      readonly details: LocalServerDetails;
+      readonly startedByThreadId: string | null;
+    }
+  >();
+
+  const runForText = (command: string, args: ReadonlyArray<string>) =>
+    processRunner
+      .run({
+        command,
+        args,
+        timeout: Duration.millis(DETAILS_TIMEOUT_MS),
+        maxOutputBytes: 1024 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(
+        Effect.map((result) => result.stdout),
+        Effect.catchTags({
+          ProcessSpawnError: () => Effect.succeed(""),
+          ProcessStdinError: () => Effect.succeed(""),
+          ProcessOutputLimitError: () => Effect.succeed(""),
+          ProcessReadError: () => Effect.succeed(""),
+          ProcessTimeoutError: () => Effect.succeed(""),
+        }),
+      );
+
+  const readDetails = Effect.fn("PortDiscovery.readDetails")(function* (
+    processes: ReadonlyArray<{ readonly pid: number; readonly processName: string | null }>,
+  ) {
+    const pids = processes.map((entry) => entry.pid);
+    let commandLines: ReadonlyMap<number, string>;
+    let folders: ReadonlyMap<number, string> = new Map();
+    // Windows keeps other processes' environments out of reach of a plain
+    // query, so its servers are traced only through Solla's terminals.
+    let threadTags: ReadonlyMap<number, string> = new Map();
+    if (hostPlatform === "win32") {
+      const filter = pids.map((pid) => `ProcessId=${pid}`).join(" OR ");
+      const raw = yield* runForText("powershell.exe", [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { Write-Output "$($_.ProcessId)|$($_.CommandLine)" }`,
+      ]);
+      commandLines = parseWindowsCommandLines(raw);
+    } else {
+      const list = pids.join(",");
+      const [args, cwd, environments] = yield* Effect.all(
+        [
+          runForText("ps", ["-o", "pid=,args=", "-p", list]),
+          runForText("lsof", ["-a", "-d", "cwd", "-p", list, "-F", "pn"]),
+          // `e` appends each process's environment. macOS hides it for its
+          // own signed programs, which no agent's dev server is.
+          runForText("ps", ["eww", "-o", "pid=,command=", "-p", list]),
+        ],
+        { concurrency: 3 },
+      );
+      commandLines = parsePsArgs(args);
+      folders = parseLsofCwd(cwd);
+      threadTags = parsePsThreadTags(environments);
+    }
+    for (const { pid, processName } of processes) {
+      detailsCache.set(pid, {
+        processName,
+        startedByThreadId: threadTags.get(pid) ?? null,
+        details: describeLocalServer({
+          processName,
+          commandLine: commandLines.get(pid) ?? null,
+          cwd: folders.get(pid) ?? null,
+          home,
+        }),
+      });
+    }
+  });
+
+  const withDetails = Effect.fn("PortDiscovery.withDetails")(function* (
+    servers: ReadonlyArray<DiscoveredLocalServer>,
+  ) {
+    const live = new Map<number, string | null>();
+    for (const server of servers) {
+      if (server.pid !== null) live.set(server.pid, server.processName);
+    }
+    for (const pid of detailsCache.keys()) {
+      if (!live.has(pid)) detailsCache.delete(pid);
+    }
+    const missing = [...live]
+      .filter(([pid, processName]) => detailsCache.get(pid)?.processName !== processName)
+      .map(([pid, processName]) => ({ pid, processName }));
+    if (missing.length > 0) yield* readDetails(missing);
+    return servers.map((server): DiscoveredLocalServer => {
+      if (server.pid === null) return { ...server, stoppable: false };
+      const cached = detailsCache.get(server.pid);
+      const details = cached?.details;
+      // Any installed Solla Code counts, not just this one: a second copy
+      // (a test build, another account's) shouldn't offer to stop the app.
+      const own = protectedPids.has(server.pid) || server.processName === "Solla Code";
+      return {
+        ...server,
+        label: own ? "Solla Code" : (details?.label ?? null),
+        project: own ? null : (details?.project ?? null),
+        command: details?.command ?? null,
+        // The system's own services restart themselves or take a feature
+        // down with them, so they get no Stop button either.
+        stoppable: !own && details?.system !== true,
+        ...(own ? { kind: "app" as const } : details?.system ? { kind: "system" as const } : {}),
+        ...(!own && server.terminal === null && cached?.startedByThreadId
+          ? { startedByThreadId: ThreadId.make(cached.startedByThreadId) }
+          : {}),
+      };
+    });
   });
 
   const probeCommonPorts = Effect.fn("PortDiscovery.probeCommonPorts")(function* () {
@@ -251,6 +414,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         })
         .pipe(
           Effect.map((result) => parseWindowsListenerOutput(result.stdout, terminalByProcessId)),
+          Effect.flatMap(withDetails),
           Effect.catchTags({
             ProcessSpawnError: recoverWindowsProbeFailure,
             ProcessStdinError: recoverWindowsProbeFailure,
@@ -273,6 +437,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       })
       .pipe(
         Effect.map((result) => parseLsofOutput(result.stdout, terminalByProcessId)),
+        Effect.flatMap(withDetails),
         Effect.catchTags({
           ProcessSpawnError: recoverLsofProbeFailure,
           ProcessStdinError: recoverLsofProbeFailure,
@@ -389,12 +554,123 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     });
   });
 
+  const isRunning = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      // EPERM: it exists but belongs to someone else.
+      return (error as NodeJS.ErrnoException).code === "EPERM";
+    }
+  };
+
+  const waitForExit = (pid: number, ms: number) =>
+    Effect.gen(function* () {
+      for (let waited = 0; waited < ms; waited += STOP_POLL_MS) {
+        if (!isRunning(pid)) return true;
+        yield* Effect.sleep(Duration.millis(STOP_POLL_MS));
+      }
+      return !isRunning(pid);
+    });
+
+  /** The user launch agent running `pid` on macOS; Apple's own jobs are left alone. */
+  const launchdJobFor = (pid: number) =>
+    hostPlatform === "darwin" && typeof process.getuid === "function"
+      ? runForText("launchctl", ["list"]).pipe(
+          Effect.map((raw) => {
+            const label = parseLaunchctlList(raw).get(pid) ?? null;
+            return label !== null && !label.startsWith("com.apple.") ? label : null;
+          }),
+        )
+      : Effect.succeed(null);
+
+  const bootOutLaunchdJob = (label: string) =>
+    processRunner
+      .run({
+        command: "launchctl",
+        args: ["bootout", `gui/${process.getuid?.() ?? 0}/${label}`],
+        timeout: Duration.millis(STOP_GRACE_MS),
+        maxOutputBytes: 64 * 1024,
+        outputMode: "truncate",
+      })
+      .pipe(
+        Effect.map((result) => result.code === 0),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+
+  const stop: PortDiscovery["Service"]["stop"] = Effect.fn("PortDiscovery.stop")(function* (input) {
+    const failWith = (reason: PreviewStopLocalServerError["reason"]) =>
+      new PreviewStopLocalServerError({ reason, port: input.port, pid: input.pid });
+    if (protectedPids.has(input.pid)) return yield* failWith("protected");
+    // Only a process seen listening on that port right now: the list the
+    // person tapped may be seconds old, and process ids are reused.
+    const current = yield* scanOnce();
+    if (!current.some((server) => server.port === input.port && server.pid === input.pid)) {
+      return yield* failWith("not-listening");
+    }
+
+    const send = (signal: NodeJS.Signals) =>
+      Effect.try({
+        try: () => {
+          process.kill(input.pid, signal);
+        },
+        catch: (error) => (error as NodeJS.ErrnoException).code ?? "unknown",
+      }).pipe(
+        Effect.catch((code) =>
+          code === "ESRCH"
+            ? Effect.void
+            : Effect.fail(failWith(code === "EPERM" ? "permission" : "failed")),
+        ),
+      );
+
+    // A launch agent with KeepAlive comes straight back after a signal, so
+    // the Stop button looked dead. Ask launchd to stop the job instead; it
+    // stays stopped until the next login loads it again.
+    const launchdLabel = yield* launchdJobFor(input.pid);
+    if (launchdLabel !== null) {
+      const bootedOut = yield* bootOutLaunchdJob(launchdLabel);
+      if (bootedOut && (yield* waitForExit(input.pid, STOP_GRACE_MS + KILL_GRACE_MS))) {
+        yield* Effect.logInfo("preview local server stopped", {
+          port: input.port,
+          pid: input.pid,
+          forced: false,
+          launchdLabel,
+        });
+        yield* pollTick();
+        return { forced: false };
+      }
+    }
+
+    yield* send("SIGTERM");
+    let forced = false;
+    if (!(yield* waitForExit(input.pid, STOP_GRACE_MS))) {
+      forced = true;
+      yield* send("SIGKILL");
+      if (!(yield* waitForExit(input.pid, KILL_GRACE_MS))) {
+        // A zombie still answers signals; what matters is the port.
+        const after = yield* scanOnce();
+        if (after.some((server) => server.port === input.port && server.pid === input.pid)) {
+          return yield* failWith("still-running");
+        }
+      }
+    }
+    yield* Effect.logInfo("preview local server stopped", {
+      port: input.port,
+      pid: input.pid,
+      forced,
+    });
+    // Show the list without it now rather than at the next poll.
+    yield* pollTick();
+    return { forced };
+  });
+
   return PortDiscovery.of({
     scan: scanOnce,
     subscribe,
     retain,
     registerTerminalProcesses,
     unregisterTerminal,
+    stop,
   });
 }).pipe(Effect.withSpan("PortDiscovery.make"));
 

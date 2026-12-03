@@ -1,4 +1,8 @@
-import { isAgentsProjectId, isOrchestratorProjectId } from "@t3tools/contracts";
+import {
+  isAgentsProjectId,
+  isOrchestratorProjectId,
+  isQuickChatProjectId,
+} from "@t3tools/contracts";
 
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 
@@ -17,6 +21,7 @@ export function selectLandingProject<TProject extends LandingProject>(
         (project) =>
           !isOrchestratorProjectId(project.id) &&
           !isAgentsProjectId(project.id) &&
+          !isQuickChatProjectId(project.id) &&
           (requestedEnvironmentId === undefined ||
             project.environmentId === requestedEnvironmentId),
       ),

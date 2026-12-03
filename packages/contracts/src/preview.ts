@@ -10,9 +10,32 @@
  */
 import { Schema } from "effect";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { DeviceKind, DevicePlatform } from "./devices.ts";
 
 const Url = TrimmedNonEmptyString.check(Schema.isMaxLength(2048));
 const Title = Schema.String.check(Schema.isMaxLength(512));
+
+const PREVIEW_PRESS_KEY_DESCRIPTION =
+  "Keyboard key name such as Enter, Escape, Tab, ArrowDown, Backspace, Space, or a single character.";
+
+/**
+ * Key value accepted by preview key-press operations.
+ *
+ * Named keys and single characters are trimmed non-empty strings, except for a
+ * literal single space (`" "`), which browsers report in `KeyboardEvent.key`
+ * and callers may pass instead of `"Space"`.
+ */
+export const PreviewPressKey = Schema.String.check(
+  Schema.isNonEmpty({ description: PREVIEW_PRESS_KEY_DESCRIPTION }),
+)
+  .check(
+    Schema.makeFilter(
+      (value) =>
+        value === " " || value.trim() === value || 'Key must be trimmed or a single space (" ").',
+    ),
+  )
+  .annotate({ description: PREVIEW_PRESS_KEY_DESCRIPTION });
+export type PreviewPressKey = typeof PreviewPressKey.Type;
 
 export const PreviewTabId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type PreviewTabId = typeof PreviewTabId.Type;
@@ -75,13 +98,18 @@ export const PreviewRenderedViewportSize = Schema.Struct({
 export type PreviewRenderedViewportSize = typeof PreviewRenderedViewportSize.Type;
 
 export const PREVIEW_VIEWPORT_PRESET_IDS = [
+  "desktop-1280x720",
+  "desktop-1440x900",
+  "desktop-1920x1080",
   "iphone-se",
   "iphone-xr",
   "iphone-12-pro",
   "iphone-14-pro-max",
+  "iphone-duo-folded",
   "pixel-7",
   "samsung-galaxy-s8-plus",
   "samsung-galaxy-s20-ultra",
+  "iphone-duo-unfolded",
   "ipad-mini",
   "ipad-air",
   "ipad-pro",
@@ -103,8 +131,6 @@ export type PreviewViewportPresetId = typeof PreviewViewportPresetId.Type;
  * PREVIEW_VIEWPORT_PRESET_IDS.
  */
 const LEGACY_PREVIEW_VIEWPORT_PRESET_IDS = [
-  "desktop-1920x1080",
-  "desktop-1440x900",
   "laptop-1366x768",
   "laptop-1280x800",
   "ipad-pro-11",
@@ -161,6 +187,19 @@ export type PreviewNavStatus = typeof PreviewNavStatus.Type;
 export const PreviewAgentControl = Schema.Literals(["none", "agent", "waiting-for-user"]);
 export type PreviewAgentControl = typeof PreviewAgentControl.Type;
 
+/**
+ * Who may act on a tab right now. Absent means no agent has driven the tab, so
+ * it is the person's own and nothing is blocked. "agent": an agent is driving
+ * and the person's input on the page is held behind a "click to take over"
+ * cover. "user": the person took over; agent actions on the tab are refused
+ * until `userControlUntil` passes without input on the page.
+ */
+export const PreviewTabController = Schema.Literals(["agent", "user"]);
+export type PreviewTabController = typeof PreviewTabController.Type;
+
+/** How long a person keeps a tab they took over after their last input on its page. */
+export const PREVIEW_USER_CONTROL_IDLE_MS = 30_000;
+
 /** The agent's latest pointer in a tab, as fractions (0..1) of the rendered frame. */
 export const PreviewAgentPointer = Schema.Struct({
   x: Schema.Number,
@@ -171,6 +210,29 @@ export const PreviewAgentPointer = Schema.Struct({
 });
 export type PreviewAgentPointer = typeof PreviewAgentPointer.Type;
 
+/**
+ * Downloads a tab is holding for the person's answer, summed up: how many,
+ * and the oldest. Bounded on purpose: a page that starts dozens of downloads
+ * still sends one small value, and the cards themselves stay on the desktop.
+ */
+export const PreviewPendingDownloads = Schema.Struct({
+  count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000 })),
+  first: Schema.Struct({
+    id: Schema.String.check(Schema.isMaxLength(200)),
+    domain: Schema.String.check(Schema.isMaxLength(500)),
+    fileName: Schema.String.check(Schema.isMaxLength(500)),
+  }),
+});
+export type PreviewPendingDownloads = typeof PreviewPendingDownloads.Type;
+
+export const PreviewSimulatorMeta = Schema.Struct({
+  platform: DevicePlatform,
+  deviceId: TrimmedNonEmptyString,
+  deviceName: Schema.String.check(Schema.isMaxLength(200)),
+  deviceKind: DeviceKind,
+});
+export type PreviewSimulatorMeta = typeof PreviewSimulatorMeta.Type;
+
 export const PreviewSessionSnapshot = Schema.Struct({
   threadId: TrimmedNonEmptyString,
   tabId: PreviewTabId,
@@ -179,12 +241,35 @@ export const PreviewSessionSnapshot = Schema.Struct({
   canGoForward: Schema.Boolean,
   /** Missing snapshots from older servers are treated as fill-panel mode. */
   viewport: Schema.optional(PreviewViewportSetting),
+  /** Present when this preview session backs a dedicated Simulator surface rather than a Browser tab. */
+  simulator: Schema.optional(PreviewSimulatorMeta),
   /** Meaningful user/agent activity, independent of navigation/status updates. */
   lastActivityAt: Schema.optional(Schema.String),
   /** A browser approval or human-verification gate is still unresolved. */
   attentionRequired: Schema.optional(Schema.Boolean),
   /** Reported by the rendering desktop; absent is "none". Never persisted. */
   agentControl: Schema.optional(PreviewAgentControl),
+  /** Server-owned and live: who may act on the tab. Never persisted. */
+  controller: Schema.optional(PreviewTabController),
+  /**
+   * Server-owned and live: the chat whose agent took control, which may be a
+   * side chat browsing in its main chat's tabs. Control is let go once that
+   * chat stops working. Never persisted.
+   */
+  controllerThreadId: Schema.optional(TrimmedNonEmptyString),
+  /** When the current agent acquired control. Live only. */
+  agentControlStartedAt: Schema.optional(Schema.String),
+  /**
+   * While `controller` is "user": when the person's hold lapses unless they
+   * touch the page again. At that point control returns to the agent if one is
+   * still active on the tab; otherwise the tab stays the person's until it
+   * expires. Absent once the hold has lapsed with no agent to hand it to.
+   */
+  userControlUntil: Schema.optional(Schema.String),
+  /** Last agent action on this tab; separates an abandoned agent tab from a live one. */
+  lastAgentActivityAt: Schema.optional(Schema.String),
+  /** Downloads waiting on the person's answer. Reported by the rendering desktop; never persisted. */
+  pendingDownloads: Schema.optional(PreviewPendingDownloads),
   updatedAt: Schema.String,
 });
 export type PreviewSessionSnapshot = typeof PreviewSessionSnapshot.Type;
@@ -193,6 +278,8 @@ export const PreviewOpenInput = Schema.Struct({
   threadId: ThreadId,
   /** Omit to create an empty (Idle) tab the user can type into. */
   url: Schema.optional(Url),
+  /** Attach simulator metadata when creating a backing session for the Simulator surface. */
+  simulator: Schema.optional(PreviewSimulatorMeta),
 });
 export type PreviewOpenInput = typeof PreviewOpenInput.Type;
 
@@ -219,6 +306,15 @@ export const PreviewReportActivityInput = Schema.Struct({
   interacted: Schema.Boolean,
   attentionRequired: Schema.optional(Schema.Boolean),
   agentControl: Schema.optional(PreviewAgentControl),
+  /**
+   * The person touched the page itself (pointer, key, scroll, touch), as
+   * opposed to merely viewing the tab. Extends a takeover's hold.
+   */
+  pageInput: Schema.optional(Schema.Boolean),
+  /** The person clicked "take over" ("user") or "give back" ("agent"). */
+  requestControl: Schema.optional(PreviewTabController),
+  /** Downloads now waiting on the person; null once none are. */
+  pendingDownloads: Schema.optional(Schema.NullOr(PreviewPendingDownloads)),
 });
 export type PreviewReportActivityInput = typeof PreviewReportActivityInput.Type;
 
@@ -267,14 +363,27 @@ export const PreviewRemoteSnapshotInput = Schema.Struct({
    * ignores it and sends the frame, so it is always safe to send.
    */
   unchangedSince: Schema.optionalKey(Schema.String),
+  /** A small passive capture for a hover preview. */
+  thumbnail: Schema.optionalKey(Schema.Literal(true)),
 });
 
 /** Asks the desktop to add the agent's latest pointer to a snapshot for a remote viewer. */
 export const PreviewRemoteViewSnapshotInput = Schema.Struct({
   includeAgentPointer: Schema.Literal(true),
+  thumbnail: Schema.optionalKey(Schema.Literal(true)),
 });
 export type PreviewRemoteViewSnapshotInput = typeof PreviewRemoteViewSnapshotInput.Type;
 export type PreviewRemoteSnapshotInput = typeof PreviewRemoteSnapshotInput.Type;
+
+/** Only masked account hints and one-time choices leave the browser host. */
+export const PreviewRemoteSavedLogin = Schema.Struct({
+  promptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  accountHint: Schema.String.check(Schema.isMaxLength(64)),
+});
+export type PreviewRemoteSavedLogin = typeof PreviewRemoteSavedLogin.Type;
+export const PreviewRemoteSavedLogins = Schema.Array(PreviewRemoteSavedLogin).check(
+  Schema.isMaxLength(16),
+);
 
 /**
  * Mobile only needs the visible browser frame and navigation identity. Keep
@@ -286,6 +395,7 @@ const previewRemoteSnapshotFields = {
   title: Schema.String,
   loading: Schema.Boolean,
   capturedAt: Schema.String,
+  savedLogins: Schema.optional(PreviewRemoteSavedLogins),
   /**
    * Downloads the desktop is holding for an answer. Optional so hosts that
    * predate remote approval still decode. Without this a remote client could
@@ -377,6 +487,7 @@ export const PreviewRemoteFramePageState = Schema.Struct({
   title: Schema.String,
   loading: Schema.Boolean,
   pendingDownloadApprovals: previewRemoteSnapshotFields.pendingDownloadApprovals,
+  savedLogins: previewRemoteSnapshotFields.savedLogins,
   agentPointer: Schema.optional(PreviewAgentPointer),
 });
 export type PreviewRemoteFramePageState = typeof PreviewRemoteFramePageState.Type;
@@ -645,8 +756,12 @@ export const PreviewRemoteInputAction = Schema.Union([
     decision: Schema.Literals(["allow-domain", "allow-once", "deny"]),
   }),
   Schema.Struct({
+    kind: Schema.Literal("fillSavedLogin"),
+    promptId: PreviewRemoteSavedLogin.fields.promptId,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("press"),
-    key: TrimmedNonEmptyString.check(Schema.isMaxLength(32)),
+    key: PreviewPressKey.check(Schema.isMaxLength(32)),
   }),
   Schema.Struct({
     kind: Schema.Literal("history"),
@@ -655,6 +770,11 @@ export const PreviewRemoteInputAction = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("navigate"),
     url: Url,
+  }),
+  // The viewer's Copy button: the text selected in the page, or in its
+  // focused field, comes back as `selectionText` for the viewer's clipboard.
+  Schema.Struct({
+    kind: Schema.Literal("readSelection"),
   }),
 ]);
 export type PreviewRemoteInputAction = typeof PreviewRemoteInputAction.Type;
@@ -671,6 +791,10 @@ export const PreviewRemoteInputResult = Schema.Struct({
   deliveredAt: Schema.String,
   /** Set by `contextMenu`; null when the page drew its own menu instead. */
   contextMenu: Schema.optional(Schema.NullOr(PreviewContextMenuTarget)),
+  /** Set by `readSelection`; empty when nothing is selected. */
+  selectionText: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(PREVIEW_CONTEXT_MENU_SELECTION_MAX_CHARS)),
+  ),
 });
 export type PreviewRemoteInputResult = typeof PreviewRemoteInputResult.Type;
 
@@ -748,8 +872,78 @@ export const DiscoveredLocalServer = Schema.Struct({
       terminalId: TrimmedNonEmptyString,
     }),
   ),
+  /**
+   * What the server is, read from its command line: "Vite", "serve",
+   * "AirPlay Receiver". Absent from older hosts.
+   */
+  label: Schema.optional(Schema.NullOr(Schema.String)),
+  /** The folder it serves or runs from, as one name ("keppoch-map"). */
+  project: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Its command line, shortened, with the home folder as `~` and secrets masked. */
+  command: Schema.optional(Schema.NullOr(Schema.String)),
+  /**
+   * False for Solla Code's own processes, which the Stop button would take
+   * down with it. Absent from older hosts, which cannot stop servers at all.
+   */
+  stoppable: Schema.optional(Schema.Boolean),
+  /**
+   * `app` for ports Solla Code itself holds (its server and the desktop app
+   * that runs it); `system` for the operating system's own services, such as
+   * macOS AirPlay and Handoff. Lists hide both unless asked, and never offer
+   * to stop them. Absent for everything else.
+   */
+  kind: Schema.optional(Schema.Literals(["app", "system"])),
+  /**
+   * The chat whose agent started this server, read from the `SOLLA_THREAD_ID`
+   * it inherited. Absent when unknown, and for servers started in a Solla
+   * terminal, which `terminal` already names.
+   */
+  startedByThreadId: Schema.optional(ThreadId),
 });
 export type DiscoveredLocalServer = typeof DiscoveredLocalServer.Type;
+
+export const PreviewStopLocalServerInput = Schema.Struct({
+  port: Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThan(65536)),
+  /** The process the person saw listening; the host refuses if another one holds the port now. */
+  pid: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type PreviewStopLocalServerInput = typeof PreviewStopLocalServerInput.Type;
+
+export const PreviewStopLocalServerResult = Schema.Struct({
+  /** True when the process ignored the polite stop and had to be killed. */
+  forced: Schema.Boolean,
+});
+export type PreviewStopLocalServerResult = typeof PreviewStopLocalServerResult.Type;
+
+export class PreviewStopLocalServerError extends Schema.TaggedErrorClass<PreviewStopLocalServerError>()(
+  "PreviewStopLocalServerError",
+  {
+    reason: Schema.Literals([
+      "not-listening",
+      "protected",
+      "permission",
+      "still-running",
+      "failed",
+    ]),
+    port: Schema.Number,
+    pid: Schema.Number,
+  },
+) {
+  override get message() {
+    switch (this.reason) {
+      case "not-listening":
+        return `Nothing with process ${this.pid} is listening on port ${this.port} any more.`;
+      case "protected":
+        return `Port ${this.port} belongs to Solla Code itself, so it can't be stopped from here.`;
+      case "permission":
+        return `Process ${this.pid} on port ${this.port} belongs to another user or the system.`;
+      case "still-running":
+        return `Process ${this.pid} on port ${this.port} is still running after being killed.`;
+      case "failed":
+        return `Couldn't stop process ${this.pid} on port ${this.port}.`;
+    }
+  }
+}
 
 export const DiscoveredLocalServerList = Schema.Struct({
   servers: Schema.Array(DiscoveredLocalServer),

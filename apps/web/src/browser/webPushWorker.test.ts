@@ -3,7 +3,16 @@ import * as NodeVM from "node:vm";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const origin = "https://my-host.ts.net";
-function worker(windows: unknown[] = [], notifications?: ReadonlyArray<{ data?: unknown }>) {
+interface OfflineEnv {
+  readonly fetch?: (request: unknown) => Promise<unknown>;
+  readonly caches?: unknown;
+}
+
+function worker(
+  windows: unknown[] = [],
+  notifications?: ReadonlyArray<{ data?: unknown }>,
+  env: OfflineEnv = {},
+) {
   const handlers = new Map<string, (event: unknown) => void>();
   const showNotification = vi.fn().mockResolvedValue(undefined);
   const shown = { close: vi.fn() };
@@ -12,16 +21,29 @@ function worker(windows: unknown[] = [], notifications?: ReadonlyArray<{ data?: 
   const timers: Array<{ readonly ms: number; readonly run: () => void }> = [];
   NodeVM.runInNewContext(source, {
     URL,
+    // A worker resolves relative URLs against its own origin; Node needs it said.
+    Request: class extends Request {
+      constructor(input: string, init?: RequestInit) {
+        super(new URL(input, origin), init);
+      }
+    },
+    Response,
+    Promise,
+    fetch: env.fetch ?? (() => Promise.reject(new TypeError("offline"))),
+    caches: env.caches,
     // Recorded, and run only when a test says so.
     setTimeout: (run: () => void, ms: number) => {
       timers.push({ ms, run });
+      return timers.length;
     },
+    clearTimeout: () => undefined,
     self: {
       location: { origin },
       addEventListener: (kind: string, handler: (event: unknown) => void) =>
         handlers.set(kind, handler),
       registration: { showNotification, getNotifications },
-      clients: { matchAll: async () => windows, openWindow },
+      clients: { matchAll: async () => windows, openWindow, claim: async () => undefined },
+      skipWaiting: () => undefined,
     },
   });
   const dispatch = async (kind: string, event: object) => {
@@ -58,7 +80,6 @@ describe("push service worker", () => {
         tag: "request1",
       }),
     );
-    expect(w.handlers.has("fetch")).toBe(false);
   });
   it("keeps an agent's call ringing until handled, and leaves other pushes quiet", async () => {
     const w = worker();
@@ -242,5 +263,127 @@ describe("push service worker", () => {
       notification: { close() {}, data: { url: `${origin}/host/thread` } },
     });
     expect(w.openWindow).toHaveBeenCalledWith(`${origin}/host/thread`);
+  });
+});
+
+describe("offline screen", () => {
+  const screen = new Response("<h1>Can't reach your computer</h1>", {
+    headers: { "content-type": "text/html" },
+  });
+  function savedScreen(saved: Response | null = screen) {
+    const add = vi.fn().mockResolvedValue(undefined);
+    return {
+      add,
+      caches: {
+        match: vi.fn(async () => saved?.clone() ?? undefined),
+        open: vi.fn(async () => ({ add })),
+        keys: vi.fn(async () => ["solla-offline-v0", "solla-offline-v1", "other"]),
+        delete: vi.fn(async () => true),
+      },
+    };
+  }
+  function navigation(overrides: Record<string, unknown> = {}) {
+    let responded: Promise<Response> | undefined;
+    const waited: Promise<unknown>[] = [];
+    const event = {
+      request: {
+        method: "GET",
+        mode: "navigate",
+        destination: "document",
+        url: `${origin}/host/thread`,
+        ...overrides,
+      },
+      preloadResponse: Promise.resolve(undefined),
+      respondWith: (value: Promise<Response>) => {
+        responded = value;
+      },
+      waitUntil: (value: Promise<unknown>) => waited.push(value),
+    };
+    return { event, responded: () => responded, waited };
+  }
+
+  it("leaves assets, API calls, frames and other sites to the network", () => {
+    const w = worker([], undefined, savedScreen());
+    for (const overrides of [
+      { mode: "cors", destination: "script" },
+      { mode: "navigate", destination: "iframe" },
+      { method: "POST" },
+      { url: "https://elsewhere.test/" },
+    ]) {
+      const n = navigation(overrides);
+      w.handlers.get("fetch")?.(n.event);
+      expect(n.responded()).toBeUndefined();
+    }
+  });
+
+  it("passes a page that loads straight through, uncached", async () => {
+    const page = new Response("app", { status: 200 });
+    const env = savedScreen();
+    const w = worker([], undefined, { ...env, fetch: async () => page });
+    const n = navigation();
+    w.handlers.get("fetch")?.(n.event);
+    expect(await n.responded()).toBe(page);
+    expect(env.add).not.toHaveBeenCalled();
+  });
+
+  it("shows the saved screen when the computer can't be reached", async () => {
+    const w = worker([], undefined, savedScreen());
+    const n = navigation();
+    w.handlers.get("fetch")?.(n.event);
+    expect(await (await n.responded())?.text()).toContain("Can't reach your computer");
+  });
+
+  it("treats a proxy's bad-gateway answer as unreachable, but not the app's own errors", async () => {
+    for (const [status, offline] of [
+      [502, true],
+      [504, true],
+      [503, false],
+      [404, false],
+    ] as const) {
+      const w = worker([], undefined, {
+        ...savedScreen(),
+        fetch: async () => new Response("x", { status }),
+      });
+      const n = navigation();
+      w.handlers.get("fetch")?.(n.event);
+      const response = await n.responded();
+      expect(response?.status === 200, `status ${status}`).toBe(offline);
+    }
+  });
+
+  it("gives up on a page load that hangs, as a dropped tailnet does", async () => {
+    const w = worker([], undefined, { ...savedScreen(), fetch: () => new Promise(() => {}) });
+    const n = navigation();
+    w.handlers.get("fetch")?.(n.event);
+    const timeout = w.timers.at(-1);
+    expect(timeout?.ms).toBe(12_000);
+    timeout?.run();
+    expect(await (await n.responded())?.text()).toContain("Can't reach your computer");
+  });
+
+  it("falls back to the browser's own error when nothing was saved yet", async () => {
+    const w = worker([], undefined, savedScreen(null));
+    const n = navigation();
+    w.handlers.get("fetch")?.(n.event);
+    expect((await n.responded())?.type).toBe("error");
+  });
+
+  it("saves the screen on install, and an install never fails for lack of it", async () => {
+    const env = savedScreen();
+    const w = worker([], undefined, env);
+    await w.dispatch("install", {});
+    expect(env.add).toHaveBeenCalledOnce();
+    const broken = worker([], undefined, {
+      caches: { open: () => Promise.reject(new Error("quota")) },
+    });
+    await expect(broken.dispatch("install", {})).resolves.toBeUndefined();
+  });
+
+  it("drops screens saved by older versions when it activates", async () => {
+    const env = savedScreen();
+    const w = worker([], undefined, env);
+    await w.dispatch("activate", {});
+    expect(env.caches.delete).toHaveBeenCalledWith("solla-offline-v0");
+    expect(env.caches.delete).toHaveBeenCalledTimes(1);
   });
 });

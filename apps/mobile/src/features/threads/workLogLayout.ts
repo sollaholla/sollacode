@@ -26,6 +26,7 @@ const WORK_ROW_HEIGHT = 32; // min-h-8
 const WORK_ROW_GAP = 1; // gap-px
 const WORK_LOG_HEADER_PADDING = 2; // pb-0.5 under the "work log" label
 const WORK_LOG_BOTTOM_MARGIN = 4; // mb-1
+const WORK_LOG_MESSAGE_PREVIEW_HEIGHT = 40; // 2-line preview block under sent-message rows
 
 export const WORK_GROUP_TOGGLE_HEIGHT = 36; // min-h-8 (32) + mb-1 (4)
 
@@ -54,6 +55,7 @@ export function collapsedWorkLogHeight(
     (onlyToolRows ? 0 : headerHeight) +
     rows.filter((row) => shownWorkLogImages(row, unavailableImages).length > 0).length *
       WORK_LOG_IMAGE_ROW_HEIGHT +
+    rows.filter((row) => row.sollaMessage !== undefined).length * WORK_LOG_MESSAGE_PREVIEW_HEIGHT +
     rows.length * WORK_ROW_HEIGHT +
     (rows.length - 1) * WORK_ROW_GAP
   );

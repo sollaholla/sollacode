@@ -74,14 +74,16 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   const guidance = describeThreadErrorGuidance(error);
   return (
     <div
-      className="pointer-events-auto relative z-30 mx-auto w-fit max-w-[min(48rem,calc(100%-2rem))] pt-3"
+      className="pointer-events-auto relative z-30 mx-auto w-[calc(100%-1.5rem)] max-w-[min(48rem,calc(100%-2rem))] shrink-0 pt-3 pb-2 sm:w-fit"
       data-chat-thread-error-banner="true"
     >
       <Alert variant="error">
         <CircleAlertIcon />
         <AlertDescription>
           <Tooltip>
-            <TooltipTrigger render={<div className="line-clamp-3" />}>{error}</TooltipTrigger>
+            <TooltipTrigger render={<div className="line-clamp-3 break-words" />}>
+              {error}
+            </TooltipTrigger>
             <TooltipPopup side="top" className="max-w-96 whitespace-pre-wrap">
               {error}
             </TooltipPopup>

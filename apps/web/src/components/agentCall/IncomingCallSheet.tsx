@@ -1,8 +1,9 @@
 import type { AgentCall, AgentCallReason } from "@t3tools/contracts";
-import { PhoneIcon, PhoneOffIcon } from "lucide-react";
+import { MessageSquareIcon, MessageSquareTextIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
 
 import { AgentGlyph } from "../agents/AgentGlyph";
 import { CallBackdrop, CallRoundButton, type CallScreenAgent } from "./AgentCallScreen";
+import { CallReason, callReasonText } from "./CallQuickReply";
 
 const REASON_LABEL: Record<AgentCallReason, string> = {
   user: "Incoming call",
@@ -13,16 +14,22 @@ const REASON_LABEL: Record<AgentCallReason, string> = {
 };
 
 /**
- * An agent ringing: who, why, and Answer / Decline. Answer is the tap that
+ * An agent ringing: who, the whole of why, and the available actions, so
+ * the person can judge the call without picking up. Answer is the tap that
  * unlocks the microphone and audio, so it must start the call directly.
+ * Reply, when offered, writes back instead, and Go to chat opens the chat.
  */
 export function IncomingCallSheet(props: {
   readonly call: AgentCall;
   readonly agent: CallScreenAgent;
   readonly onAnswer: () => void;
   readonly onDecline: () => void;
+  /** Absent where the host cannot take a written reply. */
+  readonly onReply?: () => void;
+  readonly onOpenChat?: () => void;
 }) {
   const { agent, call } = props;
+  const reason = callReasonText(call);
   return (
     <div
       role="alertdialog"
@@ -50,17 +57,39 @@ export function IncomingCallSheet(props: {
           />
         </div>
         <h1 className="max-w-full text-3xl font-semibold break-words">{agent.name} is calling</h1>
-        {call.topic ? (
-          <p className="line-clamp-4 max-w-md text-base text-muted-foreground">{call.topic}</p>
-        ) : null}
+        {reason ? <CallReason text={reason} className="max-w-md" /> : null}
       </div>
-      <div className="relative flex shrink-0 items-start justify-center gap-16 px-6 pt-4 pb-[max(env(safe-area-inset-bottom),3rem)]">
+      <div
+        className={`relative flex shrink-0 items-start justify-center pt-4 pb-[max(env(safe-area-inset-bottom),3rem)] ${
+          props.onOpenChat
+            ? "gap-1 px-2 sm:gap-8 sm:px-6 lg:gap-12"
+            : props.onReply
+              ? "gap-8 px-6 sm:gap-12"
+              : "gap-16 px-6"
+        }`}
+      >
         <CallRoundButton
           label="Decline"
           icon={<PhoneOffIcon />}
           tone="danger"
           onClick={props.onDecline}
         />
+        {props.onReply ? (
+          <CallRoundButton
+            label="Reply"
+            icon={<MessageSquareTextIcon />}
+            tone="neutral"
+            onClick={props.onReply}
+          />
+        ) : null}
+        {props.onOpenChat ? (
+          <CallRoundButton
+            label="Go to chat"
+            icon={<MessageSquareIcon />}
+            tone="neutral"
+            onClick={props.onOpenChat}
+          />
+        ) : null}
         <CallRoundButton
           label="Answer"
           icon={<PhoneIcon />}

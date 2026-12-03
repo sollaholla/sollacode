@@ -1,7 +1,9 @@
 import {
   IsoDateTime,
+  ModelSelection,
   OrchestrationSessionStatus,
   ProjectId,
+  ProviderInstanceId,
   TerminalSessionStatus,
   ThreadId,
   TrimmedNonEmptyString,
@@ -26,6 +28,8 @@ export const WorkspaceOrchestrationInput = Schema.Struct({
     "read_terminal",
     "write_to_terminal",
     "call_user",
+    "provider_usage",
+    "set_thread_model",
   ]),
   threadId: Schema.optional(ThreadId).annotate({
     description:
@@ -59,6 +63,22 @@ export const WorkspaceOrchestrationInput = Schema.Struct({
     description:
       "list_threads only: include side chats spawned by other threads. Defaults to false.",
   }),
+  instanceId: Schema.optional(ProviderInstanceId).annotate({
+    description:
+      "provider_usage: only this provider instance, with its full model list. set_thread_model: the instance to move the chat onto (required).",
+  }),
+  model: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))).annotate({
+    description:
+      "set_thread_model only: a model slug that instance serves, from provider_usage models. Required.",
+  }),
+  effort: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(40))).annotate({
+    description:
+      "set_thread_model only: reasoning effort, one of that model's efforts from provider_usage (e.g. high). Omit to keep the chat's effort on the same model, or the model's default on a new one.",
+  }),
+  reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(300))).annotate({
+    description:
+      "set_thread_model only: one short sentence the person sees in that chat, e.g. 'Claude account is out of usage until 18:00'.",
+  }),
 });
 export type WorkspaceOrchestrationInput = typeof WorkspaceOrchestrationInput.Type;
 
@@ -91,6 +111,10 @@ export const WorkspaceThreadSummary = Schema.Struct({
    */
   projectTitle: Schema.optional(Schema.String),
   title: Schema.String,
+  /** Previous titles before renames, newest first (retains at least the previous two aliases and the original title). Present when the chat has been renamed. */
+  previousTitles: Schema.optional(Schema.Array(Schema.String)),
+  /** Original title before the chat was renamed. Present when the chat has been renamed. */
+  originalTitle: Schema.optional(Schema.String),
   status: OrchestrationSessionStatus,
   /**
    * What the thread is blocked on, if anything — the orchestrator's main signal.
@@ -127,9 +151,79 @@ export const WorkspaceThreadSummary = Schema.Struct({
   settled: Schema.Boolean,
   lastActivityAt: Schema.optional(IsoDateTime),
   latestTurnState: Schema.optional(Schema.String),
+  /**
+   * The model the chat's next turn runs on: provider instance, model slug and
+   * reasoning effort. Lets an agent find every chat on an exhausted account
+   * (see provider_usage) and move it with set_thread_model.
+   */
+  model: Schema.optional(
+    Schema.Struct({
+      instanceId: ProviderInstanceId,
+      model: Schema.String,
+      effort: Schema.optional(Schema.String),
+    }),
+  ),
   terminals: Schema.Array(WorkspaceTerminalSummary),
 });
 export type WorkspaceThreadSummary = typeof WorkspaceThreadSummary.Type;
+
+export const ProviderUsageStatus = Schema.Literals([
+  "ok",
+  "near_limit",
+  "exhausted",
+  "unknown",
+  "session_scoped",
+]);
+export type ProviderUsageStatus = typeof ProviderUsageStatus.Type;
+
+export const ProviderUsageWindowSummary = Schema.Struct({
+  label: Schema.String,
+  /** The percentage on the usage bar; null for balances such as credits. */
+  usedPercent: Schema.NullOr(Schema.Number),
+  resetsAt: Schema.NullOr(IsoDateTime),
+  detail: Schema.optional(Schema.String),
+  /** Set when the limit applies to some models only, e.g. "Fable models". */
+  appliesTo: Schema.optional(Schema.String),
+  exhausted: Schema.optional(Schema.Boolean),
+});
+export type ProviderUsageWindowSummary = typeof ProviderUsageWindowSummary.Type;
+
+export const ProviderUsageModelSummary = Schema.Struct({
+  slug: Schema.String,
+  name: Schema.String,
+  efforts: Schema.optional(Schema.Array(Schema.String)),
+  defaultEffort: Schema.optional(Schema.String),
+  isDefault: Schema.optional(Schema.Boolean),
+  /**
+   * Usage known to be left for this model across the limits it draws on, the
+   * figure the pause card's Switch model shows. 0 means spent; null, unknown.
+   */
+  percentLeft: Schema.NullOr(Schema.Number),
+});
+export type ProviderUsageModelSummary = typeof ProviderUsageModelSummary.Type;
+
+export const ProviderUsageSummary = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  driver: Schema.String,
+  name: Schema.String,
+  /** The signed-in account's email or label, when the provider reports one. */
+  account: Schema.NullOr(Schema.String),
+  /** Enabled, installed, available and not signed out. Quota aside, a turn could start. */
+  usable: Schema.Boolean,
+  authStatus: Schema.String,
+  status: ProviderUsageStatus,
+  message: Schema.optional(Schema.String),
+  highestUsedPercent: Schema.NullOr(Schema.Number),
+  /** For an exhausted account, when its blocking limits reset. */
+  usableAgainAt: Schema.NullOr(IsoDateTime),
+  reportedAt: Schema.NullOr(IsoDateTime),
+  /** The reading is older than 20 minutes, as the usage bar's "Stale". */
+  stale: Schema.Boolean,
+  windows: Schema.Array(ProviderUsageWindowSummary),
+  models: Schema.Array(ProviderUsageModelSummary),
+  modelCount: Schema.Number,
+});
+export type ProviderUsageSummary = typeof ProviderUsageSummary.Type;
 
 export const WorkspaceOrchestrationResult = Schema.Union([
   Schema.Struct({
@@ -180,12 +274,33 @@ export const WorkspaceOrchestrationResult = Schema.Union([
     /** Whether it rang, and if not, why. */
     status: Schema.String,
   }),
+  Schema.Struct({
+    action: Schema.Literal("provider_usage"),
+    checkedAt: IsoDateTime,
+    providers: Schema.Array(ProviderUsageSummary),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("set_thread_model"),
+    threadId: ThreadId,
+    title: Schema.String,
+    /** Pass back to set_thread_model to undo the switch. */
+    previousModelSelection: ModelSelection,
+    modelSelection: ModelSelection,
+    changed: Schema.Boolean,
+    /** The switch applies from the chat's next turn; a running turn finishes on the old model. */
+    effectiveOn: Schema.Literal("next_turn"),
+    targetIsWorking: Schema.Boolean,
+    /** Whether the notice reached the chat's timeline. */
+    noticePosted: Schema.Boolean,
+  }),
 ]);
 export type WorkspaceOrchestrationResult = typeof WorkspaceOrchestrationResult.Type;
 
 /**
- * Actions that change another thread. Only the orchestrator thread may take
- * them; every chat can use the read actions.
+ * Actions that act for the person on another thread: typing into it, stopping
+ * it, ringing them. Only the orchestrator thread may take them. Every chat can
+ * use the read actions, close_side_chat, and set_thread_model, which changes
+ * only a chat's next-turn model and effort and leaves a notice saying who did.
  */
 export const ORCHESTRATOR_ONLY_WORKSPACE_ACTIONS: ReadonlySet<string> = new Set([
   "send_to_thread",

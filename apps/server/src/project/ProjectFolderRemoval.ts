@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import {
   isAgentsProjectId,
   isOrchestratorProjectId,
+  isQuickChatProjectId,
   type ProjectFolderRemovalCheck,
   type ProjectRemoveWithFolderResult,
 } from "@t3tools/contracts";
@@ -235,7 +236,11 @@ export const make = Effect.gen(function* () {
         reason,
         trashName,
       });
-      if (isAgentsProjectId(project.id) || isOrchestratorProjectId(project.id)) {
+      if (
+        isAgentsProjectId(project.id) ||
+        isOrchestratorProjectId(project.id) ||
+        isQuickChatProjectId(project.id)
+      ) {
         return answer("This folder belongs to Solla Code.");
       }
       const info = yield* fileSystem.stat(project.workspaceRoot).pipe(Effect.option);

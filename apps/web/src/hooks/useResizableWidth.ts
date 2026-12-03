@@ -1,13 +1,26 @@
 import * as Schema from "effect/Schema";
-import { type PointerEvent as ReactPointerEvent, useCallback, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./useLocalStorage";
 
 const WidthSchema = Schema.Finite;
 
 export interface UseResizableWidthOptions {
-  /** localStorage key the persisted width is stored under. */
-  readonly storageKey: string;
+  /** localStorage key the persisted width is stored under when uncontrolled. */
+  readonly storageKey?: string | undefined;
+  /**
+   * Externally managed persisted width (for example, per-thread store state).
+   * When `onWidthCommit` is provided, the hook reads from this value instead of
+   * localStorage and reports committed widths through `onWidthCommit`.
+   */
+  readonly persistedWidth?: number | undefined;
+  readonly onWidthCommit?: ((width: number) => void) | undefined;
   readonly defaultWidth: number;
   readonly minWidth: number;
   readonly maxWidth: number;
@@ -28,18 +41,23 @@ export interface ResizableWidthHandlers {
 
 /**
  * Width state for a side-anchored panel resized via a drag handle on the
- * specified edge. Width is read from localStorage on mount and persisted on
- * drag-end (not on every rAF tick — would otherwise be ~60 writes/sec).
+ * specified edge.
  *
- * The hook updates an internal `width` state during drag (so the panel
- * follows the cursor live) and only commits to localStorage when the user
- * lifts the pointer.
+ * In externally persisted mode (`onWidthCommit` provided), `persistedWidth` is
+ * the source of truth when idle and `onWidthCommit` receives the final width on
+ * drag-end. Otherwise width is read from `storageKey` on mount and persisted to
+ * localStorage on drag-end (not on every rAF tick — would otherwise be ~60 writes/sec).
+ *
+ * The hook updates local width state during drag (so the panel follows the
+ * cursor live) and only commits when the user lifts the pointer.
  */
 export function useResizableWidth(options: UseResizableWidthOptions): {
   readonly width: number;
   readonly handlers: ResizableWidthHandlers;
 } {
-  const { storageKey, defaultWidth, minWidth, maxWidth, edge } = options;
+  const { storageKey, persistedWidth, onWidthCommit, defaultWidth, minWidth, maxWidth, edge } =
+    options;
+  const isExternallyPersisted = onWidthCommit !== undefined;
 
   const clamp = useCallback(
     (value: number): number => {
@@ -49,9 +67,11 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     [defaultWidth, maxWidth, minWidth],
   );
 
-  // No cross-tab subscription: panel width is per-window state.
-  const [width, setWidth] = useState<number>(() => {
-    if (typeof window === "undefined") return defaultWidth;
+  // No cross-tab subscription: panel width is per-window state when backed by localStorage.
+  const [uncontrolledWidth, setUncontrolledWidth] = useState<number>(() => {
+    if (isExternallyPersisted || !storageKey || typeof window === "undefined") {
+      return defaultWidth;
+    }
     try {
       const stored = getLocalStorageItem(storageKey, WidthSchema);
       return clamp(stored ?? defaultWidth);
@@ -60,8 +80,14 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
       return defaultWidth;
     }
   });
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
 
-  const clampedWidth = clamp(width);
+  const baseWidth = isExternallyPersisted
+    ? persistedWidth !== undefined && Number.isFinite(persistedWidth)
+      ? persistedWidth
+      : defaultWidth
+    : uncontrolledWidth;
+  const clampedWidth = clamp(dragWidth ?? baseWidth);
 
   const dragStateRef = useRef<{
     pointerId: number;
@@ -127,7 +153,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         const active = dragStateRef.current;
         if (!active) return;
         active.rafId = null;
-        setWidth(active.pending);
+        setDragWidth(active.pending);
       });
     },
     [clamp, edge],
@@ -139,15 +165,22 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
       if (!state || state.pointerId !== event.pointerId) return;
       const finalWidth = clamp(state.pending);
       releasePointer(event.pointerId);
-      // Commit once at drag-end to avoid 60Hz localStorage writes.
-      try {
-        setLocalStorageItem(storageKey, finalWidth, WidthSchema);
-      } catch (error) {
-        console.error("Could not persist panel width.", error);
+      setDragWidth(null);
+      if (onWidthCommit) {
+        onWidthCommit(finalWidth);
+        return;
       }
-      setWidth(finalWidth);
+      // Commit once at drag-end to avoid 60Hz localStorage writes.
+      if (storageKey) {
+        try {
+          setLocalStorageItem(storageKey, finalWidth, WidthSchema);
+        } catch (error) {
+          console.error("Could not persist panel width.", error);
+        }
+      }
+      setUncontrolledWidth(finalWidth);
     },
-    [clamp, releasePointer, storageKey],
+    [clamp, onWidthCommit, releasePointer, storageKey],
   );
 
   const onPointerCancel = useCallback(
@@ -156,7 +189,15 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
       if (!state || state.pointerId !== event.pointerId) return;
       // Don't persist a cancelled drag; revert to the start width.
       releasePointer(event.pointerId);
-      setWidth(state.startWidth);
+      setDragWidth(null);
+    },
+    [releasePointer],
+  );
+
+  useEffect(
+    () => () => {
+      const state = dragStateRef.current;
+      if (state) releasePointer(state.pointerId);
     },
     [releasePointer],
   );

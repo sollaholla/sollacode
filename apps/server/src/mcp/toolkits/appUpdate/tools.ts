@@ -1,3 +1,7 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import { ServerConfig } from "../../../config.ts";
 import { McpSchema, Tool, Toolkit } from "effect/unstable/ai";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -16,6 +20,10 @@ export const AppUpdateTool = Tool.make("app_update", {
     DesktopAppUpdater.DesktopAppUpdater,
     DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmation,
     McpSchema.McpServerClient,
+    // The chat that installs is recorded so the new version resumes it.
+    FileSystem.FileSystem,
+    Path.Path,
+    ServerConfig,
   ],
 })
   .annotate(Tool.Title, "Update Solla Code")

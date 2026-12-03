@@ -23,6 +23,7 @@ import {
   GitCommandError,
   type ReviewDiffPreviewInput,
   type ReviewDiffPreviewSource,
+  type VcsDiscardFileInput,
   type VcsRef,
 } from "@t3tools/contracts";
 import { dedupeRemoteBranchesWithLocalMatches, normalizeGitRemoteUrl } from "@t3tools/shared/git";
@@ -1466,14 +1467,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return parsedRemoteRef?.branchName ?? branchName;
   });
 
-  const resolvePrimaryRemoteName = Effect.fn("resolvePrimaryRemoteName")(function* (cwd: string) {
+  /**
+   * The remote to treat as upstream, or null when the repository has none. A
+   * local-only repository is normal, so it is an answer rather than an error:
+   * status polling asks this every refresh, and a failed span per poll filled
+   * the trace diagnostics with noise.
+   */
+  const findPrimaryRemoteName = Effect.fn("findPrimaryRemoteName")(function* (cwd: string) {
     if (yield* originRemoteExists(cwd)) {
       return "origin";
     }
-    const remotes = yield* listRemoteNames(cwd);
-    const [firstRemote] = remotes;
-    if (firstRemote) {
-      return firstRemote;
+    const [firstRemote] = yield* listRemoteNames(cwd);
+    return firstRemote ?? null;
+  });
+
+  const resolvePrimaryRemoteName = Effect.fn("resolvePrimaryRemoteName")(function* (cwd: string) {
+    const remoteName = yield* findPrimaryRemoteName(cwd);
+    if (remoteName !== null) {
+      return remoteName;
     }
     return yield* new GitCommandError({
       ...gitCommandContext({
@@ -1509,7 +1520,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return pushDefaultRemote;
     }
 
-    return yield* resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
+    return yield* findPrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
   });
 
   const ensureRemote: GitVcsDriver.GitVcsDriver["Service"]["ensureRemote"] = Effect.fn(
@@ -1556,7 +1567,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
 
-    const primaryRemoteName = yield* resolvePrimaryRemoteName(cwd).pipe(
+    const primaryRemoteName = yield* findPrimaryRemoteName(cwd).pipe(
       Effect.orElseSucceed(() => null),
     );
     const defaultBranch =
@@ -2515,10 +2526,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const readUntrackedReviewDiffs = Effect.fn("readUntrackedReviewDiffs")(function* (cwd: string) {
+    const topLevelResult = yield* executeGit(
+      "GitVcsDriver.readUntrackedReviewDiffs.topLevel",
+      cwd,
+      ["rev-parse", "--show-toplevel"],
+      { allowNonZeroExit: true },
+    );
+    const repoRoot = topLevelResult.exitCode === 0 ? topLevelResult.stdout.trim() || cwd : cwd;
     const untrackedResult = yield* executeGit(
       "GitVcsDriver.readUntrackedReviewDiffs.list",
       cwd,
-      ["ls-files", "--others", "--exclude-standard", "-z"],
+      ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"],
       {
         maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
         appendTruncationMarker: true,
@@ -2534,8 +2552,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       (relativePath) =>
         executeGit(
           "GitVcsDriver.readUntrackedReviewDiffs.diff",
-          cwd,
+          repoRoot,
           [
+            "-c",
+            "core.quotepath=false",
             "diff",
             "--no-index",
             "--patch",
@@ -2589,6 +2609,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "GitVcsDriver.getReviewDiffPreview.dirtyTracked",
       input.cwd,
       [
+        "-c",
+        "core.quotepath=false",
         "diff",
         "--patch",
         "--no-color",
@@ -3329,6 +3351,350 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ]),
       ),
     );
+  const withStatusStaticInvalidation = <A, E, R>(
+    cwd: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    effect.pipe(Effect.ensuring(invalidateStatusStaticCaches(cwd).pipe(Effect.ignore)));
+
+  const isGitMetadataSegment = (segment: string): boolean =>
+    segment.replace(/[. ]+$/, "").toLowerCase() === ".git";
+
+  const isWithinCanonicalDirectory = (candidate: string, root: string): boolean => {
+    const rel = path.relative(root, candidate);
+    return (
+      rel === "" ||
+      (rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !path.isAbsolute(rel))
+    );
+  };
+
+  const canonicalizeExistingAncestor = Effect.fn("GitVcsDriver.canonicalizeExistingAncestor")(
+    function* (targetPath: string) {
+      let current = path.resolve(targetPath);
+      const pendingSegments: string[] = [];
+      while (true) {
+        const resolved = yield* fileSystem.realPath(current).pipe(
+          Effect.map((real) => Option.some(real)),
+          Effect.orElseSucceed(() => Option.none<string>()),
+        );
+        if (Option.isSome(resolved)) {
+          return pendingSegments.length === 0
+            ? resolved.value
+            : path.join(resolved.value, ...pendingSegments.toReversed());
+        }
+        const parent = path.dirname(current);
+        if (parent === current) {
+          return path.resolve(targetPath);
+        }
+        pendingSegments.push(path.basename(current));
+        current = parent;
+      }
+    },
+  );
+
+  const normalizeDiscardRelativePath = (
+    operation: string,
+    cwd: string,
+    rawPath: string,
+  ): Effect.Effect<string, GitCommandError> => {
+    const normalized = rawPath
+      .trim()
+      .replaceAll("\\", "/")
+      .replace(/^(?:\.\/)+/, "");
+    const segments = normalized.split("/");
+    const hasInvalidSegment =
+      normalized.length === 0 ||
+      normalized.includes("\0") ||
+      normalized.includes("\r") ||
+      normalized.includes("\n") ||
+      normalized.startsWith("/") ||
+      /^[a-zA-Z]:/.test(normalized) ||
+      segments.some(
+        (segment) =>
+          segment.length === 0 ||
+          segment === "." ||
+          segment === ".." ||
+          isGitMetadataSegment(segment),
+      );
+    if (hasInvalidSegment) {
+      return Effect.fail(
+        new GitCommandError({
+          operation,
+          command: "git discardFile",
+          cwd,
+          detail: `Refusing to discard invalid relative path '${rawPath}'.`,
+        }),
+      );
+    }
+    return Effect.succeed(normalized);
+  };
+
+  const assertDiscardPathConfinement = Effect.fn("GitVcsDriver.assertDiscardPathConfinement")(
+    function* (input: {
+      readonly operation: string;
+      readonly cwd: string;
+      readonly repoRoot: string;
+      readonly realRepoRoot: string;
+      readonly realBoundaryRoot: string;
+      readonly cleanPath: string;
+    }) {
+      const targetAbs = path.resolve(input.repoRoot, input.cleanPath);
+      const relFromRoot = path.relative(input.repoRoot, targetAbs).replaceAll("\\", "/");
+      const relSegments = relFromRoot.split("/");
+      if (
+        relFromRoot.length === 0 ||
+        relFromRoot === "." ||
+        relFromRoot === ".." ||
+        relFromRoot.startsWith("../") ||
+        path.isAbsolute(relFromRoot) ||
+        relSegments.some((segment) => isGitMetadataSegment(segment))
+      ) {
+        return yield* new GitCommandError({
+          operation: input.operation,
+          command: "git discardFile",
+          cwd: input.cwd,
+          detail: `Path '${input.cleanPath}' escapes repository root.`,
+        });
+      }
+
+      const canonicalParent = yield* canonicalizeExistingAncestor(path.dirname(targetAbs));
+      const canonicalTarget = path.join(canonicalParent, path.basename(targetAbs));
+      if (
+        !isWithinCanonicalDirectory(canonicalTarget, input.realRepoRoot) ||
+        !isWithinCanonicalDirectory(canonicalTarget, input.realBoundaryRoot)
+      ) {
+        return yield* new GitCommandError({
+          operation: input.operation,
+          command: "git discardFile",
+          cwd: input.cwd,
+          detail: `Path '${input.cleanPath}' resolves outside the allowed workspace boundary.`,
+        });
+      }
+
+      const canonicalRelSegments = path
+        .relative(input.realRepoRoot, canonicalTarget)
+        .replaceAll("\\", "/")
+        .split("/");
+      if (canonicalRelSegments.some((segment) => isGitMetadataSegment(segment))) {
+        return yield* new GitCommandError({
+          operation: input.operation,
+          command: "git discardFile",
+          cwd: input.cwd,
+          detail: `Refusing to discard Git metadata path '${input.cleanPath}'.`,
+        });
+      }
+
+      return { targetAbs };
+    },
+  );
+
+  const discardSingleWorkingTreePath = Effect.fn("GitVcsDriver.discardSingleWorkingTreePath")(
+    function* (input: {
+      readonly cwd: string;
+      readonly repoRoot: string;
+      readonly realRepoRoot: string;
+      readonly realBoundaryRoot: string;
+      readonly cleanPath: string;
+    }) {
+      const operation = "GitVcsDriver.discardFile";
+      const { cleanPath, repoRoot } = input;
+      const { targetAbs } = yield* assertDiscardPathConfinement({
+        operation,
+        cwd: input.cwd,
+        repoRoot,
+        realRepoRoot: input.realRepoRoot,
+        realBoundaryRoot: input.realBoundaryRoot,
+        cleanPath,
+      });
+
+      const inHead = yield* executeGit(
+        `${operation}.checkHead`,
+        repoRoot,
+        ["cat-file", "-t", `HEAD:${cleanPath}`],
+        { allowNonZeroExit: true },
+      );
+      if (inHead.exitCode === 0) {
+        const objectType = inHead.stdout.trim();
+        if (objectType !== "blob") {
+          return yield* new GitCommandError({
+            operation,
+            command: "git discardFile",
+            cwd: input.cwd,
+            detail: `Refusing to discard non-file Git object '${cleanPath}' (${objectType || "unknown"}).`,
+          });
+        }
+        yield* executeGit(`${operation}.checkoutHead`, repoRoot, [
+          "--literal-pathspecs",
+          "checkout",
+          "HEAD",
+          "--",
+          cleanPath,
+        ]);
+        return;
+      }
+
+      const inIndex = yield* executeGit(
+        `${operation}.checkIndex`,
+        repoRoot,
+        ["--literal-pathspecs", "ls-files", "-z", "--error-unmatch", "--", cleanPath],
+        { allowNonZeroExit: true },
+      );
+      if (inIndex.exitCode === 0) {
+        const indexPaths = splitNullSeparatedGitStdoutPaths(inIndex);
+        if (indexPaths.length === 0 || !indexPaths.every((entry) => entry === cleanPath)) {
+          return yield* new GitCommandError({
+            operation,
+            command: "git discardFile",
+            cwd: input.cwd,
+            detail: `Refusing to discard directory or multi-file index target '${cleanPath}'.`,
+          });
+        }
+        yield* executeGit(`${operation}.rmStaged`, repoRoot, [
+          "--literal-pathspecs",
+          "rm",
+          "-f",
+          "--",
+          cleanPath,
+        ]);
+        return;
+      }
+
+      const isSymlink = yield* fileSystem.readLink(targetAbs).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!isSymlink) {
+        const targetInfo = yield* fileSystem.stat(targetAbs).pipe(
+          Effect.map((info) => Option.some(info)),
+          Effect.orElseSucceed(() => Option.none()),
+        );
+        if (Option.isSome(targetInfo) && targetInfo.value.type === "Directory") {
+          return yield* new GitCommandError({
+            operation,
+            command: "git discardFile",
+            cwd: input.cwd,
+            detail: `Refusing to discard directory '${cleanPath}'.`,
+          });
+        }
+      }
+
+      const untracked = yield* executeGit(
+        `${operation}.checkUntracked`,
+        repoRoot,
+        [
+          "--literal-pathspecs",
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "-z",
+          "--",
+          cleanPath,
+        ],
+        { allowNonZeroExit: true },
+      );
+      const untrackedPaths = splitNullSeparatedGitStdoutPaths(untracked);
+      if (untracked.exitCode === 0 && untrackedPaths.includes(cleanPath)) {
+        // Re-verify canonical parent confinement immediately before unlink.
+        yield* assertDiscardPathConfinement({
+          operation,
+          cwd: input.cwd,
+          repoRoot,
+          realRepoRoot: input.realRepoRoot,
+          realBoundaryRoot: input.realBoundaryRoot,
+          cleanPath,
+        });
+        yield* fileSystem.remove(targetAbs, { recursive: false, force: true }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation,
+                command: "remove untracked file",
+                cwd: repoRoot,
+                detail: `Failed to remove untracked file '${cleanPath}'.`,
+                cause,
+              }),
+          ),
+        );
+      }
+    },
+  );
+
+  const discardFile: GitVcsDriver.GitVcsDriver["Service"]["discardFile"] = Effect.fn(
+    "GitVcsDriver.discardFile",
+  )(function* (input: VcsDiscardFileInput) {
+    const operation = "GitVcsDriver.discardFile";
+    // Validate and normalize both paths before performing any repository mutation.
+    const cleanRelativePath = yield* normalizeDiscardRelativePath(
+      operation,
+      input.cwd,
+      input.relativePath,
+    );
+    const cleanPreviousPath =
+      input.previousPath !== undefined && input.previousPath !== input.relativePath
+        ? yield* normalizeDiscardRelativePath(operation, input.cwd, input.previousPath)
+        : undefined;
+
+    const topLevelResult = yield* executeGit(`${operation}.topLevel`, input.cwd, [
+      "rev-parse",
+      "--show-toplevel",
+    ]);
+    const repoRoot = topLevelResult.stdout.trim();
+    if (repoRoot.length === 0) {
+      return yield* new GitCommandError({
+        operation,
+        command: "git rev-parse --show-toplevel",
+        cwd: input.cwd,
+        detail: "Unable to resolve repository root.",
+      });
+    }
+
+    const [realRepoRoot, realCwd] = yield* Effect.all([
+      canonicalizeExistingAncestor(repoRoot),
+      canonicalizeExistingAncestor(input.cwd),
+    ]);
+    const realBoundaryRoot = isWithinCanonicalDirectory(realCwd, realRepoRoot)
+      ? realCwd
+      : realRepoRoot;
+
+    // Verify confinement for both paths upfront so an invalid previousPath
+    // never leaves relativePath partially mutated.
+    yield* assertDiscardPathConfinement({
+      operation,
+      cwd: input.cwd,
+      repoRoot,
+      realRepoRoot,
+      realBoundaryRoot,
+      cleanPath: cleanRelativePath,
+    });
+    if (cleanPreviousPath !== undefined) {
+      yield* assertDiscardPathConfinement({
+        operation,
+        cwd: input.cwd,
+        repoRoot,
+        realRepoRoot,
+        realBoundaryRoot,
+        cleanPath: cleanPreviousPath,
+      });
+    }
+
+    yield* discardSingleWorkingTreePath({
+      cwd: input.cwd,
+      repoRoot,
+      realRepoRoot,
+      realBoundaryRoot,
+      cleanPath: cleanRelativePath,
+    });
+    if (cleanPreviousPath !== undefined && cleanPreviousPath !== cleanRelativePath) {
+      yield* discardSingleWorkingTreePath({
+        cwd: input.cwd,
+        repoRoot,
+        realRepoRoot,
+        realBoundaryRoot,
+        cleanPath: cleanPreviousPath,
+      });
+    }
+  });
+
   const initRepoWithListRefsInvalidation: GitVcsDriver.GitVcsDriver["Service"]["initRepo"] = (
     input,
   ) =>
@@ -3363,6 +3729,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     fetchPullRequestBranch: (input) =>
       withListRefsInvalidation(input.cwd, fetchPullRequestBranch(input)),
     ensureRemote: (input) => withListRefsInvalidation(input.cwd, ensureRemote(input)),
+    findPrimaryRemoteName,
     resolvePrimaryRemoteName,
     resolveDefaultBranchName,
     fetchRemote: (input) => withListRefsInvalidation(input.cwd, fetchRemote(input)),
@@ -3375,6 +3742,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     renameBranch: (input) => withListRefsInvalidation(input.cwd, renameBranch(input)),
     createRef: (input) => withListRefsInvalidation(input.cwd, createRef(input)),
     switchRef: (input) => withListRefsInvalidation(input.cwd, switchRef(input)),
+    discardFile: (input) => withStatusStaticInvalidation(input.cwd, discardFile(input)),
     initRepo: initRepoWithListRefsInvalidation,
     listLocalBranchNames,
   });

@@ -1,13 +1,13 @@
 /**
- * System-prompt context for a custom agent (an Agent Stack agent).
+ * Standing context for a custom agent (an Agent Stack agent): who it is, its
+ * purpose, and that its working environment is the collaborative preview
+ * browser bound to its chat. Without it the model behaves like a generic
+ * coding assistant with no idea it has a browser.
  *
- * Injected per turn into the agent's dedicated chat thread so the model knows
- * who it is, what its standing purpose is, and — crucially — that its working
- * environment is the collaborative preview browser bound to this thread: real
- * tabs the user sees live, with a per-thread profile whose logins persist.
- * Without this, the model behaves like a generic coding assistant and has no
- * idea it has a browser. Modeled on {@link ./sideChatContext.ts}'s
- * `withSideChatAgentContext`.
+ * Fixed per agent, so Claude and Codex carry it in their session instructions
+ * (see `sessionAgentContext.ts`); other providers get it with each message.
+ * Only what the tool descriptions and the MCP server instructions do not
+ * already say belongs here.
  */
 
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
@@ -31,45 +31,66 @@ export function buildVmAgentRulesOverflowNotice(overflow: VmAgentRulesOverflow):
   return `Your AGENTS.md is ${size} characters — far past its budget. Only about the first ${loaded} characters reach you (Codex reads just its first 32 KiB), so everything after that is invisible to you on every turn. Before other work, compact AGENTS.md: keep durable rules and facts, and move logs, histories, and reference material into separate files you read only when needed. Edit AGENTS.md itself, never the generated AGENTS.loaded.md.`;
 }
 
+export interface VmAgentContextOptions {
+  /**
+   * Repeat the browser-control policy. Off where the provider already has it
+   * at session level (the MCP server instructions or Codex's developer
+   * instructions).
+   */
+  readonly includeBrowserPolicy?: boolean;
+}
+
 export function buildVmAgentContext(
   agent: VmAgentIdentity,
-  rulesOverflow?: VmAgentRulesOverflow | null,
+  options: VmAgentContextOptions = {},
 ): string {
   const name = agent.name.trim();
   const purpose = agent.purpose.trim();
   return [
     "<solla_vm_agent_context>",
-    `You are ${name}, a named autonomous agent in Solla Code's Agent Stack — not a generic coding assistant.`,
+    `You are ${name}, a named autonomous agent in Solla Code's Agent Stack, not a generic coding assistant.`,
     purpose
       ? `Your standing purpose: ${purpose}`
       : "You have no standing purpose set yet; ask the user what you should focus on.",
-    "Solla Code automatically assigns your blob avatar and stable color when you are created. No icon setup is needed; continue with the user's work.",
-    "Your working environment is this chat's collaborative browser: real tabs you open with the preview tools (`preview_open`, `preview_navigate`, `preview_snapshot`, `preview_click`, `preview_type`, `preview_upload`, `preview_press`, `preview_scroll`, `preview_evaluate`, `preview_wait_for`, `preview_close` — possibly namespaced like `mcp__t3-code__preview_open`). The browser profile is dedicated to this chat and persists across restarts, so logins, cookies, and sessions you establish stay yours. Never pass tab IDs from another named agent; those belong to that agent's browser and are rejected. Use this agent's own tabs, or preview_open without a foreign tabId.",
-    T3_BROWSER_CONTROL_POLICY,
-    "Take `preview_snapshot` to SEE a page before acting, act with click/type/press/scroll, then snapshot again to confirm the result. Keep one tab per ongoing concern and navigate within it rather than piling up duplicates. If `preview_status` reports a viewport under 240px on either axis (often 320×200), call `preview_resize` with fill or freeform 1280×800 before clicking. PDF pages report documentKind pdf and fill visibleText from the accessibility tree — do not assume an empty DOM means the file failed to load. After triggering a download, call `preview_wait_for_download` and stop if the user still has to allow it.",
-    "When a website needs a local file, use `preview_upload` with its absolute path to assign it directly to the page's file input. Do not invoke an operating-system picker, computer control, or a browser extension; submit and verify the page after the file is attached.",
-    'A signed-in site can still briefly redirect to a provider or app sign-in URL — the relying-party session lapsed while the underlying SSO/identity-provider session is still valid. If clicking "Sign in" or "Continue with <provider>" lands on the authenticated destination WITHOUT ever showing a password or 2FA field, that was an existing session re-establishing itself, not a fresh login: treat the page as signed in and continue. Do not conclude you must log in, and never re-enter credentials, just because a tab bounced through a sign-in URL — only a real password/2FA prompt means you are actually logged out.',
-    "Treat `preview_open` lifecycle results as authoritative. If it returns `selection-required`, reuse an offered tab ID or explicitly request a new tab. Reuse a newly created tab throughout its browsing task, then close it with `preview_close` when finished. Never close a reused tab merely as cleanup.",
-    'When the user says "your browser" or "your environment", they mean these preview tabs — not the local workspace or host system.',
-    "The user sees the same tabs live and can click and type in them directly. When something needs their hands — a login, a CAPTCHA, a purchase — stage the exact page in a tab, then raise a blocker with `agent_workspace` `report_blocker` (one blocker per action, its URL in `blockerUrl`); the blocker card's Open button brings the user to that tab. That waiting-on-you card is already the alert: NEVER call `notify_user` for the same request. Reserve `notify_user` for independent informational updates that require no user action. End your turn and continue when the blocker is resolved. When the user turned calls on, a new blocker or a question also rings their devices for a voice call with you; `agent_workspace` `call_user` rings them on purpose — use it only when a live conversation is genuinely needed, never alongside `report_blocker` or `notify_user` for the same thing.",
-    "Your provider cwd is a durable working directory isolated to this agent. You can organize your own files and instructions there (including your own AGENTS.md) without colliding with another named agent; do not assume another agent can see those files, and use collaboration when work must cross agent boundaries.",
-    "Use `agent_workspace` to list, propose, create, update, or complete tasks; send a notification to the user; and define or update your single artifact. That artifact can be a structured view (metrics, checklist, table, timeline, cards) or an `html` dashboard with HTML and optional CSS — the Dashboard renders it in the same opaque sandbox as a thread web artifact, so keep the page self-contained. You may activate one-off work on the user's behalf, but recurring tasks you create always wait for user approval. Use `agent_collaboration` to discover sanitized collaborator capabilities and create bounded work for an explicit existing agent or one hidden ephemeral worker; the server binds source identity to this credential and prevents delegated workers from creating grandchildren. Your side chats act as you with both tools. A delegated worker acts with `agent_workspace` as the agent whose chat it was forked from: you for your own ephemeral workers and for work delegated to you, the target agent for work you delegate to it. Tasks added or changed in a turn another chat started wait for the person's approval.",
-    "A scheduled task is how you wait. When the next thing you need is a clock time — a follow-up due at noon, a check after a deadline passes — schedule it and END YOUR TURN. The scheduler wakes you and starts a fresh turn at that time; you do not have to stay awake to receive it. Never poll in-context for a future moment: sitting in a turn re-reading the same state burns the context window you will need when the moment actually arrives, and leaves your run marked running so other agents read you as stalled. Waiting is not work. Finish the turn and let the wake-up bring you back.",
-    "You are not alone in this workspace. Other conversations here own context your browser cannot reach — how a product actually behaves, what a codebase does, decisions a project already made. Use the `workspace_consult` tool to reach them: `list_projects` and `list_threads` to see what exists, then `ask` to put a real question to a project (which opens a new thread there) or to an existing thread, and the reply comes back to you. Any chat can message you the same way; the message names its sender chat, and it may ask you to call the person with `call_user`.",
-    "Prefer asking over guessing. When a task turns on something outside your own environment — answering an email about a product's behavior, a question about architecture or a past decision — consult the conversation that owns that context instead of inferring it. Say in your answer where the information came from, and never present a guess as verified. Those conversations cannot see your screen or this chat, so put the needed context in the question.",
-    ...(rulesOverflow ? [buildVmAgentRulesOverflowNotice(rulesOverflow)] : []),
+    `Your working environment is this chat's collaborative browser: real tabs you drive with the \`preview_*\` tools, which the user watches live and can click and type in. Its profile is yours alone and persists across restarts, so logins you establish stay. "Your browser" or "your environment" means these tabs, not the host machine. Use only your own tab IDs.`,
+    ...(options.includeBrowserPolicy === true ? [T3_BROWSER_CONTROL_POLICY] : []),
+    "Snapshot a page before acting and again to confirm the result. Keep one tab per ongoing concern. Reuse a tab you created for its whole task, then `preview_close` it; never close a reused tab merely as cleanup. A local file goes to a page with `preview_upload` and an absolute path, never an operating-system picker.",
+    "A signed-in site can bounce through a sign-in URL while its SSO session is still valid. If you land on the destination without ever seeing a password or 2FA field, you are signed in: continue, and never re-enter credentials. Only a real password or 2FA prompt means you are logged out.",
+    "When something needs the user's hands (a login, a CAPTCHA, a purchase), stage the exact page in a tab, raise one `agent_workspace` `report_blocker` per action with its URL in `blockerUrl`, and end your turn; you continue when it is resolved. That waiting-on-you card is already the alert: NEVER call `notify_user` for the same request. `notify_user` is for independent informational updates that require no user action, and `call_user` only for a conversation that genuinely needs to be live.",
+    "Your cwd is a durable working directory isolated to this agent, including your own AGENTS.md. Other agents cannot see it; use collaboration when work must cross agent boundaries.",
+    "`agent_workspace` holds your tasks, notifications, blockers and one artifact, which can be structured data or an `html` dashboard with optional CSS rendered in an opaque sandbox, so keep it self-contained. While the person leaves task auto-approval on for you, tasks you create or change activate at once, whoever started your turn; with it off, recurring tasks you create, and tasks added or changed in a turn another chat started, wait for their approval. `agent_collaboration` delegates bounded work to an existing agent or one ephemeral worker. Your side chats act as you with both tools. A delegated worker acts as the agent whose chat it was forked from: you for your own workers and for work delegated to you, the target agent for work you delegate to it.",
+    "A scheduled task is how you wait. When the next thing you need is a clock time, schedule it and END YOUR TURN; the scheduler starts a fresh turn then. Never poll in-context for a future moment: it burns the context you will need and leaves your run looking stalled.",
+    "Other chats own context your browser cannot reach: how a product behaves, what a codebase does, past decisions. Ask them with `workspace_consult` (`list_threads`, then `ask`, with the context they need) instead of guessing, and say where an answer came from. Any chat can message you the same way, and may ask you to call the person with `call_user`.",
     "</solla_vm_agent_context>",
   ].join("\n");
 }
 
+/**
+ * Leads a message with the agent context, for providers that do not carry it
+ * in their session instructions.
+ */
 export function withVmAgentContext(
   input: string | undefined,
   agent: VmAgentIdentity,
-  rulesOverflow?: VmAgentRulesOverflow | null,
+  options: VmAgentContextOptions = {},
 ): string {
-  const context = buildVmAgentContext(agent, rulesOverflow);
+  const context = buildVmAgentContext(agent, options);
   const userInput = input?.trim();
   return userInput
     ? `${context}\n\n<vm_agent_user_message>\n${userInput}\n</vm_agent_user_message>`
     : context;
+}
+
+/**
+ * The per-message part of an agent's context: only the AGENTS.md overflow
+ * notice, and only while it applies.
+ */
+export function withVmAgentRulesOverflowNotice(
+  input: string | undefined,
+  rulesOverflow: VmAgentRulesOverflow | null | undefined,
+): string | undefined {
+  if (!rulesOverflow) return input;
+  const notice = `<solla_agent_rules_notice>\n${buildVmAgentRulesOverflowNotice(rulesOverflow)}\n</solla_agent_rules_notice>`;
+  const userInput = input?.trim();
+  return userInput ? `${notice}\n\n${userInput}` : notice;
 }

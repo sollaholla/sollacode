@@ -59,6 +59,7 @@ import { OrchestrationEngineLive } from "./OrchestrationEngine.ts";
 import { OrchestrationProjectionPipelineLive } from "./ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "./ProjectionSnapshotQuery.ts";
 import {
+  contextCompactionSummary,
   ProviderRuntimeIngestionLive,
   runtimeEventWorkObservation,
   runtimeEventToActivities,
@@ -605,6 +606,7 @@ function createProviderServiceHarness() {
     respondToUserInput: () => unsupported(),
     stopSession: () => unsupported(),
     discardSessionHistory: () => unsupported(),
+    compactIdleSession: () => unsupported(),
     listSessions: () => Effect.succeed([...runtimeSessions]),
     getCapabilities: () => Effect.succeed({ sessionModelSwitch: "in-session" }),
     getInstanceInfo: (instanceId) => {
@@ -1576,6 +1578,146 @@ describe("ProviderRuntimeIngestion", () => {
         String(message.id).startsWith("browser-tab-cleanup-message:"),
       ),
     ).toBe(false);
+  });
+
+  it("accepts the start of a successor turn the provider runs after a stop", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const stoppedTurnId = asTurnId("turn-before-send-now");
+    const successorTurnId = asTurnId("turn-after-send-now");
+
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-send-now-first-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      createdAt: "2026-11-13T21:05:00.000Z",
+      turnId: stoppedTurnId,
+    });
+    await harness.drain();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("cmd-send-now-stop"),
+        threadId,
+        turnId: stoppedTurnId,
+        createdAt: "2026-11-13T21:07:02.000Z",
+      }),
+    );
+    // Stop settles the session row with no active turn, as the reactor does.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-send-now-stop-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "interrupted",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          updatedAt: "2026-11-13T21:07:02.838Z",
+          lastError: null,
+        },
+        createdAt: "2026-11-13T21:07:02.838Z",
+      }),
+    );
+    expect(
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId)?.latestTurn
+        ?.state,
+    ).toBe("interrupted");
+
+    // Send now starts the queued message on the same provider session. Its
+    // pending row is already gone, so only the live session vouches for it.
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "full-access",
+      threadId,
+      activeTurnId: successorTurnId,
+      createdAt: "2026-11-13T21:07:03.000Z",
+      updatedAt: "2026-11-13T21:07:03.000Z",
+    });
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-send-now-successor-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      createdAt: "2026-11-13T21:07:03.050Z",
+      turnId: successorTurnId,
+    });
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.session?.status).toBe("running");
+    expect(thread?.session?.activeTurnId).toBe(successorTurnId);
+    expect(thread?.latestTurn).toMatchObject({ turnId: successorTurnId, state: "running" });
+  });
+
+  it("still drops a late start after a stop when the provider is not running it", async () => {
+    const harness = await createHarness();
+    const threadId = asThreadId("thread-1");
+    const stoppedTurnId = asTurnId("turn-stopped-for-good");
+
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-stopped-for-good-started"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      createdAt: "2026-11-13T21:05:00.000Z",
+      turnId: stoppedTurnId,
+    });
+    await harness.drain();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("cmd-stopped-for-good"),
+        threadId,
+        turnId: stoppedTurnId,
+        createdAt: "2026-11-13T21:06:00.000Z",
+      }),
+    );
+    // Stop settles the session row with no active turn, as the reactor does.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-stopped-for-good-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "interrupted",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          updatedAt: "2026-11-13T21:06:00.100Z",
+          lastError: null,
+        },
+        createdAt: "2026-11-13T21:06:00.100Z",
+      }),
+    );
+    harness.setProviderSession({
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "ready",
+      runtimeMode: "full-access",
+      threadId,
+      createdAt: "2026-11-13T21:06:00.000Z",
+      updatedAt: "2026-11-13T21:06:00.000Z",
+    });
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-stopped-for-good-flushed"),
+      provider: ProviderDriverKind.make("codex"),
+      threadId,
+      createdAt: "2026-11-13T21:06:01.000Z",
+      turnId: asTurnId("turn-flushed-after-stop"),
+    });
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.session?.status).not.toBe("running");
+    expect(thread?.latestTurn).toMatchObject({ turnId: stoppedTurnId, state: "interrupted" });
   });
 
   it("does not enqueue browser cleanup after a streamed Agent stop and late success", async () => {
@@ -5750,6 +5892,16 @@ describe("ProviderRuntimeIngestion", () => {
       (candidate: ProviderRuntimeTestActivity) => candidate.kind === "context-compaction",
     );
     expect(activity?.summary).toBe("Context compacted");
+    // A compaction Solla asked for says why on its row.
+    expect(contextCompactionSummary({ idleCompaction: "onReturn" })).toBe(
+      "Context compacted before sending: its cached copy had expired",
+    );
+    expect(contextCompactionSummary({ idleCompaction: "beforeCacheExpires" })).toBe(
+      "Context compacted while idle, before its cached copy expired",
+    );
+    expect(contextCompactionSummary({ compact_metadata: { trigger: "auto" } })).toBe(
+      "Context compacted",
+    );
     expect(activity?.tone).toBe("info");
   });
 
@@ -6294,5 +6446,74 @@ describe("ProviderRuntimeIngestion", () => {
     );
     expect(thread.session?.status).toBe("error");
     expect(thread.session?.lastError).toBe("runtime still processed");
+  });
+
+  it("preserves paused error status and lastError when idle reaping exits the subprocess or session_state:idle arrives late", async () => {
+    const harness = await createHarness();
+    const errorMessage =
+      "You've hit your weekly limit · resets Dec 5 at 1am (America/New_York) · out of usage credits";
+
+    harness.emit({
+      type: "turn.started",
+      eventId: asEventId("evt-limit-turn-started"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-limit"),
+    });
+    harness.emit({
+      type: "runtime.error",
+      eventId: asEventId("evt-limit-runtime-error"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:01.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-limit"),
+      payload: { message: errorMessage },
+    });
+    harness.emit({
+      type: "turn.completed",
+      eventId: asEventId("evt-limit-turn-failed"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:02.000Z",
+      threadId: asThreadId("thread-1"),
+      turnId: asTurnId("turn-limit"),
+      payload: { state: "failed", errorMessage },
+    });
+
+    const paused = await waitForThread(
+      harness.readModel,
+      (entry) =>
+        entry.session?.status === "error" &&
+        entry.session?.activeTurnId === null &&
+        entry.session?.lastError === errorMessage,
+    );
+    const pausedUpdatedAt = paused.session?.updatedAt;
+
+    // A trailing session_state:idle right after the failed turn must not erase the error.
+    harness.emit({
+      type: "session.state.changed",
+      eventId: asEventId("evt-limit-trailing-idle"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:03.000Z",
+      threadId: asThreadId("thread-1"),
+      payload: { state: "ready", reason: "session_state:idle" },
+    });
+    // Idle reaping 30 minutes later stops the subprocess without clearing the paused state.
+    harness.emit({
+      type: "session.exited",
+      eventId: asEventId("evt-limit-idle-reap-exit"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:31:00.000Z",
+      threadId: asThreadId("thread-1"),
+    });
+    await harness.drain();
+
+    const after = (await harness.readModel()).threads.find(
+      (entry) => entry.id === asThreadId("thread-1"),
+    );
+    expect(after?.session?.status).toBe("error");
+    expect(after?.session?.activeTurnId).toBeNull();
+    expect(after?.session?.lastError).toBe(errorMessage);
+    expect(after?.session?.updatedAt).toBe(pausedUpdatedAt);
   });
 });

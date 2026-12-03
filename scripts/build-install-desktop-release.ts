@@ -77,9 +77,13 @@ export function resolveReleaseArtifactPath(input: {
   readonly version: string;
   readonly architecture: "arm64" | "x64";
 }): string {
+  // Each platform builds into its own folder, so a Mac and a Windows build can
+  // run at once without electron-builder's files colliding, and release
+  // retention keeps the newest few of each.
   return NodePath.join(
     input.repoRoot,
     "release",
+    "mac",
     `Solla-Code-${input.version}-${input.architecture}.zip`,
   );
 }

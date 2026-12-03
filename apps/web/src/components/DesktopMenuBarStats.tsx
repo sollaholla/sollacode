@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { DesktopMenuBarChat, DesktopMenuBarStats } from "@t3tools/contracts";
 
 import { useThreadShells } from "~/state/entities";
+import { useInboxNotificationCount } from "../state/threadNotifications";
 import { resolveSidebarV2Status } from "./Sidebar.logic";
 
 const STATUS_ORDER = { waiting: 0, working: 1, paused: 2 } as const;
@@ -20,6 +21,7 @@ function menuBarStatus(status: ReturnType<typeof resolveSidebarV2Status>) {
  */
 export function DesktopMenuBarStats() {
   const threads = useThreadShells();
+  const notificationCount = useInboxNotificationCount();
   const stats = useMemo<DesktopMenuBarStats>(() => {
     const nowMs = Date.now();
     const chats = threads.flatMap((thread): ReadonlyArray<DesktopMenuBarChat> => {
@@ -51,12 +53,13 @@ export function DesktopMenuBarStats() {
     const count = (status: DesktopMenuBarChat["status"]) =>
       chats.filter((chat) => chat.status === status).length;
     return {
+      notificationCount,
       working: count("working"),
       waiting: count("waiting"),
       paused: count("paused"),
       chats: chats.toSorted((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]),
     };
-  }, [threads]);
+  }, [notificationCount, threads]);
 
   const lastPublished = useRef("");
   useEffect(() => {

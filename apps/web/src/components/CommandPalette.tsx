@@ -16,6 +16,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  isQuickChatProjectId,
+  QUICK_CHAT_PROJECT_NAME,
   type DesktopWslState,
   type EnvironmentId,
   type FilesystemBrowseResult,
@@ -25,12 +27,13 @@ import {
   type SourceControlRepositoryInfo,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useTheme } from "../hooks/useTheme";
 import { COLOR_THEMES, THEME_CHOICE_GROUPS, themeChoiceLabel } from "../theme/colorThemes";
 import * as Option from "effect/Option";
 import {
   ArrowLeftIcon,
+  Code2Icon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderIcon,
@@ -65,6 +68,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { useClientSettings } from "../hooks/useSettings";
 import { openWelcomeTourReplay } from "./onboarding/welcomeTourStore";
 import { readLocalApi } from "../localApi";
@@ -76,10 +80,11 @@ import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
-import { useListedProjects, useThreadShells } from "../state/entities";
+import { useListedProjects, useProjects, useThreadShells } from "../state/entities";
 import { useThreadSearch } from "../state/queries";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { searchSettings } from "./settings/settingsSearchIndex";
+import { useMessagesHostIsMac } from "./settings/messagesHost";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import {
   appendBrowsePathSegment,
@@ -95,11 +100,11 @@ import {
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
-import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPanelStore";
 import { getLatestThreadForProject, sortThreads } from "../lib/threadSort";
 import { cn, isMacPlatform, isWindowsPlatform, newProjectId } from "../lib/utils";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { buildThreadRouteParams, resolveThreadRouteTarget } from "../threadRoutes";
+import { buildThreadRouteParams } from "../threadRoutes";
 import {
   applyWslEnvironmentConfiguration,
   parseWslUncPath,
@@ -395,10 +400,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   const clearOpenIntent = useCallback(() => dispatch({ _tag: "ClearOpenIntent" }), []);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
-  const routeTarget = useParams({
-    strict: false,
-    select: (params) => resolveThreadRouteTarget(params),
-  });
+  const routeTarget = useRouteThreadTarget();
   const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
   const terminalOpen = useTerminalUiStateStore((state) =>
     routeThreadRef
@@ -408,7 +410,9 @@ export function CommandPalette({ children }: { children: ReactNode }) {
   );
   const previewOpen = useRightPanelStore((state) =>
     routeThreadRef
-      ? selectActiveRightPanel(state.byThreadKey, routeThreadRef) === "preview"
+      ? selectVisibleRightPanelSurfaces(state.byThreadKey, routeThreadRef).some(
+          (surface) => surface.kind === "preview",
+        )
       : false,
   );
 
@@ -631,6 +635,16 @@ function OpenCommandPaletteDialog(props: {
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const projects = useListedProjects();
+  const allProjects = useProjects();
+  const quickChatProject = useMemo(() => {
+    const candidates = allProjects.filter((project) => isQuickChatProjectId(project.id));
+    if (candidates.length === 0) return null;
+    if (primaryEnvironmentId !== null) {
+      const primary = candidates.find((project) => project.environmentId === primaryEnvironmentId);
+      if (primary) return primary;
+    }
+    return candidates[0] ?? null;
+  }, [allProjects, primaryEnvironmentId]);
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const threads = useThreadShells();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -1024,10 +1038,34 @@ function OpenCommandPaletteDialog(props: {
     [openProjectFromSearch, pickerProjects, projectGroupByTargetKey, remoteProjectMarker],
   );
 
+  const noProjectThreadItem = useMemo<CommandPaletteActionItem | null>(() => {
+    if (!quickChatProject) return null;
+    return {
+      kind: "action",
+      value: `new-thread-in:${quickChatProject.environmentId}:${quickChatProject.id}`,
+      searchTerms: [
+        QUICK_CHAT_PROJECT_NAME,
+        "quick chat",
+        "no project",
+        "general",
+        "chat",
+        "direct",
+        "without project",
+      ],
+      title: QUICK_CHAT_PROJECT_NAME,
+      description: "Start a quick chat without a project",
+      icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await handleNewThread(scopeProjectRef(quickChatProject.environmentId, quickChatProject.id));
+      },
+    };
+  }, [handleNewThread, quickChatProject]);
+
   const projectThreadItems = useMemo(
     () =>
-      enumerateCommandPaletteItems(
-        buildProjectActionItems({
+      enumerateCommandPaletteItems([
+        ...(noProjectThreadItem ? [noProjectThreadItem] : []),
+        ...buildProjectActionItems({
           projects: pickerProjects,
           valuePrefix: "new-thread-in",
           searchTerms: (project) => {
@@ -1060,10 +1098,11 @@ function OpenCommandPaletteDialog(props: {
             );
           },
         }),
-      ),
+      ]),
     [
       contextualProjectRef,
       handleNewThread,
+      noProjectThreadItem,
       pickerProjects,
       projectGroupByTargetKey,
       remoteProjectMarker,
@@ -1159,10 +1198,12 @@ function OpenCommandPaletteDialog(props: {
       ),
     [navigate, threadSearch.matches, threadSearchQuery, unarchiveThread],
   );
+  const messagesHost = useMessagesHostIsMac();
   const settingsSearchItems = useMemo(
     () =>
       searchSettings(threadSearchQuery, undefined, {
         includeDesktopOnly: window.desktopBridge?.permissions !== undefined,
+        includeMacHostOnly: messagesHost,
       }).map(
         (result): CommandPaletteActionItem => ({
           kind: "action",
@@ -1177,7 +1218,7 @@ function OpenCommandPaletteDialog(props: {
           },
         }),
       ),
-    [navigate, threadSearchQuery],
+    [messagesHost, navigate, threadSearchQuery],
   );
 
   const pushPaletteView = useCallback(
@@ -1523,17 +1564,29 @@ function OpenCommandPaletteDialog(props: {
     ...agentRenameItems,
   ];
 
-  if (projects.length > 0) {
-    const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      (currentProjectId ? (projectTitleById.get(currentProjectId) ?? null) : null);
+  if (projects.length > 0 || quickChatProject !== null) {
+    const isCurrentQuickChat = currentProjectId !== null && isQuickChatProjectId(currentProjectId);
+    const activeProjectTitle = isCurrentQuickChat
+      ? QUICK_CHAT_PROJECT_NAME
+      : (projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
+        (currentProjectId ? (projectTitleById.get(currentProjectId) ?? null) : null));
 
     if (activeProjectTitle) {
       actionItems.push({
         kind: "action",
         value: "action:new-thread",
-        searchTerms: ["new thread", "chat", "create", "draft"],
-        title: (
+        searchTerms: [
+          "new thread",
+          "chat",
+          "create",
+          "draft",
+          ...(isCurrentQuickChat ? ["quick chat", "no project"] : []),
+        ],
+        title: isCurrentQuickChat ? (
+          <>
+            New quick chat (<span className="font-semibold">{QUICK_CHAT_PROJECT_NAME}</span>)
+          </>
+        ) : (
           <>
             New thread in <span className="font-semibold">{activeProjectTitle}</span>
           </>
@@ -1541,6 +1594,12 @@ function OpenCommandPaletteDialog(props: {
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
+          if (isCurrentQuickChat && quickChatProject) {
+            await handleNewThread(
+              scopeProjectRef(quickChatProject.environmentId, quickChatProject.id),
+            );
+            return;
+          }
           await startNewThreadFromContext({
             activeDraftThread,
             activeThread: activeThread ?? undefined,
@@ -1551,16 +1610,72 @@ function OpenCommandPaletteDialog(props: {
       });
     }
 
-    actionItems.push({
-      kind: "submenu",
-      value: "action:new-thread-in",
-      searchTerms: ["new thread", "project", "pick", "choose", "select"],
-      title: "New thread in...",
-      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-      addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
-      groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
-    });
+    if (projectThreadItems.length > 0) {
+      actionItems.push({
+        kind: "submenu",
+        value: "action:new-thread-in",
+        searchTerms: [
+          "new thread",
+          "project",
+          "pick",
+          "choose",
+          "select",
+          "no project",
+          "quick chat",
+        ],
+        title: "New thread in...",
+        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
+        groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
+      });
+    }
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-code-ide",
+    searchTerms: ["code", "ide", "editor", "explorer", "debug", "git blame", "autocomplete"],
+    title: "Open Code IDE",
+    disabled: (!activeThread && !activeDraftThread) || currentProjectId === null,
+    icon: <Code2Icon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      const targetRef = activeThread
+        ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+        : activeDraftThread
+          ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
+          : null;
+      if (!targetRef) return;
+      useRightPanelStore.getState().open(targetRef, "code");
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:open-simulator",
+    searchTerms: [
+      "simulator",
+      "emulator",
+      "ios",
+      "android",
+      "iphone",
+      "ipad",
+      "pixel",
+      "device",
+      "mobile preview",
+    ],
+    title: "Open Simulator",
+    disabled: !activeThread && !activeDraftThread,
+    icon: <SmartphoneIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      const targetRef = activeThread
+        ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+        : activeDraftThread
+          ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
+          : null;
+      if (!targetRef) return;
+      useRightPanelStore.getState().open(targetRef, "simulator");
+    },
+  });
 
   actionItems.push({
     kind: "action",

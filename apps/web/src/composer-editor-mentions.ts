@@ -6,6 +6,7 @@ import {
   collectComposerInlineTokens,
   type ComposerInlineToken,
 } from "@t3tools/shared/composerInlineTokens";
+import type { ComposerReference } from "@t3tools/shared/composerReferences";
 
 export type ComposerPromptSegment =
   | {
@@ -14,8 +15,13 @@ export type ComposerPromptSegment =
     }
   | {
       type: "mention";
+      /** A file path, or a `solla://` href for a chat or project mention. */
       path: string;
       source: string;
+      reference?: ComposerReference;
+      toolMention?: true;
+      /** The title written as the link text of a chat or project mention. */
+      label?: string;
     }
   | {
       type: "skill";
@@ -112,7 +118,7 @@ function forEachMentionMatch(
   ) => boolean | void,
 ): boolean {
   return forEachPromptTextSlice(prompt, (text, promptOffset) => {
-    for (const match of collectComposerInlineTokens(text)) {
+    for (const match of collectComposerInlineTokens(text, { includeSollaToolMentions: true })) {
       if (match.type !== "mention") {
         continue;
       }
@@ -130,7 +136,7 @@ function splitPromptTextIntoComposerSegments(text: string): ComposerPromptSegmen
     return segments;
   }
 
-  const tokenMatches = collectComposerInlineTokens(text);
+  const tokenMatches = collectComposerInlineTokens(text, { includeSollaToolMentions: true });
   let cursor = 0;
   for (const match of tokenMatches) {
     if (match.start < cursor) {
@@ -146,6 +152,8 @@ function splitPromptTextIntoComposerSegments(text: string): ComposerPromptSegmen
         type: "mention",
         path: match.value,
         source: match.source,
+        ...(match.toolMention ? { toolMention: true } : {}),
+        ...(match.reference ? { reference: match.reference, label: match.label ?? "" } : {}),
       });
     } else {
       segments.push({ type: "skill", name: match.value });

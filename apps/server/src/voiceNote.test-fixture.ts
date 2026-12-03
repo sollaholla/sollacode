@@ -19,3 +19,13 @@ export function voiceWavFixture() {
   view.setUint32(40, 32_000, true);
   return bytes;
 }
+
+/** One second of the quietest sound a live microphone sends: every sample one step off zero. */
+export function soundingVoiceWavFixture() {
+  const bytes = voiceWavFixture();
+  const view = new DataView(bytes.buffer);
+  for (let offset = 44; offset < bytes.length; offset += 2) {
+    view.setInt16(offset, offset % 4 === 0 ? 1 : -1, true);
+  }
+  return bytes;
+}

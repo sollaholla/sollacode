@@ -115,12 +115,21 @@ export function defaultProviderSetupSelection(
   return new Set(options.filter(isProviderDetected).map((option) => option.driver));
 }
 
+/** Account identifier (email or label) for an already-authenticated detected provider, if any. */
+export function providerSetupDetectedAccount(option: ProviderSetupOption): string | null {
+  const provider = option.provider;
+  if (provider === null || !provider.enabled || !provider.installed) return null;
+  if (provider.auth.status !== "authenticated") return null;
+  const account = provider.auth.email?.trim() || provider.auth.label?.trim() || "";
+  return account.length > 0 ? account : null;
+}
+
 /** Short status shown beside a provider while choosing. */
 export function describeProviderSetupDetection(option: ProviderSetupOption): string {
   const provider = option.provider;
   if (provider !== null && provider.enabled && provider.installed) {
     if (provider.auth.status === "authenticated") {
-      const account = provider.auth.email ?? provider.auth.label;
+      const account = providerSetupDetectedAccount(option);
       return account ? `Signed in as ${account}` : "Installed and signed in";
     }
     return "Installed on this computer";

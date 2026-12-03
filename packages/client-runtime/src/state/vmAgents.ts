@@ -372,6 +372,10 @@ export function createVmAgentEnvironmentAtoms<R, E>(
       transform: (stream) =>
         resubscribeVmStreamOnApplicationActive(resubscribeOnTerminalResync(stream)),
     }),
+    inboxPage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vm-agents:inbox-page",
+      tag: WS_METHODS.vmAgentInboxPage,
+    }),
     /** Open and recently ended agent calls on this host; a snapshot per change. */
     calls: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:vm-agents:calls",
@@ -386,6 +390,11 @@ export function createVmAgentEnvironmentAtoms<R, E>(
     declineCall: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vm-agents:call-decline",
       tag: WS_METHODS.vmAgentCallDecline,
+      scheduler: lifecycleScheduler,
+    }),
+    replyToCall: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vm-agents:call-reply",
+      tag: WS_METHODS.vmAgentCallReply,
       scheduler: lifecycleScheduler,
     }),
     endCall: createEnvironmentRpcCommand(runtime, {
@@ -463,6 +472,46 @@ export function createVmAgentEnvironmentAtoms<R, E>(
       scheduler: lifecycleScheduler,
       concurrency: perAgentSerial,
     }),
+    messagesOverview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:get",
+      tag: WS_METHODS.messagesGet,
+    }),
+    messagesConnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:connect",
+      tag: WS_METHODS.messagesConnect,
+    }),
+    messagesSetRules: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:rules-set",
+      tag: WS_METHODS.messagesRulesSet,
+    }),
+    messagesOpenPrivacySettings: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:open-privacy-settings",
+      tag: WS_METHODS.messagesOpenPrivacySettings,
+    }),
+    messagesConversations: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:conversations",
+      tag: WS_METHODS.messagesConversations,
+    }),
+    messagesSendTest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:send-test",
+      tag: WS_METHODS.messagesSendTest,
+    }),
+    messagesSetInbox: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:inbox-set",
+      tag: WS_METHODS.messagesInboxSet,
+    }),
+    messagesSetContactsApprovalMode: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:contacts-approval-mode-set",
+      tag: WS_METHODS.messagesContactsApprovalModeSet,
+    }),
+    messagesSetAgent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:agent-set",
+      tag: WS_METHODS.messagesAgentSet,
+    }),
+    messagesSetRemoteAgent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:messages:remote-agent-set",
+      tag: WS_METHODS.messagesRemoteAgentSet,
+    }),
     setVoice: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vm-agents:voice-set",
       tag: WS_METHODS.vmAgentVoiceSet,
@@ -520,6 +569,12 @@ export function createVmAgentEnvironmentAtoms<R, E>(
     updateNotification: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vm-agents:notification-update",
       tag: WS_METHODS.vmAgentNotificationUpdate,
+      scheduler: workspaceScheduler,
+      concurrency: perAgentSerial,
+    }),
+    dismissAllNotifications: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vm-agents:notification-dismiss-all",
+      tag: WS_METHODS.vmAgentNotificationDismissAll,
       scheduler: workspaceScheduler,
       concurrency: perAgentSerial,
     }),

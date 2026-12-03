@@ -337,10 +337,37 @@ describe("RpcSessionFactory", () => {
         yield* Fiber.join(readyFiber);
 
         const closedFiber = yield* Effect.forkChild(Effect.flip(session.closed));
+        // A host busy for a few seconds is not a dead socket.
         yield* TestClock.adjust("11 seconds");
         yield* Effect.yieldNow;
+        expect(closedFiber.pollUnsafe()).toBeUndefined();
 
+        yield* TestClock.adjust("10 seconds");
+        yield* Effect.yieldNow;
         expect(yield* Fiber.join(closedFiber)).toMatchObject({ reason: "transport" });
+      }),
+    ).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps a network session open while frames arrive, even without pongs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // A large answer on a slow link holds the pong back behind it.
+        const { factory, sockets } = yield* makeFactory();
+        const session = yield* factory.connect(PREPARED);
+        const readyFiber = yield* Effect.forkChild(session.ready);
+        const socket = yield* awaitSocket(sockets);
+        socket.open();
+        yield* completeInitialConfig(socket);
+        yield* Fiber.join(readyFiber);
+
+        const closedFiber = yield* Effect.forkChild(Effect.flip(session.closed));
+        for (let second = 0; second < 60; second += 4) {
+          socket.serverMessage(encodeJson({ _tag: "Chunk", requestId: "999999", values: [] }));
+          yield* TestClock.adjust("4 seconds");
+          yield* Effect.yieldNow;
+        }
+        expect(closedFiber.pollUnsafe()).toBeUndefined();
       }),
     ).pipe(Effect.provide(TestClock.layer())),
   );

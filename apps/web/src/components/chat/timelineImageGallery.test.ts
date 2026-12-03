@@ -77,6 +77,28 @@ describe("timeline image gallery", () => {
     ]);
   });
 
+  it("opens an overwritten read image as the agent saw it, the file behind it", () => {
+    const rewritten = [
+      work({ id: "first", readImagePath: "/repo/shot.png", readImageAttachmentId: "saw-first" }),
+    ];
+    const fallback = { images: [{ name: "alone", src: "blob:alone" }], index: 0 };
+    const preview = timelineImagePreview(rewritten, context, "file:first:/repo/shot.png", fallback);
+    expect(preview.images[0]).toEqual({
+      name: "shot.png",
+      asset: {
+        environmentId: context.environmentId,
+        resource: { _tag: "attachment", attachmentId: "saw-first" },
+        fallbackResource: {
+          _tag: "workspace-file",
+          threadId: context.threadId,
+          path: "/repo/shot.png",
+          sourceActivityId: "first",
+        },
+        revision: "first",
+      },
+    });
+  });
+
   it("opens on the chosen image with the rest either side", () => {
     const fallback = { images: [{ name: "alone", src: "blob:alone" }], index: 0 };
     const preview = timelineImagePreview(entries, context, "attachment:page", fallback);
@@ -110,5 +132,37 @@ describe("timeline image gallery", () => {
       ],
     });
     expect(timelineImagePreview(entries, context, "attachment:gone", fallback)).toBe(fallback);
+  });
+
+  it("omits unavailable and expired images from the gallery", () => {
+    const expiredAttachment: ChatImageAttachment = {
+      ...image("expired", "blob:expired"),
+      previewUnavailable: true,
+    };
+    const withExpired: TimelineEntry[] = [
+      message("ask-expired", [image("alive", "blob:alive"), expiredAttachment]),
+      work({ id: "snap", snapshotAttachmentId: "page" }),
+    ];
+    expect(collectTimelineImages(withExpired, context.threadId).map((entry) => entry.id)).toEqual([
+      messageImageId("alive"),
+      "attachment:page",
+    ]);
+
+    const fallback = { images: [{ name: "alone", src: "blob:alone" }], index: 0 };
+    const unavailableIds = new Set(["attachment:page"]);
+    const preview = timelineImagePreview(
+      withExpired,
+      context,
+      messageImageId("alive"),
+      fallback,
+      unavailableIds,
+    );
+    expect(preview).toEqual({
+      index: 0,
+      images: [{ name: "alive.png", src: "blob:alive" }],
+    });
+    expect(
+      timelineImagePreview(withExpired, context, "attachment:page", fallback, unavailableIds),
+    ).toBe(fallback);
   });
 });

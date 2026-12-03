@@ -341,6 +341,9 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         correctVoiceTranscript: () => unavailableTextGeneration("correctVoiceTranscript"),
         generatePlanRefresh: () => unavailableTextGeneration("generatePlanRefresh"),
         generateVmAgentTaskPrompt: () => unavailableTextGeneration("generateVmAgentTaskPrompt"),
+        generateFollowUpSuggestion: () => unavailableTextGeneration("generateFollowUpSuggestion"),
+        generateMessageSummary: () => unavailableTextGeneration("generateMessageSummary"),
+        generateProviderHandoff: () => unavailableTextGeneration("generateProviderHandoff"),
       },
       snapshot,
     };

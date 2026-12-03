@@ -6,6 +6,7 @@ import {
   type ClientActivityReportInput,
   type HostPowerSnapshot,
   type RpcClientId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   getBackgroundActivityPresetSettings,
@@ -40,6 +41,9 @@ export class BackgroundPolicy extends Context.Service<
     ) => Effect.Effect<void>;
     readonly reportHostPowerState: (snapshot: HostPowerSnapshot) => Effect.Effect<void>;
     readonly snapshot: Effect.Effect<BackgroundPolicySnapshot>;
+    readonly focusedThread: (
+      threadIds: ReadonlyArray<ThreadId | undefined>,
+    ) => Effect.Effect<ThreadId | undefined>;
     readonly streamChanges: Stream.Stream<BackgroundPolicySnapshot>;
     readonly subscribe: Effect.Effect<
       {
@@ -319,6 +323,31 @@ export const make = Effect.fn("background.policy.make")(function* () {
     return computeSnapshot({ hostPower, leases, now, settings, updatedAt: now });
   });
 
+  const focusedThread = Effect.fn("BackgroundPolicy.focusedThread")(function* (
+    threadIds: ReadonlyArray<ThreadId | undefined>,
+  ) {
+    const leases = yield* Ref.get(leasesRef);
+    const now = yield* DateTime.now;
+    let match: { threadId: ThreadId; updatedAt: number } | undefined;
+    for (const lease of leases.values()) {
+      if (
+        !isLeaseActive(lease, now) ||
+        !lease.visible ||
+        !lease.focused ||
+        !lease.recentlyInteracted
+      )
+        continue;
+      const scope = lease.scopes.find(
+        (scope) => scope.type === "thread" && threadIds.includes(scope.threadId),
+      );
+      const updatedAt = DateTime.toEpochMillis(lease.updatedAt);
+      if (scope?.type === "thread" && (match === undefined || updatedAt > match.updatedAt)) {
+        match = { threadId: scope.threadId, updatedAt };
+      }
+    }
+    return match?.threadId;
+  });
+
   const publishSnapshotUnlocked = snapshot.pipe(
     Effect.flatMap((next) => PubSub.publish(changes, next)),
   );
@@ -467,6 +496,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     removeRpcClient,
     reportHostPowerState: hostPowerMonitor.report,
     snapshot,
+    focusedThread,
     streamChanges: Stream.fromPubSub(changes),
     subscribe: subscribeBeforeSnapshot(changes, snapshot, publishMutex),
     hasDemand,

@@ -85,6 +85,7 @@ export function canSettle(
     OrchestrationThreadShell,
     | "id"
     | "projectId"
+    | "isSideChat"
     | "hasPendingApprovals"
     | "hasPendingUserInput"
     | "session"
@@ -96,7 +97,8 @@ export function canSettle(
   if (
     isOrchestratorThreadId(shell.id) ||
     isAgentBuilderThreadId(shell.id) ||
-    isAgentsProjectId(shell.projectId)
+    isAgentsProjectId(shell.projectId) ||
+    shell.isSideChat === true
   )
     return false;
   if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
@@ -251,12 +253,14 @@ export function effectiveSettled(
     readonly changeRequestState?: ChangeRequestStateLike | null;
   },
 ): boolean {
-  // These are persistent control chats, including older Agent Builder ids.
-  // Ignore stale settlement overrides from clients predating this exemption.
+  // Persistent control chats, including older Agent Builder ids, and side
+  // chats, which can settle only once promoted to a main chat. Ignore stale
+  // settlement overrides from clients predating these exemptions.
   if (
     isOrchestratorThreadId(shell.id) ||
     isAgentBuilderThreadId(shell.id) ||
-    isAgentsProjectId(shell.projectId)
+    isAgentsProjectId(shell.projectId) ||
+    shell.isSideChat === true
   )
     return false;
   // Blocked work must remain visible even when a user explicitly settled it.

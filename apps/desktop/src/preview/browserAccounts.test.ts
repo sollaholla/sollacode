@@ -8,7 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { PreviewAccountEvent, PreviewAccountOwner } from "@t3tools/contracts";
 
 import {
+  COOKIE_SYNC_MAX_WRITES_PER_WINDOW,
+  COOKIE_SYNC_WINDOW_MS,
+  OWN_WRITE_TTL_MS,
   cookieSetDetails,
+  linkedProfilesFor,
   makeBrowserAccountTracker,
   providerForCookieDomain,
   rewriteStoredCookies,
@@ -146,6 +150,35 @@ describe("cookieSetDetails", () => {
       expirationDate: 123,
       sameSite: "lax",
     });
+  });
+
+  it("treats a domain without a leading dot as host-only when hostOnly is omitted and normalizes empty paths", () => {
+    const details = cookieSetDetails(
+      cookie({ name: "SID", domain: "accounts.google.com", path: "" }),
+    );
+    expect(details.url).toBe("https://accounts.google.com/");
+    expect(details.path).toBe("/");
+    expect(details).not.toHaveProperty("domain");
+  });
+});
+
+describe("linkedProfilesFor", () => {
+  it("resolves every peer in a cyclic link graph exactly once without self-loops", () => {
+    const cyclicLinks: ReadonlyArray<BrowserAccountLink> = [
+      { provider: "google", profiles: ["a", "b"] },
+      { provider: "google", profiles: ["a", "c"] },
+      { provider: "google", profiles: ["d", "c"] },
+      { provider: "google", profiles: ["d", "e"] },
+      { provider: "google", profiles: ["b", "e"] },
+      { provider: "google", profiles: ["b", "d"] },
+      { provider: "google", profiles: ["a", "a"] },
+      { provider: "github", profiles: ["a", "z"] },
+    ];
+    expect(new Set(linkedProfilesFor(cyclicLinks, "google", "a"))).toEqual(
+      new Set(["b", "c", "d", "e"]),
+    );
+    expect(linkedProfilesFor(cyclicLinks, "google", "a")).toHaveLength(4);
+    expect(linkedProfilesFor(cyclicLinks, "github", "a")).toEqual(["z"]);
   });
 });
 
@@ -384,6 +417,294 @@ describe("linked accounts", () => {
       "https://accounts.google.com/Logout",
       expect.objectContaining({ credentials: "include" }),
     );
+  });
+
+  it("does not enter a cookie-sync storm across a 5-profile cyclic graph when Chromium echoes writes", async () => {
+    // Emulate real Chromium: every `cookies.set` fires `changed` asynchronously on that session.
+    function echoingSession() {
+      const base = fakeSession();
+      base.raw.cookies.set.mockImplementation(
+        async (details: { name: string; value?: string; domain?: string; path?: string }) => {
+          const stored = cookie({
+            name: details.name,
+            value: details.value ?? "",
+            domain: details.domain ?? "accounts.google.com",
+            hostOnly: details.domain === undefined,
+            path: details.path ?? "/",
+          });
+          queueMicrotask(() => base.emit(stored, "explicit", false));
+        },
+      );
+      return base;
+    }
+
+    const sessions = {
+      a: echoingSession(),
+      b: echoingSession(),
+      c: echoingSession(),
+      d: echoingSession(),
+      e: echoingSession(),
+    };
+    const tracker = makeTracker();
+    for (const [id, entry] of Object.entries(sessions)) {
+      tracker.attach(id, entry.session);
+    }
+    // Exact cyclic 5-profile topology (triangles + 4-cycles).
+    links = [
+      { provider: "google", profiles: ["a", "b"] },
+      { provider: "google", profiles: ["a", "c"] },
+      { provider: "google", profiles: ["d", "c"] },
+      { provider: "google", profiles: ["d", "e"] },
+      { provider: "google", profiles: ["b", "e"] },
+      { provider: "google", profiles: ["b", "d"] },
+    ];
+
+    const rotated = cookie({ name: "SIDCC", domain: ".google.com", value: "v1" });
+    // Emit twice rapidly (what collapsed the old Set-based ownWrites into an exponential storm).
+    sessions.a.emit(rotated, "explicit", false);
+    sessions.a.emit(rotated, "explicit", false);
+
+    await vi.waitFor(() => {
+      expect(sessions.b.raw.cookies.set).toHaveBeenCalledTimes(1);
+      expect(sessions.c.raw.cookies.set).toHaveBeenCalledTimes(1);
+      expect(sessions.d.raw.cookies.set).toHaveBeenCalledTimes(1);
+      expect(sessions.e.raw.cookies.set).toHaveBeenCalledTimes(1);
+    });
+    // Drain several event-loop turns to verify zero echo ping-pong.
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(sessions.a.raw.cookies.set).not.toHaveBeenCalled();
+    expect(sessions.b.raw.cookies.set).toHaveBeenCalledTimes(1);
+    expect(sessions.c.raw.cookies.set).toHaveBeenCalledTimes(1);
+    expect(sessions.d.raw.cookies.set).toHaveBeenCalledTimes(1);
+    expect(sessions.e.raw.cookies.set).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses echoes even when Chromium normalizes domain casing, leading dot, or empty path", async () => {
+    const a = fakeSession();
+    const b = fakeSession();
+    b.raw.cookies.set.mockImplementation(async (details: { name: string; value?: string }) => {
+      queueMicrotask(() =>
+        b.emit(
+          cookie({
+            name: details.name,
+            value: details.value ?? "",
+            domain: ".accounts.google.com",
+            hostOnly: false,
+            path: "/",
+          }),
+          "explicit",
+          false,
+        ),
+      );
+    });
+    const tracker = makeTracker();
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    a.emit(
+      cookie({
+        name: "NID",
+        domain: "ACCOUNTS.GOOGLE.COM",
+        hostOnly: false,
+        path: "",
+        value: "tok-1",
+      }),
+      "explicit",
+      false,
+    );
+
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(a.raw.cookies.set).not.toHaveBeenCalled();
+    expect(b.raw.cookies.set).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses secondary removal echoes when cookies.remove deletes multiple matching cookies", async () => {
+    const a = fakeSession();
+    const b = fakeSession();
+    b.raw.cookies.remove.mockImplementation(async () => {
+      // Chromium removes every cookie matching url + name, even on different paths/domains.
+      queueMicrotask(() => {
+        b.emit(cookie({ name: "OTZ", domain: ".google.com", path: "/" }), "explicit", true);
+        b.emit(
+          cookie({ name: "OTZ", domain: "accounts.google.com", hostOnly: true, path: "/sub" }),
+          "explicit",
+          true,
+        );
+      });
+    });
+    const tracker = makeTracker();
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    a.emit(cookie({ name: "OTZ", domain: ".google.com", path: "/" }), "explicit", true);
+
+    await vi.waitFor(() => expect(b.raw.cookies.remove).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(a.raw.cookies.remove).not.toHaveBeenCalled();
+    expect(b.raw.cookies.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces rapid bursts for the same cookie into one write of the latest value and skips no-op repeats", async () => {
+    const a = fakeSession();
+    const b = fakeSession();
+    const tracker = makeTracker();
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    for (let i = 1; i <= 20; i += 1) {
+      a.emit(cookie({ name: "SIDCC", domain: ".google.com", value: `v${i}` }), "explicit", false);
+    }
+
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(1));
+    expect(b.raw.cookies.set).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "SIDCC", value: "v20" }),
+    );
+
+    // Repeating the same value does not re-write to `b`.
+    a.emit(cookie({ name: "SIDCC", domain: ".google.com", value: "v20" }), "explicit", false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(b.raw.cookies.set).toHaveBeenCalledTimes(1);
+
+    // A cookie with the same name/domain on a different path is tracked independently.
+    a.emit(
+      cookie({ name: "SIDCC", domain: ".google.com", path: "/mail", value: "mail-v1" }),
+      "explicit",
+      false,
+    );
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(2));
+    expect(b.raw.cookies.set).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "SIDCC", path: "/mail", value: "mail-v1" }),
+    );
+  });
+
+  it("releases own-write suppression on failed cookies.set so subsequent changes still sync", async () => {
+    const a = fakeSession();
+    const b = fakeSession();
+    const failures: Array<string> = [];
+    const tracker = makeBrowserAccountTracker({
+      logPath: NodePath.join(logDirectory, "accounts.ndjson"),
+      ownerOf: () => OWNER,
+      linksOf: () => links,
+      addLink: (link) => links.push(link),
+      removeLink: () => undefined,
+      openSession: async () => null,
+      onEvent: (event) => events.push(event),
+      onFailure: (operation) => failures.push(operation),
+    });
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    b.raw.cookies.set.mockRejectedValueOnce(new Error("transient failure"));
+    const updated = cookie({ name: "SID", domain: ".google.com", value: "fresh" });
+    a.emit(updated, "explicit", false);
+    await vi.waitFor(() => expect(failures).toEqual(["sync linked account"]));
+
+    // A later external change with the same value still propagates cleanly.
+    a.emit(updated, "explicit", false);
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(2));
+  });
+
+  it("throttles pathological oscillating cookie updates and recovers after the window", async () => {
+    let clock = 100_000;
+    const a = fakeSession();
+    const b = fakeSession();
+    const failures: Array<string> = [];
+    const tracker = makeBrowserAccountTracker({
+      logPath: NodePath.join(logDirectory, "accounts.ndjson"),
+      ownerOf: () => OWNER,
+      linksOf: () => links,
+      addLink: (link) => links.push(link),
+      removeLink: () => undefined,
+      openSession: async () => null,
+      onEvent: () => undefined,
+      onFailure: (operation) => failures.push(operation),
+      now: () => clock,
+    });
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    for (let i = 0; i < COOKIE_SYNC_MAX_WRITES_PER_WINDOW + 10; i += 1) {
+      a.emit(
+        cookie({ name: "SIDCC", domain: ".google.com", value: `val-${i}` }),
+        "explicit",
+        false,
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    expect(b.raw.cookies.set).toHaveBeenCalledTimes(COOKIE_SYNC_MAX_WRITES_PER_WINDOW);
+    expect(failures).toEqual(["sync linked account"]);
+
+    // After the sliding window passes, syncing resumes normally.
+    clock += COOKIE_SYNC_WINDOW_MS + 1;
+    a.emit(cookie({ name: "SIDCC", domain: ".google.com", value: "recovered" }), "explicit", false);
+    await vi.waitFor(() =>
+      expect(b.raw.cookies.set).toHaveBeenCalledTimes(COOKIE_SYNC_MAX_WRITES_PER_WINDOW + 1),
+    );
+  });
+
+  it("expires unconsumed own-write markers after OWN_WRITE_TTL_MS", async () => {
+    let clock = 50_000;
+    const a = fakeSession();
+    const b = fakeSession();
+    const tracker = makeBrowserAccountTracker({
+      logPath: NodePath.join(logDirectory, "accounts.ndjson"),
+      ownerOf: () => OWNER,
+      linksOf: () => links,
+      addLink: (link) => links.push(link),
+      removeLink: () => undefined,
+      openSession: async () => null,
+      onEvent: () => undefined,
+      onFailure: () => undefined,
+      now: () => clock,
+    });
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    const tok = cookie({ name: "SID", domain: ".google.com", value: "v1" });
+    a.emit(tok, "explicit", false);
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(1));
+
+    // Suppose `b` never emitted an echo; after TTL expires, a genuine change on `b`
+    // to a different value (or after `a` changed) is not swallowed as an echo.
+    clock += OWN_WRITE_TTL_MS + 1;
+    a.emit(cookie({ name: "SID", domain: ".google.com", value: "v2" }), "explicit", false);
+    await vi.waitFor(() => expect(b.raw.cookies.set).toHaveBeenCalledTimes(2));
+
+    b.emit(tok, "explicit", false);
+    await vi.waitFor(() => expect(a.raw.cookies.set).toHaveBeenCalledTimes(1));
+  });
+
+  it("cancels queued linked writes for a profile when signing out", async () => {
+    const a = fakeSession([SID]);
+    const b = fakeSession([SID]);
+    const tracker = makeTracker();
+    tracker.attach("a", a.session);
+    tracker.attach("b", b.session);
+    links = [{ provider: "google", profiles: ["a", "b"] }];
+
+    a.emit(
+      cookie({ name: "SID", domain: ".google.com", value: "queued-before-signout" }),
+      "explicit",
+      false,
+    );
+    await tracker.signOut("google", "b");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(b.raw.cookies.set).not.toHaveBeenCalled();
   });
 });
 

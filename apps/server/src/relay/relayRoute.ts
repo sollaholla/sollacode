@@ -1,4 +1,4 @@
-import { AuthStandardClientScopes, EnvironmentId } from "@t3tools/contracts";
+import { AuthStandardClientScopes, EnvironmentId, MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -248,8 +248,34 @@ const relayHttp = Effect.fn("relay.http")(function* (
   if (request.method === "HEAD" || response.status === 204 || response.status === 304) {
     return HttpServerResponse.empty({ status: response.status, headers });
   }
+  if (relayBuffersForCompression(response.status, response.headers)) {
+    const body = new Uint8Array(yield* response.arrayBuffer);
+    return HttpServerResponse.uint8Array(body, { status: response.status, headers });
+  }
   return HttpServerResponse.stream(response.stream, { status: response.status, headers });
 });
+
+/** Larger answers stream through as they are rather than wait in memory. */
+const RELAY_COMPRESS_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Whether a relayed answer is read whole so this host's gzip middleware can
+ * compress it. The other machine's encoding is undone on the way in, and a
+ * streamed body is never compressed, so a phone reaching a relayed machine got
+ * its JSON (a shell snapshot is ~55 KB, ~9 KB gzipped) at full size over
+ * cellular. Only complete JSON answers qualify: ranges, media and anything
+ * that might be a long-lived stream keep streaming.
+ */
+export function relayBuffersForCompression(
+  status: number,
+  upstream: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (status !== 200 || upstream["content-range"] !== undefined) return false;
+  const contentType = upstream["content-type"]?.toLowerCase() ?? "";
+  if (!contentType.startsWith("application/json")) return false;
+  const declared = upstream["content-length"];
+  return declared === undefined || Number(declared) <= RELAY_COMPRESS_MAX_BYTES;
+}
 
 /**
  * Carries frames both ways, in order, until either side closes. Incoming
@@ -286,13 +312,25 @@ export const pipeSockets = (left: Socket.Socket, right: Socket.Socket) =>
     }),
   );
 
+/**
+ * Sockets the relay pipes, with the one-time ticket each carries. The far
+ * machine checks the ticket. The media channel carries a remote browser tab's
+ * video; before it was piped, a relayed tab fell back to still pictures.
+ */
+const RELAYED_SOCKET_TICKETS: Readonly<Record<string, string>> = {
+  "/ws": "wsTicket",
+  [MEDIA_CHANNEL_PATH]: "ticket",
+};
+
 const relayWebSocket = Effect.fn("relay.websocket")(function* (
   request: HttpServerRequest.HttpServerRequest,
   url: URL,
   environmentId: EnvironmentId,
+  path: string,
 ) {
   const relays = yield* RelayedEnvironments;
-  if (!url.searchParams.get("wsTicket")) {
+  const ticketParam = RELAYED_SOCKET_TICKETS[path];
+  if (ticketParam === undefined || !url.searchParams.get(ticketParam)) {
     return HttpServerResponse.text("A websocket ticket is required.", { status: 401 });
   }
   const source = yield* relays.get(environmentId);
@@ -300,7 +338,7 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
     return HttpServerResponse.text("This machine is not shared here anymore.", { status: 404 });
   }
   const upstream = yield* Socket.makeWebSocket(
-    relayUpstreamUrl(source.value.httpBaseUrl, "/ws", url.search, "ws"),
+    relayUpstreamUrl(source.value.httpBaseUrl, path, url.search, "ws"),
     { openTimeout: "10 seconds" },
   );
   const client = yield* request.upgrade;
@@ -320,11 +358,11 @@ export const relayRouteLayer = HttpRouter.add(
     }
     const environmentId = EnvironmentId.make(parsed.environmentId);
     if (
-      parsed.path === "/ws" &&
+      Object.hasOwn(RELAYED_SOCKET_TICKETS, parsed.path) &&
       request.method === "GET" &&
       request.headers.upgrade?.toLowerCase() === "websocket"
     ) {
-      return yield* relayWebSocket(request, url.value, environmentId);
+      return yield* relayWebSocket(request, url.value, environmentId, parsed.path);
     }
     return yield* relayHttp(request, url.value, environmentId, parsed.path);
   }).pipe(

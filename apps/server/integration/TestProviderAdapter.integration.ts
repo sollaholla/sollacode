@@ -203,6 +203,15 @@ export interface TestProviderAdapterHarness {
   readonly queueTurnResponseForNextSession: (
     response: TestTurnResponse,
   ) => Effect.Effect<void, never>;
+  /**
+   * Scripts a turn for one thread whether or not its session exists yet, used
+   * once that session's own queue is empty. For a turn the server starts by
+   * itself in a thread other than the one the test is driving.
+   */
+  readonly queueTurnResponseForThread: (
+    threadId: ThreadId,
+    response: TestTurnResponse,
+  ) => Effect.Effect<void, never>;
   readonly getStartCount: () => number;
   readonly getRollbackCalls: (threadId: ThreadId) => ReadonlyArray<number>;
   readonly getInterruptCalls: (threadId: ThreadId) => ReadonlyArray<TurnId | undefined>;
@@ -216,6 +225,8 @@ export interface TestProviderAdapterHarness {
 
 interface MakeTestProviderAdapterHarnessOptions {
   readonly provider?: ProviderDriverKind;
+  /** Declares that a message cannot join a running turn, as Antigravity does. */
+  readonly liveSteeringUnsupported?: boolean;
 }
 
 function nowIso(): string {
@@ -247,6 +258,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     let sessionCount = 0;
     const sessions = new Map<ThreadId, SessionState>();
     const queuedResponsesForNextSession: TestTurnResponse[] = [];
+    const queuedResponsesByThread = new Map<ThreadId, TestTurnResponse[]>();
     const interruptCallsBySession = new Map<ThreadId, Array<TurnId | undefined>>();
     const approvalResponsesBySession = new Map<
       ThreadId,
@@ -325,7 +337,8 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         const turnCount = state.turnCount;
         const turnId = TurnId.make(`turn-${turnCount}`);
 
-        const response = state.queuedResponses.shift();
+        const response =
+          state.queuedResponses.shift() ?? queuedResponsesByThread.get(input.threadId)?.shift();
         if (!response) {
           return yield* new ProviderAdapterValidationError({
             provider,
@@ -532,6 +545,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
       provider,
       capabilities: {
         sessionModelSwitch: "in-session",
+        ...(options?.liveSteeringUnsupported === true ? { liveSteering: "unsupported" } : {}),
       },
       startSession,
       sendTurn,
@@ -566,6 +580,17 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     ): Effect.Effect<void, never> =>
       Effect.sync(() => {
         queuedResponsesForNextSession.push(response);
+      });
+
+    const queueTurnResponseForThread = (
+      threadId: ThreadId,
+      response: TestTurnResponse,
+    ): Effect.Effect<void, never> =>
+      Effect.sync(() => {
+        queuedResponsesByThread.set(threadId, [
+          ...(queuedResponsesByThread.get(threadId) ?? []),
+          response,
+        ]);
       });
 
     const getRollbackCalls = (threadId: ThreadId): ReadonlyArray<number> => {
@@ -608,6 +633,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
       provider,
       queueTurnResponse,
       queueTurnResponseForNextSession,
+      queueTurnResponseForThread,
       getStartCount,
       getRollbackCalls,
       getInterruptCalls,

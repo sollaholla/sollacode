@@ -94,7 +94,7 @@ export function ThreadArtifactBulkDeleteDialog(props: {
           <DialogDescription>
             {confirming
               ? "They and every revision of them will be removed from this computer. Unlike archiving, this cannot be undone."
-              : "Choose the artifacts this thread published that you no longer need."}
+              : "Choose the artifacts in this thread that you no longer need."}
           </DialogDescription>
         </DialogHeader>
         {confirming ? null : (
@@ -145,8 +145,11 @@ export function ThreadArtifactBulkDeleteDialog(props: {
                             {artifact.title}
                           </span>
                           <span className="block truncate text-[10px] text-muted-foreground">
-                            {artifact.archivedAt !== null ? "Archived" : artifact.kind} · revision{" "}
-                            {artifact.currentRevision}
+                            {artifact.currentRevision === 0
+                              ? "Work in progress"
+                              : artifact.pendingRequest?.kind === "revise"
+                                ? `Revising · revision ${artifact.currentRevision}`
+                                : `${artifact.archivedAt !== null ? "Archived" : artifact.kind} · revision ${artifact.currentRevision}`}
                           </span>
                         </span>
                       </label>

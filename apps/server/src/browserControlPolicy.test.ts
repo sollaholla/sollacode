@@ -16,6 +16,18 @@ describe("T3 browser control policy", () => {
     expect(T3_BROWSER_CONTROL_POLICY).toContain("Do not reach for computer-control tools");
     expect(T3_BROWSER_CONTROL_POLICY).toContain("preview_status");
     expect(T3_BROWSER_CONTROL_POLICY).toContain("preview_open");
+    // A tab the person took over is waited for, not worked around in a new
+    // tab; new tabs for other work stay allowed.
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("wait for control to come back to that same tab");
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("New tabs are still fine for unrelated work");
+    // ...and it is no reason to stop: the refusal waits, and the agent keeps waiting.
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("waits up to 40 seconds for the tab to come back");
+    expect(T3_BROWSER_CONTROL_POLICY).toContain(
+      "Do not give up, end your turn, or reply `AGENT_STOP` while the person has a tab",
+    );
+    expect(T3_BROWSER_CONTROL_POLICY).toContain(
+      "never to get around a tab the person has taken over",
+    );
     // ...but a genuinely impossible-in-preview task may use other tools,
     // including computer use and local tools, without disrupting the user.
     expect(T3_BROWSER_CONTROL_POLICY).toContain("GENUINELY impossible in the preview browser");

@@ -1,5 +1,16 @@
+import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresentation";
 import { resolveThreadModelPolicies, modelPolicyError } from "../modelAccessPolicy.ts";
-import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
+import { providerTextOf, providerTextOfMessages } from "../messageSender.ts";
+import {
+  clearMessagesPermissionNotice,
+  peekMessagesPermissionNotice,
+} from "../../messages/messagesPermissionNotices.ts";
+import {
+  hasBackgroundHeldSelection,
+  isHeldMessageId,
+  removedHeldMessageIds,
+} from "@t3tools/shared/heldMessages";
+import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import {
   type ChatAttachment,
   CommandId,
@@ -11,6 +22,7 @@ import {
   type OrchestrationThreadShell,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderDriverKind,
+  type ProviderInstanceId,
   type ProjectId,
   type OrchestrationSession,
   ThreadId,
@@ -18,9 +30,7 @@ import {
   type ProviderLiveSteerTarget,
   type ProviderSession,
   type ServerProvider,
-  type RuntimeMode,
   type TurnId,
-  type ProviderInteractionMode,
   RuntimeTaskId,
 } from "@t3tools/contracts";
 import {
@@ -33,18 +43,37 @@ import {
 } from "@t3tools/shared/agentMode";
 import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
-  actionApprovalAnswerFromUnknown,
   isActionApprovalRequestId,
 } from "@t3tools/shared/actionApproval";
 import {
-  credentialRequestAnswerFromUnknown,
-  isCredentialRequestId,
-  parseCredentialRequest,
-} from "@t3tools/shared/credentialRequest";
-import { isTemporaryWorktreeBranch, WORKTREE_BRANCH_PREFIX } from "@t3tools/shared/git";
+  contactChangeAnswerFromUnknown,
+  isContactChangeRequestId,
+} from "@t3tools/shared/contactChangeRequest";
+import { isCredentialRequestId } from "@t3tools/shared/credentialRequest";
+import {
+  isResponseApprovalRequestId,
+  isResponseApprovalResponseMessageId,
+  RESPONSE_APPROVAL_QUESTION_ID,
+  RESPONSE_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/responseApprovalPrompt";
+import {
+  formatUserQuestionContinuationMessage,
+  isUserQuestionRequestId,
+  USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/userQuestionPrompt";
+import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import { providerDisplayLabel } from "@t3tools/shared/model";
+import { providerDriverHasSollaMcpTools } from "@t3tools/shared/providerDrivers";
+import {
+  compactsBeforeNextMessage,
+  latestIdleCompactionReading,
+} from "@t3tools/shared/idleCompaction";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
+import {
+  formatSollaToolUpdateChipLabel,
+  SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+} from "@t3tools/shared/sollaToolUpdate";
 import {
   buildPlanRefreshTranscript,
   derivePlanRefreshCurrentSteps,
@@ -64,29 +93,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TxRef from "effect/TxRef";
 import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
 
 import { resolveThreadWorkspaceCwd } from "../../checkpointing/Utils.ts";
+import { AgentContacts } from "../../messages/ContactsHost.ts";
 import { ServerConfig } from "../../config.ts";
 import { boundProviderTurnInput } from "../providerInputBounding.ts";
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
 import { isAsyncQuestionRequestId } from "../../provider/asyncQuestions.ts";
-import {
-  ProviderAdapterRequestError,
-  ProviderAdapterSessionClosedError,
-  ProviderAdapterSessionNotFoundError,
-  ProviderValidationError,
-} from "../../provider/Errors.ts";
+import { ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import { isHistoryUnusableFailure } from "../../provider/historyUnusableFailure.ts";
 import { historyResetReminderBlock } from "../../provider/contextRecovery.ts";
 import {
   shouldRetryTransientUpstream,
   transientUpstreamRetryDelayMs,
 } from "../transientUpstreamRetry.ts";
-import type { ProviderServiceError } from "../../provider/Errors.ts";
 import {
   formatAutomaticResumptionPausedMessage,
   formatProviderFailureDetail,
@@ -94,6 +118,7 @@ import {
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import {
   ProviderService,
+  type DeliveredSollaToolUpdate,
   type ProviderServiceNativeDispatchRoute,
   type ProviderServiceSendTurnOptions,
 } from "../../provider/Services/ProviderService.ts";
@@ -102,6 +127,7 @@ import { ProviderSessionDirectory } from "../../provider/Services/ProviderSessio
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
   ThreadWorkObligationRepository,
   type ThreadWorkObligation,
 } from "../../persistence/Services/ThreadWorkObligations.ts";
@@ -130,9 +156,13 @@ import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
 import { ActionApprovalBroker } from "../../mcp/toolkits/actionApproval/ActionApprovalBroker.ts";
 import { classifyDeferredRecoveryFailure } from "../deferredRecovery.ts";
 import {
+  buildOutgoingProviderHandoffContext,
   buildProviderHandoffSummary,
   buildProviderHandoffTurnInput,
+  canOutgoingProviderGenerateHandoff,
   deriveProviderHandoffContinuity,
+  isValidGeneratedProviderHandoffPrompt,
+  type GeneratedProviderHandoff,
 } from "../ProviderHandoff.ts";
 import {
   activeTurnMessageIdFromSourceTurnId,
@@ -143,9 +173,8 @@ import {
   isAgentAutoResumeMessageId,
   isAwaitingPersonDecision,
   isControlOnlyAgentTurn,
-  isSyntheticAgentLoopUserMessage,
   agentLoopSignedOffSinceUserIntent,
-  isVmAgentTaskPromptMessageId,
+  recoveryDeliverySourceMessageId,
   shouldAutoContinueCompletedAgentTurn,
   shouldDispatchStartupResume,
   shouldWaitForStartupResume,
@@ -158,762 +187,81 @@ import {
   browserTabCleanupSourceTurnId,
   isBrowserTabCleanupMessageId,
 } from "@t3tools/shared/browserTabCleanup";
+import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
+import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  PROVIDER_HISTORY_RESET_ACTIVITY_KIND,
+  PROVIDER_HISTORY_RESET_SUMMARY,
+  PROVIDER_MESSAGE_TEXT_SAMPLE_CHARS,
+  PROVIDER_HISTORY_COMPACTED_ACTIVITY_KIND,
+  PROVIDER_HISTORY_COMPACTED_SUMMARY,
+  PROVIDER_SILENCE_RESTART_ACTIVITY_KIND,
+  providerSilenceRestartSummary,
+  MAX_HISTORY_RECOVERIES_PER_WINDOW,
+  HISTORY_RECOVERY_WINDOW_MS,
+  describeOversizedToolResult,
+  activitiesSinceHistoryRecovery,
+  freshSessionOverflowed,
+  FRESH_SESSION_OVERFLOW_REASON,
+  isProviderDriverKind,
+  SYNTHETIC_DISPATCH_SUPERSEDED_METHOD,
+  type ProviderIntentEvent,
+  type AssistantMessageSentEvent,
+  type TurnStartRequestedEvent,
+  type QueuedTurnPromoteRequestedEvent,
+  type TurnStartRequestedPayload,
+  toNonEmptyProviderInput,
+  modelSelectionStatusDetail,
+  mapProviderSessionStatusToOrchestrationStatus,
+  turnStartKeyForEvent,
+  HANDLED_TURN_START_KEY_MAX,
+  HANDLED_TURN_START_KEY_TTL,
+  PENDING_FORK_DELIVERY_REASON,
+  BLOCKING_TURN_ENDED_REASON_PREFIX,
+  BLOCKING_TURN_STILL_LISTED_RETRY_SECONDS,
+  PENDING_FORK_SETTLE_TIMEOUT,
+  DEFAULT_RUNTIME_MODE,
+  AGENT_LOOP_MAX_CONSECUTIVE_CONTINUATIONS,
+  RESOLVE_THREAD_MESSAGE_LIMIT,
+  threadMessageWindowMayBeTruncated,
+  isPersonIntentMessage,
+  providerErrorLabel,
+  providerErrorLabelFromInstanceHint,
+  canReplaceThreadTitle,
+  findProviderAdapterRequestError,
+  isProviderRequestValidationFailure,
+  isRetryableUpstreamFailure,
+  isLocalProviderControlPlaneTimeout,
+  isLocalProviderResumeTimeout,
+  isProviderContextRecoveryRequired,
+  isSyntheticDispatchSuperseded,
+  isUnknownPendingApprovalRequestError,
+  isUnknownPendingUserInputRequestError,
+  stalePendingRequestDetail,
+  requestBelongsToEarlierTurn,
+  hasResolvedProviderRequest,
+  queuedPromotionCoveredMessageIds,
+  findDurableActionApprovalProposal,
+  findDurableContactChangeRequest,
+  findDurableResponseApprovalPrompt,
+  findDurableUserInputQuestions,
+  findOpenResponseApprovalRequestIds,
+  credentialRequestContinuationMessage,
+  actionApprovalContinuationMessage,
+  contactChangeContinuationMessage,
+  responseApprovalAnswerFromUnknown,
+  responseApprovalContinuationMessage,
+  unroutableUserInputMessage,
+  buildGeneratedWorktreeBranchName,
+  classifyTurnStartRecovery,
+  classifyAuthenticationResumeDispatch,
+  isDirectUserSteerCandidate,
+  countContinuationsSinceUserIntent,
+  providerTurnProducedOutput,
+  needsMuseTranscriptReplay,
+  providerInteractionMode,
+} from "./ProviderCommandReactor.logic.ts";
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
-
-/**
- * Feed row appended when a provider rejected the session history outright
- * (context overflow, oversized transcript) and the thread continued in a fresh
- * session with a digest. Ingestion hides the raw provider error for the same
- * failure; this notice is the user-facing record of what happened.
- */
-export const PROVIDER_HISTORY_RESET_ACTIVITY_KIND = "provider.history.reset";
-export const PROVIDER_HISTORY_RESET_SUMMARY =
-  "The conversation grew past what the provider accepts, so it continued in a fresh session with a summary of this thread.";
-export const PROVIDER_HISTORY_COMPACTED_ACTIVITY_KIND = "provider.history.compacted";
-export const PROVIDER_HISTORY_COMPACTED_SUMMARY =
-  "The conversation grew past what the provider accepts, so it was compacted in place and continues in the same session.";
-
-/**
- * Feed row appended when the silence watchdog restarted a session whose
- * provider stopped emitting mid-turn. The restart already happened silently
- * and correctly; what was missing was any account of it. A Muse Spark turn
- * went quiet at 16:31 and was restarted at 16:46 (2026-09-18) with nothing in
- * the thread to say why the work stopped and began again, which reads as the
- * provider simply giving up mid-turn.
- */
-export const PROVIDER_SILENCE_RESTART_ACTIVITY_KIND = "provider.silence.restart";
-export function providerSilenceRestartSummary(silentForMs: number): string {
-  const minutes = Math.max(1, Math.round(silentForMs / 60_000));
-  return `The provider sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so the session was restarted and this turn resumed.`;
-}
-
-/**
- * How many history recoveries (compaction or reset) a thread may burn in one
- * window before the supervising obligation gives up visibly. A fresh session
- * that repeats the step which overflowed the last one — an image read larger
- * than the context window, five times in a row on 2026-09-17 — is a loop, not
- * a recovery, and each lap costs minutes of provider time.
- */
-const MAX_HISTORY_RECOVERIES_PER_WINDOW = 3;
-const HISTORY_RECOVERY_WINDOW_MS = 30 * 60 * 1000;
-/** A single tool result this large is what overflows a context window on its own. */
-const OVERSIZED_TOOL_RESULT_BYTES = 200_000;
-
-/**
- * Names the largest tool result in the thread's recent activity when it is
- * big enough to overflow a context window by itself, so the recovery prompt
- * can tell the next session exactly what not to repeat.
- */
-export function describeOversizedToolResult(
-  activities: ReadonlyArray<{ readonly kind: string; readonly payload?: unknown }>,
-): string | undefined {
-  let largest: { readonly bytes: number; readonly payload: Record<string, unknown> } | undefined;
-  for (const activity of activities) {
-    if (activity.kind !== "tool.completed") continue;
-    const payload =
-      activity.payload && typeof activity.payload === "object" && !Array.isArray(activity.payload)
-        ? (activity.payload as Record<string, unknown>)
-        : undefined;
-    if (payload === undefined) continue;
-    let bytes = 0;
-    try {
-      bytes = JSON.stringify(payload).length;
-    } catch {
-      continue;
-    }
-    if (bytes >= OVERSIZED_TOOL_RESULT_BYTES && (largest === undefined || bytes > largest.bytes)) {
-      largest = { bytes, payload };
-    }
-  }
-  if (largest === undefined) return undefined;
-  const data =
-    largest.payload.data && typeof largest.payload.data === "object"
-      ? (largest.payload.data as Record<string, unknown>)
-      : undefined;
-  const state =
-    data?.state && typeof data.state === "object"
-      ? (data.state as Record<string, unknown>)
-      : undefined;
-  const stateInput =
-    state?.input && typeof state.input === "object"
-      ? (state.input as Record<string, unknown>)
-      : undefined;
-  const tool =
-    typeof data?.tool === "string"
-      ? data.tool
-      : typeof largest.payload.title === "string"
-        ? largest.payload.title
-        : "a tool";
-  const target =
-    typeof stateInput?.filePath === "string"
-      ? stateInput.filePath
-      : typeof stateInput?.command === "string"
-        ? stateInput.command
-        : typeof largest.payload.detail === "string" && largest.payload.detail.length <= 200
-          ? largest.payload.detail
-          : undefined;
-  const size = `${(largest.bytes / 1_000_000).toFixed(1)} MB`;
-  return `the \`${tool}\` tool result${target ? ` for ${target}` : ""} (${size})`;
-}
-
-const isHistoryRecoveryActivity = (kind: string) =>
-  kind === PROVIDER_HISTORY_RESET_ACTIVITY_KIND ||
-  kind === PROVIDER_HISTORY_COMPACTED_ACTIVITY_KIND;
-
-/**
- * Activity newer than the thread's latest history recovery. A reset discards
- * everything older, so a large tool result from before it can no longer be
- * what overflowed the fresh session and must not be blamed.
- */
-export function activitiesSinceHistoryRecovery<
-  A extends { readonly kind: string; readonly createdAt: string },
->(activities: ReadonlyArray<A>): ReadonlyArray<A> {
-  let since = Number.NEGATIVE_INFINITY;
-  for (const activity of activities) {
-    if (!isHistoryRecoveryActivity(activity.kind)) continue;
-    const at = Date.parse(activity.createdAt);
-    if (Number.isFinite(at) && at > since) since = at;
-  }
-  return activities.filter((activity) => Date.parse(activity.createdAt) > since);
-}
-
-/**
- * True when the provider rejected the conversation again after the newest
- * reset without the fresh session doing any work: no tool ran and no answer
- * arrived. Then the session's starting prompt — its instruction files (such as
- * a CLAUDE.md and everything it imports), the summary, or the resent message —
- * is over the limit by itself, and another reset only repeats the failure.
- * 2026-09-22: an agent's 565 KB AGENTS.md burned three resets in 40 seconds.
- */
-export function freshSessionOverflowed(thread: {
-  readonly activities: ReadonlyArray<{ readonly kind: string; readonly createdAt: string }>;
-  readonly messages: ReadonlyArray<{
-    readonly role: string;
-    readonly text: string;
-    readonly createdAt: string;
-  }>;
-}): boolean {
-  let resetAt: number | undefined;
-  for (const activity of thread.activities) {
-    if (activity.kind !== PROVIDER_HISTORY_RESET_ACTIVITY_KIND) continue;
-    const at = Date.parse(activity.createdAt);
-    if (Number.isFinite(at) && (resetAt === undefined || at > resetAt)) resetAt = at;
-  }
-  if (resetAt === undefined) return false;
-  const after = (createdAt: string) => Date.parse(createdAt) > resetAt!;
-  const worked =
-    thread.activities.some(
-      (activity) => activity.kind.startsWith("tool.") && after(activity.createdAt),
-    ) ||
-    thread.messages.some(
-      (message) =>
-        message.role === "assistant" && message.text.trim().length > 0 && after(message.createdAt),
-    );
-  return !worked;
-}
-
-export const FRESH_SESSION_OVERFLOW_REASON =
-  "The provider rejected even a fresh session before it could do anything, so the text it loads at the start is too large on its own — usually an instruction file such as CLAUDE.md or AGENTS.md (and anything it imports), or a very long message. Shorten that, or switch to a model with a larger context window, then resume.";
-
-const isProviderAdapterRequestError = Schema.is(ProviderAdapterRequestError);
-const isProviderAdapterSessionClosedError = Schema.is(ProviderAdapterSessionClosedError);
-const isProviderAdapterSessionNotFoundError = Schema.is(ProviderAdapterSessionNotFoundError);
-const isProviderDriverKind = Schema.is(ProviderDriverKind);
-const SYNTHETIC_DISPATCH_SUPERSEDED_METHOD = "thread-work/synthetic-dispatch-superseded";
-
-type ProviderIntentEvent = Extract<
-  OrchestrationEvent,
-  {
-    type:
-      | "thread.runtime-mode-set"
-      | "thread.meta-updated"
-      | "thread.forked"
-      | "thread.message-sent"
-      | "thread.session-set"
-      | "thread.turn-start-requested"
-      | "thread.turn-interrupt-requested"
-      | "thread.queued-turn-promote-requested"
-      | "thread.queued-message-send-now-requested"
-      | "thread.task-stop-requested"
-      | "thread.approval-response-requested"
-      | "thread.user-input-response-requested"
-      | "thread.session-stop-requested"
-      | "thread.plan-refresh-requested";
-  }
->;
-
-type AssistantMessageSentEvent = Extract<ProviderIntentEvent, { type: "thread.message-sent" }>;
-type TurnStartRequestedEvent = Extract<
-  ProviderIntentEvent,
-  { type: "thread.turn-start-requested" }
->;
-type QueuedTurnPromoteRequestedEvent = Extract<
-  ProviderIntentEvent,
-  { type: "thread.queued-turn-promote-requested" | "thread.queued-message-send-now-requested" }
->;
-type TurnStartRequestedPayload = Extract<
-  OrchestrationEvent,
-  { type: "thread.turn-start-requested" }
->["payload"];
-
-function toNonEmptyProviderInput(value: string | undefined): string | undefined {
-  const normalized = value?.trim();
-  return normalized && normalized.length > 0 ? normalized : undefined;
-}
-
-function modelSelectionStatusDetail(
-  selection: ModelSelection,
-  interactionMode: ProviderInteractionMode,
-  runtimeMode: RuntimeMode,
-): string {
-  const effort = selection.options?.find(
-    (option) => option.id === "effort" || option.id === "reasoningEffort",
-  )?.value;
-  return [
-    selection.model,
-    typeof effort === "string" ? `${effort} effort` : null,
-    interactionMode === "plan" ? "Plan" : interactionMode === "agent" ? "Agent" : "Build",
-    runtimeMode === "full-access" ? "Full access" : "Approval required",
-  ]
-    .filter((part): part is string => part !== null)
-    .join(" · ");
-}
-
-function mapProviderSessionStatusToOrchestrationStatus(
-  status: "connecting" | "ready" | "running" | "error" | "closed",
-): OrchestrationSession["status"] {
-  switch (status) {
-    case "connecting":
-      return "starting";
-    case "running":
-      return "running";
-    case "error":
-      return "error";
-    case "closed":
-      return "stopped";
-    case "ready":
-    default:
-      return "ready";
-  }
-}
-
-const turnStartKeyForEvent = (event: ProviderIntentEvent): string =>
-  event.commandId !== null ? `command:${event.commandId}` : `event:${event.eventId}`;
-
-const HANDLED_TURN_START_KEY_MAX = 10_000;
-const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
-/** Why a side chat's first delivery is waiting: its fork is still copying the conversation. */
-export const PENDING_FORK_DELIVERY_REASON = "waiting for the conversation fork to finish copying";
-/** Opens the reason a queued delivery gives when the turn it waited behind ended first. */
-const BLOCKING_TURN_ENDED_REASON_PREFIX = "the active turn ended (";
-/** How long a delivery waits when the turn it waited behind is still listed after ending. */
-const BLOCKING_TURN_STILL_LISTED_RETRY_SECONDS = 15;
-/** How long a session start waits for its thread's fork to finish copying a conversation. */
-const PENDING_FORK_SETTLE_TIMEOUT = Duration.minutes(2);
-const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
-const DEFAULT_THREAD_TITLE = "New thread";
-/** Baseline (pre-server-loop) runaway budget: continuations without any real user input. */
-const AGENT_LOOP_MAX_CONSECUTIVE_CONTINUATIONS = 50;
-
-/** Newest messages `resolveThread` reads before falling back to the whole thread. */
-export const RESOLVE_THREAD_MESSAGE_LIMIT = 1_000;
-
-/** A window that came back full may have older messages behind it. */
-const threadMessageWindowMayBeTruncated = (thread: OrchestrationThread): boolean =>
-  thread.messages.length >= RESOLVE_THREAD_MESSAGE_LIMIT;
-
-/** Something the person typed, as opposed to the agent loop's own prompts. */
-const isPersonIntentMessage = (message: OrchestrationThread["messages"][number]): boolean =>
-  message.role === "user" &&
-  !isSyntheticAgentLoopUserMessage({
-    role: message.role,
-    id: message.id,
-    text: message.text,
-    inputOrigin: message.inputOrigin,
-  });
-
-export function providerErrorLabel(value: string | undefined): string {
-  const normalized = value?.trim();
-  return normalized && normalized.length > 0 ? normalized : "unknown";
-}
-
-export function providerErrorLabelFromInstanceHint(input: {
-  readonly instanceId?: string | undefined;
-  readonly modelSelectionInstanceId?: string | undefined;
-  readonly sessionProvider?: string | undefined;
-}): string {
-  return providerErrorLabel(
-    input.instanceId ?? input.modelSelectionInstanceId ?? input.sessionProvider,
-  );
-}
-
-function canReplaceThreadTitle(currentTitle: string, titleSeed?: string): boolean {
-  const trimmedCurrentTitle = currentTitle.trim();
-  if (trimmedCurrentTitle === DEFAULT_THREAD_TITLE) {
-    return true;
-  }
-
-  const trimmedTitleSeed = titleSeed?.trim();
-  return trimmedTitleSeed !== undefined && trimmedTitleSeed.length > 0
-    ? trimmedCurrentTitle === trimmedTitleSeed
-    : false;
-}
-
-function findProviderAdapterRequestError(
-  cause: Cause.Cause<unknown>,
-): ProviderAdapterRequestError | undefined {
-  const failReason = cause.reasons.find(
-    (reason) => Cause.isFailReason(reason) && isProviderAdapterRequestError(reason.error),
-  );
-  return failReason &&
-    Cause.isFailReason(failReason) &&
-    isProviderAdapterRequestError(failReason.error)
-    ? failReason.error
-    : undefined;
-}
-
-const isProviderValidationError = Schema.is(ProviderValidationError);
-
-/**
- * A request the provider schema rejected.
- *
- * Deterministic by construction: the same request fails decoding every time,
- * so retrying only re-queues the user's message behind an identical failure.
- * Terminal, like a failed manual provider switch.
- */
-const isProviderRequestValidationFailure = (cause: Cause.Cause<unknown>): boolean =>
-  cause.reasons.some(
-    (reason) => Cause.isFailReason(reason) && isProviderValidationError(reason.error),
-  );
-
-const isRetryableUpstreamFailure = (cause: Cause.Cause<unknown>): boolean =>
-  findProviderAdapterRequestError(cause)?.failureKind === "retryable-upstream";
-
-const isLocalProviderControlPlaneTimeout = (cause: Cause.Cause<unknown>): boolean =>
-  findProviderAdapterRequestError(cause)?.failureKind === "local-control-timeout";
-
-const isLocalProviderResumeTimeout = (cause: Cause.Cause<unknown>): boolean => {
-  const error = findProviderAdapterRequestError(cause);
-  return error?.failureKind === "local-control-timeout" && error.method === "thread/resume";
-};
-
-const isProviderContextRecoveryRequired = (cause: Cause.Cause<unknown>): boolean =>
-  findProviderAdapterRequestError(cause)?.method === "thread/context-recovery";
-
-const isSyntheticDispatchSuperseded = (cause: Cause.Cause<unknown>): boolean =>
-  findProviderAdapterRequestError(cause)?.method === SYNTHETIC_DISPATCH_SUPERSEDED_METHOD;
-
-/** The provider session answering this thread has closed or was never there. */
-const isProviderSessionGone = (cause: Cause.Cause<ProviderServiceError>): boolean =>
-  cause.reasons.some(
-    (reason) =>
-      Cause.isFailReason(reason) &&
-      (isProviderAdapterSessionClosedError(reason.error) ||
-        isProviderAdapterSessionNotFoundError(reason.error)),
-  );
-
-/**
- * Nothing is waiting on this approval any more. Without this the failure is
- * recorded but the request stays open, and the card it belongs to reads
- * "Resolving…" for good: the client's retry repeats the same command id.
- */
-function isUnknownPendingApprovalRequestError(cause: Cause.Cause<ProviderServiceError>): boolean {
-  if (isProviderSessionGone(cause)) return true;
-  const detail = (
-    findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause)
-  ).toLowerCase();
-  return (
-    detail.includes("unknown pending approval request") ||
-    detail.includes("unknown pending codex approval request") ||
-    detail.includes("unknown pending permission request")
-  );
-}
-
-function isUnknownPendingUserInputRequestError(cause: Cause.Cause<ProviderServiceError>): boolean {
-  const error = findProviderAdapterRequestError(cause);
-  if (error) {
-    const detail = error.detail.toLowerCase();
-    return (
-      detail.includes("unknown pending user-input request") ||
-      detail.includes("unknown pending user input request") ||
-      detail.includes("unknown pending codex user input request")
-    );
-  }
-  const message = Cause.pretty(cause).toLowerCase();
-  return (
-    message.includes("unknown pending user-input request") ||
-    message.includes("unknown pending user input request") ||
-    message.includes("unknown pending codex user input request")
-  );
-}
-
-function stalePendingRequestDetail(
-  requestKind: "approval" | "user-input",
-  requestId: string,
-): string {
-  return `Stale pending ${requestKind} request: ${requestId}. Provider callback state does not survive app restarts or recovered sessions. Restart the turn to continue.`;
-}
-
-function requestBelongsToEarlierTurn(
-  activities: ReadonlyArray<{
-    readonly kind: string;
-    readonly payload: unknown;
-    readonly turnId: TurnId | null;
-  }>,
-  requestId: string,
-  activeTurnId: TurnId | null,
-): boolean {
-  if (activeTurnId === null) return false;
-  const requestTurnId = activities.find(
-    (activity) =>
-      (activity.kind === "approval.requested" || activity.kind === "user-input.requested") &&
-      typeof activity.payload === "object" &&
-      activity.payload !== null &&
-      (activity.payload as { readonly requestId?: unknown }).requestId === requestId,
-  )?.turnId;
-  return requestTurnId !== undefined && requestTurnId !== null && requestTurnId !== activeTurnId;
-}
-
-function hasResolvedProviderRequest(
-  activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
-  input: {
-    readonly requestId: string;
-    readonly resolvedKind: "user-input.resolved" | "approval.resolved";
-  },
-): boolean {
-  return activities.some(
-    (activity) =>
-      activity.kind === input.resolvedKind &&
-      typeof activity.payload === "object" &&
-      activity.payload !== null &&
-      (activity.payload as Record<string, unknown>).requestId === input.requestId,
-  );
-}
-
-function queuedPromotionCoveredMessageIds(
-  activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
-): ReadonlySet<string> {
-  const covered = new Set<string>();
-  for (const activity of activities) {
-    if (typeof activity.payload !== "object" || activity.payload === null) continue;
-    const payload = activity.payload as Record<string, unknown>;
-    if (activity.kind === "message.delivered" && typeof payload.messageId === "string") {
-      covered.add(payload.messageId);
-      continue;
-    }
-    if (activity.kind !== "provider.queue.promoted" || !Array.isArray(payload.messageIds)) {
-      continue;
-    }
-    for (const messageId of payload.messageIds) {
-      if (typeof messageId === "string") covered.add(messageId);
-    }
-  }
-  return covered;
-}
-
-interface DurableActionApprovalProposal {
-  readonly actionKind: string;
-  readonly summary: string;
-  readonly preview: string;
-}
-
-function findDurableActionApprovalProposal(
-  activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
-  requestId: string,
-): DurableActionApprovalProposal | null {
-  for (const activity of activities.toReversed()) {
-    if (activity.kind !== "user-input.requested") continue;
-    if (typeof activity.payload !== "object" || activity.payload === null) continue;
-    const payload = activity.payload as Record<string, unknown>;
-    if (payload.requestId !== requestId) continue;
-    const proposal = payload.actionApproval;
-    if (typeof proposal !== "object" || proposal === null) return null;
-    const record = proposal as Record<string, unknown>;
-    if (
-      typeof record.actionKind !== "string" ||
-      typeof record.summary !== "string" ||
-      typeof record.preview !== "string"
-    ) {
-      return null;
-    }
-    return {
-      actionKind: record.actionKind,
-      summary: record.summary,
-      preview: record.preview,
-    };
-  }
-  return null;
-}
-
-/**
- * What the agent is told once the person has answered a credential request.
- * Carries the opaque vault id at most: the secret itself never left the card.
- */
-export function credentialRequestContinuationMessage(input: {
-  readonly requestId: string;
-  readonly activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>;
-  readonly answers: Readonly<Record<string, unknown>>;
-}): string {
-  const raised = input.activities
-    .toReversed()
-    .find(
-      (activity) =>
-        activity.kind === "user-input.requested" &&
-        typeof activity.payload === "object" &&
-        activity.payload !== null &&
-        (activity.payload as Record<string, unknown>).requestId === input.requestId,
-    );
-  const request = parseCredentialRequest(raised?.payload);
-  const site = request?.origin ?? "the site";
-  const answer = credentialRequestAnswerFromUnknown(input.answers);
-  switch (answer.status) {
-    case "provided":
-      return `The user entered ${request?.mode === "code" ? "the code" : "the login"} for ${site}${answer.saved ? " and saved it" : " for this sign-in only"}. You never see the secret: call preview_credentials on that tab for the username, type it with preview_type, then fill the secret with preview_fill_credential using credentialId "${answer.credentialId}". If the site rejects it, call preview_request_credentials again with retryAfterFailure true.`;
-    case "signed_in":
-      return `The user says they finished signing in on the tab at ${site}. Check the page, then continue the work.`;
-    case "passkeys_on":
-      return `The user turned on passkeys Solla holds for ${site}. Reload the tab, then use the site's own passkey option: prompts complete by themselves. If it has no passkey here yet, sign in another way first and add one in the site's security settings. Passkeys in iCloud Keychain, Google Password Manager, or on a phone can't be used here.`;
-    case "declined":
-      return `The user chose not to sign in to ${site} right now. Do not ask again for it during this work; continue with whatever does not depend on it.`;
-    case "feedback":
-      return `The user replied to your sign-in request for ${site} instead of entering anything:\n${answer.feedback}\n\nFollow that. Do not ask for a password or code in chat.`;
-  }
-}
-
-function actionApprovalContinuationMessage(input: {
-  readonly requestId: string;
-  readonly proposal: DurableActionApprovalProposal | null;
-  readonly answers: Readonly<Record<string, unknown>>;
-}): string {
-  const answer = actionApprovalAnswerFromUnknown(input.answers);
-  const proposal = input.proposal
-    ? `\n\nProposal:\n${input.proposal.summary}\n\n${input.proposal.preview}`
-    : `\n\nApproval request: ${input.requestId}`;
-  switch (answer.status) {
-    case "approved":
-      return `The user approved the exact external action below.${proposal}\n\nProceed with exactly that action now. Do not request approval again unless its destination, content, cost, or scope changes.`;
-    case "changes_requested":
-      return `The user did not approve the external action yet.${proposal}\n\nRequested correction:\n${answer.feedback}\n\nRevise the proposal and call request_action_approval again before acting.`;
-    case "cancelled":
-      return `The user declined the pending external action.${proposal}\n\nDo not perform it. Continue only with work that does not depend on that action.`;
-  }
-}
-
-/**
- * An answer the provider can no longer be told about, written as the user's
- * own words.
- *
- * The question was asked, the person answered it, and the only thing that went
- * wrong is that the callback it was meant to resolve is gone — the session
- * ended, or the app restarted. Recording that as a failure and stopping threw
- * away the one part a human actually produced, and left the card sitting there
- * unanswerable. Delivered as an ordinary message it reaches the agent by the
- * route that always works.
- */
-function unroutableUserInputMessage(input: {
-  readonly answers: Readonly<Record<string, unknown>>;
-}): string {
-  const rendered = Object.entries(input.answers)
-    .map(([question, answer]) => {
-      const value =
-        typeof answer === "string"
-          ? answer
-          : answer === null || answer === undefined
-            ? ""
-            : JSON.stringify(answer);
-      const trimmedQuestion = question.trim();
-      const trimmedValue = value.trim();
-      if (trimmedQuestion.length === 0) return trimmedValue;
-      // A single unlabelled answer reads better as plain speech than as a
-      // transcript of a form.
-      return trimmedValue.length === 0 ? trimmedQuestion : `${trimmedQuestion}\n${trimmedValue}`;
-    })
-    .filter((entry) => entry.length > 0);
-  const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";
-  return `Answering the question you asked:\n\n${body}`;
-}
-
-function buildGeneratedWorktreeBranchName(raw: string): string {
-  const normalized = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^refs\/heads\//, "")
-    .replace(/['"`]/g, "");
-
-  const withoutPrefix = normalized.startsWith(`${WORKTREE_BRANCH_PREFIX}/`)
-    ? normalized.slice(`${WORKTREE_BRANCH_PREFIX}/`.length)
-    : normalized;
-
-  const branchFragment = withoutPrefix
-    .replace(/[^a-z0-9/_-]+/g, "-")
-    .replace(/\/+/g, "/")
-    .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
-    .slice(0, 64)
-    .replace(/[./_-]+$/g, "");
-
-  const safeFragment = branchFragment.length > 0 ? branchFragment : "update";
-  return `${WORKTREE_BRANCH_PREFIX}/${safeFragment}`;
-}
-
-/**
- * What a queued turn-start delivery should do about its source message.
- *
- * `awaiting-projection` is the case worth naming: the handler reads the thread
- * and the turn-start context as separate queries, so a dispatch landing
- * between them is visible to one and not the other. An absent message means
- * the projections have not caught up — never that the user moved on. Treating
- * absence as supersession cancelled resumes that had just been requested, and
- * because the projector declines to enqueue when a row for that key already
- * exists, killing the row left nothing at all to drive the resume.
- */
-export type TurnStartRecoveryVerdict = "proceed" | "superseded" | "awaiting-projection";
-
-export const classifyTurnStartRecovery = (input: {
-  readonly sourceMessage:
-    | { readonly role: string; readonly inputOrigin?: string | null | undefined }
-    | undefined;
-  readonly messageId: string;
-  readonly hasLaterRealUserTurn: boolean;
-}): TurnStartRecoveryVerdict => {
-  if (input.sourceMessage === undefined) return "awaiting-projection";
-  // A delivery whose message turned out not to be a real user send has been
-  // overtaken for good. Real user sends are a durable FIFO, however: a later
-  // message cannot erase an older one that the provider never accepted.
-  if (input.sourceMessage.role !== "user") return "superseded";
-  // Startup resumes are synthetic and may be overtaken; ordinary user sends
-  // remain FIFO.
-  if (input.messageId.startsWith("startup-auto-resume-message:") && input.hasLaterRealUserTurn) {
-    return "superseded";
-  }
-  // Only continuation auto-resume prompts own their launch elsewhere. Judging
-  // by the raw `inputOrigin === "agent-loop"` tag instead swept up scheduled
-  // VM-agent task prompts, whose obligation is their *only* launcher — every
-  // scheduled turn was cancelled as superseded ~50ms after being requested,
-  // and the prompt sat at "Queued" forever. Same narrowing as the projection
-  // pipeline applies when it creates the obligation.
-  if (isAgentAutoResumeMessageId(input.messageId)) return "superseded";
-  return "proceed";
-};
-
-export function classifyAuthenticationResumeDispatch(input: {
-  readonly sessionStatus?: ProviderSession["status"];
-  readonly activeTurnId?: TurnId;
-  readonly deliveryTurnId?: TurnId;
-  readonly preDispatchSuperseded: boolean;
-}): "dispatch" | "supervise" | "retry" | "cancel" {
-  if (input.sessionStatus === "running") {
-    if (input.activeTurnId === undefined || input.deliveryTurnId === undefined) return "retry";
-    return input.activeTurnId === input.deliveryTurnId ? "supervise" : "cancel";
-  }
-  return input.preDispatchSuperseded ? "cancel" : "dispatch";
-}
-
-export const isDirectUserSteerCandidate = (input: {
-  readonly threadId: ThreadId;
-  readonly message:
-    | {
-        readonly id: MessageId;
-        readonly role: string;
-        readonly inputOrigin?: string | null | undefined;
-      }
-    | undefined;
-}): boolean =>
-  input.message?.role === "user" &&
-  input.message.inputOrigin !== "agent-loop" &&
-  startupResumeSourceTurnId({
-    threadId: input.threadId,
-    messageId: input.message.id,
-  }) === null;
-
-/**
- * Consecutive synthetic continuations since the last message carrying real
- * user intent — the input to the runaway budget.
- *
- * Scheduled VM-agent task prompts arrive tagged `inputOrigin: "agent-loop"`
- * (no human typed them), but each one is the user's own schedule firing:
- * fresh intent that resets the budget exactly as a typed message would.
- * Counting them as continuations instead starved purely scheduled agent
- * threads — with no human message ever present, every run's prompt
- * accumulated toward the cap until continuation shut off for good.
- */
-export const countContinuationsSinceUserIntent = (
-  messages: ReadonlyArray<{
-    readonly id: string;
-    readonly role: string;
-    readonly inputOrigin?: string | null | undefined;
-  }>,
-): number => {
-  const lastUserIntentIndex = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      (message.inputOrigin !== "agent-loop" || isVmAgentTaskPromptMessageId(message.id)),
-  );
-  return messages
-    .slice(lastUserIntentIndex + 1)
-    .filter(
-      (message) =>
-        message.role === "user" &&
-        message.inputOrigin === "agent-loop" &&
-        !isBrowserTabCleanupMessageId(message.id),
-    ).length;
-};
-
-/**
- * providerTurnProducedOutput - did this provider turn actually do anything?
- *
- * A turn that emitted no message and no activity produced literally nothing.
- * Real work always leaves one or the other behind — even a turn that only ran
- * tools records activities. An upstream request that times out ends the turn
- * "successfully" with an empty body, and that is indistinguishable from a
- * finished resume unless someone checks.
- */
-export const providerTurnProducedOutput = (thread: OrchestrationThread, turnId: TurnId): boolean =>
-  thread.messages.some(
-    (message) =>
-      message.turnId === turnId &&
-      message.role === "assistant" &&
-      !message.streaming &&
-      (message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0),
-  ) ||
-  thread.activities.some(
-    (activity) =>
-      activity.turnId === turnId &&
-      (activity.kind.startsWith("tool.") ||
-        activity.kind.startsWith("task.") ||
-        activity.kind.startsWith("reasoning.") ||
-        activity.kind.startsWith("turn.plan.") ||
-        activity.kind.startsWith("approval.") ||
-        activity.kind.startsWith("user-input.")),
-  );
-
-/** Selects idle, recently completed Muse turns whose saved final reply was never ingested. */
-export const needsMuseTranscriptReplay = (
-  thread: Pick<
-    OrchestrationThreadShell,
-    "session" | "modelSelection" | "latestTurn" | "pendingWork" | "archivedAt"
-  >,
-  nowMs: number,
-): boolean => {
-  const session = thread.session;
-  const turn = thread.latestTurn;
-  const completedAt = turn?.completedAt ? Date.parse(turn.completedAt) : Number.NaN;
-  return (
-    session?.providerName === "muse" &&
-    session.providerInstanceId === thread.modelSelection.instanceId &&
-    (session.status === "ready" || session.status === "stopped") &&
-    session.activeTurnId === null &&
-    session.lastError === null &&
-    thread.archivedAt === null &&
-    thread.pendingWork == null &&
-    (turn?.state === "completed" ||
-      (session.status === "stopped" && turn?.state === "interrupted")) &&
-    turn.assistantMessageId === null &&
-    Number.isFinite(completedAt) &&
-    completedAt <= nowMs &&
-    completedAt >= nowMs - 7 * 24 * 60 * 60 * 1_000
-  );
-};
 
 /**
  * ProviderCommandReactorLiveOptions - test seams for the reactor's timers.
@@ -962,6 +310,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const fileSystem = yield* FileSystem.FileSystem;
     const filePath = yield* Path.Path;
     const serverConfig = yield* ServerConfig;
+    const agentContacts = yield* Effect.serviceOption(AgentContacts);
     const serverCommandId = (tag: string) =>
       crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
     const serverEventId = () => crypto.randomUUIDv4.pipe(Effect.map(EventId.make));
@@ -992,6 +341,20 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
 
     const threadModelSelections = new Map<string, ModelSelection>();
     /**
+     * Mid-turn sends whose steer failed because the turn was ending (its
+     * session closing or restarting under the send). Each gets one more steer
+     * into the next turn that starts on its thread, so it does not sit behind
+     * a whole turn begun by an older queued message. Keyed by thread id; run
+     * and cleared by the thread's next running session.
+     */
+    const deferredSteerRetries = new Map<
+      string,
+      Array<{
+        readonly fromTurnId: string;
+        readonly retry: (turnId: TurnId) => Effect.Effect<void, never, Scope.Scope>;
+      }>
+    >();
+    /**
      * Forks whose provider conversation is still being copied, by target thread.
      *
      * A side chat's first message is delivered by the durable scheduler, which
@@ -1006,6 +369,22 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const pendingForks = new Map<string, Deferred.Deferred<void>>();
     /** First deliveries handed back while a fork copied, to re-arm when it settles. */
     const forkHeldDeliveries = new Map<string, Set<string>>();
+    /**
+     * Queued messages this process has handed to a provider, so a send still
+     * waiting for its `provider.queue.promoted` receipt is never mistaken for
+     * one that was never sent. Bounded: after a restart the receipts are
+     * durable, so only in-flight sends need this.
+     */
+    const dispatchedHeldMessageIds = new Set<string>();
+    const noteHeldMessageDispatched = (messageId: MessageId | undefined) => {
+      if (messageId === undefined || !isHeldMessageId(messageId)) return;
+      dispatchedHeldMessageIds.delete(String(messageId));
+      dispatchedHeldMessageIds.add(String(messageId));
+      if (dispatchedHeldMessageIds.size > 2_000) {
+        const oldest = dispatchedHeldMessageIds.values().next().value;
+        if (oldest !== undefined) dispatchedHeldMessageIds.delete(oldest);
+      }
+    };
     const awaitPendingFork = (threadId: ThreadId) =>
       Effect.suspend(() => {
         const pending = pendingForks.get(String(threadId));
@@ -1177,6 +556,56 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ),
       );
 
+    /**
+     * A queued message handed to the running turn can no longer be cancelled,
+     * but the provider only confirms it at its next step, minutes later during
+     * a long command. Tell clients at the hand-off so the queue panel stops
+     * offering Cancel and Edit, and again if the hand-off fails and the message
+     * goes back to waiting.
+     */
+    const appendQueuedTurnHandoffActivity = (input: {
+      readonly threadId: ThreadId;
+      readonly turnId: TurnId;
+      readonly messageId: MessageId;
+      readonly kind: "provider.queue.steered" | "provider.queue.steer-returned";
+      readonly createdAt: string;
+    }) =>
+      Effect.all({
+        commandId: serverCommandId("provider-queue-handoff-activity"),
+        eventId: serverEventId(),
+      }).pipe(
+        Effect.flatMap(({ commandId, eventId }) =>
+          orchestrationEngine.dispatch({
+            type: "thread.activity.append",
+            commandId,
+            threadId: input.threadId,
+            activity: {
+              id: eventId,
+              tone: "info",
+              kind: input.kind,
+              summary:
+                input.kind === "provider.queue.steered"
+                  ? "Queued message handed to the running turn"
+                  : "Queued message waiting again",
+              payload: { messageIds: [input.messageId] },
+              turnId: input.turnId,
+              createdAt: input.createdAt,
+            },
+            createdAt: input.createdAt,
+          }),
+        ),
+        // Presentation only: never fail a delivery over its announcement.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning("provider.queue.handoff-activity-failed", {
+                threadId: input.threadId,
+                messageId: input.messageId,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      );
+
     const formatFailureDetail = (cause: Cause.Cause<unknown>): string =>
       formatProviderFailureDetail(cause);
 
@@ -1304,8 +733,160 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       if (!thread)
         return yield* Effect.die(new Error(`Thread '${request.threadId}' was not found.`));
       yield* checkModelPolicy(request.threadId, request.modelSelection ?? thread.modelSelection);
-      return yield* providerService.sendTurn(request, options);
+      noteHeldMessageDispatched(request.messageId);
+      let deliveredSollaToolUpdate: DeliveredSollaToolUpdate | undefined;
+      return yield* providerService
+        .sendTurn(request, {
+          ...options,
+          onSollaToolUpdateDelivered: (update) => {
+            deliveredSollaToolUpdate = update;
+            options?.onSollaToolUpdateDelivered?.(update);
+          },
+        })
+        .pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const pendingNotice = peekMessagesPermissionNotice(request.threadId);
+              if (pendingNotice !== null && (request.input ?? "").includes(pendingNotice)) {
+                clearMessagesPermissionNotice(request.threadId);
+              }
+            }),
+          ),
+          Effect.tap((turn) => {
+            if (deliveredSollaToolUpdate === undefined) {
+              return Effect.void;
+            }
+            const update = deliveredSollaToolUpdate;
+            return Effect.gen(function* () {
+              const recoverySourceMessageId =
+                request.messageId !== undefined
+                  ? recoveryDeliverySourceMessageId(request.threadId, String(request.messageId))
+                  : null;
+              const originMessageId = recoverySourceMessageId ?? request.messageId;
+              // Recovery retries (both active-turn and agent-continuation) run
+              // after pre-crash work, so stamp at delivery time rather than
+              // backdating before the crashed turn.
+              const originMessage =
+                recoverySourceMessageId === null && originMessageId !== undefined
+                  ? thread.messages.find((entry) => entry.id === originMessageId)
+                  : undefined;
+              const createdAt = originMessage?.createdAt ?? (yield* nowIso);
+              const { commandId, eventId } = yield* Effect.all({
+                commandId: serverCommandId("solla-tools-updated"),
+                eventId: serverEventId(),
+              });
+              yield* orchestrationEngine.dispatch({
+                type: "thread.activity.append",
+                commandId,
+                threadId: request.threadId,
+                activity: {
+                  id: eventId,
+                  tone: "info",
+                  kind: SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+                  summary: formatSollaToolUpdateChipLabel(update.toolNames),
+                  payload: {
+                    toolNames: update.toolNames,
+                    prompt: update.prompt,
+                    ...(originMessageId !== undefined ? { messageId: originMessageId } : {}),
+                  },
+                  turnId: turn.turnId,
+                  createdAt,
+                },
+                createdAt,
+              });
+            }).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logWarning("provider.solla-tools-updated.activity-append-failed", {
+                      threadId: request.threadId,
+                      turnId: turn.turnId,
+                      toolCount: update.toolNames.length,
+                      cause: Cause.pretty(cause),
+                    }),
+              ),
+            );
+          }),
+        );
     });
+
+    /**
+     * Whether a queued message has provably never been handed to a provider:
+     * no send from this process and no delivery receipt on the thread. Every
+     * path that sends a queued message records `provider.queue.promoted`
+     * (receipt-capable adapters also record `message.delivered`), so a missing
+     * receipt means its turn slot was bound to some other turn. Unreadable
+     * receipts answer false, keeping the old trust in the bound turn rather
+     * than risking a second send.
+     */
+    const heldMessageNeverSent = (input: {
+      readonly thread: OrchestrationThread;
+      readonly messageId: MessageId;
+    }) =>
+      Effect.gen(function* () {
+        if (!isHeldMessageId(input.messageId)) return false;
+        if (dispatchedHeldMessageIds.has(String(input.messageId))) return false;
+        if (queuedPromotionCoveredMessageIds(input.thread.activities).has(String(input.messageId)))
+          return false;
+        if (!projectionSnapshotQuery.getThreadDeliveredMessageIds) return false;
+        const delivered = yield* projectionSnapshotQuery
+          .getThreadDeliveredMessageIds(input.thread.id, "1970-01-01T00:00:00.000Z")
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return delivered !== undefined && !delivered.has(String(input.messageId));
+      });
+
+    /**
+     * The thread's durable resume cursor when `targetInstanceId` reads the same
+     * native sessions as the instance that wrote it, so moving between them
+     * (a second Claude login) continues the conversation instead of handing
+     * off a digest.
+     */
+    const resumeCursorAcrossInstances = Effect.fn("resumeCursorAcrossInstances")(
+      function* (threadId: ThreadId, targetInstanceId: ProviderInstanceId) {
+        const binding = Option.getOrUndefined(yield* providerSessionDirectory.getBinding(threadId));
+        const sourceInstanceId = binding?.providerInstanceId;
+        if (
+          binding === undefined ||
+          sourceInstanceId === undefined ||
+          sourceInstanceId === targetInstanceId ||
+          binding.resumeCursor === null ||
+          binding.resumeCursor === undefined
+        ) {
+          return undefined;
+        }
+        const [source, target] = yield* Effect.all([
+          providerService.getInstanceInfo(sourceInstanceId),
+          providerService.getInstanceInfo(targetInstanceId),
+        ]);
+        return source.continuationIdentity.resumesAcrossInstances === true &&
+          source.continuationIdentity.continuationKey ===
+            target.continuationIdentity.continuationKey
+          ? binding.resumeCursor
+          : undefined;
+      },
+      Effect.orElseSucceed(() => undefined),
+    );
+
+    /**
+     * What a handoff says about the instance a thread last ran on. A removed
+     * instance (a deleted Claude login) no longer resolves, yet the thread must
+     * still move to the one the person picked, so the session's own record of
+     * its driver stands in.
+     */
+    const previousInstanceInfo = (
+      instanceId: ProviderInstanceId,
+      sessionProviderName: string | null | undefined,
+      fallbackDriver: ProviderDriverKind,
+    ) =>
+      providerService.getInstanceInfo(instanceId).pipe(
+        Effect.map((info) => ({ driverKind: info.driverKind, displayName: info.displayName })),
+        Effect.orElseSucceed(() => ({
+          driverKind: isProviderDriverKind(sessionProviderName)
+            ? sessionProviderName
+            : fallbackDriver,
+          displayName: undefined,
+        })),
+      );
 
     const ensureSessionForThread = Effect.fn("ensureSessionForThread")(function* (
       threadId: ThreadId,
@@ -1363,20 +944,31 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       const desiredModelSelection = requestedModelSelection ?? thread.modelSelection;
       yield* checkModelPolicy(threadId, desiredModelSelection);
       const desiredInstanceId = desiredModelSelection.instanceId;
-      yield* providerService.getInstanceInfo(currentInstanceId).pipe(
-        Effect.mapError(
-          () =>
-            new ProviderAdapterRequestError({
-              provider: providerErrorLabelFromInstanceHint({
-                instanceId: String(currentInstanceId),
-                modelSelectionInstanceId: String(thread.modelSelection.instanceId),
-                sessionProvider: thread.session?.providerName ?? undefined,
-              }),
-              method: "thread.turn.start",
-              detail: `Thread '${threadId}' references unknown provider instance '${currentInstanceId}'. The instance is not configured in this build.`,
-            }),
-        ),
+      const currentInstanceKnown = yield* providerService.getInstanceInfo(currentInstanceId).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
       );
+      if (!currentInstanceKnown) {
+        // The instance this thread last ran on was removed (a deleted Claude
+        // login) and nothing runs on it any more: the person's new pick
+        // decides. One still holding a live session is a real fault.
+        if (activeSession !== undefined || currentInstanceId === desiredInstanceId) {
+          return yield* new ProviderAdapterRequestError({
+            provider: providerErrorLabelFromInstanceHint({
+              instanceId: String(currentInstanceId),
+              modelSelectionInstanceId: String(thread.modelSelection.instanceId),
+              sessionProvider: thread.session?.providerName ?? undefined,
+            }),
+            method: "thread.turn.start",
+            detail: `Thread '${threadId}' references unknown provider instance '${currentInstanceId}'. The instance is not configured in this build.`,
+          });
+        }
+        yield* Effect.logInfo("provider command reactor previous instance removed", {
+          threadId,
+          previousInstanceId: currentInstanceId,
+          desiredInstanceId,
+        });
+      }
       const desiredInfo = yield* providerService.getInstanceInfo(desiredInstanceId).pipe(
         Effect.mapError(
           () =>
@@ -1602,8 +1194,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           };
         }
 
-        const resumeCursor =
-          shouldRestartForModelChange || instanceChanged
+        const resumeCursor = instanceChanged
+          ? yield* resumeCursorAcrossInstances(threadId, desiredInstanceId)
+          : shouldRestartForModelChange
             ? undefined
             : (activeSession?.resumeCursor ?? undefined);
         yield* Effect.logInfo("provider command reactor restarting provider session", {
@@ -1657,7 +1250,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         };
       }
 
-      const startedSession = yield* startProviderSessionWithResumeFallback();
+      const stoppedSessionCursor = yield* resumeCursorAcrossInstances(threadId, desiredInstanceId);
+      const startedSession = yield* startProviderSessionWithResumeFallback(
+        stoppedSessionCursor !== undefined ? { resumeCursor: stoppedSessionCursor } : undefined,
+      );
       yield* bindSessionToThread(startedSession);
       return {
         threadId: startedSession.threadId,
@@ -1726,6 +1322,12 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       /** Forwarded so the adapter can report when the provider consumes this prompt. */
       readonly messageId?: MessageId;
       readonly messageText: string;
+      /**
+       * What the provider reads for `messageText` when it differs: the same
+       * text with a line naming the chat that sent it (`providerTextOf`).
+       * `messageText` stays the stored text, for comparisons and prefixes.
+       */
+      readonly providerText?: string;
       readonly attachments?: ReadonlyArray<ChatAttachment>;
       readonly modelSelection?: ModelSelection;
       readonly interactionMode?: "default" | "plan";
@@ -1801,19 +1403,154 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           turnId: thread.session.activeTurnId,
         });
       }
-      let providerInput = input.messageText;
-      if (instanceChanged || shouldHandoffForModelRestart) {
+      const messagesPermissionNotice = peekMessagesPermissionNotice(input.threadId);
+      const baseRequestText = input.providerText ?? input.messageText;
+      const requestText =
+        messagesPermissionNotice === null
+          ? baseRequestText
+          : `${messagesPermissionNotice}\n\n${baseRequestText}`;
+      let providerInput = requestText;
+      const continuesNativeSession =
+        requestedInstanceId !== undefined &&
+        instanceChanged &&
+        (yield* resumeCursorAcrossInstances(input.threadId, requestedInstanceId)) !== undefined;
+      if ((instanceChanged && !continuesNativeSession) || shouldHandoffForModelRestart) {
         const requestedModelSelection = input.modelSelection;
         if (requestedModelSelection === undefined) {
           return yield* Effect.die(
             new Error("Provider switch was requested without a model selection."),
           );
         }
-        const currentInfo = yield* providerService.getInstanceInfo(currentInstanceId);
         const desiredInfo = yield* providerService.getInstanceInfo(
           requestedInstanceId ?? currentInstanceId,
         );
+        const currentInfo = yield* previousInstanceInfo(
+          currentInstanceId,
+          thread.session?.providerName,
+          desiredInfo.driverKind,
+        );
         const historyMessages = boundedHistoryMessages();
+        const handoffReason = instanceChanged ? "manual_provider_switch" : "manual_model_switch";
+        const rememberedOutgoingSelection = providerSessionModelSelections.get(thread.id);
+        const outgoingModel =
+          activeSessionBeforeStart?.providerInstanceId === currentInstanceId &&
+          activeSessionBeforeStart.model !== undefined
+            ? activeSessionBeforeStart.model
+            : rememberedOutgoingSelection?.instanceId === currentInstanceId
+              ? rememberedOutgoingSelection.model
+              : thread.modelSelection.instanceId === currentInstanceId
+                ? thread.modelSelection.model
+                : "";
+        // Omit chat-turn options (e.g. xhigh reasoning) so the one-shot handoff
+        // stays fast within its 45s budget and never carries stale prior-model options.
+        const outgoingModelSelection: ModelSelection | null =
+          outgoingModel.trim().length > 0
+            ? { instanceId: currentInstanceId, model: outgoingModel }
+            : null;
+        const [providers, outgoingCapabilities, project, now] = yield* Effect.all([
+          providerRegistry.getProviders,
+          providerService
+            .getCapabilities(currentInstanceId)
+            .pipe(Effect.orElseSucceed(() => undefined)),
+          resolveProject(thread.projectId),
+          DateTime.now,
+        ]);
+        const outgoingProvider = providers.find((entry) => entry.instanceId === currentInstanceId);
+        const outgoingSessionLastError =
+          (activeSessionBeforeStart?.providerInstanceId === currentInstanceId
+            ? activeSessionBeforeStart.lastError
+            : undefined) ??
+          (thread.session?.providerInstanceId === undefined ||
+          thread.session.providerInstanceId === currentInstanceId
+            ? thread.session?.lastError
+            : undefined);
+        const handoffEligibility = canOutgoingProviderGenerateHandoff({
+          provider: outgoingProvider,
+          capabilities: outgoingCapabilities,
+          outgoingModel,
+          messages: historyMessages,
+          sessionLastError: outgoingSessionLastError,
+          nowEpochMs: DateTime.toEpochMillis(now),
+        });
+        let generatedHandoff: GeneratedProviderHandoff | null = null;
+        if (!handoffEligibility.eligible || outgoingModelSelection === null) {
+          yield* Effect.logDebug("provider.handoff.generation-skipped", {
+            threadId: thread.id,
+            fromInstanceId: currentInstanceId,
+            reason: handoffEligibility.eligible ? "missing_model" : handoffEligibility.reason,
+          });
+        } else {
+          const handoffContext = buildOutgoingProviderHandoffContext({
+            messages: historyMessages,
+            activities: thread.activities,
+            checkpoints: thread.checkpoints,
+            proposedPlans: thread.proposedPlans,
+          });
+          const effectiveCwd =
+            resolveThreadWorkspaceCwd({
+              thread,
+              projects: project ? [project] : [],
+            }) ?? serverConfig.cwd;
+          const generated = yield* textGeneration
+            .generateProviderHandoff({
+              cwd: effectiveCwd,
+              threadTitle: thread.title,
+              branch: thread.branch,
+              interactionMode: thread.interactionMode,
+              runtimeMode: thread.runtimeMode,
+              fromProvider: String(currentInfo.driverKind),
+              fromModel: outgoingModel,
+              toProvider: String(desiredInfo.driverKind),
+              toModel: requestedModelSelection.model,
+              reason: handoffReason,
+              threadHistoryToolAvailable: providerDriverHasSollaMcpTools(desiredInfo.driverKind),
+              earlierRequests: handoffContext.earlierRequests,
+              recentTranscript: handoffContext.recentTranscript,
+              currentPlanSteps: handoffContext.currentPlanSteps,
+              ...(handoffContext.proposedPlanMarkdown !== undefined
+                ? { proposedPlanMarkdown: handoffContext.proposedPlanMarkdown }
+                : {}),
+              workEvidence: handoffContext.workEvidence,
+              incomingRequest: settingsUpdateRequested ? "" : baseRequestText,
+              modelSelection: outgoingModelSelection,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logWarning("provider.handoff.generation-failed", {
+                      threadId: thread.id,
+                      fromInstanceId: currentInstanceId,
+                      fromModel: outgoingModel,
+                      toInstanceId: requestedInstanceId ?? currentInstanceId,
+                      cause: Cause.pretty(cause),
+                    }).pipe(Effect.as(null)),
+              ),
+            );
+          if (
+            generated !== null &&
+            isValidGeneratedProviderHandoffPrompt(generated.handoffPrompt)
+          ) {
+            generatedHandoff = {
+              prompt: generated.handoffPrompt,
+              authoredByModel: outgoingModel,
+            };
+            yield* Effect.logInfo("provider.handoff.generated", {
+              threadId: thread.id,
+              fromInstanceId: currentInstanceId,
+              fromModel: outgoingModel,
+              toInstanceId: requestedInstanceId ?? currentInstanceId,
+              promptChars: generatedHandoff.prompt.length,
+            });
+          } else if (generated !== null) {
+            yield* Effect.logWarning("provider.handoff.generation-invalid", {
+              threadId: thread.id,
+              fromInstanceId: currentInstanceId,
+              fromModel: outgoingModel,
+              toInstanceId: requestedInstanceId ?? currentInstanceId,
+            });
+          }
+        }
         const summary = buildProviderHandoffSummary({
           threadId: thread.id,
           threadTitle: thread.title,
@@ -1827,16 +1564,17 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             driver: desiredInfo.driverKind,
             modelSelection: requestedModelSelection,
           },
-          reason: instanceChanged ? "manual_provider_switch" : "manual_model_switch",
+          reason: handoffReason,
           generatedAt: input.createdAt,
-          immediateRequirement: input.messageText.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX)
+          immediateRequirement: settingsUpdateRequested
             ? deriveProviderHandoffContinuity(historyMessages).immediateRequirement
             : input.messageText,
           inProgressWork: deriveProviderHandoffContinuity(historyMessages).inProgressWork,
+          ...(generatedHandoff !== null ? { generatedHandoff } : {}),
         });
         providerInput = buildProviderHandoffTurnInput({
           summary,
-          currentRequest: input.messageText,
+          currentRequest: requestText,
         });
       } else {
         // Orchestrator thread only: fold spoken conversation the provider has
@@ -1871,9 +1609,13 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ensuredSession.pendingContextRecovery;
       if (pendingContextRecovery !== undefined && input.liveSteerTarget === undefined) {
         const effectiveModelSelection = input.modelSelection ?? thread.modelSelection;
-        const currentInfo = yield* providerService.getInstanceInfo(currentInstanceId);
         const desiredInfo = yield* providerService.getInstanceInfo(
           effectiveModelSelection.instanceId,
+        );
+        const currentInfo = yield* previousInstanceInfo(
+          currentInstanceId,
+          thread.session?.providerName,
+          desiredInfo.driverKind,
         );
         const historyMessages = boundedHistoryMessages();
         const continuity = deriveProviderHandoffContinuity(historyMessages);
@@ -1901,8 +1643,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // last one, or it repeats the same step and resets again.
           currentRequest:
             pendingContextRecovery.reason !== undefined
-              ? `${historyResetReminderBlock(pendingContextRecovery.reason)}\n\n${input.messageText}`
-              : input.messageText,
+              ? `${historyResetReminderBlock(pendingContextRecovery.reason)}\n\n${requestText}`
+              : requestText,
         });
       }
       if (input.modelSelection !== undefined) {
@@ -1945,8 +1687,40 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               }
             : requestedModelSelection
           : input.modelSelection;
-      const { autoCompactionThresholdPercentage, claudeTokenOptimizerEnabled } =
-        yield* serverSettingsService.getSettings;
+      const {
+        autoCompactionThresholdPercentage,
+        claudeTokenOptimizerEnabled,
+        claudeIdleCompaction,
+        claudeIdleCompactionKeptThreadIds,
+      } = yield* serverSettingsService.getSettings;
+      // A large Claude history whose prompt cache has lapsed is compacted
+      // before this message goes in, whoever sent it: a person coming back,
+      // another chat, or a scheduled task. Never for a steer, and never when
+      // the session is about to start fresh from a digest anyway.
+      const idleReading = latestIdleCompactionReading(thread.activities);
+      const compactBeforeSend =
+        input.liveSteerTarget === undefined &&
+        pendingContextRecovery === undefined &&
+        !instanceChanged &&
+        !shouldHandoffForModelRestart &&
+        compactsBeforeNextMessage({
+          driver: yield* providerService.getInstanceInfo(currentInstanceId).pipe(
+            Effect.map((info) => String(info.driverKind)),
+            Effect.orElseSucceed(() => undefined),
+          ),
+          mode: claudeIdleCompaction,
+          exempt: claudeIdleCompactionKeptThreadIds.includes(String(input.threadId)),
+          reading: idleReading,
+          nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+      if (compactBeforeSend) {
+        yield* Effect.logInfo("provider.idle-compaction.before-send", {
+          threadId: input.threadId,
+          usedTokens: idleReading?.usedTokens ?? null,
+          readingAt:
+            idleReading !== null ? DateTime.formatIso(DateTime.makeUnsafe(idleReading.atMs)) : null,
+        });
+      }
 
       return {
         threadId: input.threadId,
@@ -1962,6 +1736,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ...(thread.isSideChat === true ? { isSideChat: true } : {}),
         autoCompactionThresholdPercentage,
         tokenOptimizerEnabled: claudeTokenOptimizerEnabled,
+        ...(compactBeforeSend ? { compactBeforeSend: true } : {}),
+        // What was written, without the context Solla wraps around it further
+        // down. Bounded: it is only read to judge the message.
+        messageText: input.messageText.slice(0, PROVIDER_MESSAGE_TEXT_SAMPLE_CHARS),
       };
     });
 
@@ -2221,10 +1999,15 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           }),
         );
       }
+      const providerText = providerTextOfMessages(
+        [...undeliveredPredecessors, input.message],
+        input.context.threadId,
+      );
       const sendTurnRequest = yield* buildSendTurnRequestForThread({
         threadId: input.context.threadId,
         messageId: input.message.id,
         messageText: outgoingText,
+        ...(providerText !== undefined ? { providerText } : {}),
         ...(carriedAttachments.length > 0 ? { attachments: carriedAttachments } : {}),
         ...(input.context.modelSelection !== undefined
           ? { modelSelection: input.context.modelSelection }
@@ -2306,9 +2089,13 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               });
             }
             if (providerSwitched && input.switchAnnounced !== true) {
-              const sourceInfo = yield* providerService.getInstanceInfo(sourceInstanceId);
               const targetInfo = yield* providerService.getInstanceInfo(
                 requestedModelSelection.instanceId,
+              );
+              const sourceInfo = yield* previousInstanceInfo(
+                sourceInstanceId,
+                input.thread.session?.providerName,
+                targetInfo.driverKind,
               );
               const lastAssistantMessage = input.thread.messages
                 .toReversed()
@@ -2546,6 +2333,205 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       },
     );
 
+    // A burst ends when the queue advances or goes stale without advancing.
+    // FIFO may deliver an older message whose button was never pressed, so the
+    // receipt need not name a burst member. Expiring a stalled burst lets a
+    // retry after the client's send-now timeout escalate to stopping the
+    // session instead of staying locked out forever behind a wedged turn.
+    const FORCE_SEND_BURST_STALE_MS = 20_000;
+    const forceSendBursts = new Map<
+      string,
+      {
+        readonly afterSequence: number;
+        readonly startedAtMs: number;
+        readonly interruptedTurnId: TurnId | undefined;
+        readonly messageIds: Set<string>;
+        acceptedTurnId?: TurnId;
+      }
+    >();
+
+    function isQueueAcceptance(activity: OrchestrationThread["activities"][number]): boolean {
+      return activity.kind === "message.delivered" || activity.kind === "provider.queue.promoted";
+    }
+
+    function canJoinForceSendTurn(thread: OrchestrationThread, messageId: MessageId): boolean {
+      const burst = forceSendBursts.get(String(thread.id));
+      const session = thread.session;
+      return (
+        burst !== undefined &&
+        burst.messageIds.has(String(messageId)) &&
+        session?.status === "running" &&
+        session.activeTurnId !== null &&
+        session.activeTurnId !== burst.interruptedTurnId &&
+        (burst.acceptedTurnId === session.activeTurnId ||
+          thread.activities.some(
+            (activity) => activity.turnId === session.activeTurnId && isQueueAcceptance(activity),
+          ))
+      );
+    }
+
+    const dispatchingMessages = new Set<MessageId>();
+    const waitingForBackgroundWorkReason = "waiting for background work before sending";
+
+    const backgroundTaskInFlight = Effect.fn("backgroundTaskInFlight")(function* (
+      thread: OrchestrationThread,
+    ) {
+      return agentContinuationShouldAwaitBackgroundTask({
+        activities: thread.activities,
+        nowEpochMs: yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis)),
+        processStartedAtEpochMs,
+      });
+    });
+
+    const userSendInterruption = Effect.fn("userSendInterruption")(function* (
+      thread: OrchestrationThread,
+      liveSession: ProviderSession | undefined,
+      activeTurnId: TurnId | undefined,
+      selection: ModelSelection | undefined,
+      text: string,
+    ) {
+      const currentProviderInstanceId =
+        liveSession?.providerInstanceId ??
+        thread.session?.providerInstanceId ??
+        thread.modelSelection.instanceId;
+      const switchesProvider =
+        selection !== undefined && selection.instanceId !== currentProviderInstanceId;
+      const switchesModel =
+        selection !== undefined &&
+        selection.model !== (liveSession?.model ?? thread.modelSelection.model);
+      const capabilities =
+        !switchesProvider && (activeTurnId !== undefined || switchesModel)
+          ? yield* providerService
+              .getCapabilities(currentProviderInstanceId)
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+      const replacesSession =
+        switchesProvider ||
+        (switchesModel && capabilities?.sessionModelSwitch === "unsupported") ||
+        text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX);
+      return {
+        currentProviderInstanceId,
+        replacesSession,
+        providerCannotLiveSteer:
+          activeTurnId !== undefined &&
+          !replacesSession &&
+          capabilities?.liveSteering === "unsupported",
+      };
+    });
+
+    const replaceProviderTurn = Effect.fn("replaceProviderTurn")(function* (
+      thread: OrchestrationThread,
+      liveProviderSession: ProviderSession | undefined,
+      currentProviderInstanceId: ProviderInstanceId,
+      interruptedTurnId: TurnId,
+      messageId: MessageId,
+    ) {
+      // Cooperative interrupt is not enough on Claude: `query.interrupt()`
+      // can acknowledge while the SDK loop keeps the turn alive, so the
+      // parked replacement never starts until the user hits Stop (which also
+      // closes the session). Close the session the same way Stop does.
+      yield* providerService
+        .interruptTurn({
+          threadId: thread.id,
+          turnId: interruptedTurnId,
+        })
+        .pipe(
+          Effect.timeout("2 seconds"),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+            return Effect.logWarning("provider.turn-replacement.interrupt-failed", {
+              threadId: thread.id,
+              turnId: interruptedTurnId,
+              cause: Cause.pretty(cause),
+            });
+          }),
+        );
+      yield* (
+        liveProviderSession === undefined
+          ? Effect.void
+          : stopProviderSession({
+              threadId: thread.id,
+              expectedSession: {
+                providerInstanceId: currentProviderInstanceId,
+                createdAt: liveProviderSession.createdAt,
+              },
+            })
+      ).pipe(
+        Effect.timeout("10 seconds"),
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          return Effect.logWarning("provider.turn-replacement.stop-failed", {
+            threadId: thread.id,
+            cause: Cause.pretty(cause),
+          });
+        }),
+      );
+      // Stopping the provider is not enough to let the parked replacement
+      // run. The scheduler admits one active obligation per thread, and the
+      // dying turn's own supervisor (its startup-resume / continuation /
+      // delivery row) keeps that slot until something durable ends it — and
+      // `stopSession` leaves no projected session change behind for every
+      // adapter (mcpBridge emits none). Observed 2026-09-02 on threads
+      // 66e462cc and 92806586: a Claude switch sat "Queued" for four minutes
+      // until the user pressed Stop, whose interrupt projection ran exactly
+      // this bookkeeping and released the handoff within 70ms. Do the same
+      // here: release the interrupted turn's owners (queued user deliveries
+      // are spared, and a claimed one is handed back to pending), then
+      // terminalize the session row so the interrupted turn settles instead
+      // of showing "Working" against a provider that is gone.
+      yield* releaseInterruptedTurnOwnership({
+        threadId: thread.id,
+        interruptedTurnId,
+        replacementMessageId: messageId,
+        session: thread.session,
+        reason: "thread.turn-replacement-requested",
+      });
+    });
+
+    const projectStorageCleanupEligibility = Effect.fn("projectStorageCleanupEligibility")(
+      function* (threadId: ThreadId) {
+        const shell = yield* projectionSnapshotQuery.getThreadShellById(threadId);
+        if (Option.isNone(shell)) return "ineligible" as const;
+        const now = yield* nowIso;
+        const chat = shell.value;
+        if (chat.archivedAt !== null || chat.settledOverride === "settled") {
+          return "ineligible" as const;
+        }
+        let current = chat;
+        const visited = new Set<ThreadId>([chat.id]);
+        while (current.isSideChat === true) {
+          const parentId = current.sideChatParentThreadId;
+          if (parentId == null || visited.has(parentId)) return "ineligible" as const;
+          const parentOption = yield* projectionSnapshotQuery.getThreadShellById(parentId);
+          if (Option.isNone(parentOption)) return "ineligible" as const;
+          const parent = parentOption.value;
+          if (parent.archivedAt !== null || parent.settledOverride === "settled") {
+            return "ineligible" as const;
+          }
+          if (parent.snoozedUntil && parent.snoozedUntil > now) {
+            return "deferred" as const;
+          }
+          visited.add(parentId);
+          current = parent;
+        }
+        if (
+          chat.hasPendingUserInput ||
+          chat.hasPendingApprovals ||
+          chat.hasActionableProposedPlan ||
+          (chat.snoozedUntil && chat.snoozedUntil > now)
+        ) {
+          return "deferred" as const;
+        }
+        return "ready" as const;
+      },
+    );
+
+    const projectStorageCleanupCanRun = Effect.fn("projectStorageCleanupCanRun")(function* (
+      threadId: ThreadId,
+    ) {
+      return (yield* projectStorageCleanupEligibility(threadId)) === "ready";
+    });
+
     const processTurnStartRequested = Effect.fn("processTurnStartRequested")(function* (
       event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
       liveSteerDispatchStarted?: Effect.Effect<void>,
@@ -2555,6 +2541,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         return;
       }
 
+      const storageCleanup = isProjectStorageCleanupMessageId(event.payload.messageId);
       const thread = yield* resolveThread(event.payload.threadId);
       if (!thread) {
         return;
@@ -2584,6 +2571,38 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
         );
         return;
+      }
+
+      // A real chat reply supersedes any open auto-captured waiting-for-approval
+      // card on this thread so replying directly in the composer clears both
+      // the card and its pending push notification.
+      if (
+        isPersonIntentMessage(message) &&
+        !isResponseApprovalResponseMessageId(String(message.id))
+      ) {
+        const openResponseApprovalIds = findOpenResponseApprovalRequestIds(thread.activities);
+        for (const requestId of openResponseApprovalIds) {
+          yield* orchestrationEngine
+            .dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make(`server:response-approval-resolved:${requestId}`),
+              threadId: event.payload.threadId,
+              activity: {
+                id: EventId.make(`response-approval-resolved:${requestId}`),
+                tone: "info",
+                kind: "user-input.resolved",
+                summary: "Answered in chat",
+                payload: {
+                  requestId,
+                  answers: { [RESPONSE_APPROVAL_QUESTION_ID]: message.text },
+                },
+                turnId: null,
+                createdAt: event.payload.createdAt,
+              },
+              createdAt: event.payload.createdAt,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
       }
 
       // A thread with more history than the bounded window is past its first
@@ -2620,52 +2639,6 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
       }
 
-      // Batch a queued message behind background work the agent is genuinely
-      // waiting on — but only work that is genuinely in flight.
-      //
-      // This used to ask the raw `outstandingBackgroundTasks`, which is simply
-      // every `task.started` in the newest 200 activities minus every
-      // `task.completed`. A task whose completion never arrives therefore
-      // counts as running forever, and the early `return` below is silent: no
-      // error, no activity, no retry of its own. The message just sits in the
-      // queue panel reading "Queued" while the thread is completely idle.
-      //
-      // Completions go missing routinely: the app updates or restarts mid-task
-      // (the orphan sweep's late `task.completed` was measured landing 4h47m
-      // after the restart that stranded it), a provider process dies, the
-      // DeepCode stall watchdog reaps the CLI. Observed
-      // 2026-09-14 on thread 3112ffe4, which carried eight such phantoms — the
-      // newest a `codex-subagent:` task started 17:47 — and whose queued
-      // messages "never reached Muse" until 862 later activities pushed that
-      // phantom out of the 200-row window and the thread silently healed. That
-      // window is also why this reads as random rather than reproducible: what
-      // frees the message is activity volume, not anything about the message.
-      //
-      // `agentContinuationShouldAwaitBackgroundTask` is the same predicate
-      // hardened for exactly this, and the continuation path has used it all
-      // along: a task idle past the grace window stops counting, and one
-      // announced by a dead process never counts. The sibling release path
-      // (see the release loop in `processEvent`) dropped its copy of this gate
-      // outright for the same reason — "all the gate bought was silence".
-      // Keeping a bounded version here preserves the composer's "sends
-      // together when background work finishes" promise for real work without
-      // letting a ghost hold the queue shut.
-      if (isHeldMessageId(event.payload.messageId)) {
-        const awaitedTask = agentContinuationShouldAwaitBackgroundTask({
-          activities: thread.activities,
-          nowEpochMs: yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis)),
-          processStartedAtEpochMs,
-        });
-        if (awaitedTask !== null) {
-          yield* Effect.logDebug("provider.held-message.awaiting-background-task", {
-            threadId: event.payload.threadId,
-            messageId: event.payload.messageId,
-            taskId: awaitedTask.taskId,
-          });
-          return;
-        }
-      }
-
       const liveProviderSession = (yield* providerService.listSessions()).find(
         (session) => session.threadId === event.payload.threadId,
       );
@@ -2674,6 +2647,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       const liveActiveTurnId =
         liveProviderSession?.status === "running" ? liveProviderSession.activeTurnId : undefined;
       const activeTurnId = liveActiveTurnId ?? projectedActiveTurnId ?? undefined;
+      // A provider can announce its own running turn before accepting its input.
+      // Its pending receipt must never steer or interrupt that same dispatch.
+      if (dispatchingMessages.has(message.id)) return;
+
       // A message sent while this thread's turn is running is a steer. Try to
       // inject it into the live turn immediately (Claude queues it in its prompt
       // stream; Codex accepts it via turn/steer). On success the durable
@@ -2681,53 +2658,49 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       // on any failure the obligation simply stays parked and delivers when the
       // turn ends — the pre-steer behavior. Forked so a slow provider can never
       // stall event processing.
-      const currentProviderInstanceId =
-        liveProviderSession?.providerInstanceId ??
-        thread.session?.providerInstanceId ??
-        thread.modelSelection.instanceId;
+      const { currentProviderInstanceId, replacesSession, providerCannotLiveSteer } =
+        yield* userSendInterruption(
+          thread,
+          liveProviderSession,
+          activeTurnId,
+          event.payload.modelSelection,
+          message.text,
+        );
       const requestedProviderInstanceId = event.payload.modelSelection?.instanceId;
       const switchesProviderInstance =
         requestedProviderInstanceId !== undefined &&
         requestedProviderInstanceId !== currentProviderInstanceId;
-      // A model change the live session cannot apply in-session is a restart,
-      // not a steer. Steering it anyway silently DROPS the switch: the message
-      // joins the running turn on the old model, the user sees nothing change,
-      // and when the reason for switching was that this provider had stopped
-      // answering -- a usage limit -- the steered message waits on a session
-      // that will never reply. Reported 2026-09-02 as model switching that is
-      // "really unreliable ... sometimes hangs ... especially when you're
-      // trying to get work done or running against usage limits". An instance
-      // change was already excluded here; a model change on the SAME instance
-      // was not, which is the switch a user makes to get around that limit.
-      const requestedModel = event.payload.modelSelection?.model;
-      const liveModel = liveProviderSession?.model ?? thread.modelSelection.model;
-      const requestedModelNeedsRestart =
-        requestedModel !== undefined && requestedModel !== liveModel
-          ? yield* providerService.getCapabilities(currentProviderInstanceId).pipe(
-              Effect.map((capabilities) => capabilities.sessionModelSwitch === "unsupported"),
-              // An unreadable capability is not a reason to tear a healthy
-              // turn down; the steer path stays the default.
-              Effect.orElseSucceed(() => false),
-            )
-          : false;
-      const steerTargetsLiveSession = !switchesProviderInstance && !requestedModelNeedsRestart;
-      // Some providers cannot accept input into a running turn at all — Deep
-      // Code's one-shot `--exec` is the motivating case. A steer attempted
-      // against one of those fails, and the failure is not harmless: the
-      // running turn's own supervisor keeps the thread's single active
-      // obligation, so the parked delivery is never claimed and the message
-      // sits queued for the whole turn (reported live 2026-09-11: a correction
-      // typed mid-turn waited sixteen minutes). Detect it here and stop the
-      // turn instead.
-      const providerCannotLiveSteer =
-        activeTurnId !== undefined && steerTargetsLiveSession
-          ? yield* providerService.getCapabilities(currentProviderInstanceId).pipe(
-              Effect.map((capabilities) => capabilities.liveSteering === "unsupported"),
-              // An unreadable capability is not a reason to tear a healthy
-              // turn down; the steer path stays the default.
-              Effect.orElseSucceed(() => false),
-            )
-          : false;
+      const steerTargetsLiveSession = !replacesSession;
+
+      // Cleanup can use the provider's existing input channel, but must never
+      // replace or stop an active turn to make room for housekeeping.
+      if (
+        storageCleanup &&
+        activeTurnId !== undefined &&
+        (replacesSession || providerCannotLiveSteer)
+      ) {
+        yield* threadWorkScheduler.wake(currentProviderInstanceId);
+        return;
+      }
+
+      // A held message from an older client can still join a live turn safely.
+      // Defer it only when dispatch would interrupt the turn the tasks run under.
+      if (isHeldMessageId(message.id)) {
+        if (canJoinForceSendTurn(thread, message.id)) {
+          if (!(yield* heldMessageNeverSent({ thread, messageId: message.id }))) return;
+        } else {
+          if (forceSendBursts.get(String(thread.id))?.messageIds.has(String(message.id))) return;
+          if (
+            ((replacesSession &&
+              (liveProviderSession !== undefined || activeTurnId !== undefined)) ||
+              providerCannotLiveSteer) &&
+            (yield* backgroundTaskInFlight(thread)) !== null
+          ) {
+            return;
+          }
+        }
+      }
+
       // A user message arriving mid-turn has exactly one visible fate on
       // success (it steers) and THREE silent exits on failure: a session gate
       // that is not running, a provider-instance mismatch, and a parked row a
@@ -2747,92 +2720,15 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           switchesProviderInstance,
         });
       }
-      // Settings updates and provider handoffs are immediate control actions.
-      // The current turn is still running with the old settings/provider, so
-      // stop it and leave the new message parked for a fresh turn. Letting a
-      // provider handoff merely enter the parked queue deadlocks the switch:
-      // that queue waits for the very source turn the switch is meant to
-      // replace. Keeping the obligation pending also guarantees the target
-      // provider receives the message exactly once after the source settles.
-      if (
-        activeTurnId !== undefined &&
-        (switchesProviderInstance ||
-          // A model the live session cannot switch to needs the same restart an
-          // instance change does, so it needs the same stop. Left out, the
-          // replacement parks behind the very turn it is meant to replace and
-          // the switch sits "Queued" until the user presses Stop -- the
-          // deadlock described just below, reached by changing model rather
-          // than provider.
-          requestedModelNeedsRestart ||
-          message.text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX))
-      ) {
-        const interruptedTurnId = activeTurnId;
-        // Cooperative interrupt is not enough on Claude: `query.interrupt()`
-        // can acknowledge while the SDK loop keeps the turn alive, so the
-        // parked replacement never starts until the user hits Stop (which also
-        // closes the session). Close the session the same way Stop does.
-        yield* providerService
-          .interruptTurn({
-            threadId: event.payload.threadId,
-            turnId: interruptedTurnId,
-          })
-          .pipe(
-            Effect.timeout("2 seconds"),
-            Effect.catchCause((cause) => {
-              if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-              return Effect.logWarning("provider.turn-replacement.interrupt-failed", {
-                threadId: event.payload.threadId,
-                turnId: interruptedTurnId,
-                cause: Cause.pretty(cause),
-              });
-            }),
-          );
-        yield* (
-          liveProviderSession === undefined
-            ? Effect.void
-            : stopProviderSession({
-                threadId: event.payload.threadId,
-                expectedSession: {
-                  providerInstanceId: currentProviderInstanceId,
-                  createdAt: liveProviderSession.createdAt,
-                },
-              })
-        ).pipe(
-          Effect.timeout("10 seconds"),
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-            return Effect.logWarning("provider.turn-replacement.stop-failed", {
-              threadId: event.payload.threadId,
-              cause: Cause.pretty(cause),
-            });
-          }),
+      if (activeTurnId !== undefined && replacesSession) {
+        yield* replaceProviderTurn(
+          thread,
+          liveProviderSession,
+          currentProviderInstanceId,
+          activeTurnId,
+          message.id,
         );
-        // Stopping the provider is not enough to let the parked replacement
-        // run. The scheduler admits one active obligation per thread, and the
-        // dying turn's own supervisor (its startup-resume / continuation /
-        // delivery row) keeps that slot until something durable ends it — and
-        // `stopSession` leaves no projected session change behind for every
-        // adapter (mcpBridge emits none). Observed 2026-09-02 on threads
-        // 66e462cc and 92806586: a Claude switch sat "Queued" for four minutes
-        // until the user pressed Stop, whose interrupt projection ran exactly
-        // this bookkeeping and released the handoff within 70ms. Do the same
-        // here: release the interrupted turn's owners (queued user deliveries
-        // are spared, and a claimed one is handed back to pending), then
-        // terminalize the session row so the interrupted turn settles instead
-        // of showing "Working" against a provider that is gone.
-        yield* releaseInterruptedTurnOwnership({
-          threadId: event.payload.threadId,
-          interruptedTurnId,
-          replacementMessageId: event.payload.messageId,
-          session: thread.session,
-          reason: "thread.turn-replacement-requested",
-        });
-        yield* threadWorkScheduler.wake(
-          event.payload.modelSelection?.instanceId ??
-            liveProviderSession?.providerInstanceId ??
-            thread.session?.providerInstanceId ??
-            thread.modelSelection.instanceId,
-        );
+        yield* threadWorkScheduler.wake(requestedProviderInstanceId ?? currentProviderInstanceId);
         return;
       }
 
@@ -2881,206 +2777,257 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           sourceTurnId: activeTurnWorkSourceId(event.payload.messageId),
           kind: "active-turn-recovery",
         } as const;
-        const dispatchSteer = Effect.gen(function* () {
-          // Claim the parked delivery BEFORE dispatching the steer. Completing
-          // it afterwards left a race: the running turn could end between our
-          // send succeeding and the transition landing, letting the scheduler
-          // claim the still-pending row and deliver the message a second time —
-          // observed as duplicate receipts and a desynced provider turn. If the
-          // steer then fails, the row is put back and the parked path delivers
-          // it at the turn boundary as before.
-          const parked = yield* threadWorkObligations.getByKey(steerObligationKey);
-          if (
-            Option.isNone(parked) ||
-            (parked.value.state !== "pending" &&
-              parked.value.state !== "claimed" &&
-              parked.value.state !== "executing")
-          ) {
-            yield* Effect.logInfo("provider.steer.parked-row-unavailable", {
-              threadId: event.payload.threadId,
-              messageId: event.payload.messageId,
-              rowState: Option.isNone(parked) ? "missing" : parked.value.state,
-              rowAttempt: Option.isNone(parked) ? null : parked.value.attempt,
-            });
-            return;
-          }
-          const claimedForSteer = yield* threadWorkObligations.transition({
-            obligationId: parked.value.obligationId,
-            expectedState: parked.value.state,
-            expectedAttempt: parked.value.attempt,
-            state: "completed",
-            nextAttemptAt: null,
-            claimedAt: null,
-            leaseExpiresAt: null,
-            // `completed` temporarily claims this parked row without creating
-            // a second active scheduler owner for the already-running thread.
-            // A supervisor-less provider turn lets the scheduler claim this
-            // row before the event reactor reaches it. Taking over its claimed
-            // or executing row is safe: that handler is only supervising the
-            // *other* running turn, and its durable heartbeat notices this
-            // state change and releases its runtime lease.
-            // The provider's acceptance boundary clears the marker; if the
-            // process dies first, startup re-arms the message only when no
-            // exact durable delivery receipt exists.
-            blockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
-            updatedAt: yield* nowIso,
-          });
-          if (!claimedForSteer) return;
-          let admittedRoute: ProviderServiceNativeDispatchRoute | undefined;
-          const steerAccepted = yield* buildSendTurnRequestForThread({
-            threadId: event.payload.threadId,
-            messageId: event.payload.messageId,
-            messageText: message.text,
-            ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
-            interactionMode: providerInteractionMode(event.payload.interactionMode),
-            liveSteerTarget: {
-              providerInstanceId: currentProviderInstanceId,
-              activeTurnId,
-            },
-            createdAt: event.payload.createdAt,
-          }).pipe(
-            Effect.flatMap((request) =>
-              sendTurnWithModelPolicy(request, {
-                onNativeDispatchRoute: (route) => {
-                  admittedRoute = route;
-                },
-                ...(liveSteerDispatchStarted === undefined
-                  ? {}
-                  : { onNativeDispatch: liveSteerDispatchStarted }),
-              }),
-            ),
-            // Receipt-capable adapters emit an immutable message id only after
-            // native consumption. Wait for that exact receipt to reach the
-            // durable projection before clearing the replay guard.
-            Effect.tap(() =>
-              waitForMessageDelivery({
+        const steerInto = (
+          targetTurnId: TurnId,
+          retry: boolean,
+        ): Effect.Effect<void, never, Scope.Scope> =>
+          Effect.gen(function* () {
+            if (storageCleanup && !(yield* projectStorageCleanupCanRun(thread.id))) return;
+            // Claim the parked delivery BEFORE dispatching the steer. Completing
+            // it afterwards left a race: the running turn could end between our
+            // send succeeding and the transition landing, letting the scheduler
+            // claim the still-pending row and deliver the message a second time —
+            // observed as duplicate receipts and a desynced provider turn. If the
+            // steer then fails, the row is put back and the parked path delivers
+            // it at the turn boundary as before.
+            const parked = yield* threadWorkObligations.getByKey(steerObligationKey);
+            if (
+              Option.isNone(parked) ||
+              // A retry joins someone else's turn, so the row must still be
+              // waiting; claimed or executing means it is starting its own.
+              (retry
+                ? parked.value.state !== "pending"
+                : parked.value.state !== "pending" &&
+                  parked.value.state !== "claimed" &&
+                  parked.value.state !== "executing" &&
+                  !(
+                    parked.value.state === "sleeping" &&
+                    (parked.value.blockedReason === waitingForBackgroundWorkReason ||
+                      (storageCleanup &&
+                        parked.value.blockedReason ===
+                          ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON))
+                  ))
+            ) {
+              yield* Effect.logInfo("provider.steer.parked-row-unavailable", {
                 threadId: event.payload.threadId,
                 messageId: event.payload.messageId,
-                required: admittedRoute?.messageDeliveryReceipts ?? true,
-              }),
-            ),
-            Effect.as(true),
-            // Only provider delivery belongs in this fallback. A later metadata
-            // write must never re-arm a steer the provider already accepted.
-            Effect.catchCause((cause) =>
-              Effect.gen(function* () {
-                if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
-                yield* Effect.logInfo("provider.steer.deferred-to-parked-delivery", {
-                  threadId: event.payload.threadId,
-                  messageId: event.payload.messageId,
-                  cause: Cause.pretty(cause),
-                });
-                yield* threadWorkObligations
-                  .transition({
-                    obligationId: parked.value.obligationId,
-                    expectedState: "completed",
-                    expectedAttempt: parked.value.attempt,
-                    expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
-                    state: "pending",
-                    nextAttemptAt: null,
-                    claimedAt: null,
-                    leaseExpiresAt: null,
-                    blockedReason: null,
-                    updatedAt: yield* nowIso,
-                  })
-                  .pipe(Effect.ignore);
-                yield* threadWorkScheduler.wake(
-                  event.payload.modelSelection?.instanceId ??
-                    thread.session?.providerInstanceId ??
-                    thread.modelSelection.instanceId,
-                );
-                yield* reconcileStaleSteerTarget({
-                  threadId: event.payload.threadId,
-                  staleTurnId: activeTurnId,
-                }).pipe(
-                  Effect.catchCause((probeCause) =>
-                    Cause.hasInterruptsOnly(probeCause)
-                      ? Effect.failCause(probeCause)
-                      : Effect.logWarning("provider.steer.stale-turn-reconcile-failed", {
-                          threadId: event.payload.threadId,
-                          cause: Cause.pretty(probeCause),
-                        }),
-                  ),
-                  Effect.forkScoped,
-                );
-                return false;
-              }),
-            ),
-          );
-          if (!steerAccepted) return;
-          if (isHeldMessageId(message.id)) {
-            yield* appendQueuedTurnPromotionActivity({
-              threadId: thread.id,
-              turnId: activeTurnId,
-              messageIds: [message.id],
-              requestId: message.id,
-              createdAt: yield* nowIso,
-            });
-          }
-
-          const acceptedOwner = yield* threadWorkObligations.getByKey(steerObligationKey);
-          if (
-            Option.isSome(acceptedOwner) &&
-            acceptedOwner.value.state === "completed" &&
-            acceptedOwner.value.blockedReason === ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON
-          ) {
-            yield* threadWorkObligations.transition({
-              obligationId: acceptedOwner.value.obligationId,
-              expectedState: "completed",
-              expectedAttempt: acceptedOwner.value.attempt,
-              expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+                rowState: Option.isNone(parked) ? "missing" : parked.value.state,
+                rowAttempt: Option.isNone(parked) ? null : parked.value.attempt,
+              });
+              return;
+            }
+            const claimedForSteer = yield* threadWorkObligations.transition({
+              obligationId: parked.value.obligationId,
+              expectedState: parked.value.state,
+              expectedAttempt: parked.value.attempt,
               state: "completed",
               nextAttemptAt: null,
               claimedAt: null,
               leaseExpiresAt: null,
-              blockedReason: null,
+              // `completed` temporarily claims this parked row without creating
+              // a second active scheduler owner for the already-running thread.
+              // A supervisor-less provider turn lets the scheduler claim this
+              // row before the event reactor reaches it. Taking over its claimed
+              // or executing row is safe: that handler is only supervising the
+              // *other* running turn, and its durable heartbeat notices this
+              // state change and releases its runtime lease.
+              // The provider's acceptance boundary clears the marker; if the
+              // process dies first, startup re-arms the message only when no
+              // exact durable delivery receipt exists.
+              blockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
               updatedAt: yield* nowIso,
             });
-          }
-
-          // A steer cannot change the model of the turn it joins, but the
-          // switch must still land on the thread for the next turn. This is a
-          // post-accept bookkeeping action: failure is logged and can never
-          // turn an accepted prompt back into queued work.
-          const requestedModelSelection = event.payload.modelSelection;
-          if (
-            requestedModelSelection !== undefined &&
-            !modelSelectionStillRequested(event.payload.threadId, requestedModelSelection)
-          ) {
-            yield* Effect.logInfo("provider.steer.model-selection-superseded", {
+            if (!claimedForSteer) return;
+            if (isHeldMessageId(event.payload.messageId)) {
+              yield* appendQueuedTurnHandoffActivity({
+                threadId: event.payload.threadId,
+                turnId: targetTurnId,
+                messageId: event.payload.messageId,
+                kind: "provider.queue.steered",
+                createdAt: yield* nowIso,
+              });
+            }
+            let admittedRoute: ProviderServiceNativeDispatchRoute | undefined;
+            const steerAccepted = yield* buildSendTurnRequestForThread({
               threadId: event.payload.threadId,
               messageId: event.payload.messageId,
-              requestedInstanceId: requestedModelSelection.instanceId,
-            });
-          } else if (requestedModelSelection !== undefined) {
-            threadModelSelections.set(event.payload.threadId, requestedModelSelection);
-            yield* serverCommandId("provider-selection-accepted").pipe(
-              Effect.flatMap((commandId) =>
-                orchestrationEngine.dispatch({
-                  type: "thread.meta.update",
-                  commandId,
-                  threadId: event.payload.threadId,
-                  modelSelection: requestedModelSelection,
+              messageText: message.text,
+              providerText: providerTextOf(message, event.payload.threadId),
+              ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
+              interactionMode: providerInteractionMode(event.payload.interactionMode),
+              liveSteerTarget: {
+                providerInstanceId: currentProviderInstanceId,
+                activeTurnId: targetTurnId,
+              },
+              createdAt: event.payload.createdAt,
+            }).pipe(
+              Effect.flatMap((request) =>
+                sendTurnWithModelPolicy(request, {
+                  onNativeDispatchRoute: (route) => {
+                    admittedRoute = route;
+                  },
+                  ...(liveSteerDispatchStarted === undefined
+                    ? {}
+                    : { onNativeDispatch: liveSteerDispatchStarted }),
                 }),
               ),
-              Effect.catchCause((cause) =>
-                Effect.logWarning("provider.steer.model-selection-update-failed", {
+              // Receipt-capable adapters emit an immutable message id only after
+              // native consumption. Wait for that exact receipt to reach the
+              // durable projection before clearing the replay guard.
+              Effect.tap(() =>
+                waitForMessageDelivery({
                   threadId: event.payload.threadId,
                   messageId: event.payload.messageId,
-                  cause: Cause.pretty(cause),
+                  required: admittedRoute?.messageDeliveryReceipts ?? true,
+                }),
+              ),
+              Effect.as(true),
+              // Only provider delivery belongs in this fallback. A later metadata
+              // write must never re-arm a steer the provider already accepted.
+              Effect.catchCause((cause) =>
+                Effect.gen(function* () {
+                  if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
+                  yield* Effect.logInfo("provider.steer.deferred-to-parked-delivery", {
+                    threadId: event.payload.threadId,
+                    messageId: event.payload.messageId,
+                    cause: Cause.pretty(cause),
+                  });
+                  yield* threadWorkObligations
+                    .transition({
+                      obligationId: parked.value.obligationId,
+                      expectedState: "completed",
+                      expectedAttempt: parked.value.attempt,
+                      expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+                      state: "pending",
+                      nextAttemptAt: null,
+                      claimedAt: null,
+                      leaseExpiresAt: null,
+                      blockedReason: null,
+                      updatedAt: yield* nowIso,
+                    })
+                    .pipe(Effect.ignore);
+                  if (isHeldMessageId(event.payload.messageId)) {
+                    yield* appendQueuedTurnHandoffActivity({
+                      threadId: event.payload.threadId,
+                      turnId: targetTurnId,
+                      messageId: event.payload.messageId,
+                      kind: "provider.queue.steer-returned",
+                      createdAt: yield* nowIso,
+                    });
+                  }
+                  yield* threadWorkScheduler.wake(
+                    event.payload.modelSelection?.instanceId ??
+                      thread.session?.providerInstanceId ??
+                      thread.modelSelection.instanceId,
+                  );
+                  if (!retry) {
+                    const retries = deferredSteerRetries.get(event.payload.threadId) ?? [];
+                    retries.push({
+                      fromTurnId: String(targetTurnId),
+                      retry: (nextTurnId) => steerInto(nextTurnId, true),
+                    });
+                    deferredSteerRetries.set(event.payload.threadId, retries);
+                  }
+                  yield* reconcileStaleSteerTarget({
+                    threadId: event.payload.threadId,
+                    staleTurnId: targetTurnId,
+                  }).pipe(
+                    Effect.catchCause((probeCause) =>
+                      Cause.hasInterruptsOnly(probeCause)
+                        ? Effect.failCause(probeCause)
+                        : Effect.logWarning("provider.steer.stale-turn-reconcile-failed", {
+                            threadId: event.payload.threadId,
+                            cause: Cause.pretty(probeCause),
+                          }),
+                    ),
+                    Effect.forkScoped,
+                  );
+                  return false;
                 }),
               ),
             );
-          }
-        }).pipe(
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-            return Effect.logWarning("provider.steer.dispatch-failed", {
-              threadId: event.payload.threadId,
-              cause: Cause.pretty(cause),
-            });
-          }),
-        );
+            if (!steerAccepted) return;
+            if (isHeldMessageId(message.id)) {
+              yield* appendQueuedTurnPromotionActivity({
+                threadId: thread.id,
+                turnId: targetTurnId,
+                messageIds: [message.id],
+                requestId: message.id,
+                createdAt: yield* nowIso,
+              });
+            }
+            if (retry) {
+              yield* Effect.logInfo("provider.steer.deferred-retry-accepted", {
+                threadId: event.payload.threadId,
+                messageId: event.payload.messageId,
+                turnId: targetTurnId,
+              });
+            }
+
+            const acceptedOwner = yield* threadWorkObligations.getByKey(steerObligationKey);
+            if (
+              Option.isSome(acceptedOwner) &&
+              acceptedOwner.value.state === "completed" &&
+              acceptedOwner.value.blockedReason === ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON
+            ) {
+              yield* threadWorkObligations.transition({
+                obligationId: acceptedOwner.value.obligationId,
+                expectedState: "completed",
+                expectedAttempt: acceptedOwner.value.attempt,
+                expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+                state: "completed",
+                nextAttemptAt: null,
+                claimedAt: null,
+                leaseExpiresAt: null,
+                blockedReason: null,
+                updatedAt: yield* nowIso,
+              });
+            }
+
+            // A steer cannot change the model of the turn it joins, but the
+            // switch must still land on the thread for the next turn. This is a
+            // post-accept bookkeeping action: failure is logged and can never
+            // turn an accepted prompt back into queued work.
+            const requestedModelSelection = event.payload.modelSelection;
+            if (
+              requestedModelSelection !== undefined &&
+              !modelSelectionStillRequested(event.payload.threadId, requestedModelSelection)
+            ) {
+              yield* Effect.logInfo("provider.steer.model-selection-superseded", {
+                threadId: event.payload.threadId,
+                messageId: event.payload.messageId,
+                requestedInstanceId: requestedModelSelection.instanceId,
+              });
+            } else if (requestedModelSelection !== undefined) {
+              threadModelSelections.set(event.payload.threadId, requestedModelSelection);
+              yield* serverCommandId("provider-selection-accepted").pipe(
+                Effect.flatMap((commandId) =>
+                  orchestrationEngine.dispatch({
+                    type: "thread.meta.update",
+                    commandId,
+                    threadId: event.payload.threadId,
+                    modelSelection: requestedModelSelection,
+                  }),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("provider.steer.model-selection-update-failed", {
+                    threadId: event.payload.threadId,
+                    messageId: event.payload.messageId,
+                    cause: Cause.pretty(cause),
+                  }),
+                ),
+              );
+            }
+          }).pipe(
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+              return Effect.logWarning("provider.steer.dispatch-failed", {
+                threadId: event.payload.threadId,
+                cause: Cause.pretty(cause),
+              });
+            }),
+          );
+        const dispatchSteer = steerInto(activeTurnId, false);
         // The priority worker owns ordering only until native admission. Its
         // tracked child keeps supervising the full provider response so drain
         // cannot report idle while an admitted steer is still unresolved.
@@ -3272,6 +3219,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const processTurnInterruptRequested = Effect.fn("processTurnInterruptRequested")(function* (
       event: Extract<ProviderIntentEvent, { type: "thread.turn-interrupt-requested" }>,
     ) {
+      forceSendBursts.delete(String(event.payload.threadId));
       const thread = yield* resolveThread(event.payload.threadId);
       if (!thread) {
         return;
@@ -3387,15 +3335,72 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       });
     });
 
-    // A burst ends when the queue advances. FIFO may deliver an older message
-    // whose button was never pressed, so the receipt need not name a burst member.
-    const forceSendBursts = new Map<
-      string,
-      {
-        readonly afterSequence: number;
-        readonly messageIds: Set<string>;
+    const enqueueHeldMessageRelease = Effect.fn("enqueueHeldMessageRelease")(function* (
+      thread: OrchestrationThread,
+      message: OrchestrationThread["messages"][number],
+      trigger: Extract<
+        OrchestrationEvent,
+        {
+          type:
+            | "thread.session-set"
+            | "thread.activity-appended"
+            | "thread.queued-message-send-now-requested";
+        }
+      >,
+    ) {
+      if (!isHeldMessageId(message.id) || message.queueState !== "queued") return;
+      // Parked and delivered rows must stay put. A claimed or executing send
+      // is owned by the scheduler, even if the provider announces it before its receipt.
+      const owner = yield* threadWorkObligations.getByKey({
+        threadId: thread.id,
+        sourceTurnId: activeTurnWorkSourceId(message.id),
+        kind: "active-turn-recovery",
+      });
+      if (
+        Option.isSome(owner) &&
+        (owner.value.state === "completed" ||
+          owner.value.state === "cancelled" ||
+          owner.value.state === "claimed" ||
+          owner.value.state === "executing")
+      ) {
+        return;
       }
-    >();
+      const context = yield* getPersistedTurnStartContext(thread.id, message.id);
+      if (Option.isNone(context)) return;
+      const persisted = context.value.payload;
+      // The parked context still names the provider the message was
+      // composed under. If the thread has since moved to another
+      // provider, that is not a switch the person is asking for now
+      // -- they asked for the words, and the thread they are looking
+      // at runs on whatever it runs on. Handed through unchanged, the
+      // steer path reads the mismatch as a provider switch and takes
+      // the turn-replacement branch: interrupt + stopSession against
+      // the turn they just started. Explicit provider changes and settings
+      // updates keep the selection they requested.
+      const liveInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+      const composedInstanceId = persisted.modelSelection?.instanceId;
+      const followsThread =
+        !hasBackgroundHeldSelection(message.id) &&
+        !message.text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) &&
+        composedInstanceId !== undefined &&
+        composedInstanceId !== liveInstanceId;
+      // The thread's own selection normally names the live provider;
+      // when it too lags the session, carry no selection at all --
+      // the steer then joins whatever is running, which is the one
+      // outcome that cannot tear anything down.
+      const { modelSelection: _composed, ...withoutSelection } = persisted;
+      const payload = !followsThread
+        ? persisted
+        : thread.modelSelection.instanceId === liveInstanceId
+          ? { ...persisted, modelSelection: thread.modelSelection }
+          : withoutSelection;
+      yield* steerDispatcher.enqueue({
+        ...trigger,
+        type: "thread.turn-start-requested",
+        commandId: CommandId.make(`release-held:${trigger.eventId}:${message.id}`),
+        payload,
+      });
+    });
 
     const processQueuedMessageSendNowRequested = Effect.fn("processQueuedMessageSendNowRequested")(
       function* (
@@ -3414,6 +3419,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           sourceTurnId: sourceTurnIdForMessage,
           kind: "active-turn-recovery",
         });
+        if (
+          Option.exists(
+            existingRow,
+            (row) => row.blockedReason === QUEUED_MESSAGE_REMOVED_REASON,
+          ) ||
+          thread.messages.some((entry) => entry.id === messageId && entry.queueState === "removed")
+        )
+          return;
         // The thread snapshot is bounded, so an old queued message can be absent
         // from `messages` while still being real -- and an old queued message is
         // exactly what this button is for. A durable obligation row is proof it
@@ -3459,6 +3472,11 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         // Use durable event order, not handler execution time: a second press
         // may already be queued when the first delivery commits. It belongs
         // to that same burst even if this control lane handles it afterward.
+        const parsedEventTimeMs = Date.parse(event.payload.createdAt);
+        const eventTimeMs = Number.isFinite(parsedEventTimeMs)
+          ? parsedEventTimeMs
+          : DateTime.toEpochMillis(yield* DateTime.now);
+        let staleInterruptedTurnId: TurnId | undefined;
         let burst = forceSendBursts.get(threadKey);
         if (burst !== undefined) {
           const delivered = projectionSnapshotQuery.getThreadDeliveredMessageIds
@@ -3469,6 +3487,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               )
             : new Set<string>();
           if (delivered.size > 0) {
+            burst = undefined;
+          } else if (eventTimeMs - burst.startedAtMs >= FORCE_SEND_BURST_STALE_MS) {
+            staleInterruptedTurnId = burst.interruptedTurnId;
             burst = undefined;
           } else {
             for (const pending of burst.messageIds) {
@@ -3487,21 +3508,57 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             if (burst.messageIds.size === 0) burst = undefined;
           }
         }
+        // A queued message whose row ended `completed` without any receipt was
+        // retired by a turn that was never its own (see the delivery
+        // handler's bound-turn check). Without reviving that row, Send now
+        // stopped the running turn and then had nothing to send: the person
+        // pressed it on 2026-11-13 and the chat just sat stopped.
+        const reviveUndeliveredCompleted =
+          isHeldMessageId(messageId) &&
+          Option.isSome(existingRow) &&
+          existingRow.value.state === "completed" &&
+          (yield* heldMessageNeverSent({ thread, messageId }));
+        if (reviveUndeliveredCompleted) {
+          yield* Effect.logWarning("provider.queued-message.send-now.revive-undelivered", {
+            threadId,
+            messageId,
+          });
+        }
+        const session = thread.session;
+        const liveSession = (yield* providerService.listSessions()).find(
+          (candidate) => candidate.threadId === threadId,
+        );
+        const activeTurnId =
+          (liveSession?.status === "running" ? liveSession.activeTurnId : undefined) ??
+          (session?.status === "running" ? (session.activeTurnId ?? undefined) : undefined);
+
         const burstInProgress = burst !== undefined;
-        burst ??= { afterSequence: event.sequence, messageIds: new Set<string>() };
+        burst ??= {
+          afterSequence: event.sequence,
+          startedAtMs: eventTimeMs,
+          interruptedTurnId: activeTurnId,
+          messageIds: new Set<string>(),
+        };
         burst.messageIds.add(String(messageId));
         forceSendBursts.set(threadKey, burst);
 
-        const providerInstanceId =
-          thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+        const shouldFollowSelection =
+          Option.isNone(existingRow) ||
+          existingRow.value.state === "cancelled" ||
+          existingRow.value.state === "sleeping" ||
+          reviveUndeliveredCompleted;
+        const providerInstanceId = shouldFollowSelection
+          ? thread.modelSelection.instanceId
+          : (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId);
         const sourceTurnId = sourceTurnIdForMessage;
         const createdAt = yield* nowIso;
 
-        // Sending again a delivery that ended goes where the thread is now, the
-        // provider the composer shows, not the one its turn-start recorded:
-        // that is usually the provider that failed it. Registered before the
-        // revive below, which the scheduler may claim at once.
-        if (Option.isNone(existingRow) || existingRow.value.state === "cancelled") {
+        // Sending again a delivery that ended or is sleeping goes where the
+        // thread is now, the provider the composer shows, not the one its
+        // turn-start recorded: that is usually the provider that failed or
+        // rate-limited it. Registered before the revive below, which the
+        // scheduler may claim at once.
+        if (shouldFollowSelection) {
           const sentAt = thread.messages.find((entry) => entry.id === messageId)?.createdAt;
           const switchAnnounced =
             sentAt !== undefined &&
@@ -3516,7 +3573,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
 
         // Put the message back into the durable queue before clearing the way
-        // for it. Two states need this and neither can send on its own:
+        // for it. Three states need this and none can send promptly on its own:
         //
         //  - Stop parks every undelivered queued delivery `cancelled` with
         //    STOPPED_BEFORE_SEND_REASON, while the snapshot keeps presenting it
@@ -3527,13 +3584,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         //  - After TERMINAL_RETENTION_DAYS the parked row is pruned outright, so
         //    an older queued message has no row at all — and those are exactly
         //    the ones someone scrolls back to rescue.
+        //  - A retry backoff or blocking-turn poll leaves the row `sleeping`
+        //    with `next_attempt_at` in the future, so waking the scheduler
+        //    alone skips it until the timer lapses.
         //
-        // `reviveCancelled` covers both in one statement: it inserts when the
-        // row is gone and revives a cancelled one, but its conflict clause only
-        // fires on `cancelled`, so a queued message already live in the queue is
-        // left completely alone rather than having its attempt count reset under
-        // a scheduler that may be mid-claim.
-        yield* threadWorkObligations
+        // `reviveCancelled` + `reviveSleeping` cover all three in one
+        // statement while leaving live `claimed`/`executing` rows alone rather
+        // than resetting an attempt count under a scheduler that is mid-claim.
+        const revived = yield* threadWorkObligations
           .insert(
             {
               obligationId: threadWorkObligationId({
@@ -3554,7 +3612,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               createdAt,
               updatedAt: createdAt,
             },
-            { reviveCancelled: true },
+            { reviveCancelled: true, reviveUndeliveredCompleted, reviveSleeping: true },
           )
           .pipe(
             Effect.catchCause((cause) => {
@@ -3563,17 +3621,24 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                 threadId,
                 messageId,
                 cause: Cause.pretty(cause),
-              });
+              }).pipe(Effect.as(false));
             }),
           );
-
-        const session = thread.session;
-        const liveSession = (yield* providerService.listSessions()).find(
-          (candidate) => candidate.threadId === threadId,
-        );
-        const activeTurnId =
-          (liveSession?.status === "running" ? liveSession.activeTurnId : undefined) ??
-          (session?.status === "running" ? (session.activeTurnId ?? undefined) : undefined);
+        if (!revived) {
+          const current = yield* threadWorkObligations.getByKey({
+            threadId,
+            sourceTurnId,
+            kind: "active-turn-recovery",
+          });
+          if (
+            Option.isNone(current) ||
+            current.value.blockedReason === QUEUED_MESSAGE_REMOVED_REASON
+          ) {
+            burst.messageIds.delete(String(messageId));
+            if (burst.messageIds.size === 0) forceSendBursts.delete(threadKey);
+            return;
+          }
+        }
 
         if (activeTurnId !== undefined && !burstInProgress) {
           yield* orchestrationEngine
@@ -3602,10 +3667,12 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                     }),
               ),
             );
+          let interruptFailed = false;
           yield* providerService.interruptTurn({ threadId, turnId: activeTurnId }).pipe(
             Effect.timeout("2 seconds"),
             Effect.catchCause((cause) => {
               if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+              interruptFailed = true;
               return Effect.logWarning("provider.queued-message.send-now.interrupt-failed", {
                 threadId,
                 turnId: activeTurnId,
@@ -3613,6 +3680,32 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               });
             }),
           );
+          const escalateToStopSession =
+            interruptFailed ||
+            (staleInterruptedTurnId !== undefined && staleInterruptedTurnId === activeTurnId);
+          if (escalateToStopSession && liveSession !== undefined) {
+            yield* stopProviderSession({
+              threadId,
+              ...(liveSession.providerInstanceId !== undefined
+                ? {
+                    expectedSession: {
+                      providerInstanceId: liveSession.providerInstanceId,
+                      createdAt: liveSession.createdAt,
+                    },
+                  }
+                : {}),
+            }).pipe(
+              Effect.timeout("10 seconds"),
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+                return Effect.logWarning("provider.queued-message.send-now.stop-failed", {
+                  threadId,
+                  turnId: activeTurnId,
+                  cause: Cause.pretty(cause),
+                });
+              }),
+            );
+          }
           // `turn-interrupt`, never `user-stop`. The two modes differ in exactly
           // the way that matters here: `user-stop` parks every undelivered
           // queued delivery terminal, which is what makes a client-side "press
@@ -3636,11 +3729,24 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         // -- the thread was just stopped, so there is no live turn to steer into,
         // and a second delivery driver racing the scheduler is how queued
         // messages get sent twice.
-        yield* threadWorkScheduler.wake(
-          liveSession?.providerInstanceId ??
-            session?.providerInstanceId ??
-            thread.modelSelection.instanceId,
-        );
+        yield* threadWorkScheduler.wake(providerInstanceId);
+        const sessionProviderInstanceId =
+          liveSession?.providerInstanceId ?? session?.providerInstanceId;
+        if (
+          sessionProviderInstanceId !== undefined &&
+          sessionProviderInstanceId !== providerInstanceId
+        ) {
+          yield* threadWorkScheduler.wake(sessionProviderInstanceId);
+        }
+        if (burstInProgress) {
+          // The replacement can start before this click has made it through
+          // the control lane. Its running event and first receipt can already be projected.
+          const current = yield* resolveThread(threadId);
+          if (current && canJoinForceSendTurn(current, messageId)) {
+            const message = current.messages.find((entry) => entry.id === messageId);
+            if (message) yield* enqueueHeldMessageRelease(current, message, event);
+          }
+        }
       },
     );
 
@@ -3789,7 +3895,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         commandId: CommandId.make(`server:user-input-unroutable-turn:${input.requestId}`),
         threadId: input.threadId,
         message: {
-          messageId: MessageId.make(`user-input-response:${input.requestId}`),
+          messageId: MessageId.make(`${USER_INPUT_RESPONSE_ID_PREFIX}${input.requestId}`),
           role: "user",
           text: unroutableUserInputMessage({ answers: input.answers }),
           attachments: [],
@@ -3926,12 +4032,40 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       function* (
         event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
       ) {
+        const { threadId, requestId, answers, createdAt } = event.payload;
+        const recordAutoAnswer = Effect.fn("ProviderCommandReactor.recordAutoAnswer")(function* () {
+          if (event.commandId !== `server:agent-mode-answer:${requestId}`) return;
+          const detail = Object.values(answers)
+            .flatMap((answer) => (Array.isArray(answer) ? answer : [answer]))
+            .filter(
+              (answer): answer is string => typeof answer === "string" && answer.trim().length > 0,
+            )
+            .join("\n")
+            .slice(0, 4_000);
+          if (!detail) return;
+          yield* orchestrationEngine.dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make(`server:agent-mode-answer-recorded:${requestId}`),
+            threadId,
+            activity: {
+              id: EventId.make(`agent-mode-answer-recorded:${requestId}`),
+              tone: "info",
+              kind: "user-input.auto-answered",
+              summary: "Answered by Agent mode",
+              payload: { requestId, detail },
+              turnId: null,
+              createdAt,
+            },
+            createdAt,
+          });
+        });
         const brokerResolution = yield* actionApprovalBroker.resolve({
           threadId: event.payload.threadId,
           requestId: event.payload.requestId,
           answers: event.payload.answers,
         });
         if (brokerResolution !== "not_owned") {
+          if (brokerResolution === "accepted") yield* recordAutoAnswer();
           return;
         }
 
@@ -3943,6 +4077,61 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           requestId: event.payload.requestId,
           resolvedKind: "user-input.resolved" as const,
         };
+
+        if (isResponseApprovalRequestId(event.payload.requestId)) {
+          const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
+          const answer = responseApprovalAnswerFromUnknown(event.payload.answers);
+          if (!alreadyResolved) {
+            yield* orchestrationEngine.dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make(
+                `server:response-approval-resolved:${event.payload.requestId}`,
+              ),
+              threadId: event.payload.threadId,
+              activity: {
+                id: EventId.make(`response-approval-resolved:${event.payload.requestId}`),
+                tone: "info",
+                kind: "user-input.resolved",
+                summary:
+                  answer.status === "dismissed" ? "Approval card dismissed" : "Approval answered",
+                payload: {
+                  requestId: event.payload.requestId,
+                  answers: event.payload.answers,
+                },
+                turnId: null,
+                createdAt: event.payload.createdAt,
+              },
+              createdAt: event.payload.createdAt,
+            });
+          }
+          if (answer.status === "dismissed") {
+            return;
+          }
+          const prompt = findDurableResponseApprovalPrompt(
+            thread.activities,
+            event.payload.requestId,
+          );
+          yield* orchestrationEngine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(
+              `server:response-approval-followup:${event.payload.requestId}`,
+            ),
+            threadId: event.payload.threadId,
+            message: {
+              messageId: MessageId.make(
+                `${RESPONSE_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX}${event.payload.requestId}`,
+              ),
+              role: "user",
+              text: responseApprovalContinuationMessage({ prompt, answer }),
+              attachments: [],
+            },
+            modelSelection: thread.modelSelection,
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            createdAt: event.payload.createdAt,
+          });
+          return;
+        }
 
         if (isActionApprovalRequestId(event.payload.requestId)) {
           const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
@@ -3967,6 +4156,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
               },
               createdAt: event.payload.createdAt,
             });
+            yield* recordAutoAnswer();
           }
 
           const proposal = findDurableActionApprovalProposal(
@@ -3986,6 +4176,148 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                 requestId: event.payload.requestId,
                 proposal,
                 answers: event.payload.answers,
+              }),
+              attachments: [],
+            },
+            modelSelection: thread.modelSelection,
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            createdAt: event.payload.createdAt,
+          });
+          return;
+        }
+
+        if (isUserQuestionRequestId(event.payload.requestId)) {
+          const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
+          if (!alreadyResolved) {
+            yield* orchestrationEngine.dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make(`server:user-question-resolved:${event.payload.requestId}`),
+              threadId: event.payload.threadId,
+              activity: {
+                id: EventId.make(`user-question-resolved:${event.payload.requestId}`),
+                tone: "info",
+                kind: "user-input.resolved",
+                summary: "Question answered",
+                payload: {
+                  requestId: event.payload.requestId,
+                  answers: event.payload.answers,
+                },
+                turnId: null,
+                createdAt: event.payload.createdAt,
+              },
+              createdAt: event.payload.createdAt,
+            });
+            yield* recordAutoAnswer();
+          }
+
+          const questions = findDurableUserInputQuestions(
+            thread.activities,
+            event.payload.requestId,
+          );
+          yield* orchestrationEngine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`server:user-question-followup:${event.payload.requestId}`),
+            threadId: event.payload.threadId,
+            message: {
+              messageId: MessageId.make(
+                `${USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX}${event.payload.requestId}`,
+              ),
+              role: "user",
+              text: formatUserQuestionContinuationMessage({
+                questions,
+                answers: event.payload.answers,
+              }),
+              attachments: [],
+            },
+            modelSelection: thread.modelSelection,
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            createdAt: event.payload.createdAt,
+          });
+          return;
+        }
+
+        if (isContactChangeRequestId(event.payload.requestId)) {
+          const alreadyResolved = hasResolvedProviderRequest(thread.activities, resolvedRequest);
+          const request = findDurableContactChangeRequest(
+            thread.activities,
+            event.payload.requestId,
+          );
+          const answer = contactChangeAnswerFromUnknown(event.payload.answers);
+          let outcome:
+            | {
+                readonly kind: "applied";
+                readonly displayName: string;
+                readonly fieldsUpdated: ReadonlyArray<string>;
+              }
+            | { readonly kind: "failed"; readonly detail: string }
+            | { readonly kind: "not-applied" } = { kind: "not-applied" };
+
+          if (!alreadyResolved && answer.status === "approved" && request !== null) {
+            if (Option.isSome(agentContacts)) {
+              outcome = yield* agentContacts.value.applyContactChange(request).pipe(
+                Effect.map((applied) => ({
+                  kind: "applied" as const,
+                  displayName: applied.displayName,
+                  fieldsUpdated: applied.fieldsUpdated,
+                })),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    kind: "failed" as const,
+                    detail: error.message,
+                  }),
+                ),
+              );
+            } else {
+              outcome = {
+                kind: "failed",
+                detail: "macOS Contacts service is unavailable on this host.",
+              };
+            }
+          }
+
+          if (!alreadyResolved) {
+            yield* orchestrationEngine.dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make(
+                `server:contact-change-resolved:${event.payload.requestId}`,
+              ),
+              threadId: event.payload.threadId,
+              activity: {
+                id: EventId.make(`contact-change-resolved:${event.payload.requestId}`),
+                tone: outcome.kind === "failed" ? "error" : "info",
+                kind: "user-input.resolved",
+                summary:
+                  outcome.kind === "applied"
+                    ? `Saved contact ${outcome.displayName}`
+                    : outcome.kind === "failed"
+                      ? `Failed to save contact: ${outcome.detail}`
+                      : "Contact suggestion answered",
+                payload: {
+                  requestId: event.payload.requestId,
+                  answers: event.payload.answers,
+                },
+                turnId: null,
+                createdAt: event.payload.createdAt,
+              },
+              createdAt: event.payload.createdAt,
+            });
+          }
+
+          yield* orchestrationEngine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`server:contact-change-followup:${event.payload.requestId}`),
+            threadId: event.payload.threadId,
+            message: {
+              messageId: MessageId.make(
+                `${ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX}${event.payload.requestId}`,
+              ),
+              role: "user",
+              text: contactChangeContinuationMessage({
+                request,
+                answers: event.payload.answers,
+                outcome,
               }),
               attachments: [],
             },
@@ -4051,32 +4383,35 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           return;
         }
         if (isAsyncQuestionRequestId(event.payload.requestId)) {
-          return yield* deliverUnroutableUserInputAnswers({
+          yield* deliverUnroutableUserInputAnswers({
             threadId: event.payload.threadId,
             requestId: event.payload.requestId,
             answers: event.payload.answers,
             createdAt: event.payload.createdAt,
           });
+          return yield* recordAutoAnswer();
         }
         const hasSession = thread.session && thread.session.status !== "stopped";
         if (!hasSession) {
           // There is no session to route this into, but the answer is still
           // the user's and the turn.start below brings a session back with it.
-          return yield* deliverUnroutableUserInputAnswers({
+          yield* deliverUnroutableUserInputAnswers({
             threadId: event.payload.threadId,
             requestId: event.payload.requestId,
             answers: event.payload.answers,
             createdAt: event.payload.createdAt,
           });
+          return yield* recordAutoAnswer();
         }
 
-        yield* providerService
+        const delivered = yield* providerService
           .respondToUserInput({
             threadId: event.payload.threadId,
             requestId: event.payload.requestId,
             answers: event.payload.answers,
           })
           .pipe(
+            Effect.as(true),
             Effect.catchCause((cause) => {
               const stale = isUnknownPendingUserInputRequestError(cause);
               if (!stale) {
@@ -4088,7 +4423,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                   turnId: null,
                   createdAt: event.payload.createdAt,
                   requestId: event.payload.requestId,
-                });
+                }).pipe(Effect.as(false));
               }
               return Effect.gen(function* () {
                 const refreshed = yield* resolveThread(event.payload.threadId);
@@ -4096,7 +4431,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                   refreshed &&
                   hasResolvedProviderRequest(refreshed.activities, resolvedRequest)
                 ) {
-                  return;
+                  return false;
                 }
                 // Settle first: the callbacks are gone, so the session that
                 // owned them has to be retired before a new turn can carry the
@@ -4114,9 +4449,11 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                   answers: event.payload.answers,
                   createdAt: event.payload.createdAt,
                 });
+                return true;
               });
             }),
           );
+        if (delivered) yield* recordAutoAnswer();
       },
     );
 
@@ -4264,6 +4601,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const processSessionStopRequested = Effect.fn("processSessionStopRequested")(function* (
       event: Extract<ProviderIntentEvent, { type: "thread.session-stop-requested" }>,
     ) {
+      forceSendBursts.delete(String(event.payload.threadId));
       const thread = yield* resolveThread(event.payload.threadId);
       if (!thread) {
         return;
@@ -4866,10 +5204,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         : retryFailureWork(detail, attempt);
     };
 
-    const getPersistedTurnStartContext = (threadId: ThreadId, messageId: MessageId) =>
+    const getPersistedTurnStartContext = (
+      threadId: ThreadId,
+      messageId: MessageId,
+      targetTurnId?: TurnId,
+    ) =>
       projectionSnapshotQuery.getThreadTurnStartContext === undefined
         ? Effect.succeed(Option.none<ProjectionPersistedTurnStartContext>())
-        : projectionSnapshotQuery.getThreadTurnStartContext(threadId, messageId);
+        : projectionSnapshotQuery.getThreadTurnStartContext(threadId, messageId, targetTurnId);
 
     const getPersistedProviderTurnForMessage = (threadId: ThreadId, messageId: MessageId) =>
       projectionSnapshotQuery.getThreadProviderTurnForMessage === undefined
@@ -4880,6 +5222,16 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       projectionSnapshotQuery.getThreadProviderTurnById === undefined
         ? Effect.succeed(Option.none())
         : projectionSnapshotQuery.getThreadProviderTurnById(threadId, turnId);
+
+    /** Whether the live provider session is running exactly this turn now. */
+    const liveProviderRunsTurn = (threadId: ThreadId, turnId: TurnId) =>
+      providerService.listSessions().pipe(
+        Effect.map((sessions) => {
+          const live = sessions.find((session) => session.threadId === threadId);
+          return live?.status === "running" && live.activeTurnId === turnId;
+        }),
+        Effect.orElseSucceed(() => false),
+      );
 
     const waitForProviderTurnTerminal = Effect.fn("waitForProviderTurnTerminal")(function* (input: {
       readonly threadId: ThreadId;
@@ -4892,6 +5244,13 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
        * obligation for a resume that never happened.
        */
       readonly requireTurnOutput?: boolean;
+      /**
+       * The turn this attempt itself sent, if any. A stopped/interrupted
+       * session row with no active turn may predate it (see the session check
+       * below). Leave unset when waiting behind a turn that was already
+       * running: a provider can keep listing a turn it has ended.
+       */
+      readonly sentTurnId?: TurnId | undefined;
       readonly obligation: ThreadWorkObligation;
     }) {
       let lastShellFingerprint = "";
@@ -5008,7 +5367,18 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
         if (
           shell.session?.activeTurnId === null &&
-          (shell.session.status === "stopped" || shell.session.status === "interrupted")
+          (shell.session.status === "stopped" || shell.session.status === "interrupted") &&
+          // The row can still describe the turn stopped just before this one
+          // was sent: "Stop and send now" interrupts, then starts the queued
+          // message, and the new turn's start is projected a moment later.
+          // Settling here cancelled a turn the provider was running, and the
+          // cancellation dropped the pending row ingestion needed to accept
+          // that turn's start, so the chat sat "interrupted" while the agent
+          // kept working. Ask the provider: a real Stop closes or idles it.
+          !(
+            input.sentTurnId !== undefined &&
+            (yield* liveProviderRunsTurn(input.threadId, input.sentTurnId))
+          )
         ) {
           return {
             state: "cancelled" as const,
@@ -5374,6 +5744,24 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         if (thread.settledOverride === "settled") {
           return { state: "cancelled" as const, reason: "thread was settled" };
         }
+        const storageCleanup = isProjectStorageCleanupMessageId(messageId);
+        if (storageCleanup) {
+          if (thread.archivedAt !== null) {
+            return { state: "cancelled" as const, reason: "thread was archived" };
+          }
+          const eligibility = yield* projectStorageCleanupEligibility(thread.id);
+          if (eligibility === "ineligible") {
+            return {
+              state: "cancelled" as const,
+              reason: "thread is no longer eligible for project storage cleanup",
+            };
+          }
+          if (eligibility === "deferred") {
+            return yield* retryWorkAfter15Seconds(
+              "waiting until the chat is available for cleanup",
+            );
+          }
+        }
         // No AGENT_STOP gate here, deliberately. Signing off ends the agent's
         // own loop; it does not un-send a message that is already queued. This
         // handler only ever DELIVERS a message that exists in the thread, so
@@ -5440,13 +5828,64 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
 
         const sessionsBeforeSend = yield* providerService.listSessions();
-        const runningBeforeSend = sessionsBeforeSend.find(
-          (session) =>
-            session.threadId === obligation.threadId &&
-            session.status === "running" &&
-            session.activeTurnId !== undefined,
+        const sessionBeforeSend = sessionsBeforeSend.find(
+          (session) => session.threadId === obligation.threadId,
         );
-        const sourceTurnAlreadyStarted = context.providerTurnId !== null;
+        const runningBeforeSend =
+          sessionBeforeSend?.status === "running" ? sessionBeforeSend : undefined;
+        if (storageCleanup && runningBeforeSend) {
+          return yield* retryWorkAfter15Seconds(ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON);
+        }
+        // A queued message's turn slot is bound to whichever turn the session
+        // runs next, and a provider can start a turn on its own: Claude does
+        // when background work it launched finishes. On 2026-11-13 (Windows,
+        // thread 3a0a1937) such a turn began in the same millisecond the
+        // previous one ended and took the slot of a message queued six minutes
+        // earlier. This handler then read "my own turn is already live",
+        // supervised that turn for nineteen minutes and retired the delivery
+        // as completed; the message never reached Claude, and Send now later
+        // found no live row to send. Trust the bound turn only once the
+        // message is known to have been sent.
+        const boundTurnIsAnotherTurn =
+          context.providerTurnId !== null && (yield* heldMessageNeverSent({ thread, messageId }));
+        if (boundTurnIsAnotherTurn) {
+          yield* Effect.logWarning("thread-work.active-turn.held-slot-bound-to-other-turn", {
+            obligationId: obligation.obligationId,
+            threadId: obligation.threadId,
+            messageId,
+            boundTurnId: context.providerTurnId,
+          });
+        }
+        const boundProviderTurnId = boundTurnIsAnotherTurn ? null : context.providerTurnId;
+        const sourceTurnAlreadyStarted = boundProviderTurnId !== null;
+        const heldDelivery = !sourceTurnAlreadyStarted && isHeldMessageId(messageId);
+        const interruption =
+          heldDelivery && !storageCleanup && sessionBeforeSend !== undefined
+            ? yield* userSendInterruption(
+                thread,
+                sessionBeforeSend,
+                runningBeforeSend?.activeTurnId,
+                hasBackgroundHeldSelection(messageId) ? context.payload.modelSelection : undefined,
+                sourceMessage.text,
+              )
+            : undefined;
+        if (
+          (interruption?.replacesSession || interruption?.providerCannotLiveSteer) &&
+          !forceSendBursts.get(String(thread.id))?.messageIds.has(String(messageId)) &&
+          (yield* backgroundTaskInFlight(thread)) !== null
+        ) {
+          return yield* retryWorkAfter15Seconds(waitingForBackgroundWorkReason);
+        }
+        if (interruption?.replacesSession && runningBeforeSend?.activeTurnId !== undefined) {
+          yield* replaceProviderTurn(
+            thread,
+            runningBeforeSend,
+            interruption.currentProviderInstanceId,
+            runningBeforeSend.activeTurnId,
+            messageId,
+          );
+          return yield* retryWorkAfter15Seconds("waiting for the previous provider turn to stop");
+        }
         // Resumes are the case where an empty provider turn is indistinguishable
         // from success: nobody is watching the screen to notice that "resumed"
         // produced no words. A real user send does not need this — the person
@@ -5462,18 +5901,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // keeps queued deliveries unclaimed while a supervisor row is active,
           // so this branch is a backstop for supervisor-less running turns.
           if (!sourceTurnAlreadyStarted) {
-            if (isHeldMessageId(messageId)) {
-              const steerProviderInstanceId =
-                runningBeforeSend.providerInstanceId ?? thread.modelSelection.instanceId;
-              const liveSteering = yield* providerService
-                .getCapabilities(steerProviderInstanceId)
-                .pipe(
-                  Effect.map((capabilities) => capabilities.liveSteering ?? "native"),
-                  // An unreadable capability is not a reason to stop a healthy
-                  // turn; fall back to the native steer attempt.
-                  Effect.orElseSucceed(() => "native" as const),
-                );
-              if (liveSteering === "unsupported") {
+            if (interruption !== undefined) {
+              const steerProviderInstanceId = interruption.currentProviderInstanceId;
+              if (interruption.providerCannotLiveSteer) {
                 // No channel to join the running turn. Stop it now so the
                 // supervised wait below returns promptly and this message is
                 // redelivered as the next turn, instead of sitting behind the
@@ -5505,6 +5935,16 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                 // cannot send anything"). Fail closed back to waiting when the
                 // provider cannot join the turn.
                 const heldMessage = thread.messages.find((entry) => entry.id === messageId);
+                const announceHandoff = heldMessage !== undefined && isHeldMessageId(messageId);
+                if (announceHandoff) {
+                  yield* appendQueuedTurnHandoffActivity({
+                    threadId: obligation.threadId,
+                    turnId: runningBeforeSend.activeTurnId,
+                    messageId,
+                    kind: "provider.queue.steered",
+                    createdAt: yield* nowIso,
+                  });
+                }
                 const steered =
                   heldMessage === undefined
                     ? null
@@ -5512,6 +5952,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                         threadId: obligation.threadId,
                         messageId,
                         messageText: heldMessage.text,
+                        providerText: providerTextOf(heldMessage, obligation.threadId),
                         ...(heldMessage.attachments !== undefined &&
                         heldMessage.attachments.length > 0
                           ? { attachments: heldMessage.attachments }
@@ -5560,6 +6001,15 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                     createdAt: yield* nowIso,
                   });
                   return { state: "completed" as const };
+                }
+                if (announceHandoff) {
+                  yield* appendQueuedTurnHandoffActivity({
+                    threadId: obligation.threadId,
+                    turnId: runningBeforeSend.activeTurnId,
+                    messageId,
+                    kind: "provider.queue.steer-returned",
+                    createdAt: yield* nowIso,
+                  });
                 }
                 // Steering failed. Fall through to supervising the blocking turn
                 // rather than returning into a bare 15-second re-poll: that poll
@@ -5634,6 +6084,29 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                   turnId: runningBeforeSend.activeTurnId,
                   attempt: obligation.attempt,
                 });
+                yield* stopProviderSession({
+                  threadId: obligation.threadId,
+                  ...(runningBeforeSend.providerInstanceId !== undefined
+                    ? {
+                        expectedSession: {
+                          providerInstanceId: runningBeforeSend.providerInstanceId,
+                          createdAt: runningBeforeSend.createdAt,
+                        },
+                      }
+                    : {}),
+                }).pipe(
+                  Effect.timeout("10 seconds"),
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.failCause(cause)
+                      : Effect.logWarning("thread-work.active-turn.ended-turn-stop-failed", {
+                          threadId: obligation.threadId,
+                          messageId,
+                          turnId: runningBeforeSend.activeTurnId,
+                          cause: Cause.pretty(cause),
+                        }),
+                  ),
+                );
               }
               const retryAt = yield* DateTime.now;
               return {
@@ -5669,10 +6142,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         // instead; `retryFailureWork`'s cap still stops this eventually.
         const persistedWorkTurn =
           recoveryTurn ??
-          (context.providerTurnId === null || context.providerTurnState === null
+          (boundProviderTurnId === null || context.providerTurnState === null
             ? undefined
             : {
-                turnId: context.providerTurnId,
+                turnId: boundProviderTurnId,
                 state: context.providerTurnState,
               });
         const completedTurnWasEmpty =
@@ -5698,8 +6171,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           : undefined;
 
         const followingSelection = deliveryFollowsThreadSelection(obligation.threadId, messageId);
-        const dispatchContext =
-          followingSelection !== undefined
+        const dispatchContext = storageCleanup
+          ? {
+              ...context.payload,
+              modelSelection: thread.modelSelection,
+              runtimeMode: thread.runtimeMode,
+              interactionMode: thread.interactionMode,
+            }
+          : followingSelection !== undefined
             ? { ...context.payload, modelSelection: thread.modelSelection }
             : context.payload;
 
@@ -5727,13 +6206,21 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             }).pipe(
               Effect.flatMap((request) => sendTurnWithModelPolicy(request, resumeSendOptions)),
             )
-          : yield* sendProjectedUserTurn({
-              thread,
-              message: sourceMessage,
-              context: dispatchContext,
-              switchAnnounced: followingSelection === true,
-              ...(resumeSendOptions === undefined ? {} : { sendOptions: resumeSendOptions }),
-            });
+          : yield* Effect.acquireUseRelease(
+              Effect.sync(() => dispatchingMessages.add(messageId)),
+              () =>
+                sendProjectedUserTurn({
+                  thread,
+                  message: sourceMessage,
+                  context: dispatchContext,
+                  switchAnnounced: followingSelection === true,
+                  ...(resumeSendOptions === undefined ? {} : { sendOptions: resumeSendOptions }),
+                }),
+              () =>
+                Effect.sync(() => {
+                  dispatchingMessages.delete(messageId);
+                }),
+            );
 
         const sessionsAfterSend = yield* providerService.listSessions();
         const liveAfterSend = sessionsAfterSend.find(
@@ -5770,6 +6257,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           threadId: obligation.threadId,
           turnId: liveAfterSend.activeTurnId ?? providerTurn.turnId,
           attempt: obligation.attempt,
+          sentTurnId: providerTurn.turnId,
           requireTurnOutput: isResumeWork,
         });
       }).pipe(
@@ -5826,6 +6314,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         const context = yield* getPersistedTurnStartContext(obligation.threadId, messageId).pipe(
           Effect.map(Option.getOrUndefined),
         );
+        const startupSourceMessageId =
+          sourceTurn?.sourceMessageId ?? sourceTurn?.inheritedSourceMessageId ?? null;
         if (syntheticMessage === undefined && context === undefined) {
           if (
             projectionSnapshotQuery.getThreadProviderTurnById !== undefined &&
@@ -5834,17 +6324,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             return yield* retryWorkAfter15Seconds("source turn is not visible yet");
           }
           const sourceContext =
-            sourceTurn?.sourceMessageId === null || sourceTurn?.sourceMessageId === undefined
+            startupSourceMessageId === null
               ? undefined
               : yield* getPersistedTurnStartContext(
                   obligation.threadId,
-                  sourceTurn.sourceMessageId,
+                  startupSourceMessageId,
+                  obligation.sourceTurnId,
                 ).pipe(Effect.map(Option.getOrUndefined));
-          if (
-            sourceTurn?.sourceMessageId !== null &&
-            sourceTurn?.sourceMessageId !== undefined &&
-            sourceContext === undefined
-          ) {
+          if (startupSourceMessageId !== null && sourceContext === undefined) {
             return yield* retryWorkAfter15Seconds("source turn context is not visible yet");
           }
           if (agentLoopSignedOffSinceUserIntent(thread.messages)) {
@@ -5918,7 +6405,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // Keying on `messageId` matches the obligation, which is re-keyed to
           // that same synthetic message one line above; a genuinely newer user
           // turn still cancels, because the guard skips only auto-resume ids.
-          sourceTurn?.sourceMessageId ?? messageId,
+          startupSourceMessageId ?? messageId,
         );
       }).pipe(
         Effect.catchCause((cause) =>
@@ -5981,12 +6468,17 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                 .slice(0, assistantIndex)
                 .toReversed()
                 .find((message) => message.role === "user");
-        const sourceMessageId = sourceTurn?.sourceMessageId ?? fallbackSourceMessage?.id;
+        const sourceMessageId =
+          sourceTurn?.sourceMessageId ??
+          sourceTurn?.inheritedSourceMessageId ??
+          fallbackSourceMessage?.id;
         const sourceUserMessage = thread.messages.find((message) => message.id === sourceMessageId);
         const turnStartContext = sourceUserMessage
-          ? yield* getPersistedTurnStartContext(obligation.threadId, sourceUserMessage.id).pipe(
-              Effect.map(Option.getOrUndefined),
-            )
+          ? yield* getPersistedTurnStartContext(
+              obligation.threadId,
+              sourceUserMessage.id,
+              obligation.sourceTurnId,
+            ).pipe(Effect.map(Option.getOrUndefined))
           : undefined;
         const syntheticMessage = thread.messages.find((message) => message.id === messageId);
         if (!assistant || !sourceUserMessage || !turnStartContext) {
@@ -6004,14 +6496,29 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           return { state: "cancelled" as const, reason: "continuation was superseded" };
         }
 
+        const isReactiveSourceTurn = sourceTurn?.sourceMessageId === null;
         if (
           isControlOnlyAgentTurn({
             activities: thread.activities,
             sourceTurnId: obligation.sourceTurnId,
-            sourceUserMessageText: sourceUserMessage?.text,
+            sourceUserMessageText: isReactiveSourceTurn ? undefined : sourceUserMessage?.text,
+            sourceUserMessageId: sourceUserMessage.id,
+            messages: thread.messages,
           })
         ) {
           return { state: "cancelled" as const, reason: "control-only turn" };
+        }
+
+        // Once a newer provider turn has superseded this source turn (for
+        // example, a reactive wakeup turn after a background task exited), an
+        // un-dispatched continuation can never legally fire. Retire it before
+        // checking background tasks so it neither spins on the newer turn's
+        // tasks nor blocks the newer turn's own continuation from being claimed.
+        if (
+          syntheticMessage === undefined &&
+          threadShell.latestTurn?.turnId !== obligation.sourceTurnId
+        ) {
+          return { state: "cancelled" as const, reason: "source turn is no longer continuable" };
         }
 
         // The turn signed off while work it launched is still running. The
@@ -6263,6 +6770,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           turnId: activeTurnId,
           attempt: obligation.attempt,
           requireTurnOutput: true,
+          sentTurnId: dispatchedTurnId,
         });
       }).pipe(
         Effect.catchCause((cause) =>
@@ -6308,12 +6816,17 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                 .slice(0, assistantIndex)
                 .toReversed()
                 .find((message) => message.role === "user");
-        const sourceMessageId = sourceTurn?.sourceMessageId ?? fallbackSourceMessage?.id;
+        const sourceMessageId =
+          sourceTurn?.sourceMessageId ??
+          sourceTurn?.inheritedSourceMessageId ??
+          fallbackSourceMessage?.id;
         const sourceMessage = thread.messages.find((message) => message.id === sourceMessageId);
         const sourceContext = sourceMessage
-          ? yield* getPersistedTurnStartContext(obligation.threadId, sourceMessage.id).pipe(
-              Effect.map(Option.getOrUndefined),
-            )
+          ? yield* getPersistedTurnStartContext(
+              obligation.threadId,
+              sourceMessage.id,
+              obligation.sourceTurnId,
+            ).pipe(Effect.map(Option.getOrUndefined))
           : undefined;
         if (!assistant || !sourceMessage || !sourceContext) {
           return yield* retryWorkAfter15Seconds(
@@ -6500,12 +7013,118 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           turnId: activeTurnId,
           attempt: obligation.attempt,
           requireTurnOutput: true,
+          sentTurnId: dispatchedTurnId,
         });
       }).pipe(
         Effect.catchCause((cause) =>
           recoverThreadWorkFailure(obligation.threadId, cause, obligation.attempt),
         ),
       );
+
+    /**
+     * Stops leftover Claude `Monitor` watches when a non-housekeeping turn
+     * signs off with `AGENT_STOP`, so an open-ended log watch cannot hold a
+     * finished chat in Working until timeout or manual cancellation.
+     *
+     * Scoped strictly to Claude `local_monitor` tasks: Antigravity schedules
+     * support standing daemons that intentionally outlive `AGENT_STOP`, and
+     * browser-tab-cleanup / project-check turns emit `AGENT_STOP` only to end
+     * their own housekeeping check without cancelling an in-flight watch.
+     */
+    const stopOpenClaudeMonitorsOnAgentStop = Effect.fn("stopOpenClaudeMonitorsOnAgentStop")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly turnId: TurnId;
+        readonly messageId: MessageId;
+        readonly createdAt: string;
+      }) {
+        const fullThread = yield* resolveThread(input.threadId);
+        if (!fullThread) return;
+        const openMonitors = outstandingBackgroundTasks(fullThread.activities).filter(
+          (task) => task.taskType === "local_monitor",
+        );
+        if (openMonitors.length === 0) return;
+
+        const sourceTurn = yield* getPersistedProviderTurnById(input.threadId, input.turnId).pipe(
+          Effect.map(Option.getOrUndefined),
+        );
+        const assistantIndex = fullThread.messages.findIndex(
+          (message) => message.id === input.messageId,
+        );
+        const fallbackSourceMessage =
+          assistantIndex < 0
+            ? undefined
+            : fullThread.messages
+                .slice(0, assistantIndex)
+                .toReversed()
+                .find((message) => message.role === "user");
+        const sourceMessageId =
+          sourceTurn?.sourceMessageId ??
+          sourceTurn?.inheritedSourceMessageId ??
+          fallbackSourceMessage?.id;
+        if (
+          sourceMessageId !== undefined &&
+          (isBrowserTabCleanupMessageId(sourceMessageId) ||
+            isProjectCheckMessageId(sourceMessageId) ||
+            isResponseRequestNudgeMessageId(sourceMessageId))
+        ) {
+          return;
+        }
+
+        const detail = "Stopped when the agent finished";
+        const sessionStopped = !fullThread.session || fullThread.session.status === "stopped";
+        for (const monitor of openMonitors) {
+          const taskId = RuntimeTaskId.make(monitor.taskId);
+          if (sessionStopped) {
+            yield* appendTaskStoppedActivity({
+              threadId: input.threadId,
+              taskId,
+              createdAt: input.createdAt,
+              detail,
+            });
+            continue;
+          }
+          yield* providerService.stopTask({ threadId: input.threadId, taskId }).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.flatMap(() =>
+              appendTaskStoppedActivity({
+                threadId: input.threadId,
+                taskId,
+                createdAt: input.createdAt,
+                detail,
+              }),
+            ),
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) {
+                return Effect.failCause(cause);
+              }
+              const squashed = Cause.squash(cause);
+              const tag =
+                typeof squashed === "object" && squashed !== null && "_tag" in squashed
+                  ? (squashed as { readonly _tag?: unknown })._tag
+                  : undefined;
+              if (
+                tag === "ProviderAdapterSessionNotFoundError" ||
+                tag === "ProviderAdapterSessionClosedError" ||
+                tag === "ProviderSessionNotFoundError"
+              ) {
+                return appendTaskStoppedActivity({
+                  threadId: input.threadId,
+                  taskId,
+                  createdAt: input.createdAt,
+                  detail,
+                });
+              }
+              return Effect.logWarning("provider.monitor.stop-on-agent-stop-failed", {
+                threadId: input.threadId,
+                taskId,
+                cause: Cause.pretty(cause),
+              });
+            }),
+          );
+        }
+      },
+    );
 
     const processAssistantMessageSent = Effect.fn("processAssistantMessageSent")(function* (
       event: AssistantMessageSentEvent,
@@ -6537,6 +7156,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           createdAt: event.payload.updatedAt,
         });
         return;
+      }
+      if (thread.session?.providerName === "claudeAgent" && emittedAgentStop(assistantText)) {
+        yield* stopOpenClaudeMonitorsOnAgentStop({
+          threadId: event.payload.threadId,
+          turnId: event.payload.turnId,
+          messageId: event.payload.messageId,
+          createdAt: event.payload.updatedAt,
+        });
       }
       yield* threadWorkScheduler.wake(
         thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
@@ -6676,8 +7303,23 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             yield* threadWorkScheduler.wake();
           }
           return;
-        case "thread.session-set":
+        case "thread.session-set": {
           yield* processThreadSessionSet(event);
+          const startedTurnId = event.payload.session.activeTurnId;
+          const retries =
+            event.payload.session.status === "running" && startedTurnId !== null
+              ? deferredSteerRetries.get(event.payload.threadId)
+              : undefined;
+          if (retries !== undefined && startedTurnId !== null) {
+            // A new turn: offer it the sends that missed the last one.
+            const due = retries.filter((entry) => entry.fromTurnId !== String(startedTurnId));
+            const later = retries.filter((entry) => entry.fromTurnId === String(startedTurnId));
+            if (later.length > 0) deferredSteerRetries.set(event.payload.threadId, later);
+            else deferredSteerRetries.delete(event.payload.threadId);
+            for (const entry of due) {
+              yield* entry.retry(startedTurnId).pipe(Effect.forkScoped);
+            }
+          }
           if (
             event.payload.session.status === "ready" &&
             event.payload.session.activeTurnId === null
@@ -6688,6 +7330,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             yield* threadWorkScheduler.wake(event.payload.session.providerInstanceId);
           }
           return;
+        }
         case "thread.forked":
           yield* processThreadForked(event);
           return;
@@ -6785,7 +7428,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       steerWorkers.set(key, created);
       return created;
     });
-    const steerDispatcher = yield* makeDrainableWorker(
+    const steerDispatcher: DrainableWorker<TurnStartRequestedEvent> = yield* makeDrainableWorker(
       Effect.fn("dispatchSteerEvent")(function* (event: TurnStartRequestedEvent) {
         const steerWorker = yield* steerWorkerForThread(event.payload.threadId);
         yield* steerWorker.enqueue(event);
@@ -6805,6 +7448,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         message === undefined && isHeldMessageId(event.payload.messageId);
       if (
         !heldBeforeProjection &&
+        !isProjectStorageCleanupMessageId(event.payload.messageId) &&
         !isDirectUserSteerCandidate({
           threadId: event.payload.threadId,
           message,
@@ -7101,6 +7745,32 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           yield* wakeDeliveryStateWaiters(event.payload.threadId);
         }
         if (
+          event.type === "thread.activity-appended" &&
+          isQueueAcceptance(event.payload.activity)
+        ) {
+          const { threadId, activity } = event.payload;
+          const burst = forceSendBursts.get(String(threadId));
+          if (
+            burst !== undefined &&
+            burst.acceptedTurnId === undefined &&
+            event.sequence > burst.afterSequence &&
+            activity.turnId !== null &&
+            activity.turnId !== burst.interruptedTurnId
+          ) {
+            burst.acceptedTurnId = activity.turnId;
+            const thread = yield* resolveThread(threadId);
+            // Running and delivery can arrive in either order. Whichever
+            // arrives second releases the explicitly selected messages.
+            if (thread?.session?.activeTurnId === activity.turnId) {
+              for (const message of thread.messages) {
+                if (canJoinForceSendTurn(thread, message.id)) {
+                  yield* enqueueHeldMessageRelease(thread, message, event);
+                }
+              }
+            }
+          }
+        }
+        if (
           (event.type === "thread.activity-appended" &&
             event.payload.activity.kind === "task.completed" &&
             (event.payload.activity.payload as Record<string, unknown> | null)?.metadataOnly !==
@@ -7111,86 +7781,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ) {
           const thread = yield* resolveThread(event.payload.threadId);
           if (thread) {
-            // Reuse the normal steer admission/CAS path: a running resume
-            // keeps its supervisor slot, while each queued message can join it.
-            //
-            // This used to wait for `outstandingBackgroundTasks` to reach zero
-            // before releasing anything, which is what the composer's "sends
-            // together when background work finishes" promised. Neither half of
-            // the release destroys a background task, though: a steer JOINS the
-            // live turn rather than interrupting it, and a release onto an idle
-            // thread has no turn to interrupt in the first place. All the gate
-            // bought was silence -- a message typed during a long-running task
-            // sat unread for the entire task, reported as "I see these 2 queued
-            // messages that aren't getting sent".
+            // Let the normal delivery path check whether the current turn can
+            // accept the message and whether an interruption would affect live tasks.
             for (const message of thread.messages) {
-              if (!isHeldMessageId(message.id) || message.queueState !== "queued") continue;
-              // `queueState` is a PRESENTATION flag, not a work state. A message
-              // Stop parked is reported "queued" on purpose, so the person's
-              // words survive in the queue panel and stay theirs to re-send
-              // (STOPPED_BEFORE_SEND_REASON) -- but its obligation is terminal
-              // and no scheduler will ever claim it. Releasing one anyway
-              // re-dispatches a dead message on EVERY later turn, and because
-              // the parked context still names the provider it was composed
-              // under, the steer path below reads that mismatch as a provider
-              // switch and takes the turn-replacement branch: interrupt +
-              // stopSession against the turn the person just started. The
-              // released message cannot run either, so the thread is left with
-              // no turn at all. Observed 2026-09-12 on thread 66e462cc: one
-              // message stopped at 00:53 killed the next thirteen turns across
-              // claudeAgent, deepcode and muse, and read as "the agent is
-              // frozen, I can't make any changes". Ask the durable row.
-              //
-              // Only terminal rows are excluded. A missing row still releases:
-              // absence means retention pruned it, not that the person stopped
-              // it, and failing closed there would strand a live queued message.
-              const owner = yield* threadWorkObligations.getByKey({
-                threadId: thread.id,
-                sourceTurnId: activeTurnWorkSourceId(message.id),
-                kind: "active-turn-recovery",
-              });
-              if (
-                Option.isSome(owner) &&
-                (owner.value.state === "completed" || owner.value.state === "cancelled")
-              ) {
-                continue;
-              }
-              const context = yield* getPersistedTurnStartContext(thread.id, message.id);
-              if (Option.isNone(context)) continue;
-              const persisted = context.value.payload;
-              // The parked context still names the provider the message was
-              // composed under. If the thread has since moved to another
-              // provider, that is not a switch the person is asking for now
-              // -- they asked for the words, and the thread they are looking
-              // at runs on whatever it runs on. Handed through unchanged, the
-              // steer path reads the mismatch as a provider switch and takes
-              // the turn-replacement branch: interrupt + stopSession against
-              // the turn they just started. A message that IS a switch says
-              // so in its text (the settings-update prefix) and keeps its
-              // own selection.
-              const liveInstanceId =
-                thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
-              const composedInstanceId = persisted.modelSelection?.instanceId;
-              const followsThread =
-                !message.text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) &&
-                composedInstanceId !== undefined &&
-                composedInstanceId !== liveInstanceId;
-              // The thread's own selection normally names the live provider;
-              // when it too lags the session, carry no selection at all --
-              // the steer then joins whatever is running, which is the one
-              // outcome that cannot tear anything down.
-              const { modelSelection: _composed, ...withoutSelection } = persisted;
-              const payload = !followsThread
-                ? persisted
-                : thread.modelSelection.instanceId === liveInstanceId
-                  ? { ...persisted, modelSelection: thread.modelSelection }
-                  : withoutSelection;
-              yield* steerDispatcher.enqueue({
-                ...event,
-                type: "thread.turn-start-requested",
-                commandId: CommandId.make(`release-held:${event.eventId}:${message.id}`),
-                payload,
-              });
+              yield* enqueueHeldMessageRelease(thread, message, event);
             }
           }
         }
@@ -7306,11 +7900,3 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
   Layer.effect(ProviderCommandReactor, make(options));
 
 export const ProviderCommandReactorLive = makeProviderCommandReactorLive();
-
-/**
- * Collapses the client-only "agent" mode onto the provider-visible set. Agent
- * mode changes how the app drives turns, not how the provider behaves.
- */
-function providerInteractionMode(mode: ProviderInteractionMode): "default" | "plan" {
-  return mode === "plan" ? "plan" : "default";
-}

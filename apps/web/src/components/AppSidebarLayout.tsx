@@ -1,3 +1,4 @@
+import { NotificationBell } from "./NotificationBell";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
@@ -12,13 +13,13 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { CloseMobileSidebarOnNavigate } from "./sidebar/CloseMobileSidebarOnNavigate";
 
-import { isElectron } from "../env";
 import { shouldShowVoiceOverlay } from "../orchestrator/mobilePresentation";
 import { describeVoiceIssue, shouldAnnounceVoiceIssue } from "../orchestrator/voiceErrorNotice";
 import { useOrchestratorSessionContext } from "../orchestrator/OrchestratorSessionProvider";
 import { getLocalStorageItem } from "../hooks/useLocalStorage";
+import { useMacosDesktopTrafficLightsInset } from "../hooks/useMacosDesktopTrafficLightsInset";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { cn, isMacPlatform } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "../workspaceTitlebar";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { readDocumentSelection, useComposerQuoteStore } from "../composerQuote";
@@ -246,6 +247,9 @@ function SidebarControl() {
           Toggle main sidebar{shortcutLabel ? ` (${shortcutLabel})` : ""}
         </TooltipPopup>
       </Tooltip>
+      {!isSidebarVisible ? (
+        <NotificationBell className="pointer-events-auto ml-1 w-14 justify-center" />
+      ) : null}
     </div>
   );
 }
@@ -259,42 +263,19 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const isOnSettings = pathname === "/settings" || pathname.startsWith("/settings/");
   const useSidebarV2 = sidebarV2Enabled && !isOnSettings;
   const useSidebarV2Theme = useSidebarV2 || isOnSettings;
-  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
+  const needsMacosTrafficLightsInset = useMacosDesktopTrafficLightsInset();
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render
   // that would otherwise refresh a render-time snapshot.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth);
-  const [isWindowFullscreen, setIsWindowFullscreen] = useState(() => {
-    const getWindowFullscreenState = window.desktopBridge?.getWindowFullscreenState;
-    return isMacosDesktop && typeof getWindowFullscreenState === "function"
-      ? getWindowFullscreenState()
-      : false;
-  });
   const sidebarProviderStyle = {
     "--sidebar-width": `${sidebarWidth}px`,
-    ...(isMacosDesktop && !isWindowFullscreen
+    ...(needsMacosTrafficLightsInset
       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
       : {}),
   } as CSSProperties;
-
-  useEffect(() => {
-    if (!isMacosDesktop) return;
-    const bridge = window.desktopBridge;
-    if (!bridge) return;
-    const { getWindowFullscreenState, onWindowFullscreenStateChange } = bridge;
-    if (
-      typeof getWindowFullscreenState !== "function" ||
-      typeof onWindowFullscreenStateChange !== "function"
-    ) {
-      return;
-    }
-
-    const unsubscribe = onWindowFullscreenStateChange(setIsWindowFullscreen);
-    setIsWindowFullscreen(getWindowFullscreenState());
-    return unsubscribe;
-  }, [isMacosDesktop]);
 
   const orchestratorTarget = useOrchestratorThread();
 

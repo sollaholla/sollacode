@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
+import * as NodeWorkerThreads from "node:worker_threads";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Clock from "effect/Clock";
@@ -18,12 +20,27 @@ import * as ServerConfig from "../config.ts";
 
 /** Longest side of a thumbnail: sharp on a phone's 44-point tiles and the 112-point gallery. */
 export const THUMBNAIL_MAX_PX = 320;
+/**
+ * Every longest side a client may ask for. 320 is the tile size; 640 fills a
+ * chat bubble's image grid, 1024 a full-width picture on a phone, and 2048 the
+ * enlarged viewer on a phone or desktop screen, each at a fraction of a
+ * screenshot's bytes (a 1920x1080 PNG of 342 KB is 109 KB at 1024). A fixed
+ * list keeps the cache to four copies per image at most.
+ */
+export const THUMBNAIL_SIZES = [THUMBNAIL_MAX_PX, 640, 1024, 2048] as const;
+export type ThumbnailSize = (typeof THUMBNAIL_SIZES)[number];
 /** Smaller images are sent as they are; `sips` would only enlarge them. */
 export const THUMBNAIL_MIN_SOURCE_BYTES = 96 * 1024;
-/** Formats `sips` reads. SVG and ICO stay as they are. */
+/** Longest side of a favicon copy: sharp at 16 points on a 3x screen. */
+export const FAVICON_MAX_PX = 64;
+/** Favicons at or under this size are sent as they are. */
+export const FAVICON_MIN_SOURCE_BYTES = 16 * 1024;
+const THUMBNAIL_JPEG_QUALITY = 70;
+/** Past this the decoded pixels alone would take over 160 MB; the original is sent. */
+const THUMBNAIL_MAX_SOURCE_PIXELS = 40_000_000;
+/** Formats `sips` reads. GIF, SVG and ICO stay as they are so animations and icons survive. */
 const THUMBNAIL_SOURCE_EXTENSIONS = new Set([
   ".avif",
-  ".gif",
   ".heic",
   ".heif",
   ".jpeg",
@@ -40,26 +57,260 @@ export class ImageThumbnails extends Context.Service<
   ImageThumbnails,
   {
     /**
-     * A small JPEG of the image at `path`, cached by the file's size and
-     * modification time, or null when the original should be sent instead:
-     * a small or unsupported file, a host without `sips`, or a failed resize.
+     * A JPEG of the image at `path` no longer than `maxPx` (320 unless given)
+     * on its longest side, cached by the file's size and modification time,
+     * or null when the original should be sent instead: a small or
+     * unsupported file, a failed resize, or a copy no smaller than the file.
      */
-    readonly thumbnail: (path: string) => Effect.Effect<Uint8Array | null>;
+    readonly thumbnail: (path: string, maxPx?: ThumbnailSize) => Effect.Effect<Uint8Array | null>;
+    /**
+     * A 64-pixel PNG of a large project favicon (transparency kept), or null
+     * to send the original: a small file, a non-raster icon, or a host
+     * without `sips`. Favicons draw at 16 points; a 180-pixel app icon used
+     * as one cost over 100 KB on every phone load.
+     */
+    readonly favicon: (path: string) => Effect.Effect<Uint8Array | null>;
   }
 >()("t3/assets/ImageThumbnails") {}
+
+/** How much of a file is read to find its pixel size; a JPEG's frame header follows its EXIF. */
+const PIXEL_SIZE_HEAD_BYTES = 256 * 1024;
+
+/**
+ * Width and height from a PNG, JPEG, GIF or WebP file's first bytes, or null
+ * for anything else. Used so a copy is never larger than its picture.
+ */
+export function imagePixelSize(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ascii = (at: number, length: number) =>
+    String.fromCharCode(...bytes.subarray(at, at + length));
+  if (bytes.length >= 24 && bytes[0] === 0x89 && ascii(1, 3) === "PNG") {
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (bytes.length >= 10 && ascii(0, 4) === "GIF8") {
+    return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  }
+  if (bytes.length >= 30 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") {
+    const chunk = ascii(12, 4);
+    if (chunk === "VP8 ") {
+      return {
+        width: view.getUint16(26, true) & 0x3fff,
+        height: view.getUint16(28, true) & 0x3fff,
+      };
+    }
+    if (chunk === "VP8L") {
+      const bits = view.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8X") {
+      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
+      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
+      return { width, height };
+    }
+    return null;
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let at = 2;
+    while (at + 9 < bytes.length && bytes[at] === 0xff) {
+      const marker = bytes[at + 1]!;
+      // Start-of-frame markers, leaving out DHT (c4), JPG (c8) and DAC (cc).
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc
+      ) {
+        return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+      }
+      at += 2 + view.getUint16(at + 2);
+    }
+  }
+  return null;
+}
 
 export function isThumbnailSourcePath(path: string): boolean {
   const dot = path.lastIndexOf(".");
   return dot >= 0 && THUMBNAIL_SOURCE_EXTENSIONS.has(path.slice(dot).toLowerCase());
 }
 
+/**
+ * Resizes a PNG or JPEG without any system tool, for hosts with no `sips`.
+ *
+ * It runs in a worker thread: decoding a full-screen PNG in JavaScript takes a
+ * few hundred milliseconds, and on the server's own thread that would stall
+ * every chat for as long. The two codecs are ones the server already ships for
+ * HEIC attachments. The file is read by what its first bytes say it is, since
+ * agents often save a JPEG under a `.png` name.
+ */
+const RESIZE_WORKER_SOURCE = String.raw`
+const { parentPort, workerData } = require("node:worker_threads");
+const fs = require("node:fs");
+
+// The EXIF orientation of a JPEG, 1 (upright) when it has none.
+function jpegOrientation(bytes) {
+  let at = 2;
+  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
+    const marker = bytes[at + 1];
+    const size = bytes.readUInt16BE(at + 2);
+    if (
+      marker === 0xe1 &&
+      bytes.toString("latin1", at + 4, at + 8) === "Exif" &&
+      bytes[at + 8] === 0 &&
+      bytes[at + 9] === 0
+    ) {
+      const tiff = at + 10;
+      const little = bytes.toString("latin1", tiff, tiff + 2) === "II";
+      const u16 = (o) => (little ? bytes.readUInt16LE(o) : bytes.readUInt16BE(o));
+      const u32 = (o) => (little ? bytes.readUInt32LE(o) : bytes.readUInt32BE(o));
+      const ifd = tiff + u32(tiff + 4);
+      const count = u16(ifd);
+      for (let i = 0; i < count; i += 1) {
+        const entry = ifd + 2 + i * 12;
+        if (entry + 12 > bytes.length) break;
+        if (u16(entry) === 0x0112) return u16(entry + 8);
+      }
+      return 1;
+    }
+    if (marker === 0xda) break;
+    at += 2 + size;
+  }
+  return 1;
+}
+
+// Averages every source pixel into its target pixel, over white where the
+// source is transparent (JPEG has no alpha).
+function downscale(src, sw, sh, max) {
+  const scale = Math.min(1, max / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const out = Buffer.alloc(dw * dh * 4, 255);
+  for (let y = 0; y < dh; y += 1) {
+    const y0 = Math.floor((y * sh) / dh);
+    const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * sh) / dh));
+    for (let x = 0; x < dw; x += 1) {
+      const x0 = Math.floor((x * sw) / dw);
+      const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * sw) / dw));
+      let r = 0, g = 0, b = 0;
+      for (let yy = y0; yy < y1; yy += 1) {
+        let i = (yy * sw + x0) * 4;
+        for (let xx = x0; xx < x1; xx += 1, i += 4) {
+          const a = src[i + 3];
+          if (a === 255) { r += src[i]; g += src[i + 1]; b += src[i + 2]; }
+          else {
+            const rest = 255 - a;
+            r += (src[i] * a + 255 * rest) / 255;
+            g += (src[i + 1] * a + 255 * rest) / 255;
+            b += (src[i + 2] * a + 255 * rest) / 255;
+          }
+        }
+      }
+      const n = (y1 - y0) * (x1 - x0);
+      const o = (y * dw + x) * 4;
+      out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n;
+    }
+  }
+  return { data: out, width: dw, height: dh };
+}
+
+// Turns the small image upright, so a phone photo is not shown on its side.
+function upright(image, orientation) {
+  if (orientation < 2 || orientation > 8) return image;
+  const { data, width: w, height: h } = image;
+  const swap = orientation >= 5;
+  const ow = swap ? h : w;
+  const oh = swap ? w : h;
+  const out = Buffer.alloc(ow * oh * 4, 255);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      let tx = x, ty = y;
+      if (orientation === 2) tx = w - 1 - x;
+      else if (orientation === 3) { tx = w - 1 - x; ty = h - 1 - y; }
+      else if (orientation === 4) ty = h - 1 - y;
+      else if (orientation === 5) { tx = y; ty = x; }
+      else if (orientation === 6) { tx = h - 1 - y; ty = x; }
+      else if (orientation === 7) { tx = h - 1 - y; ty = w - 1 - x; }
+      else if (orientation === 8) { tx = y; ty = w - 1 - x; }
+      data.copy(out, (ty * ow + tx) * 4, (y * w + x) * 4, (y * w + x) * 4 + 3);
+    }
+  }
+  return { data: out, width: ow, height: oh };
+}
+
+try {
+  const jpeg = require(workerData.jpegModulePath);
+  const bytes = fs.readFileSync(workerData.source);
+  let image;
+  let orientation = 1;
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    if (bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > workerData.maxPixels) {
+      throw new Error("too large to resize");
+    }
+    image = require(workerData.pngModulePath).PNG.sync.read(bytes);
+  } else if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    orientation = jpegOrientation(bytes);
+    image = jpeg.decode(bytes, {
+      useTArray: true,
+      formatAsRGBA: true,
+      tolerantDecoding: true,
+      maxResolutionInMP: workerData.maxPixels / 1e6,
+      maxMemoryUsageInMB: 1024,
+    });
+  } else {
+    throw new Error("neither a PNG nor a JPEG");
+  }
+  const small = upright(downscale(image.data, image.width, image.height, workerData.maxPx), orientation);
+  const encoded = jpeg.encode(small, workerData.quality).data;
+  parentPort.postMessage({ ok: true, bytes: new Uint8Array(encoded) });
+} catch (cause) {
+  parentPort.postMessage({ ok: false, message: cause instanceof Error ? cause.message : String(cause) });
+}
+`;
+
+type ResizeWorkerMessage =
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly message: string };
+
+const requireFromHere = NodeModule.createRequire(import.meta.url);
+
+/** A JPEG thumbnail of a PNG or JPEG file, or null when it can't be made. */
+const resizeInWorker = (source: string, maxPx: number): Effect.Effect<Uint8Array | null> =>
+  Effect.callback<Uint8Array | null>((resume) => {
+    const worker = new NodeWorkerThreads.Worker(RESIZE_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        source,
+        maxPx,
+        maxPixels: THUMBNAIL_MAX_SOURCE_PIXELS,
+        quality: THUMBNAIL_JPEG_QUALITY,
+        pngModulePath: requireFromHere.resolve("pngjs"),
+        jpegModulePath: requireFromHere.resolve("jpeg-js"),
+      },
+    });
+    let settled = false;
+    const settle = (bytes: Uint8Array | null) => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate();
+      resume(Effect.succeed(bytes));
+    };
+    worker.once("message", (message: ResizeWorkerMessage) =>
+      settle(message.ok ? message.bytes : null),
+    );
+    worker.once("error", () => settle(null));
+    worker.once("exit", () => settle(null));
+    return Effect.sync(() => {
+      settled = true;
+      void worker.terminate();
+    });
+  });
+
 export const layer = Layer.effect(
   ImageThumbnails,
   Effect.gen(function* () {
     const platform = yield* HostProcessPlatform;
-    // `sips` ships with macOS. Elsewhere tiles fetch the original, as before.
-    if (platform !== "darwin") return ImageThumbnails.of({ thumbnail: () => Effect.succeed(null) });
-
     const config = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -90,9 +341,43 @@ export const layer = Layer.effect(
     yield* fileSystem.makeDirectory(directory, { recursive: true }).pipe(Effect.ignore);
     yield* Effect.forkScoped(prune);
 
-    const resize = (source: string, target: string) =>
+    // `sips` ships with macOS and reads every format above. Other hosts resize
+    // PNG and JPEG themselves; before 0.1.837 they sent the original, so one row
+    // of tiles for a Windows chat was seven megabytes of renders.
+    const resizeWithWorker = (source: string, target: string, maxPx: number) =>
       permits.withPermits(1)(
         Effect.gen(function* () {
+          const bytes = yield* resizeInWorker(source, maxPx).pipe(
+            Effect.timeoutOption(THUMBNAIL_TIMEOUT),
+            Effect.map(Option.getOrNull),
+          );
+          if (bytes === null) return null;
+          const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
+          yield* fileSystem.writeFile(temp, bytes);
+          yield* fileSystem.rename(temp, target);
+          return yield* fileSystem.readFile(target);
+        }),
+      );
+
+    // `sips -Z` enlarges a picture smaller than the size asked for; this keeps
+    // a copy at the picture's own size instead. EXIF rotation can swap the
+    // sides, which the longest side doesn't care about.
+    const longestSide = (source: string) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const file = yield* fileSystem.open(source, { flag: "r" });
+          const head = yield* file.readAlloc(PIXEL_SIZE_HEAD_BYTES);
+          if (Option.isNone(head)) return null;
+          const size = imagePixelSize(head.value);
+          return size === null ? null : Math.max(size.width, size.height);
+        }),
+      ).pipe(Effect.orElseSucceed(() => null));
+
+    const resizeWithSips = (source: string, target: string, maxPx: number) =>
+      permits.withPermits(1)(
+        Effect.gen(function* () {
+          const side = yield* longestSide(source);
+          const fitPx = side !== null && side > 0 ? Math.min(maxPx, side) : maxPx;
           const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
           const exitCode = yield* spawner
             .exitCode(
@@ -102,9 +387,9 @@ export const layer = Layer.effect(
                 "jpeg",
                 "-s",
                 "formatOptions",
-                "70",
+                String(THUMBNAIL_JPEG_QUALITY),
                 "-Z",
-                String(THUMBNAIL_MAX_PX),
+                String(fitPx),
                 source,
                 "--out",
                 temp,
@@ -120,7 +405,12 @@ export const layer = Layer.effect(
         }),
       );
 
-    const thumbnail = (source: string): Effect.Effect<Uint8Array | null> =>
+    const resize = platform === "darwin" ? resizeWithSips : resizeWithWorker;
+
+    const thumbnail = (
+      source: string,
+      maxPx: ThumbnailSize = THUMBNAIL_MAX_PX,
+    ): Effect.Effect<Uint8Array | null> =>
       Effect.gen(function* () {
         if (!isThumbnailSourcePath(source)) return null;
         const info = yield* fileSystem.stat(source);
@@ -130,12 +420,20 @@ export const layer = Layer.effect(
         // Not a template with `\0${…}`: the bundler inlines the constant, and
         // `\0` followed by its digits is an octal escape that fails to load.
         const key = NodeCrypto.createHash("sha256")
-          .update([source, bytes, modifiedMs, THUMBNAIL_MAX_PX].join("\0"))
+          .update([source, bytes, modifiedMs, maxPx].join("\0"))
           .digest("hex");
         const target = path.join(directory, `${key}.jpg`);
         const cached = yield* fileSystem.readFile(target).pipe(Effect.option);
-        if (Option.isSome(cached)) return cached.value;
-        return yield* resize(source, target);
+        // An empty copy records that resizing did not make the file smaller.
+        if (Option.isSome(cached)) return cached.value.length === 0 ? null : cached.value;
+        const resized = yield* resize(source, target, maxPx);
+        // A large size of an already small image, or of a JPEG, can come out
+        // bigger than the file itself; the original is the better answer then.
+        if (resized !== null && resized.length >= bytes) {
+          yield* fileSystem.writeFile(target, new Uint8Array(0));
+          return null;
+        }
+        return resized;
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug("image thumbnail unavailable; sending the original", {
@@ -145,6 +443,59 @@ export const layer = Layer.effect(
         ),
       );
 
-    return ImageThumbnails.of({ thumbnail });
+    const favicon = (source: string): Effect.Effect<Uint8Array | null> =>
+      Effect.gen(function* () {
+        if (platform !== "darwin" || !isThumbnailSourcePath(source)) return null;
+        const info = yield* fileSystem.stat(source);
+        const bytes = Number(info.size);
+        if (info.type !== "File" || bytes <= FAVICON_MIN_SOURCE_BYTES) return null;
+        const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
+        const key = NodeCrypto.createHash("sha256")
+          .update([source, bytes, modifiedMs, "favicon", FAVICON_MAX_PX].join("\0"))
+          .digest("hex");
+        const target = path.join(directory, `${key}.png`);
+        const cached = yield* fileSystem.readFile(target).pipe(Effect.option);
+        if (Option.isSome(cached)) return cached.value;
+        return yield* permits.withPermits(1)(
+          Effect.gen(function* () {
+            const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.png`);
+            const exitCode = yield* spawner
+              .exitCode(
+                ChildProcess.make("/usr/bin/sips", [
+                  "-s",
+                  "format",
+                  "png",
+                  "-Z",
+                  String(FAVICON_MAX_PX),
+                  source,
+                  "--out",
+                  temp,
+                ]),
+              )
+              .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
+            if (Number(exitCode) !== 0) {
+              yield* fileSystem.remove(temp).pipe(Effect.ignore);
+              return null;
+            }
+            const resized = yield* fileSystem.readFile(temp);
+            // A tiny source can come out larger as PNG; keep the original then.
+            if (resized.length >= bytes) {
+              yield* fileSystem.remove(temp).pipe(Effect.ignore);
+              return null;
+            }
+            yield* fileSystem.rename(temp, target);
+            return resized;
+          }),
+        );
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("favicon copy unavailable; sending the original", {
+            path: source,
+            cause,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+
+    return ImageThumbnails.of({ thumbnail, favicon });
   }),
 );

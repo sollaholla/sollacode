@@ -21,10 +21,13 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import type {
   PreviewAccountEvent,
+  PreviewAutomationNetworkEntry,
   PreviewDownload,
   PreviewDownloadApproval,
   ThreadId,
 } from "@t3tools/contracts";
+
+import { classifyPreviewNetworkResponse } from "./CloudflareChallenge.ts";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import {
@@ -33,7 +36,9 @@ import {
   DESKTOP_PRODUCTION_SCHEME,
 } from "../electron/ElectronProtocol.ts";
 import {
+  admitHeldDownload,
   downloadDomain,
+  heldDownloadNotice,
   parseDownloadAllowlist,
   resolveDownloadApproval,
   resolveDownloadApprovalEffects,
@@ -205,6 +210,11 @@ export type DownloadApprovalEvent =
   | { readonly kind: "pending"; readonly approval: PreviewDownloadApproval }
   | { readonly kind: "settled"; readonly id: string };
 
+export interface BrowserSessionNetworkEvent {
+  readonly webContentsId: number;
+  readonly entry: PreviewAutomationNetworkEntry;
+}
+
 export class BrowserSession extends Context.Service<
   BrowserSession,
   {
@@ -266,6 +276,12 @@ export class BrowserSession extends Context.Service<
     readonly onDownloadApproval: (
       listener: (webContentsId: number, event: DownloadApprovalEvent) => void,
     ) => void;
+    /**
+     * Called when a guest completes or fails an HTTP(S) network request on this
+     * browser partition, enabling live in-app network diagnostics without attaching
+     * a CDP debugger session.
+     */
+    readonly onNetworkEvent?: (listener: (event: BrowserSessionNetworkEvent) => void) => void;
     /** Answer a held download. Unknown ids are ignored: the hold is gone. */
     readonly answerDownloadApproval: (
       id: string,
@@ -333,6 +349,8 @@ export const make = Effect.gen(function* BrowserSessionMake() {
    */
   const recentDownloads: Array<PreviewDownload> = [];
   const RECENT_DOWNLOAD_LIMIT = 20;
+  /** Downloads finishing within this window of the last one share its notification. */
+  const FINISHED_DOWNLOAD_GROUP_MS = 5 * 60_000;
   const downloadListeners = new Set<(webContentsId: number, download: PreviewDownload) => void>();
   /**
    * Sites the user has said may write into the workspace.
@@ -363,6 +381,16 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   const approvalListeners = new Set<
     (webContentsId: number, event: DownloadApprovalEvent) => void
   >();
+  const networkEventListeners = new Set<(event: BrowserSessionNetworkEvent) => void>();
+  const publishNetworkEvent = (event: BrowserSessionNetworkEvent) => {
+    for (const listener of networkEventListeners) {
+      try {
+        listener(event);
+      } catch {
+        // One bad listener must not break network capture for others.
+      }
+    }
+  };
   /**
    * A download whose bytes are landing in staging while the user decides.
    *
@@ -386,6 +414,14 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   }
   const heldDownloads = new Map<string, HeldDownload>();
   let heldDownloadSeq = 0;
+  let heldDownloadNotifiedAtMs: number | null = null;
+  // Downloads that finish close together share one system notification: an
+  // agent saving forty files used to leave forty notifications to clear.
+  let finishedNotice: {
+    readonly notification: Electron.Notification;
+    readonly count: number;
+    readonly atMs: number;
+  } | null = null;
   const notifyApproval = (webContentsId: number, event: DownloadApprovalEvent) => {
     for (const listener of approvalListeners) {
       try {
@@ -408,10 +444,18 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     if (!download.succeeded || !Notification.isSupported()) return;
     // The panel used to be the confirmation. Without it a file arriving is
     // invisible, so say so where the user is looking.
-    new Notification({
-      title: "Download finished",
-      body: `${download.fileName} — saved to ${NodePath.dirname(download.path)}`,
-    }).show();
+    const nowMs = Date.now();
+    const count =
+      finishedNotice !== null && nowMs - finishedNotice.atMs < FINISHED_DOWNLOAD_GROUP_MS
+        ? finishedNotice.count + 1
+        : 1;
+    finishedNotice?.notification.close();
+    const notification = new Notification({
+      title: count === 1 ? "Download finished" : `${count} downloads finished`,
+      body: `${count === 1 ? "" : "Latest: "}${download.fileName} — saved to ${NodePath.dirname(download.path)}`,
+    });
+    finishedNotice = { notification, count, atMs: nowMs };
+    notification.show();
   };
   /**
    * Applies an answer to a download whose bytes are already in staging.
@@ -558,6 +602,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     ownerOf: (directory) => manifest().profiles[directory] ?? null,
     linksOf: () => manifest().accountLinks,
     addLink: (link) => {
+      if (link.profiles[0] === link.profiles[1]) return;
       const current = manifest();
       const exists = current.accountLinks.some(
         (known) =>
@@ -706,6 +751,16 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                 // Unapproved: the transfer runs, but into a staging directory
                 // beside the real one, so the file only enters the workspace if
                 // the user says so. Same filesystem, so approving is a rename.
+                const admission = admitHeldDownload({
+                  heldCount: heldDownloads.size,
+                  lastNotifiedAtMs: heldDownloadNotifiedAtMs,
+                  nowMs: Date.now(),
+                });
+                if (!admission.admit) {
+                  // Enough are already waiting on the person; this one never starts.
+                  item.cancel();
+                  return;
+                }
                 heldDownloadSeq += 1;
                 const id = `download-approval-${heldDownloadSeq}`;
                 const stagingDirectory = NodePath.join(directory, ".pending-approval");
@@ -732,11 +787,11 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                   kind: "pending",
                   approval: { id, domain, fileName },
                 });
-                if (Notification.isSupported()) {
-                  new Notification({
-                    title: "Download needs approval",
-                    body: `${domain.length > 0 ? domain : "This page"} wants to save ${fileName}. Allow or deny it in Solla Code.`,
-                  }).show();
+                if (admission.notify && Notification.isSupported()) {
+                  heldDownloadNotifiedAtMs = Date.now();
+                  new Notification(
+                    heldDownloadNotice({ heldCount: heldDownloads.size, domain, fileName }),
+                  ).show();
                 }
                 item.once("done", (_doneEvent, state) => {
                   if (!heldDownloads.has(id)) return;
@@ -773,6 +828,62 @@ export const make = Effect.gen(function* BrowserSessionMake() {
               (_webContents, permission) =>
                 ALLOWED_PREVIEW_PERMISSIONS.has(permission) || denyPermission(permission),
             );
+            if (browserSession.webRequest) {
+              const boundDiagnosticString = (value: string, maxChars: number): string =>
+                value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
+              browserSession.webRequest.onCompleted((details) => {
+                if (typeof details.webContentsId !== "number" || !/^https?:/i.test(details.url)) {
+                  return;
+                }
+                const classification = classifyPreviewNetworkResponse(
+                  details.statusCode,
+                  details.responseHeaders,
+                );
+                const isInteractiveRequest =
+                  details.resourceType === "xhr" ||
+                  details.resourceType === "mainFrame" ||
+                  details.resourceType === "subFrame";
+                if (!classification.record && !isInteractiveRequest) return;
+                publishNetworkEvent({
+                  webContentsId: details.webContentsId,
+                  entry: {
+                    url: boundDiagnosticString(details.url, 2_048),
+                    method: boundDiagnosticString(details.method, 32),
+                    status: details.statusCode,
+                    failed: classification.failed,
+                    ...(classification.cfMitigated ? { cfMitigated: true } : {}),
+                    timestamp: new Date(
+                      Number.isFinite(details.timestamp) ? details.timestamp : Date.now(),
+                    ).toISOString(),
+                  },
+                });
+              });
+              browserSession.webRequest.onErrorOccurred((details) => {
+                if (
+                  typeof details.webContentsId !== "number" ||
+                  !/^https?:/i.test(details.url) ||
+                  details.error === "net::ERR_ABORTED"
+                ) {
+                  return;
+                }
+                publishNetworkEvent({
+                  webContentsId: details.webContentsId,
+                  entry: {
+                    url: boundDiagnosticString(details.url, 2_048),
+                    method: boundDiagnosticString(details.method, 32),
+                    status: null,
+                    failed: true,
+                    errorText: boundDiagnosticString(
+                      details.error || "Network request failed",
+                      512,
+                    ),
+                    timestamp: new Date(
+                      Number.isFinite(details.timestamp) ? details.timestamp : Date.now(),
+                    ).toISOString(),
+                  },
+                });
+              });
+            }
             const next = new Map(sessions);
             next.set(partition, browserSession);
             return [browserSession, next] as const;
@@ -930,6 +1041,9 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     },
     onDownloadApproval: (listener) => {
       approvalListeners.add(listener);
+    },
+    onNetworkEvent: (listener) => {
+      networkEventListeners.add(listener);
     },
     forgetDownloadDomains: () => {
       if (allowedDownloadDomains.size === 0) return;

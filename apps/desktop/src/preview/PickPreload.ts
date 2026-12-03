@@ -22,11 +22,20 @@ import {
   HUMAN_INPUT_CHANNEL,
   SIGN_IN_ATTEMPT_CHANNEL,
   SIGN_IN_PAGE_CHANNEL,
+  SIGN_IN_RECHECK_CHANNEL,
   SIGN_IN_USERNAME_CHANNEL,
   START_PICK_CHANNEL,
   VIDEO_SOURCE_CHANGED_CHANNEL,
 } from "./GuestProtocol.ts";
 import { installSignInCapture } from "./signInCapture.ts";
+import {
+  discoverPageFontFamilies,
+  discoverRootCssVariables,
+  extractElementClassNames,
+  normalizeCssLengthInput,
+  parsePositivePxValue,
+  type DiscoveredCssVariables,
+} from "./styleTweakerDiscovery.ts";
 const OVERLAY_ATTRIBUTE = "data-t3code-annotation-ui";
 const INPUT_LAYER_ATTRIBUTE = "data-t3code-annotation-input";
 const Z_INDEX_OVERLAY = 2147483646;
@@ -128,7 +137,7 @@ const reportHumanKeyInput = (event: KeyboardEvent): void => {
 // The "Remember this?" bar. Top frame only: a sign-in embedded in another site
 // is that site's to remember, and an ad frame must not raise the question.
 if (window.top === window) {
-  installSignInCapture({
+  const signInCapture = installSignInCapture({
     document,
     origin: () => window.location.origin,
     isSecure: () => window.isSecureContext,
@@ -138,6 +147,9 @@ if (window.top === window) {
       page: (signal) => ipcRenderer.send(SIGN_IN_PAGE_CHANNEL, signal),
     },
   });
+  ipcRenderer.on(SIGN_IN_RECHECK_CHANNEL, () => signInCapture.recheck());
+  window.addEventListener("popstate", () => signInCapture.recheck());
+  window.addEventListener("hashchange", () => signInCapture.recheck());
 }
 
 // Guest layout changes are native capture changes, even when the page does
@@ -341,17 +353,6 @@ function styleControl(input: HTMLInputElement | HTMLSelectElement): void {
     "h-7 min-w-0 w-full appearance-none rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground shadow-xs outline-none";
 }
 
-function createUnitControl(input: HTMLInputElement): HTMLElement {
-  const wrapper = document.createElement("div");
-  wrapper.style.cssText = "position:relative;min-width:0";
-  const unit = document.createElement("span");
-  unit.textContent = input.dataset.unit ?? "";
-  unit.className =
-    "pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 font-mono text-xs text-muted-foreground";
-  wrapper.append(input, unit);
-  return wrapper;
-}
-
 function createField(
   labelText: string,
   input: HTMLInputElement | HTMLSelectElement,
@@ -362,10 +363,7 @@ function createField(
   const text = document.createElement("span");
   text.textContent = labelText;
   styleControl(input);
-  label.append(
-    text,
-    input instanceof HTMLInputElement && input.dataset.unit ? createUnitControl(input) : input,
-  );
+  label.append(text, input);
   return label;
 }
 
@@ -377,10 +375,10 @@ function createStyleSection(): HTMLElement {
 
 function createUnitInput(unit: string, placeholder = "0"): HTMLInputElement {
   const input = document.createElement("input");
-  input.type = "number";
+  input.type = "text";
+  input.inputMode = "decimal";
   input.placeholder = placeholder;
-  input.style.paddingRight = "30px";
-  input.dataset.unit = unit;
+  input.dataset.defaultUnit = unit;
   return input;
 }
 
@@ -499,7 +497,7 @@ function startAnnotation(): void {
 
   const stylePanel = document.createElement("div");
   stylePanel.className =
-    "hidden max-h-[min(176px,calc(100vh-180px))] overflow-auto border-t border-border bg-muted/40 px-3";
+    "hidden max-h-[min(248px,calc(100vh-180px))] overflow-auto border-t border-border bg-muted/40 px-3";
   editor.appendChild(stylePanel);
 
   const selected = new Map<Element, SelectedElement>();
@@ -634,27 +632,208 @@ function startAnnotation(): void {
     }
   };
 
+  const classesSection = document.createElement("section");
+  classesSection.className = "hidden gap-1.5 border-t border-border py-2";
+  const classesHeading = document.createElement("div");
+  classesHeading.className =
+    "font-sans text-[10px] font-medium uppercase tracking-wide text-muted-foreground";
+  classesHeading.textContent = "Classes";
+  const classesList = document.createElement("div");
+  classesList.className = "flex flex-wrap gap-1";
+  classesSection.append(classesHeading, classesList);
+
+  const layoutSection = createStyleSection();
   const textSection = createStyleSection();
   const colorsSection = createStyleSection();
   const bordersSection = createStyleSection();
   const sizingSection = createStyleSection();
-  stylePanel.append(textSection, colorsSection, bordersSection, sizingSection);
+  stylePanel.append(
+    classesSection,
+    layoutSection,
+    textSection,
+    colorsSection,
+    bordersSection,
+    sizingSection,
+  );
 
-  const fontFamily = document.createElement("select");
-  for (const value of ["inherit", "system-ui", "sans-serif", "serif", "monospace"]) {
+  const colorVarDatalistId = nextId("t3-color-vars");
+  const lengthVarDatalistId = nextId("t3-length-vars");
+  const colorVarDatalist = document.createElement("datalist");
+  colorVarDatalist.id = colorVarDatalistId;
+  const lengthVarDatalist = document.createElement("datalist");
+  lengthVarDatalist.id = lengthVarDatalistId;
+  stylePanel.append(colorVarDatalist, lengthVarDatalist);
+
+  let discoveredVars: DiscoveredCssVariables | null = null;
+  let activeColorTarget: {
+    readonly property: string;
+    readonly text: HTMLInputElement;
+    readonly color: HTMLInputElement;
+    readonly control: HTMLDivElement;
+  } | null = null;
+  const colorControlRows: Array<{
+    readonly property: string;
+    readonly text: HTMLInputElement;
+    readonly color: HTMLInputElement;
+    readonly control: HTMLDivElement;
+  }> = [];
+
+  const setActiveColorTarget = (
+    target: {
+      readonly property: string;
+      readonly text: HTMLInputElement;
+      readonly color: HTMLInputElement;
+      readonly control: HTMLDivElement;
+    } | null,
+  ): void => {
+    activeColorTarget = target;
+    for (const candidate of colorControlRows) {
+      const isSelected = target !== null && candidate.control === target.control;
+      candidate.control.classList.toggle("border-primary", isSelected);
+      candidate.control.classList.toggle("border-input", !isSelected);
+    }
+  };
+
+  const colorTokenBar = document.createElement("div");
+  colorTokenBar.className = "hidden flex-wrap gap-1 pt-1";
+
+  const populateDiscoveredCssVars = (): void => {
+    if (discoveredVars !== null) return;
+    const rootStyle = getComputedStyle(document.documentElement);
+    discoveredVars = discoverRootCssVariables({
+      styleSheets: document.styleSheets,
+      resolveVariable: (name) => rootStyle.getPropertyValue(name),
+    });
+
+    colorVarDatalist.innerHTML = "";
+    for (const token of discoveredVars.colors) {
+      const option = document.createElement("option");
+      option.value = `var(${token.name})`;
+      option.label = `${token.name} (${token.resolvedValue})`;
+      colorVarDatalist.appendChild(option);
+    }
+
+    lengthVarDatalist.innerHTML = "";
+    for (const token of discoveredVars.lengths) {
+      const option = document.createElement("option");
+      option.value = `var(${token.name})`;
+      option.label = `${token.name} (${token.resolvedValue})`;
+      lengthVarDatalist.appendChild(option);
+    }
+
+    colorTokenBar.innerHTML = "";
+    const swatchTokens = discoveredVars.colors.slice(0, 16);
+    if (swatchTokens.length > 0) {
+      colorTokenBar.className = "flex flex-wrap gap-1 pt-1";
+      for (const token of swatchTokens) {
+        const swatch = document.createElement("button");
+        swatch.type = "button";
+        swatch.title = `${token.name}: ${token.resolvedValue}`;
+        swatch.setAttribute("aria-label", `Apply ${token.name}`);
+        swatch.className =
+          "h-4 w-4 cursor-pointer rounded-sm border border-border/80 shadow-xs transition-transform hover:scale-110";
+        swatch.style.background = token.resolvedValue;
+        swatch.addEventListener("click", () => {
+          const target = activeColorTarget ?? backgroundColor;
+          const expr = `var(${token.name})`;
+          target.text.value = expr;
+          setStyleForSelected(target.property, expr);
+          if (/^#[0-9a-f]{6}$/i.test(token.resolvedValue)) {
+            target.color.value = token.resolvedValue;
+          }
+        });
+        colorTokenBar.appendChild(swatch);
+      }
+    }
+  };
+
+  // Layout controls (display + flex alignment)
+  const displaySelect = document.createElement("select");
+  for (const value of ["block", "flex", "inline-flex", "grid", "inline-block", "inline", "none"]) {
     const option = document.createElement("option");
     option.value = value;
     option.textContent = value;
-    fontFamily.appendChild(option);
+    displaySelect.appendChild(option);
   }
+  const flexControls = document.createElement("div");
+  flexControls.className = "hidden gap-1";
+  const updateFlexControlsVisibility = (displayValue: string): void => {
+    const isFlex = displayValue === "flex" || displayValue === "inline-flex";
+    flexControls.style.display = isFlex ? "grid" : "none";
+  };
+  displaySelect.addEventListener("change", () => {
+    setStyleForSelected("display", displaySelect.value);
+    updateFlexControlsVisibility(displaySelect.value);
+    queueEditorLayout();
+  });
+  layoutSection.appendChild(createField("Display", displaySelect));
+
+  const createLayoutSelect = (
+    labelText: string,
+    property: string,
+    options: ReadonlyArray<string>,
+  ): HTMLSelectElement => {
+    const select = document.createElement("select");
+    for (const value of options) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value;
+      select.appendChild(option);
+    }
+    select.addEventListener("change", () => setStyleForSelected(property, select.value));
+    flexControls.appendChild(createField(labelText, select));
+    return select;
+  };
+  const flexDirection = createLayoutSelect("Direction", "flex-direction", [
+    "row",
+    "column",
+    "row-reverse",
+    "column-reverse",
+  ]);
+  const justifyContent = createLayoutSelect("Justify", "justify-content", [
+    "flex-start",
+    "center",
+    "flex-end",
+    "space-between",
+    "space-around",
+    "space-evenly",
+  ]);
+  const alignItems = createLayoutSelect("Align", "align-items", [
+    "stretch",
+    "flex-start",
+    "center",
+    "flex-end",
+    "baseline",
+  ]);
+  const flexWrap = createLayoutSelect("Wrap", "flex-wrap", ["nowrap", "wrap", "wrap-reverse"]);
+  layoutSection.appendChild(flexControls);
+
+  const fontFamily = document.createElement("select");
+  const populateFontOptions = (computedFontFamily: string | null): void => {
+    const families = discoverPageFontFamilies({
+      documentFonts: typeof document.fonts !== "undefined" ? document.fonts : null,
+      computedFontFamily,
+    });
+    fontFamily.innerHTML = "";
+    for (const value of families) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value.length > 36 ? `${value.slice(0, 35)}…` : value;
+      fontFamily.appendChild(option);
+    }
+  };
+  populateFontOptions(null);
   fontFamily.addEventListener("change", () => setStyleForSelected("font-family", fontFamily.value));
   textSection.appendChild(createField("Font", fontFamily));
 
-  const fontSize = createUnitInput("px", "16");
-  fontSize.min = "1";
-  fontSize.max = "300";
-  fontSize.addEventListener("input", () => {
-    if (fontSize.value) setStyleForSelected("font-size", `${fontSize.value}px`);
+  const fontSize = createUnitInput("px", "16px / 1rem");
+  fontSize.setAttribute("list", lengthVarDatalistId);
+  fontSize.addEventListener("change", () => {
+    const normalized = normalizeCssLengthInput(fontSize.value, "px");
+    if (normalized) {
+      fontSize.value = normalized;
+      setStyleForSelected("font-size", normalized);
+    }
   });
   textSection.appendChild(createField("Font size", fontSize));
 
@@ -680,7 +859,13 @@ function startAnnotation(): void {
     labelText: string,
     property: string,
     section: HTMLElement,
-  ): { row: HTMLLabelElement; color: HTMLInputElement; text: HTMLInputElement } => {
+  ): {
+    row: HTMLLabelElement;
+    color: HTMLInputElement;
+    text: HTMLInputElement;
+    property: string;
+    control: HTMLDivElement;
+  } => {
     const row = document.createElement("label");
     row.className =
       "grid min-h-7 grid-cols-[82px_minmax(0,1fr)] items-center gap-2 font-sans text-xs font-medium text-muted-foreground";
@@ -696,14 +881,24 @@ function startAnnotation(): void {
       "width:20px;height:20px;padding:0;border:0;border-radius:5px;overflow:hidden;background:transparent;cursor:pointer";
     const text = document.createElement("input");
     text.type = "text";
+    text.setAttribute("list", colorVarDatalistId);
     text.setAttribute("aria-label", `${labelText} value`);
     text.className =
       "min-w-0 w-full border-0 bg-transparent font-mono text-xs text-foreground outline-none";
+    const entry = { property, text, color, control };
+    colorControlRows.push(entry);
+    const markActive = (): void => {
+      setActiveColorTarget(entry);
+    };
+    color.addEventListener("focus", markActive);
+    text.addEventListener("focus", markActive);
     color.addEventListener("input", () => {
+      markActive();
       text.value = color.value;
       setStyleForSelected(property, color.value);
     });
     text.addEventListener("change", () => {
+      markActive();
       const value = text.value.trim();
       if (!value) return;
       setStyleForSelected(property, value);
@@ -712,11 +907,18 @@ function startAnnotation(): void {
     control.append(color, text);
     row.append(label, control);
     section.appendChild(row);
-    return { row, color, text };
+    return { row, color, text, property, control };
   };
 
   const textColor = createColorRow("Text color", "color", colorsSection);
   const backgroundColor = createColorRow("Background", "background-color", colorsSection);
+  setActiveColorTarget({
+    property: backgroundColor.property,
+    text: backgroundColor.text,
+    color: backgroundColor.color,
+    control: backgroundColor.control,
+  });
+  colorsSection.appendChild(colorTokenBar);
 
   const opacity = document.createElement("input");
   opacity.type = "range";
@@ -728,23 +930,27 @@ function startAnnotation(): void {
   opacity.addEventListener("input", () => setStyleForSelected("opacity", opacity.value));
   colorsSection.appendChild(createField("Opacity", opacity));
 
-  const radius = createUnitInput("px", "0");
-  radius.min = "0";
-  radius.max = "300";
-  radius.addEventListener("input", () => {
-    if (radius.value) setStyleForSelected("border-radius", `${radius.value}px`);
+  const radius = createUnitInput("px", "0px / var(--radius)");
+  radius.setAttribute("list", lengthVarDatalistId);
+  radius.addEventListener("change", () => {
+    const normalized = normalizeCssLengthInput(radius.value, "px");
+    if (normalized) {
+      radius.value = normalized;
+      setStyleForSelected("border-radius", normalized);
+    }
   });
   bordersSection.appendChild(createField("Radius", radius));
 
   const borderColor = createColorRow("Border color", "border-color", bordersSection);
 
-  const borderWidth = createUnitInput("px", "0");
-  borderWidth.min = "0";
-  borderWidth.max = "100";
-  borderWidth.addEventListener("input", () => {
-    if (borderWidth.value) {
+  const borderWidth = createUnitInput("px", "0px");
+  borderWidth.setAttribute("list", lengthVarDatalistId);
+  borderWidth.addEventListener("change", () => {
+    const normalized = normalizeCssLengthInput(borderWidth.value, "px");
+    if (normalized) {
+      borderWidth.value = normalized;
       setStyleForSelected("border-style", "solid");
-      setStyleForSelected("border-width", `${borderWidth.value}px`);
+      setStyleForSelected("border-width", normalized);
     }
   });
   bordersSection.appendChild(createField("Border width", borderWidth));
@@ -757,8 +963,10 @@ function startAnnotation(): void {
   dimensionLabel.innerHTML = "<span>Width</span><span>Height</span>";
   const dimensionControls = document.createElement("div");
   dimensionControls.style.cssText = "position:relative;display:grid;gap:3px;padding-left:22px";
-  const widthInput = createUnitInput("px", "auto");
-  const heightInput = createUnitInput("px", "auto");
+  const widthInput = createUnitInput("px", "auto / 100%");
+  const heightInput = createUnitInput("px", "auto / 12rem");
+  widthInput.setAttribute("list", lengthVarDatalistId);
+  heightInput.setAttribute("list", lengthVarDatalistId);
   styleControl(widthInput);
   styleControl(heightInput);
   const aspectLock = createButton("", "Lock aspect ratio");
@@ -766,11 +974,7 @@ function startAnnotation(): void {
   aspectLock.style.cssText +=
     ";position:absolute;left:0;top:50%;transform:translateY(-50%);width:18px;height:38px;padding:0";
   aspectLock.className += " bg-primary/10 text-primary";
-  dimensionControls.append(
-    createUnitControl(widthInput),
-    createUnitControl(heightInput),
-    aspectLock,
-  );
+  dimensionControls.append(widthInput, heightInput, aspectLock);
   dimensions.append(dimensionLabel, dimensionControls);
   sizingSection.appendChild(dimensions);
 
@@ -790,23 +994,27 @@ function startAnnotation(): void {
     aspectLocked = !aspectLocked;
     refreshAspectButton();
   });
-  widthInput.addEventListener("input", () => {
-    const width = Number(widthInput.value);
-    if (!Number.isFinite(width) || width <= 0) return;
-    setStyleForSelected("width", `${width}px`);
-    if (aspectLocked && aspectRatio > 0) {
-      const height = Math.max(1, Math.round(width / aspectRatio));
-      heightInput.value = String(height);
+  widthInput.addEventListener("change", () => {
+    const normalized = normalizeCssLengthInput(widthInput.value, "px");
+    if (!normalized) return;
+    widthInput.value = normalized;
+    setStyleForSelected("width", normalized);
+    const pxWidth = parsePositivePxValue(normalized);
+    if (aspectLocked && pxWidth !== null && aspectRatio > 0) {
+      const height = Math.max(1, Math.round(pxWidth / aspectRatio));
+      heightInput.value = `${height}px`;
       setStyleForSelected("height", `${height}px`);
     }
   });
-  heightInput.addEventListener("input", () => {
-    const height = Number(heightInput.value);
-    if (!Number.isFinite(height) || height <= 0) return;
-    setStyleForSelected("height", `${height}px`);
-    if (aspectLocked && aspectRatio > 0) {
-      const width = Math.max(1, Math.round(height * aspectRatio));
-      widthInput.value = String(width);
+  heightInput.addEventListener("change", () => {
+    const normalized = normalizeCssLengthInput(heightInput.value, "px");
+    if (!normalized) return;
+    heightInput.value = normalized;
+    setStyleForSelected("height", normalized);
+    const pxHeight = parsePositivePxValue(normalized);
+    if (aspectLocked && pxHeight !== null && aspectRatio > 0) {
+      const width = Math.max(1, Math.round(pxHeight * aspectRatio));
+      widthInput.value = `${width}px`;
       setStyleForSelected("width", `${width}px`);
     }
   });
@@ -820,6 +1028,7 @@ function startAnnotation(): void {
     const input = document.createElement("input");
     input.type = "text";
     input.placeholder = placeholder;
+    input.setAttribute("list", lengthVarDatalistId);
     input.addEventListener("change", () => {
       if (input.value.trim()) setStyleForSelected(property, input.value.trim());
     });
@@ -830,28 +1039,63 @@ function startAnnotation(): void {
   const margin = addSpacingField("Margin", "margin", "0 0 0 0");
   const gap = addSpacingField("Gap", "gap", "0px");
 
+  const syncSelectOption = (select: HTMLSelectElement, value: string, fallback: string): void => {
+    const hasOption = Array.from(select.options).some((option) => option.value === value);
+    select.value = hasOption ? value : fallback;
+  };
+
   const syncStyleControls = (): void => {
     const first = selected.values().next().value as SelectedElement | undefined;
     if (!first) return;
+    populateDiscoveredCssVars();
     const computed = getComputedStyle(first.element);
     const rect = first.element.getBoundingClientRect();
+
+    const classNames = extractElementClassNames(first.element.classList);
+    classesList.innerHTML = "";
+    if (classNames.length > 0) {
+      classesSection.style.display = "grid";
+      const visibleClasses = classNames.slice(0, 10);
+      for (const cls of visibleClasses) {
+        const chip = document.createElement("span");
+        chip.className =
+          "max-w-36 truncate rounded border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground/80";
+        chip.textContent = `.${cls}`;
+        chip.title = `.${cls}`;
+        classesList.appendChild(chip);
+      }
+      if (classNames.length > visibleClasses.length) {
+        const more = document.createElement("span");
+        more.className = "px-1 py-0.5 font-mono text-[10px] text-muted-foreground";
+        more.textContent = `+${classNames.length - visibleClasses.length}`;
+        classesList.appendChild(more);
+      }
+    } else {
+      classesSection.style.display = "none";
+    }
+
+    syncSelectOption(displaySelect, computed.display, "block");
+    updateFlexControlsVisibility(computed.display);
+    syncSelectOption(flexDirection, computed.flexDirection, "row");
+    syncSelectOption(justifyContent, computed.justifyContent, "flex-start");
+    syncSelectOption(alignItems, computed.alignItems, "stretch");
+    syncSelectOption(flexWrap, computed.flexWrap, "nowrap");
+
+    populateFontOptions(computed.fontFamily);
+    syncSelectOption(fontFamily, computed.fontFamily, "inherit");
+
     aspectRatio = rect.height > 0 ? rect.width / rect.height : 1;
-    widthInput.value = String(Math.round(rect.width));
-    heightInput.value = String(Math.round(rect.height));
-    fontSize.value = String(Math.round(Number.parseFloat(computed.fontSize) || 16));
+    widthInput.value = `${Math.round(rect.width)}px`;
+    heightInput.value = `${Math.round(rect.height)}px`;
+    fontSize.value = computed.fontSize || "16px";
     fontWeight.value = computed.fontWeight.match(/^[0-9]+$/) ? computed.fontWeight : "400";
     lineHeight.value = computed.lineHeight;
-    fontFamily.value = Array.from(fontFamily.options).some(
-      (option) => option.value === computed.fontFamily,
-    )
-      ? computed.fontFamily
-      : "inherit";
     textColor.text.value = computed.color;
     backgroundColor.text.value = computed.backgroundColor;
     borderColor.text.value = computed.borderColor;
     opacity.value = computed.opacity;
-    radius.value = String(Math.round(Number.parseFloat(computed.borderRadius) || 0));
-    borderWidth.value = String(Math.round(Number.parseFloat(computed.borderWidth) || 0));
+    radius.value = computed.borderRadius || "0px";
+    borderWidth.value = computed.borderWidth || "0px";
     padding.value = computed.padding;
     margin.value = computed.margin;
     gap.value = computed.gap === "normal" ? "0px" : computed.gap;

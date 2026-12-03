@@ -11,6 +11,8 @@ export interface CodexBackgroundTask {
   title: string;
   status: "running" | "completed" | "failed" | "stopped";
   summary?: string;
+  /** Full subagent reply text delivered at completion and dropped from live state immediately after. */
+  output?: string;
   lastToolName?: string;
   totalTokens?: number;
 }
@@ -116,6 +118,7 @@ export function routeCodexBackgroundNotification(input: {
     case "turn/started":
       task.status = "running";
       task.summary = "Working in the background";
+      delete task.output;
       if (input.rootTurnId) task.parentTurnId = input.rootTurnId;
       return snapshot();
     case "thread/name/updated": {
@@ -137,6 +140,7 @@ export function routeCodexBackgroundNotification(input: {
           commandExecution: "command",
           fileChange: "file edit",
           mcpToolCall: "MCP tool",
+          imageView: "image view",
           webSearch: "web search",
           collabAgentToolCall: "subagent coordination",
         };
@@ -149,7 +153,10 @@ export function routeCodexBackgroundNotification(input: {
     case "item/completed":
       if (item?.type === "agentMessage") {
         const message = text(item.text);
-        if (message) task.summary = message.slice(0, 16000);
+        if (message) {
+          task.summary = message.slice(0, 16000);
+          task.output = message;
+        }
         return snapshot();
       }
       break;
@@ -158,7 +165,10 @@ export function routeCodexBackgroundNotification(input: {
       task.status =
         status === "failed" ? "failed" : status === "interrupted" ? "stopped" : "completed";
       if (!task.summary) task.summary = `Background task ${task.status}`;
-      return snapshot();
+      const completed = snapshot();
+      // Release the full text from adapter memory once emitted on completion.
+      delete task.output;
+      return completed;
     }
     case "thread/closed":
       task.status = "stopped";

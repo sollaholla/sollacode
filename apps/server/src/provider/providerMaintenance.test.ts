@@ -21,6 +21,7 @@ import {
   resolveLatestProviderVersion,
   resolveProviderInstallScript,
   resolveProviderMaintenanceCapabilitiesEffect,
+  resolveProviderUninstallPlan,
 } from "./providerMaintenance.ts";
 
 const driver = (value: string) => ProviderDriverKind.make(value);
@@ -186,7 +187,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
   });
 
   it("keeps update commands owned by provider maintenance capabilities", () => {
-    expect(staticToolUpdate.resolve()).toEqual({
+    expect(staticToolUpdate.resolve()).toMatchObject({
       provider: driver("staticTool"),
       packageName: null,
       update: {
@@ -223,7 +224,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           },
         ).pipe(Effect.provideService(HostProcessPlatform, "darwin"));
 
-        expect(capabilities).toEqual({
+        expect(capabilities).toMatchObject({
           provider: driver("packageTool"),
           packageName: "@example/package-tool",
           update: {
@@ -268,7 +269,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           },
         ).pipe(Effect.provideService(HostProcessPlatform, "win32"));
 
-        expect(capabilities).toEqual({
+        expect(capabilities).toMatchObject({
           provider: driver("nativePackageTool"),
           packageName: "@example/native-package-tool",
           update: {
@@ -314,7 +315,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           },
         ).pipe(Effect.provideService(HostProcessPlatform, "darwin"));
 
-        expect(capabilities).toEqual({
+        expect(capabilities).toMatchObject({
           provider: driver("scopedPackageTool"),
           packageName: "@example/scoped-package-tool",
           update: {
@@ -347,7 +348,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           PATH: "",
         },
       }),
-    ).toEqual({
+    ).toMatchObject({
       provider: driver("packageTool"),
       packageName: "@example/package-tool",
       update: {
@@ -389,7 +390,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           },
         ).pipe(Effect.provideService(HostProcessPlatform, "darwin"));
 
-        expect(capabilities).toEqual({
+        expect(capabilities).toMatchObject({
           provider: driver("nativePackageTool"),
           packageName: "@example/native-package-tool",
           update: {
@@ -432,7 +433,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           },
         ).pipe(Effect.provideService(HostProcessPlatform, "darwin"));
 
-        expect(capabilities).toEqual({
+        expect(capabilities).toMatchObject({
           provider: driver("scopedPackageTool"),
           packageName: "@example/scoped-package-tool",
           update: {
@@ -462,7 +463,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           PATH: "",
         },
       }),
-    ).toEqual({
+    ).toMatchObject({
       provider: driver("nativePackageTool"),
       packageName: "@example/native-package-tool",
       update: {
@@ -491,7 +492,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           PATH: "",
         },
       }),
-    ).toEqual({
+    ).toMatchObject({
       provider: driver("scopedPackageTool"),
       packageName: "@example/scoped-package-tool",
       update: {
@@ -539,7 +540,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
         },
       });
 
-      expect(capabilities).toEqual({
+      expect(capabilities).toMatchObject({
         provider: driver("packageTool"),
         packageName: "@example/package-tool",
         update: {
@@ -601,7 +602,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
         },
       });
 
-      expect(capabilities).toEqual({
+      expect(capabilities).toMatchObject({
         provider: driver("packageTool"),
         packageName: "@example/package-tool",
         update: {
@@ -670,7 +671,7 @@ it.layer(NodeServices.layer)("providerMaintenance", (it) => {
           PATHEXT: ".COM;.EXE;.BAT;.CMD",
         },
       }),
-    ).toEqual({
+    ).toMatchObject({
       provider: driver("packageTool"),
       packageName: "@example/package-tool",
       update: null,
@@ -742,3 +743,168 @@ it("carries the install offer to clients on the version advisory", () => {
   expect(advisory.canInstall).toBe(true);
   expect(advisory.installCommand).toBe("npm install -g @example/package-tool@latest");
 });
+
+const uninstallOf = (
+  real: string,
+  options: { readonly command?: string; readonly casks?: ReadonlyArray<string> } = {},
+  definition: Parameters<typeof resolveProviderUninstallPlan>[0] = {
+    packageName: "@example/package-tool",
+    homebrewFormula: "example/tap/package-tool",
+  },
+) =>
+  resolveProviderUninstallPlan(definition, {
+    resolvedCommandPath: options.command ?? real,
+    realCommandPath: real,
+    ...(options.casks ? { homebrewCasks: options.casks } : {}),
+  });
+
+it("removes a CLI through the package manager its real path proves owns it", () => {
+  // npm, with the prefix the package is actually under rather than whatever
+  // npm happens to be first on PATH.
+  expect(
+    uninstallOf("/opt/homebrew/lib/node_modules/@example/package-tool/bin/tool.js", {
+      command: "/opt/homebrew/bin/package-tool",
+    }),
+  ).toMatchObject({
+    kind: "command",
+    action: {
+      command: "npm uninstall -g --prefix /opt/homebrew @example/package-tool",
+      lockKey: "npm-global",
+    },
+  });
+  expect(
+    uninstallOf(
+      "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@example\\package-tool\\cli.js",
+    ),
+  ).toMatchObject({
+    kind: "command",
+    action: {
+      args: [
+        "uninstall",
+        "-g",
+        "--prefix",
+        "C:/Users/me/AppData/Roaming/npm",
+        "@example/package-tool",
+      ],
+    },
+  });
+  expect(
+    uninstallOf("/Users/me/.bun/install/global/node_modules/@example/package-tool/cli.js"),
+  ).toMatchObject({ kind: "command", action: { command: "bun remove -g @example/package-tool" } });
+  expect(
+    uninstallOf("/Users/me/Library/pnpm/global/5/node_modules/@example/package-tool/cli.js"),
+  ).toMatchObject({ kind: "command", action: { command: "pnpm remove -g @example/package-tool" } });
+  expect(uninstallOf("/opt/homebrew/Cellar/package-tool/1.2.3/bin/package-tool")).toMatchObject({
+    kind: "command",
+    action: { command: "brew uninstall example/tap/package-tool", lockKey: "homebrew" },
+  });
+});
+
+it("never guesses how a CLI was installed", () => {
+  // Sitting in Homebrew's bin proves nothing: npm, casks and vendor scripts
+  // all put files there.
+  expect(uninstallOf("/opt/homebrew/bin/package-tool")).toEqual({
+    kind: "manual",
+    path: "/opt/homebrew/bin/package-tool",
+  });
+  // A project's own node_modules is not a global install.
+  expect(uninstallOf("/Users/me/site/node_modules/@example/package-tool/cli.js")).toMatchObject({
+    kind: "manual",
+  });
+  // Another package's folder that merely resembles it.
+  expect(
+    uninstallOf("/opt/homebrew/lib/node_modules/@example/package-tool-extra/cli.js"),
+  ).toMatchObject({ kind: "manual" });
+  expect(uninstallOf("/Users/me/tools/package-tool")).toMatchObject({ kind: "manual" });
+  // Nothing found: nothing to plan.
+  expect(resolveProviderUninstallPlan({ packageName: "@example/package-tool" }, {})).toBeNull();
+  expect(
+    resolveProviderUninstallPlan({ packageName: "@example/package-tool" }, { binaryPath: "tool" }),
+  ).toBeNull();
+});
+
+it("removes a cask-installed CLI only on Homebrew's own record of the cask", () => {
+  const definition = { packageName: null, homebrewCask: "script-tool" };
+  expect(
+    uninstallOf("/opt/homebrew/bin/tool", { casks: ["script-tool"] }, definition),
+  ).toMatchObject({ kind: "command", action: { command: "brew uninstall --cask script-tool" } });
+  expect(uninstallOf("/opt/homebrew/bin/tool", { casks: ["other"] }, definition)).toMatchObject({
+    kind: "manual",
+  });
+  // The cask is installed, but this copy is not the one Homebrew put there.
+  expect(
+    uninstallOf("/Users/me/.local/bin/tool", { casks: ["script-tool"] }, definition),
+  ).toMatchObject({ kind: "manual" });
+});
+
+it("removes exactly what a vendor's own installer is known to leave", () => {
+  const definition = {
+    packageName: null,
+    standaloneInstall: ({ commandPath, realPath }: { commandPath: string; realPath: string }) =>
+      realPath.endsWith("/.tool/bin/tool")
+        ? [
+            { path: commandPath, type: "file" as const },
+            { path: realPath, type: "file" as const },
+          ]
+        : null,
+  };
+  expect(
+    uninstallOf("/Users/me/.tool/bin/tool", { command: "/Users/me/.local/bin/tool" }, definition),
+  ).toEqual({
+    kind: "files",
+    lockKey: "standalone:/Users/me/.tool/bin/tool",
+    entries: [
+      { path: "/Users/me/.local/bin/tool", type: "file" },
+      { path: "/Users/me/.tool/bin/tool", type: "file" },
+    ],
+  });
+  expect(uninstallOf("/Users/me/elsewhere/tool", {}, definition)).toMatchObject({ kind: "manual" });
+});
+
+it("tells clients the plan on the version advisory, and nothing when the CLI is missing", () => {
+  const plan = (real: string | null) =>
+    createProviderVersionAdvisory({
+      driver: driver("packageTool"),
+      currentVersion: real ? "1.0.0" : null,
+      maintenanceCapabilities: packageToolUpdate.resolve(
+        real
+          ? { binaryPath: real, resolvedCommandPath: real, realCommandPath: real }
+          : { binaryPath: "package-tool" },
+      ),
+    }).uninstall;
+  expect(plan("/opt/homebrew/lib/node_modules/@example/package-tool/cli.js")).toEqual({
+    kind: "command",
+    command: "npm uninstall -g --prefix /opt/homebrew @example/package-tool",
+    paths: [],
+  });
+  expect(plan("/Users/me/tools/package-tool")).toEqual({
+    kind: "manual",
+    command: null,
+    paths: ["/Users/me/tools/package-tool"],
+  });
+  expect(plan(null)).toBeNull();
+});
+
+it.effect("reads the host again on refresh, and plans nothing for a path with no file at it", () =>
+  Effect.gen(function* () {
+    const dir = yield* makeTempDir("t3-uninstall-refresh");
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const binaryPath = NodePath.join(NodeFS.realpathSync(dir), "package-tool");
+
+    // Resolved while the CLI is missing, as an instance created before an install is.
+    const created = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+      binaryPath,
+      env: { PATH: "" },
+    });
+    expect(created.uninstall).toBeNull();
+
+    NodeFS.writeFileSync(binaryPath, "#!/bin/sh\n", { mode: 0o755 });
+    const installed = yield* created.refresh ?? Effect.die("capabilities cannot be refreshed");
+    expect(installed.uninstall).toEqual({ kind: "manual", path: binaryPath });
+
+    NodeFS.rmSync(binaryPath);
+    const removed = yield* installed.refresh ?? Effect.die("capabilities cannot be refreshed");
+    expect(removed.uninstall).toBeNull();
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcessPlatform, "darwin")),
+);

@@ -117,6 +117,17 @@ export const PreviewAccountPrompt = Schema.Union([
     credentialId: Schema.String,
     origin: Schema.String,
     username: Schema.String,
+    /** Present when more than one saved password exists for this origin. */
+    choices: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          promptId: Schema.String,
+          credentialId: Schema.String,
+          username: Schema.String,
+          label: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    ),
   }),
 ]);
 export type PreviewAccountPrompt = typeof PreviewAccountPrompt.Type;

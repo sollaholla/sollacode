@@ -1,4 +1,5 @@
 import {
+  DesktopRemoteControlCopyResultSchema,
   DesktopRemoteControlCaptureInputSchema,
   DesktopRemoteControlCaptureSourcesSchema,
   DesktopRemoteControlFrameSchema,
@@ -7,6 +8,7 @@ import {
   DesktopRemoteControlInputSchema,
   type DesktopRemoteControlInput,
   REMOTE_CONTROL_ACCESSIBILITY_PERMISSION_HELP,
+  REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS,
   REMOTE_CONTROL_FRAME_MAX_BASE64_LENGTH,
   REMOTE_CONTROL_SCREEN_PERMISSION_HELP,
 } from "@t3tools/contracts";
@@ -20,6 +22,8 @@ import * as Electron from "electron";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
+import { captureWindowsSecureDesktopFrame } from "../../app/HostElevationManager.ts";
+import { copyHostSelection } from "../../app/RemoteCopy.ts";
 import { remoteInputControllerForPlatform } from "../../app/RemoteInput.ts";
 
 const SCREEN_RECORDING_PERMISSION_HELP = REMOTE_CONTROL_SCREEN_PERMISSION_HELP;
@@ -156,6 +160,98 @@ function encodeBoundedJpeg(image: Electron.NativeImage, initialQuality: number) 
   );
 }
 
+function physicalDisplayBounds(display: Electron.Display): {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+} {
+  try {
+    if (typeof Electron.screen.dipToScreenRect === "function") {
+      const rect = Electron.screen.dipToScreenRect(null, display.bounds);
+      if (rect.width >= 64 && rect.height >= 64) {
+        return {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        };
+      }
+    }
+  } catch {
+    // Fall back to scaleFactor multiplication when dipToScreenRect is unavailable.
+  }
+  const scale =
+    Number.isFinite(display.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1;
+  return {
+    x: Math.round(display.bounds.x * scale),
+    y: Math.round(display.bounds.y * scale),
+    width: Math.max(64, Math.round(display.bounds.width * scale)),
+    height: Math.max(64, Math.round(display.bounds.height * scale)),
+  };
+}
+
+async function tryCaptureWindowsSecureDesktop(input: {
+  readonly displayId?: string | undefined;
+  readonly maxWidth: number;
+  readonly jpegQuality: number;
+}) {
+  const allDisplays = Electron.screen.getAllDisplays();
+  const primary = Electron.screen.getPrimaryDisplay();
+  const mappedDisplay =
+    (input.displayId ? captureSourceDisplays.get(input.displayId) : undefined) ??
+    allDisplays.find((candidate) => String(candidate.id) === input.displayId) ??
+    primary;
+  const bounds = mappedDisplay ? physicalDisplayBounds(mappedDisplay) : undefined;
+  const captured = await captureWindowsSecureDesktopFrame({
+    ...(bounds ? { bounds } : {}),
+    maxWidth: input.maxWidth,
+    jpegQuality: input.jpegQuality,
+  });
+  if (!captured || !captured.active) return null;
+
+  const displays =
+    allDisplays.length > 0
+      ? allDisplays.map((display, index) => {
+          const isPrimary = display.id === primary.id;
+          const existingSourceId = [...captureSourceDisplays.entries()].find(
+            ([, entry]) => entry.id === display.id,
+          )?.[0];
+          const id = existingSourceId ?? `screen:${index}:0`;
+          captureSourceDisplays.set(id, display);
+          return {
+            id,
+            label: isPrimary
+              ? `Primary display (${display.size.width}×${display.size.height})`
+              : `Display ${index + 1} (${display.size.width}×${display.size.height})`,
+            width: Math.max(1, display.size.width),
+            height: Math.max(1, display.size.height),
+            isPrimary,
+          };
+        })
+      : [
+          {
+            id: input.displayId ?? "screen:0:0",
+            label: `Primary display (${captured.width}×${captured.height})`,
+            width: captured.width,
+            height: captured.height,
+            isPrimary: true,
+          },
+        ];
+  const displayId =
+    (input.displayId && displays.some((d) => d.id === input.displayId)
+      ? input.displayId
+      : (displays.find((d) => d.isPrimary)?.id ?? displays[0]?.id)) ?? "screen:0:0";
+
+  return {
+    data: captured.data,
+    width: captured.width,
+    height: captured.height,
+    displayId,
+    displays,
+  };
+}
+
 export const captureRemoteControlFrame = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REMOTE_CONTROL_CAPTURE_FRAME_CHANNEL,
   payload: DesktopRemoteControlCaptureInputSchema,
@@ -171,22 +267,44 @@ export const captureRemoteControlFrame = DesktopIpc.makeIpcMethod({
           }
         }
 
+        // When Windows has switched to WinSta0\Winlogon (UAC / secure desktop /
+        // lock screen) and SollaElevationService is running, capture Winlogon
+        // directly instead of stalling on desktopCapturer (which only sees Default).
+        if (
+          platform === "win32" &&
+          remoteInputControllerForPlatform("win32").isSecureDesktopActive
+        ) {
+          const secureFrame = await tryCaptureWindowsSecureDesktop(input);
+          if (secureFrame) return secureFrame;
+        }
+
         const allDisplays = Electron.screen.getAllDisplays();
         const primary = Electron.screen.getPrimaryDisplay();
         const targetDisplay =
-          allDisplays.find((candidate) => String(candidate.id) === input.displayId) ?? primary;
+          (input.displayId ? captureSourceDisplays.get(input.displayId) : undefined) ??
+          allDisplays.find((candidate) => String(candidate.id) === input.displayId) ??
+          primary;
         const targetHeight = Math.max(
           360,
           Math.round((input.maxWidth * targetDisplay.size.height) / targetDisplay.size.width),
         );
-        const rawSources = await Electron.desktopCapturer.getSources({
-          types: ["screen"],
-          thumbnailSize: {
-            width: input.maxWidth,
-            height: targetHeight,
-          },
-          fetchWindowIcons: false,
-        });
+        let rawSources: ReadonlyArray<Electron.DesktopCapturerSource> = [];
+        try {
+          rawSources = await Electron.desktopCapturer.getSources({
+            types: ["screen"],
+            thumbnailSize: {
+              width: input.maxWidth,
+              height: targetHeight,
+            },
+            fetchWindowIcons: false,
+          });
+        } catch (cause) {
+          if (platform === "win32") {
+            const secureFrame = await tryCaptureWindowsSecureDesktop(input);
+            if (secureFrame) return secureFrame;
+          }
+          throw cause;
+        }
         const paired = pairCaptureSources(rawSources, allDisplays, primary.id);
         captureSourceDisplays.clear();
         for (const entry of paired) {
@@ -207,6 +325,10 @@ export const captureRemoteControlFrame = DesktopIpc.makeIpcMethod({
           paired[0];
         const source = chosen?.source;
         if (!source || source.thumbnail.isEmpty()) {
+          if (platform === "win32") {
+            const secureFrame = await tryCaptureWindowsSecureDesktop(input);
+            if (secureFrame) return secureFrame;
+          }
           throw failCapture(
             platform === "darwin"
               ? SCREEN_RECORDING_PERMISSION_HELP
@@ -430,6 +552,41 @@ export const readRemoteControlPointerLock = DesktopIpc.makeIpcMethod({
       try: () => remoteInputControllerForPlatform(platform).readHostState(),
       catch: captureError,
     }).pipe(Effect.orElseSucceed(() => ({ locked: false })));
+  }),
+});
+
+/**
+ * A remote viewer's Copy: presses this host's copy shortcut through the input
+ * helper and reads back what it put on the clipboard (see RemoteCopy.ts).
+ */
+export const copyRemoteControlSelection = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOTE_CONTROL_COPY_SELECTION_CHANNEL,
+  payload: Schema.Struct({}),
+  result: DesktopRemoteControlCopyResultSchema,
+  handler: Effect.fn("desktop.ipc.remoteControl.copySelection")(function* () {
+    const platform = yield* HostProcessPlatform;
+    const runEffect = Effect.runPromiseWith(yield* Effect.context<never>());
+    return yield* Effect.tryPromise({
+      try: async () => {
+        if (
+          platform === "darwin" &&
+          !Electron.systemPreferences.isTrustedAccessibilityClient(false)
+        ) {
+          throw failCapture(ACCESSIBILITY_PERMISSION_HELP);
+        }
+        const controller = remoteInputControllerForPlatform(platform);
+        return await copyHostSelection(
+          {
+            platform,
+            send: (input) => controller.send(input),
+            readClipboard: () => Electron.clipboard.readText(),
+            sleep: (ms) => runEffect(Effect.sleep(ms)),
+          },
+          REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS,
+        );
+      },
+      catch: captureError,
+    });
   }),
 });
 

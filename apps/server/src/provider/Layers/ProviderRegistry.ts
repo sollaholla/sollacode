@@ -32,11 +32,13 @@ import {
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as DateTime from "effect/DateTime";
 import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -61,6 +63,7 @@ import {
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 import { withProviderSignInCommand } from "../providerSignIn.ts";
+import { type ClaudeUsageHold, holdClaudeUsageWindows } from "../claudeUsageHold.ts";
 import type { ProviderSnapshotSource } from "../builtInProviderCatalog.ts";
 
 const loadProviders = (
@@ -116,26 +119,75 @@ const isCodexModelScopedUsage = (accountUsage: unknown): boolean => {
   return typeof limitId === "string" && limitId !== "codex";
 };
 
+/** Account-wide Claude windows a live rate-limit event can update in place. */
+const CLAUDE_LIVE_ACCOUNT_WINDOWS = new Set([
+  "five_hour",
+  "seven_day",
+  "seven_day_opus",
+  "seven_day_sonnet",
+]);
+
 /**
- * Claude's banked resets come from the health check, not from the runtime's
- * rate-limit events, so a live event must not wipe them off the card until
- * the next health refresh.
+ * Folds a running turn's rate-limit event into the account's last full usage
+ * reading.
+ *
+ * A turn's event reports only the windows that turn touched (usually just the
+ * weekly one), as a 0-1 fraction. Recording it as the whole reading wiped the
+ * Fable limit and the reset bank off every chat until the next read; now it
+ * updates those windows inside the full reading and leaves the rest. With no
+ * full reading to update, the event is the reading.
  */
-export const carryClaudeResetCredits = (
+export const mergeClaudeLiveUsage = (
   driver: ProviderDriverKind,
   previous: unknown,
   next: unknown,
+  hold: ClaudeUsageHold = "higher",
 ): unknown => {
-  if (
-    driver !== ProviderDriverKind.make("claudeAgent") ||
-    !Predicate.isObject(previous) ||
-    !Predicate.isObject(next) ||
-    previous.rateLimitResetCredits === undefined ||
-    "rateLimitResetCredits" in next
-  ) {
-    return next;
+  if (driver !== ProviderDriverKind.make("claudeAgent")) return next;
+  if (!Predicate.isObject(previous) || !Predicate.isObject(next)) return next;
+  const info = Predicate.isObject(next.rate_limit_info) ? next.rate_limit_info : undefined;
+  const unified = Predicate.isObject(info?.unifiedWindows) ? info.unifiedWindows : undefined;
+  const fullLimits = Predicate.isObject(previous.rate_limits) ? previous.rate_limits : undefined;
+  if (fullLimits === undefined || unified === undefined) {
+    return previous.rateLimitResetCredits === undefined || "rateLimitResetCredits" in next
+      ? next
+      : { ...next, rateLimitResetCredits: previous.rateLimitResetCredits };
   }
-  return { ...next, rateLimitResetCredits: previous.rateLimitResetCredits };
+  const updated: Record<string, unknown> = { ...fullLimits };
+  for (const [key, raw] of Object.entries(unified)) {
+    if (!CLAUDE_LIVE_ACCOUNT_WINDOWS.has(key) || !Predicate.isObject(raw)) continue;
+    const utilization = typeof raw.utilization === "number" ? raw.utilization : null;
+    if (utilization === null || !Number.isFinite(utilization)) continue;
+    const resetsAtSeconds = typeof raw.resetsAt === "number" ? raw.resetsAt : null;
+    const { status: _status, ...prior } = Predicate.isObject(fullLimits[key])
+      ? fullLimits[key]
+      : {};
+    updated[key] = {
+      ...prior,
+      utilization: utilization <= 1 ? utilization * 100 : utilization,
+      ...(resetsAtSeconds !== null && Number.isFinite(resetsAtSeconds)
+        ? { resets_at: DateTime.formatIso(DateTime.makeUnsafe(resetsAtSeconds * 1000)) }
+        : {}),
+      ...(raw.status === "rejected" ? { status: "rejected" } : {}),
+    };
+  }
+  return holdClaudeUsageWindows(previous, { ...previous, rate_limits: updated }, hold);
+};
+
+/** How long after a reset a live usage report may only lower the figure. */
+export const CLAUDE_USAGE_RESET_GRACE_MS = 2 * 60_000;
+
+/** Whether `next` is the first usage reading taken after the reset at `resetAt`. */
+export const isFirstReadingAfterReset = (
+  resetAt: number | undefined,
+  previousReportedAt: string | undefined,
+  nextReportedAt: string | undefined,
+): boolean => {
+  if (resetAt === undefined || nextReportedAt === undefined) return false;
+  const next = Date.parse(nextReportedAt);
+  if (!Number.isFinite(next) || next < resetAt) return false;
+  const previous = previousReportedAt === undefined ? Number.NaN : Date.parse(previousReportedAt);
+  return !Number.isFinite(previous) || previous < resetAt;
 };
 
 const mergeProviderModels = (
@@ -171,34 +223,72 @@ const mergeProviderModels = (
     : mergedModels;
 };
 
+const sameSignedInAccount = (left: ServerProvider, right: ServerProvider): boolean =>
+  left.auth.status === "authenticated" &&
+  right.auth.status === "authenticated" &&
+  left.auth.email?.trim().toLocaleLowerCase() === right.auth.email?.trim().toLocaleLowerCase() &&
+  left.auth.type === right.auth.type;
+
+/**
+ * Merges a provider's next snapshot into its previous one. `claudeUsage`
+ * decides how a new Claude usage reading meets the last one for the same
+ * account: held at the higher value per window (the default), or taken as it
+ * is (`"replace"`), for the first reading after a reset was used.
+ */
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
+  options?: { readonly claudeUsage?: "hold" | "replace" },
 ): ServerProvider => {
   if (!previousProvider) return nextProvider;
 
   const previousUsageReportedAt = previousProvider.accountUsageReportedAt;
   const nextUsageReportedAt = nextProvider.accountUsageReportedAt;
+  // When a provider whose auth and usage come from the same CLI probe (such as
+  // Antigravity `/usage`) hits a transient probe error on startup or refresh,
+  // carry forward the last confirmed authenticated identity and usage reading
+  // from the hydrated cache rather than wiping them out to "Unavailable".
+  // Explicit sign-out (`unauthenticated`) and account switches never match.
+  const preserveAuthAcrossTransientUsageError =
+    previousProvider.auth.status === "authenticated" &&
+    nextProvider.enabled &&
+    nextProvider.installed &&
+    nextProvider.auth.status === "unknown" &&
+    nextProvider.accountUsage === undefined &&
+    nextProvider.accountUsageStatus?.state === "error";
   const shouldRetainPreviousUsage =
     previousProvider.accountUsage !== undefined &&
     previousUsageReportedAt !== undefined &&
-    previousProvider.auth.status === "authenticated" &&
-    nextProvider.auth.status === "authenticated" &&
-    previousProvider.auth.email?.trim().toLocaleLowerCase() ===
-      nextProvider.auth.email?.trim().toLocaleLowerCase() &&
-    previousProvider.auth.type === nextProvider.auth.type &&
+    (sameSignedInAccount(previousProvider, nextProvider) ||
+      preserveAuthAcrossTransientUsageError) &&
     (nextProvider.accountUsage === undefined ||
       nextUsageReportedAt === undefined ||
       Date.parse(previousUsageReportedAt) > Date.parse(nextUsageReportedAt));
 
+  const holdsClaudeUsage =
+    !shouldRetainPreviousUsage &&
+    options?.claudeUsage !== "replace" &&
+    nextProvider.driver === ProviderDriverKind.make("claudeAgent") &&
+    previousProvider.accountUsage !== undefined &&
+    nextProvider.accountUsage !== undefined &&
+    sameSignedInAccount(previousProvider, nextProvider);
+
   return {
     ...nextProvider,
+    ...(preserveAuthAcrossTransientUsageError ? { auth: previousProvider.auth } : {}),
     ...(shouldRetainPreviousUsage
       ? {
           accountUsage: previousProvider.accountUsage,
           accountUsageReportedAt: previousUsageReportedAt,
         }
-      : {}),
+      : holdsClaudeUsage
+        ? {
+            accountUsage: holdClaudeUsageWindows(
+              previousProvider.accountUsage,
+              nextProvider.accountUsage,
+            ),
+          }
+        : {}),
     models: mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models),
   };
 };
@@ -267,13 +357,19 @@ const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
 // after `ProviderInstanceRegistry` rebuilds an instance (e.g. because
 // its settings changed), a fresh source rides the new PubSub instead
 // of a closed one.
-const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource => ({
-  instanceId: instance.instanceId,
-  driverKind: instance.driverKind,
-  getSnapshot: instance.snapshot.getSnapshot,
-  refresh: instance.snapshot.refresh,
-  streamChanges: instance.snapshot.streamChanges,
-});
+const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource => {
+  const withSteeringSupport = (snapshot: ServerProvider): ServerProvider => ({
+    ...snapshot,
+    supportsLiveSteering: instance.adapter.capabilities.liveSteering !== "unsupported",
+  });
+  return {
+    instanceId: instance.instanceId,
+    driverKind: instance.driverKind,
+    getSnapshot: instance.snapshot.getSnapshot.pipe(Effect.map(withSteeringSupport)),
+    refresh: instance.snapshot.refresh.pipe(Effect.map(withSteeringSupport)),
+    streamChanges: instance.snapshot.streamChanges.pipe(Stream.map(withSteeringSupport)),
+  };
+};
 
 export const ProviderRegistryLive = Layer.effect(
   ProviderRegistry,
@@ -358,6 +454,9 @@ export const ProviderRegistryLive = Layer.effect(
       ),
     );
     const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(cachedProviders);
+    // When a usage reset was last used for each instance, here or on a
+    // connected computer. Usage may fall only across one of these.
+    const usageResetsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, number>>(new Map());
     const maintenanceActionStatesRef = yield* Ref.make<
       ReadonlyMap<
         ProviderInstanceId,
@@ -408,12 +507,14 @@ export const ProviderRegistryLive = Layer.effect(
       const {
         updateState: _updateState,
         installState: _installState,
+        uninstallState: _uninstallState,
         ...providerWithoutActionState
       } = provider;
       return {
         ...providerWithoutActionState,
         ...(actions?.update ? { updateState: actions.update } : {}),
         ...(actions?.install ? { installState: actions.install } : {}),
+        ...(actions?.uninstall ? { uninstallState: actions.uninstall } : {}),
       };
     });
 
@@ -458,6 +559,7 @@ export const ProviderRegistryLive = Layer.effect(
           concurrency: "unbounded",
         },
       );
+      const usageResets = yield* Ref.get(usageResetsRef);
       const [previousProviders, providers, providersToPersist] = yield* Ref.modify(
         providersRef,
         (previousProviders) => {
@@ -469,11 +571,20 @@ export const ProviderRegistryLive = Layer.effect(
           for (const provider of nextProvidersWithUpdateState) {
             const key = snapshotInstanceKey(provider);
             updatedKeys.add(key);
+            const previous = mergedProviders.get(key);
             mergedProviders.set(
               key,
               options?.replace === true
                 ? provider
-                : mergeProviderSnapshot(mergedProviders.get(key), provider),
+                : mergeProviderSnapshot(previous, provider, {
+                    claudeUsage: isFirstReadingAfterReset(
+                      usageResets.get(key),
+                      previous?.accountUsageReportedAt,
+                      provider.accountUsageReportedAt,
+                    )
+                      ? "replace"
+                      : "hold",
+                  }),
             );
           }
 
@@ -584,6 +695,24 @@ export const ProviderRegistryLive = Layer.effect(
       return yield* refreshOneSource(providerSource);
     });
 
+    const refreshStale = Effect.fn("refreshStale")(function* (maxAgeMs: number) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const providers = yield* Ref.get(providersRef);
+      const sources = yield* getLiveSources;
+      const stale = sources.filter((source) => {
+        const provider = providers.find((candidate) => candidate.instanceId === source.instanceId);
+        if (provider === undefined) return true;
+        if (!provider.enabled) return false;
+        const checkedAtMs = Date.parse(provider.checkedAt);
+        return !Number.isFinite(checkedAtMs) || nowMs - checkedAtMs >= maxAgeMs;
+      });
+      yield* Effect.forEach(stale, (source) => refreshOneSource(source), {
+        concurrency: "unbounded",
+        discard: true,
+      });
+      return yield* Ref.get(providersRef);
+    });
+
     const refreshInstance = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
     ) {
@@ -613,7 +742,7 @@ export const ProviderRegistryLive = Layer.effect(
           reason: "This provider does not expose redeemable usage resets.",
         });
       }
-      return yield* instance.usageReset
+      const outcome = yield* instance.usageReset
         .consume({
           idempotencyKey: input.idempotencyKey,
           ...(input.creditId ? { creditId: input.creditId } : {}),
@@ -628,6 +757,36 @@ export const ProviderRegistryLive = Layer.effect(
               }),
           ),
         );
+      if (outcome === "reset") yield* noteUsageReset(input.instanceId);
+      return outcome;
+    });
+
+    const noteUsageReset = Effect.fn("noteUsageReset")(function* (instanceId: ProviderInstanceId) {
+      const now = yield* Clock.currentTimeMillis;
+      yield* Ref.update(usageResetsRef, (current) => new Map(current).set(instanceId, now));
+    });
+
+    const applyUsageResetNotice = Effect.fn("applyUsageResetNotice")(function* (input: {
+      readonly driver: ProviderDriverKind;
+      readonly email: string | null;
+    }) {
+      const email = input.email?.trim().toLocaleLowerCase() || null;
+      const matching = (yield* Ref.get(providersRef)).filter(
+        (provider) =>
+          provider.enabled &&
+          provider.driver === input.driver &&
+          provider.auth.status === "authenticated" &&
+          (email === null || provider.auth.email?.trim().toLocaleLowerCase() === email),
+      );
+      yield* Effect.forEach(
+        matching,
+        (provider) =>
+          noteUsageReset(provider.instanceId).pipe(
+            Effect.andThen(refreshInstance(provider.instanceId)),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+      return matching.map((provider) => provider.instanceId);
     });
 
     const recordAccountUsage = Effect.fn("recordAccountUsage")(function* (input: {
@@ -653,13 +812,24 @@ export const ProviderRegistryLive = Layer.effect(
         return providers;
       }
 
+      const resetAt = (yield* Ref.get(usageResetsRef)).get(input.instanceId);
+      const reportedAtMs = Date.parse(input.reportedAt);
+      // Just after a reset, a turn that started before it can still report the
+      // old figure, so for a short while a live report may only lower usage.
+      const hold: ClaudeUsageHold =
+        resetAt !== undefined &&
+        Number.isFinite(reportedAtMs) &&
+        reportedAtMs - resetAt < CLAUDE_USAGE_RESET_GRACE_MS
+          ? "lower"
+          : "higher";
       return yield* upsertProviders([
         {
           ...provider,
-          accountUsage: carryClaudeResetCredits(
+          accountUsage: mergeClaudeLiveUsage(
             input.driver,
             provider.accountUsage,
             input.accountUsage,
+            hold,
           ),
           accountUsageReportedAt: input.reportedAt,
         },
@@ -672,10 +842,12 @@ export const ProviderRegistryLive = Layer.effect(
       const instance = Array.from((yield* Ref.get(liveSubsRef)).values()).find(
         (candidate) => candidate.instanceId === instanceId,
       );
-      return (
+      const capabilities =
         instance?.snapshot.maintenanceCapabilities ??
-        makeManualProviderMaintenanceCapabilities(provider)
-      );
+        makeManualProviderMaintenanceCapabilities(provider);
+      // The instance resolved these when it was created. The CLI may have been
+      // installed, moved or removed since, so ask the host again.
+      return capabilities.refresh ? yield* capabilities.refresh : capabilities;
     });
 
     /**
@@ -880,7 +1052,10 @@ export const ProviderRegistryLive = Layer.effect(
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshStale: (maxAgeMs: number) =>
+        refreshStale(maxAgeMs).pipe(Effect.catchCause(recoverRefreshFailure)),
       consumeUsageReset,
+      applyUsageResetNotice,
       recordAccountUsage,
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,

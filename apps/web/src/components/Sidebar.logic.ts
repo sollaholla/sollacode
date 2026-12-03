@@ -1,5 +1,6 @@
 import {
   isSideChatSessionPreparing,
+  isThreadUsageLocked,
   isThreadWorking,
   liveBackgroundTasks,
 } from "@t3tools/client-runtime/state/thread-activity";
@@ -100,19 +101,57 @@ export async function archiveSelectedThreadEntries<
   return { archivedThreadKeys, mutationFailure: null, followupFailures };
 }
 
+/**
+ * Flattens logical context-menu groups into one item list, inserting a divider
+ * before each non-empty group after the first so menus never produce leading
+ * or consecutive separators when conditional groups are empty.
+ */
+export function joinContextMenuGroups<T extends string>(
+  groups: ReadonlyArray<ReadonlyArray<ContextMenuItem<T>>>,
+): ContextMenuItem<T>[] {
+  const result: ContextMenuItem<T>[] = [];
+  let hasPriorGroup = false;
+  for (const group of groups) {
+    if (group.length === 0) continue;
+    for (let index = 0; index < group.length; index += 1) {
+      const item = group[index]!;
+      result.push(index === 0 && hasPriorGroup ? { ...item, separatorBefore: true } : item);
+    }
+    hasPriorGroup = true;
+  }
+  return result;
+}
+
 export function buildMultiSelectThreadContextMenuItems(input: {
   count: number;
   hasRunningThread: boolean;
-}): readonly ContextMenuItem<"mark-unread" | "archive" | "delete">[] {
-  return [
-    { id: "mark-unread", label: `Mark unread (${input.count})` },
-    {
-      id: "archive",
-      label: `Archive (${input.count})`,
-      disabled: input.hasRunningThread,
-    },
-    { id: "delete", label: `Delete (${input.count})`, destructive: true },
-  ];
+  unreadCompletedCount?: number;
+  hasAnyCompleted?: boolean;
+}): readonly ContextMenuItem<
+  "mark-read" | "mark-all-read" | "mark-unread" | "archive" | "delete"
+>[] {
+  const unreadCompletedCount = input.unreadCompletedCount ?? 0;
+  return joinContextMenuGroups<
+    "mark-read" | "mark-all-read" | "mark-unread" | "archive" | "delete"
+  >([
+    [
+      ...(unreadCompletedCount > 0
+        ? [{ id: "mark-read" as const, label: `Mark as read (${unreadCompletedCount})` }]
+        : []),
+      { id: "mark-unread", label: `Mark unread (${input.count})` },
+      ...(input.hasAnyCompleted === true
+        ? [{ id: "mark-all-read" as const, label: "Mark all as read" }]
+        : []),
+    ],
+    [
+      {
+        id: "archive",
+        label: `Archive (${input.count})`,
+        disabled: input.hasRunningThread,
+      },
+    ],
+    [{ id: "delete", label: `Delete (${input.count})`, destructive: true, icon: "trash" }],
+  ]);
 }
 
 export interface ThreadStatusPill {
@@ -148,6 +187,8 @@ type ThreadStatusInput = Pick<
 > &
   Partial<Pick<SidebarThreadSummary, "backgroundTasks">> & {
     lastVisitedAt?: string | undefined;
+    /** A browser tab of the chat holds a download for an answer: an approval like any other. */
+    hasHeldDownloads?: boolean | undefined;
   };
 
 export interface ThreadJumpHintVisibilityController {
@@ -488,17 +529,21 @@ export function promoteAgentRowStatus<Status extends string>(input: {
 }
 
 /**
- * The face an agent's avatar wears for its row status: busy while working,
- * looking up when it needs an answer, pleased with an unseen finish, worried
- * after a failure. Offline agents sleep regardless (the glyph handles that).
+ * The animation state an agent's orb uses for its row status: pulsing when it
+ * needs an answer, swirling in 3D while talking or working, shaking after a
+ * failure, and surging on an unseen finish. Offline agents stay dimmed and
+ * still regardless (the glyph handles that).
  */
 export function agentRowAvatarMood(input: {
   readonly status: SidebarV2Status | null;
   /** A finished turn the user hasn't opened yet. */
   readonly done: boolean;
   readonly lastTurnFailed: boolean;
-}): "idle" | "working" | "waiting" | "blocked" | "happy" {
+  /** An active voice call with this agent. */
+  readonly onCall?: boolean | undefined;
+}): "idle" | "working" | "waiting" | "blocked" | "happy" | "speaking" {
   if (input.status === "approval" || input.status === "input") return "waiting";
+  if (input.onCall) return "speaking";
   if (input.status === "working") return "working";
   if (input.status === "failed" || input.lastTurnFailed) return "blocked";
   return input.done ? "happy" : "idle";
@@ -523,7 +568,7 @@ export function resolveSidebarV2Status(
   if (isThreadWorking(thread, nowMs)) {
     return "working";
   }
-  if (thread.session?.status === "error") {
+  if (thread.session?.status === "error" || isThreadUsageLocked(thread)) {
     return "failed";
   }
   return "ready";
@@ -706,7 +751,7 @@ export function resolveThreadStatusPill(input: {
   const { thread } = input;
   const nowMs = input.nowMs ?? Date.now();
 
-  if (thread.hasPendingApprovals) {
+  if (thread.hasPendingApprovals || thread.hasHeldDownloads === true) {
     return {
       label: "Pending Approval",
       colorClass: "text-amber-600 dark:text-amber-300/90",

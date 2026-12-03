@@ -192,6 +192,8 @@ interface GrokSessionContext {
   /** Last reasoning effort applied via session/set_model metadata. */
   currentEffort: string | undefined;
   interactionMode: ProviderInteractionMode | undefined;
+  /** Last collaboration/system instruction block delivered to this Grok session; re-sent only when it changes. */
+  lastDeliveredCollaborationInstructions: string | undefined;
   /** The turn's `<proposed_plan>` blocks, read from its assistant text. */
   proposedPlanBlocks: ReturnType<typeof makeProposedPlanBlockTracker>;
   /** One "Thinking" activity per turn — Grok can emit thousands of thought chunks. */
@@ -849,6 +851,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
           const acp = yield* makeGrokAcpRuntime({
             grokSettings,
+            sollaThreadId: input.threadId,
             ...(options?.environment ? { environment: options.environment } : {}),
             childProcessSpawner,
             cwd,
@@ -1181,6 +1184,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             currentModelId: boundModelId,
             currentEffort: boundSelection.reasoningEffort,
             interactionMode: undefined,
+            lastDeliveredCollaborationInstructions: undefined,
             proposedPlanBlocks: makeProposedPlanBlockTracker(),
             reasoningAnnounced: false,
             sessionSetupResult: started.sessionSetupResult,
@@ -1498,8 +1502,17 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   }),
               );
               const collaborationBlock = grokCollaborationPromptBlock(input.interactionMode);
+              const collaborationText =
+                collaborationBlock?.type === "text" ? collaborationBlock.text : undefined;
+              const previousCollaborationInstructions = ctx.lastDeliveredCollaborationInstructions;
+              const shouldSendCollaborationBlock =
+                collaborationText !== undefined &&
+                collaborationText !== previousCollaborationInstructions;
+              const sentCollaborationInstructions = shouldSendCollaborationBlock
+                ? collaborationText
+                : undefined;
               const promptParts: Array<EffectAcpSchema.ContentBlock> = [
-                ...(collaborationBlock ? [collaborationBlock] : []),
+                ...(shouldSendCollaborationBlock && collaborationBlock ? [collaborationBlock] : []),
                 ...(text ? [{ type: "text" as const, text }] : []),
                 ...imagePromptParts,
               ];
@@ -1563,6 +1576,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 isSteering: steeringTurnId !== undefined,
                 messageId: input.messageId,
                 promptParts,
+                previousCollaborationInstructions,
+                sentCollaborationInstructions,
                 turnId,
               };
             }).pipe(
@@ -1598,7 +1613,13 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 prompt: prepared.promptParts,
               },
               {
-                onNativeDispatch: Deferred.succeed(nativePromptDispatched, undefined).pipe(
+                onNativeDispatch: Effect.sync(() => {
+                  if (prepared.sentCollaborationInstructions !== undefined) {
+                    prepared.sessionContext.lastDeliveredCollaborationInstructions =
+                      prepared.sentCollaborationInstructions;
+                  }
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(nativePromptDispatched, undefined)),
                   Effect.andThen(options?.onNativeDispatch ?? Effect.void),
                 ),
               },
@@ -1612,6 +1633,14 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ),
               Effect.catch((error) =>
                 Effect.gen(function* () {
+                  if (
+                    prepared.sentCollaborationInstructions !== undefined &&
+                    prepared.sessionContext.lastDeliveredCollaborationInstructions ===
+                      prepared.sentCollaborationInstructions
+                  ) {
+                    prepared.sessionContext.lastDeliveredCollaborationInstructions =
+                      prepared.previousCollaborationInstructions;
+                  }
                   const mapped = mapAcpToAdapterError(
                     PROVIDER,
                     input.threadId,

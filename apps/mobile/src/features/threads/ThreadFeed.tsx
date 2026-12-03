@@ -1,27 +1,72 @@
+import {
+  parseUserInputResponseMessage,
+  visibleAttachmentMessageText,
+} from "@t3tools/shared/userMessagePresentation";
 import { WORK_LOG_IMAGE_ROW_HEIGHT } from "@t3tools/client-runtime/state/work-log-images";
+import {
+  describeFoldedThought,
+  SHORT_INLINE_THOUGHT_MAX_CHARS,
+} from "@t3tools/client-runtime/state/thread-activity";
+import {
+  isIncomingMessagesOrigin,
+  parseIncomingMessagesText,
+} from "@t3tools/shared/incomingMessagesDisplay";
+import { hasChatSender, stripSenderIntroduction } from "@t3tools/shared/senderIntroduction";
 import { useThreadUrlOpener } from "../preview/useThreadUrlOpener";
 import * as Haptics from "expo-haptics";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import { type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
+import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
 import { resolveSenderThreadRef } from "@t3tools/client-runtime/state/thread-provenance";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { showConfirmDialog } from "../../components/ConfirmDialogHost";
+import { readThreadShell } from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import type {
   EnvironmentId,
   MessageId,
+  OrchestrationMessage,
   ScopedThreadRef,
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
 import { environmentPresentations } from "../../state/presentation";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
-import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
+import {
+  CHAT_LOAD_SETTLE_QUIET_MS,
+  CHAT_LOAD_SETTLE_SOFT_CAP_MS,
+} from "@t3tools/shared/chatLoadOverlay";
+import {
+  automaticMessageChip,
+  type AutomaticMessageChip,
+  type AutomaticMessageKind,
+} from "@t3tools/shared/automaticMessages";
+import { stripSollaToolUpdateTags } from "@t3tools/shared/sollaToolUpdate";
+import {
+  buildEditedMessageLinks,
+  editedMessagesSignature,
+  parseEditedMessage,
+  type ParsedEditedMessage,
+} from "@t3tools/shared/messageEdit";
+import { parseShipItMessage, type ParsedShipItMessage } from "@t3tools/shared/shipIt";
+import { parseComposerReferenceHref } from "@t3tools/shared/composerReferences";
+import { IconRocket } from "@tabler/icons-react-native";
 import {
   describeInterruptedTasks,
   extractTrailingInterruptedTasksNotice,
 } from "@t3tools/shared/interruptedTasksNotice";
 import { formatElapsed } from "@t3tools/shared/orchestrationTiming";
 import { unwrapProposedPlanBlocks } from "@t3tools/shared/proposedPlans";
-import { SymbolView } from "../../components/AppSymbol";
+import { extractReferencedLinks } from "@t3tools/shared/referencedLinks";
+import { MessageLinkPreviews } from "./MessageLinkPreviews";
+import { SymbolView, type AppSymbolName } from "../../components/AppSymbol";
+import {
+  repliesByMessageId,
+  repliesSignature,
+  replyCountLabel,
+} from "@t3tools/client-runtime/state/message-replies";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { CommonActions, useNavigation } from "@react-navigation/native";
 import {
@@ -45,7 +90,9 @@ import {
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -54,6 +101,7 @@ import {
   ScrollView,
   StyleSheet,
   Text as NativeText,
+  TextInput,
   type ColorValue,
   useColorScheme,
   useWindowDimensions,
@@ -94,6 +142,7 @@ import {
 } from "../review/nativeReviewDiffAdapter";
 import { buildReviewParsedDiff } from "../review/reviewModel";
 import { cn } from "../../lib/cn";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { deriveCenteredContentHorizontalPadding, type LayoutVariant } from "../../lib/layout";
 import {
   resolveMarkdownFontSizes,
@@ -127,7 +176,9 @@ import {
   type ThreadImageGalleryOpener,
 } from "./threadImageGallery";
 import { useMarkdownCodeHighlight } from "./markdownCodeHighlightState";
-import { useAssetUrl } from "../../state/assets";
+import { useAssetUrl, useAssetUrlState } from "../../state/assets";
+import { assetThumbnailUrl } from "@t3tools/client-runtime/state/assets";
+import { Image as CachedImage } from "expo-image";
 import { resolveWorkspaceRelativeFilePath } from "../files/filePath";
 import { useThreadFileOpener } from "../files/useThreadFileOpener";
 import { ErrorBanner } from "../../components/ErrorBanner";
@@ -196,6 +247,18 @@ export interface ThreadFeedProps {
   readonly olderHistoryMessageCount?: number;
   readonly olderHistoryLoading?: boolean;
   readonly onLoadOlderHistory?: () => void;
+  readonly onEditMessage?:
+    | ((input: {
+        readonly messageId: MessageId;
+        readonly originalText: string;
+        readonly editedText: string;
+      }) => Promise<boolean>)
+    | undefined;
+  readonly onReplyToMessage?: ((text: string) => void) | undefined;
+  /** Whether authoritative thread data is ready to settle initial layout. */
+  readonly canSettleInitialLoad?: boolean;
+  /** Fires once per mount after initial list layout/measurement settles. */
+  readonly onInitialSettle?: ((settledThreadKey: string) => void) | undefined;
 }
 
 function MessageAttachmentImage(props: {
@@ -204,10 +267,24 @@ function MessageAttachmentImage(props: {
   readonly className: string;
   readonly imageGallery: ThreadImageGalleryOpener;
 }) {
-  const uri = useAssetUrl(props.environmentId, {
+  const { id: imageId, name } = messageThreadImage(props.attachment);
+  const { markUnavailable, unavailable: unavailableImages } = props.imageGallery;
+  const asset = useAssetUrlState(props.environmentId, {
     _tag: "attachment",
     attachmentId: props.attachment.id,
   });
+  const uri = asset._tag === "Success" ? asset.url : null;
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const unavailable =
+    asset._tag === "Failure" ||
+    (uri !== null && failedUri === uri) ||
+    unavailableImages.has(imageId);
+
+  useEffect(() => {
+    if (unavailable) markUnavailable(imageId);
+  }, [imageId, markUnavailable, unavailable]);
+
+  if (unavailable) return null;
 
   if (uri === null) {
     return (
@@ -217,15 +294,29 @@ function MessageAttachmentImage(props: {
     );
   }
 
+  // The bubble shows a phone-width copy (a fraction of a screenshot's bytes);
+  // the gallery opens the original. The copy is kept on disk under the
+  // attachment's id, which stays the same while its signed link is renewed.
+  const cacheKey = `${props.environmentId}:attachment:${props.attachment.id}:wide`;
   return (
     <TouchableOpacity
       activeOpacity={0.7}
       onPress={() => {
-        const { id, name } = messageThreadImage(props.attachment);
-        props.imageGallery.open(props.imageGallery.galleryFor(pressedThreadImage(id, name, uri)));
+        props.imageGallery.open(
+          props.imageGallery.galleryFor(pressedThreadImage(imageId, name, uri)),
+        );
       }}
     >
-      <Image source={{ uri }} className={props.className} resizeMode="cover" />
+      <View className={`${props.className} overflow-hidden`}>
+        <CachedImage
+          source={{ uri: assetThumbnailUrl(uri, "wide"), cacheKey }}
+          cachePolicy="memory-disk"
+          recyclingKey={cacheKey}
+          contentFit="cover"
+          style={{ width: "100%", height: "100%" }}
+          onError={() => setFailedUri(uri)}
+        />
+      </View>
     </TouchableOpacity>
   );
 }
@@ -894,6 +985,531 @@ function useMarkdownStyles(onLinkPress: (href: string) => void): MarkdownStyleSe
  * The name on a message another chat sent, opening that chat. One on another
  * computer this device does not reach still names it, but has nowhere to go.
  */
+/** A message's delete control; the feed confirms before anything is removed. */
+function DeleteMessageButton(props: {
+  readonly onPress: () => void;
+  readonly tintColor: ColorValue;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Delete message"
+      hitSlop={6}
+      className="size-7 items-center justify-center rounded-full active:opacity-60"
+      onPress={props.onPress}
+    >
+      <SymbolView name="trash" size={13} tintColor={props.tintColor} type="monochrome" />
+    </Pressable>
+  );
+}
+
+/** Quotes a non-self message into the composer and focuses the input. */
+function ReplyMessageButton(props: {
+  readonly onPress: () => void;
+  readonly tintColor: ColorValue;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Reply to message"
+      hitSlop={6}
+      className="size-7 items-center justify-center rounded-full active:opacity-60"
+      onPress={props.onPress}
+    >
+      <SymbolView
+        name="arrow.turn.left.up"
+        size={13}
+        tintColor={props.tintColor}
+        type="monochrome"
+      />
+    </Pressable>
+  );
+}
+
+/** Opens the follow-up edit composer for a sent user message. */
+function EditMessageButton(props: {
+  readonly onPress: () => void;
+  readonly tintColor: ColorValue;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Edit message"
+      hitSlop={6}
+      className="size-7 items-center justify-center rounded-full active:opacity-60"
+      onPress={props.onPress}
+    >
+      <SymbolView
+        name="square.and.pencil"
+        size={13}
+        tintColor={props.tintColor}
+        type="monochrome"
+      />
+    </Pressable>
+  );
+}
+
+/**
+ * Collapsed right-side chip for a follow-up edited message on mobile, matching
+ * automatic message chips so the raw prompt stays hidden until tapped.
+ */
+function EditedMessageChipRow(props: {
+  readonly parsedEdit: ParsedEditedMessage;
+  readonly highlighted: boolean;
+  readonly iconSubtleColor: ColorValue;
+  readonly userBubbleMaxWidth: number;
+  readonly timestampLabel: string;
+  readonly replyCount: number;
+  readonly laterEditCount: number;
+  readonly latestLaterEditId: MessageId | null;
+  readonly onOpenReplies: () => void;
+  readonly onScrollToMessage: (messageId: MessageId) => void;
+  readonly onEdit?: () => void;
+  readonly onDelete: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { parsedEdit } = props;
+  const originalId = parsedEdit.originalMessageId as MessageId | null;
+
+  const originalLink =
+    originalId !== null ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Jump to original message"
+        onPress={() => props.onScrollToMessage(originalId)}
+        hitSlop={6}
+        className="px-1 py-0.5 active:opacity-60"
+      >
+        <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+          View original
+        </Text>
+      </Pressable>
+    ) : null;
+
+  const laterEditLink =
+    props.latestLaterEditId !== null ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Jump to newer edited message"
+        onPress={() => props.onScrollToMessage(props.latestLaterEditId!)}
+        hitSlop={6}
+        className="px-1 py-0.5 active:opacity-60"
+      >
+        <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+          {props.laterEditCount === 1 ? "Newer edit" : `Newer edits (${props.laterEditCount})`}
+        </Text>
+      </Pressable>
+    ) : null;
+
+  const repliesLink =
+    props.replyCount > 0 ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${replyCountLabel(props.replyCount)} to this message. Show them.`}
+        onPress={props.onOpenReplies}
+        hitSlop={6}
+        className="min-h-8 flex-row items-center gap-1 rounded-full px-2"
+      >
+        <SymbolView
+          name="arrow.turn.left.up"
+          size={12}
+          tintColor={props.iconSubtleColor}
+          type="monochrome"
+        />
+        <Text className="font-t3-medium text-xs text-neutral-600 dark:text-neutral-400">
+          {replyCountLabel(props.replyCount)}
+        </Text>
+      </Pressable>
+    ) : null;
+
+  return (
+    <View className="items-end gap-1.5" style={{ maxWidth: props.userBubbleMaxWidth }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityHint={expanded ? "Hides the edited message" : "Shows the edited message"}
+        className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
+        style={
+          !expanded && props.highlighted ? { borderColor: "#d9a93a", borderWidth: 1.5 } : undefined
+        }
+        onPress={() => setExpanded((current) => !current)}
+      >
+        <Text className="font-t3-medium text-xs text-foreground-muted">Edited message</Text>
+        <SymbolView
+          name="arrow.turn.left.up"
+          size={12}
+          tintColor={props.iconSubtleColor}
+          type="monochrome"
+        />
+      </Pressable>
+
+      {expanded ? (
+        <>
+          <View
+            className="rounded-[20px] rounded-tr-[6px] bg-neutral-100 px-3.5 py-2.5 dark:bg-white/[0.06]"
+            style={{
+              maxWidth: props.userBubbleMaxWidth,
+              ...(props.highlighted ? { borderColor: "#d9a93a", borderWidth: 1.5 } : null),
+            }}
+          >
+            <Text selectable className="font-sans text-sm leading-snug text-foreground">
+              {parsedEdit.editedText}
+            </Text>
+          </View>
+
+          <View className="flex-row flex-wrap items-center justify-end gap-1.5 pr-0.5">
+            {originalLink}
+            {laterEditLink}
+            {repliesLink}
+            <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
+              {props.timestampLabel}
+            </Text>
+            {props.onEdit ? (
+              <EditMessageButton onPress={props.onEdit} tintColor={props.iconSubtleColor} />
+            ) : null}
+            {parsedEdit.editedText.trim().length > 0 ? (
+              <CopyTextButton
+                accessibilityLabel="Copy edited message"
+                text={parsedEdit.editedText}
+                tintColor={props.iconSubtleColor}
+                buttonSize={28}
+                iconSize={13}
+              />
+            ) : null}
+            <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+          </View>
+        </>
+      ) : originalLink !== null || laterEditLink !== null || repliesLink !== null ? (
+        <View className="flex-row flex-wrap items-center justify-end gap-1.5 pr-0.5">
+          {originalLink}
+          {laterEditLink}
+          {repliesLink}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Collapsed right-side rocket chip for a CTA-launched "Ship it" message on mobile. */
+function ShipItMessageChipRow(props: {
+  readonly parsedShipIt: ParsedShipItMessage;
+  readonly highlighted: boolean;
+  readonly iconSubtleColor: ColorValue;
+  readonly userBubbleMaxWidth: number;
+  readonly timestampLabel: string;
+  readonly replyCount: number;
+  readonly onOpenReplies: () => void;
+  readonly onDelete: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const repliesLink =
+    props.replyCount > 0 ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${replyCountLabel(props.replyCount)} to this message. Show them.`}
+        onPress={props.onOpenReplies}
+        hitSlop={6}
+        className="min-h-8 flex-row items-center gap-1 rounded-full px-2"
+      >
+        <Text className="font-t3-medium text-xs text-neutral-600 dark:text-neutral-400">
+          {replyCountLabel(props.replyCount)}
+        </Text>
+      </Pressable>
+    ) : null;
+  return (
+    <View className="items-end gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${props.parsedShipIt.label}. ${expanded ? "Collapse" : "Expand"} prompt.`}
+        onPress={() => setExpanded((current) => !current)}
+        className="flex-row items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 active:opacity-75"
+        style={
+          props.highlighted && !expanded
+            ? { borderWidth: 1.5, borderColor: "rgba(245, 158, 11, 0.85)" }
+            : undefined
+        }
+      >
+        <IconRocket size={13} color="#d97706" strokeWidth={2.2} />
+        <Text className="font-t3-bold text-xs text-amber-800 dark:text-amber-200">
+          {props.parsedShipIt.label}
+        </Text>
+      </Pressable>
+
+      {expanded ? (
+        <>
+          <View
+            className="rounded-2xl rounded-tr-sm bg-neutral-100 px-3.5 py-2.5 dark:bg-neutral-800"
+            style={{ maxWidth: props.userBubbleMaxWidth }}
+          >
+            <Text selectable className="font-sans text-sm leading-snug text-foreground">
+              {props.parsedShipIt.prompt}
+            </Text>
+          </View>
+          <View className="flex-row flex-wrap items-center justify-end gap-1.5 pr-0.5">
+            {repliesLink}
+            <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
+              {props.timestampLabel}
+            </Text>
+            <CopyTextButton
+              accessibilityLabel="Copy Ship it prompt"
+              text={props.parsedShipIt.prompt}
+              tintColor={props.iconSubtleColor}
+              buttonSize={28}
+              iconSize={13}
+            />
+            <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+          </View>
+        </>
+      ) : (
+        repliesLink
+      )}
+    </View>
+  );
+}
+
+/** Native modal sheet for composing a follow-up edit on mobile. */
+function EditMessageModal(props: {
+  readonly target: { readonly messageId: MessageId; readonly originalText: string } | null;
+  readonly onClose: () => void;
+  readonly onSubmit: (input: {
+    readonly messageId: MessageId;
+    readonly originalText: string;
+    readonly editedText: string;
+  }) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    setDraft(props.target?.originalText ?? "");
+    setSending(false);
+  }, [props.target]);
+
+  const trimmed = draft.trim();
+  const canSend =
+    props.target !== null &&
+    !sending &&
+    trimmed.length > 0 &&
+    trimmed !== props.target.originalText.trim();
+
+  const handleSend = async () => {
+    if (!canSend || !props.target) return;
+    setSending(true);
+    try {
+      const ok = await props.onSubmit({
+        messageId: props.target.messageId,
+        originalText: props.target.originalText,
+        editedText: trimmed,
+      });
+      if (ok) props.onClose();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Modal
+      visible={props.target !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={() => {
+        if (!sending) props.onClose();
+      }}
+    >
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        className="flex-1 justify-end bg-black/45"
+      >
+        <View className="gap-3 rounded-t-3xl bg-surface px-4 pb-8 pt-4">
+          <View className="flex-row items-center justify-between">
+            <Text className="font-t3-semibold text-base text-foreground">Edit message</Text>
+            <Pressable
+              disabled={sending}
+              onPress={props.onClose}
+              className="px-2 py-1 active:opacity-60"
+            >
+              <Text className="font-t3-medium text-sm text-foreground-muted">Cancel</Text>
+            </Pressable>
+          </View>
+          <Text className="font-sans text-xs text-foreground-muted">
+            Sends a follow-up message linked to the original.
+          </Text>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            multiline
+            autoFocus
+            editable={!sending}
+            placeholder="Update your message…"
+            placeholderTextColor="#8a847a"
+            className="max-h-48 min-h-24 rounded-2xl border border-border bg-screen px-3.5 py-2.5 font-sans text-sm text-foreground"
+            textAlignVertical="top"
+          />
+          <Pressable
+            disabled={!canSend}
+            onPress={() => void handleSend()}
+            className="min-h-11 items-center justify-center rounded-2xl bg-amber-500 px-4 py-2.5 active:opacity-80"
+            style={{ opacity: canSend ? 1 : 0.45 }}
+          >
+            <Text className="font-t3-semibold text-sm text-neutral-950">
+              {sending ? "Sending…" : "Send"}
+            </Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+/** The symbol each kind of message Solla wrote for the person carries on its chip. */
+const AUTOMATIC_MESSAGE_SYMBOL: Record<AutomaticMessageKind, AppSymbolName> = {
+  "agent-continue": "arrow.clockwise",
+  resume: "arrow.clockwise",
+  "artifact-request": "shippingbox",
+  "artifact-revision": "shippingbox",
+  "browser-tab-cleanup": "safari",
+  "no-slop": "eye",
+  "project-action": "play",
+  "project-check": "exclamationmark.triangle",
+  "project-storage-cleanup": "internaldrive",
+  "scheduled-task": "bell.badge",
+  "blocker-resolved": "checkmark.circle",
+  "approval-answer": "checkmark.circle",
+  "question-answer": "checkmark.circle",
+  "sign-in-answer": "key",
+  "tab-taken": "hand.raised",
+  "tab-returned": "hand.raised.fill",
+  "chat-ended": "checkmark.circle",
+  "chat-waiting": "ellipsis.circle",
+  "chat-blocked": "exclamationmark.triangle",
+  "response-request-nudge": "text.bubble",
+  "solla-tool-update": "wrench.and.screwdriver",
+};
+
+/**
+ * A message Solla wrote on the person's side of the chat, folded to a chip so
+ * it doesn't read as something they typed. A tap shows the full text.
+ */
+function AutomaticMessageChipRow(props: {
+  readonly chip: AutomaticMessageChip;
+  readonly text: string;
+  readonly attachments: NonNullable<OrchestrationMessage["attachments"]>;
+  readonly environmentId: EnvironmentId;
+  readonly imageGallery: ThreadImageGalleryOpener;
+  readonly userBubbleMaxWidth: number;
+  readonly iconSubtleColor: ColorValue;
+  readonly onDelete: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View className="max-w-[85%] items-end gap-1.5">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityHint={expanded ? "Hides the full message" : "Shows the full message"}
+        className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
+        onPress={() => setExpanded((current) => !current)}
+      >
+        <Text className="shrink font-t3-medium text-xs text-foreground-muted" numberOfLines={1}>
+          {props.chip.label}
+        </Text>
+        <SymbolView
+          name={AUTOMATIC_MESSAGE_SYMBOL[props.chip.kind]}
+          size={13}
+          tintColor={props.iconSubtleColor}
+          type="monochrome"
+        />
+      </Pressable>
+      {props.attachments.some(
+        (attachment) =>
+          attachment.type === "audio" ||
+          !props.imageGallery.unavailable.has(messageThreadImage(attachment).id),
+      ) ? (
+        <View className="w-full gap-1.5" style={{ maxWidth: props.userBubbleMaxWidth }}>
+          {props.attachments.map((attachment) => {
+            if (attachment.type === "audio") {
+              return (
+                <MessageVoiceNote
+                  key={attachment.id}
+                  environmentId={props.environmentId}
+                  attachment={attachment}
+                />
+              );
+            }
+            return (
+              <MessageAttachmentImage
+                key={attachment.id}
+                environmentId={props.environmentId}
+                attachment={attachment}
+                className="aspect-[1.3] w-full rounded-[14px] bg-neutral-200 dark:bg-neutral-800"
+                imageGallery={props.imageGallery}
+              />
+            );
+          })}
+        </View>
+      ) : null}
+      {expanded ? (
+        <>
+          <View className="rounded-[20px] rounded-tr-[6px] bg-neutral-100 px-3.5 py-2.5 dark:bg-white/[0.06]">
+            <Text selectable className="font-sans text-sm leading-snug text-foreground">
+              {props.chip.kind === "solla-tool-update"
+                ? stripSollaToolUpdateTags(props.text)
+                : props.text}
+            </Text>
+          </View>
+          <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Collapsed right-side chip for newly added Solla host MCP tools delivered to
+ * an active or resumed session. A tap shows the exact prompt sent to the agent.
+ */
+function SollaToolUpdateChipRow(props: {
+  readonly label: string;
+  readonly prompt: string;
+  readonly iconSubtleColor: ColorValue;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const body = stripSollaToolUpdateTags(props.prompt);
+  return (
+    <View className="mb-3 items-end">
+      <View className="max-w-[85%] items-end gap-1.5">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityHint={
+            expanded ? "Hides the tool update prompt" : "Shows the tool update prompt"
+          }
+          className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
+          onPress={() => setExpanded((current) => !current)}
+        >
+          <Text className="shrink font-t3-medium text-xs text-foreground-muted" numberOfLines={1}>
+            {props.label}
+          </Text>
+          <SymbolView
+            name="wrench.and.screwdriver"
+            size={13}
+            tintColor={props.iconSubtleColor}
+            type="monochrome"
+          />
+        </Pressable>
+        {expanded ? (
+          <View className="rounded-[20px] rounded-tr-[6px] bg-neutral-100 px-3.5 py-2.5 dark:bg-white/[0.06]">
+            <Text selectable className="font-sans text-sm leading-snug text-foreground">
+              {body}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 function SenderThreadChip(props: {
   readonly environmentId: EnvironmentId;
   readonly senderThreadId: ThreadId;
@@ -918,6 +1534,120 @@ function SenderThreadChip(props: {
   );
 }
 
+/**
+ * A model's own working (Gemini's thinking, DeepSeek's reasoning): one quiet
+ * line previewing it, opening in place to the whole thought. Raw thinking runs
+ * to thousands of words a turn, which drawn in full buries the replies.
+ */
+function FoldedThoughtRow(props: {
+  readonly text: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly markdownStyles: MarkdownStyleSets;
+  readonly iconSubtleColor: string | import("react-native").ColorValue;
+  readonly skills: ThreadFeedProps["skills"];
+  readonly onMarkdownLinkPress: (href: string) => void;
+}) {
+  const thoughtStyles = props.markdownStyles.assistant;
+  const { excerpt, hasHiddenContent } = describeFoldedThought(props.text);
+  const canExpand =
+    props.expanded || hasHiddenContent || excerpt.length > SHORT_INLINE_THOUGHT_MAX_CHARS;
+  if (!canExpand) {
+    return (
+      <View className="mb-2 px-1">
+        <View
+          accessibilityLabel={`Thought: ${excerpt}`}
+          className="min-h-9 flex-row items-center gap-1.5"
+        >
+          <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
+          {excerpt.length > 0 ? (
+            <Text className="min-w-0 flex-1 font-sans text-sm text-foreground-muted">
+              {excerpt}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+  if (props.expanded) {
+    return (
+      <View className="mb-2 px-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Hide thought"
+          accessibilityState={{ expanded: true }}
+          onPress={props.onToggle}
+          className="flex-row items-start gap-2 py-0.5 active:opacity-75"
+        >
+          <View className="mt-0.5 flex-row items-center gap-1">
+            <SymbolView
+              name="brain"
+              size={14}
+              tintColor={props.iconSubtleColor}
+              type="monochrome"
+            />
+            <SymbolView
+              name="chevron.down"
+              size={12}
+              tintColor={props.iconSubtleColor}
+              type="monochrome"
+            />
+          </View>
+          <View className="min-w-0 flex-1 border-l border-neutral-200 pl-3 dark:border-white/[0.1]">
+            {hasNativeSelectableMarkdownText() ? (
+              <SelectableMarkdownText
+                markdown={props.text}
+                skills={props.skills}
+                textStyle={thoughtStyles.nativeTextStyle}
+                onLinkPress={props.onMarkdownLinkPress}
+              />
+            ) : (
+              <Markdown
+                options={{ gfm: true }}
+                renderers={thoughtStyles.renderers}
+                styles={thoughtStyles.styles}
+                theme={thoughtStyles.theme}
+              >
+                {props.text}
+              </Markdown>
+            )}
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View className="mb-2 px-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Thought: ${excerpt}`}
+        accessibilityState={{ expanded: false }}
+        onPress={props.onToggle}
+        hitSlop={4}
+        className="min-h-9 flex-row items-center gap-2"
+      >
+        <View className="flex-row items-center gap-1">
+          <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
+          <SymbolView
+            name="chevron.right"
+            size={12}
+            tintColor={props.iconSubtleColor}
+            type="monochrome"
+          />
+        </View>
+        {excerpt.length > 0 ? (
+          <Text
+            className="min-w-0 flex-1 font-sans text-sm text-foreground-muted"
+            numberOfLines={1}
+          >
+            {excerpt}
+          </Text>
+        ) : null}
+      </Pressable>
+    </View>
+  );
+}
+
 function renderFeedEntry(
   info: { item: ThreadFeedEntry; index: number },
   props: Pick<ThreadFeedProps, "environmentId" | "threadId" | "skills"> & {
@@ -928,7 +1658,8 @@ function renderFeedEntry(
     readonly onCopyWorkRow: (rowId: string, value: string) => void;
     readonly onToggleWorkGroup: (groupId: string) => void;
     readonly onToggleWorkRow: (rowId: string) => void;
-    readonly onToggleTurnFold: (turnId: TurnId) => void;
+    /** Opens a fold's turns, or closes them when they are all open. */
+    readonly onToggleTurnFold: (turnIds: readonly TurnId[]) => void;
     readonly imageGallery: ThreadImageGalleryOpener;
     readonly onMarkdownLinkPress: (href: string) => void;
     readonly onOpenSenderThread: (target: ScopedThreadRef) => void;
@@ -938,6 +1669,22 @@ function renderFeedEntry(
     readonly reviewCommentColors: ReviewCommentColors;
     readonly reviewCommentBubbleWidth: number;
     readonly userBubbleMaxWidth: number;
+    /** Agent replies posted to each of the person's messages, by the message they answer. */
+    readonly repliesByMessageId: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
+    readonly onOpenReplies: (messageId: string) => void;
+    /** Follow-up edited messages linked to each original message id. */
+    readonly editsByOriginalId: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
+    readonly originalVersionForEditId: MessageId | null;
+    readonly onToggleOriginalVersion: (editId: MessageId) => void;
+    readonly highlightedMessageId: MessageId | null;
+    readonly onScrollToMessage: (messageId: MessageId) => void;
+    readonly onStartEditMessage?: (input: {
+      readonly messageId: MessageId;
+      readonly originalText: string;
+    }) => void;
+    readonly onReplyToMessage?: ((text: string) => void) | undefined;
+    /** Asks to delete a message for good, after an in-app confirmation. */
+    readonly onDeleteMessage: (messageId: MessageId) => void;
   },
 ) {
   const entry = info.item;
@@ -945,6 +1692,30 @@ function renderFeedEntry(
 
   if (entry.type === "working") {
     return <WorkingTimelineRow startedAt={entry.createdAt} label={entry.label ?? null} />;
+  }
+
+  if (entry.type === "solla-tool-update") {
+    return (
+      <SollaToolUpdateChipRow
+        label={entry.label}
+        prompt={entry.prompt}
+        iconSubtleColor={iconSubtleColor}
+      />
+    );
+  }
+
+  if (entry.type === "thought" && entry.folded) {
+    return (
+      <FoldedThoughtRow
+        text={entry.text}
+        expanded={props.expandedWorkRows[entry.id] ?? false}
+        onToggle={() => props.onToggleWorkRow(entry.id)}
+        markdownStyles={markdownStyles}
+        iconSubtleColor={iconSubtleColor}
+        skills={props.skills}
+        onMarkdownLinkPress={props.onMarkdownLinkPress}
+      />
+    );
   }
 
   if (entry.type === "thought") {
@@ -985,9 +1756,9 @@ function renderFeedEntry(
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: entry.expanded }}
-        onPress={() => props.onToggleTurnFold(entry.turnId)}
+        onPress={() => props.onToggleTurnFold(entry.turnIds)}
         hitSlop={4}
-        className="mb-3 min-h-11 flex-row items-center gap-2 border-b border-neutral-200/80 px-2 dark:border-white/[0.08]"
+        className="mb-3 min-h-11 flex-row items-center gap-2 px-2"
       >
         <Text className="font-t3-medium text-sm tabular-nums text-foreground-muted">
           {entry.label}
@@ -1011,7 +1782,6 @@ function renderFeedEntry(
         imageGallery={props.imageGallery}
         expanded={entry.expanded}
         hiddenCount={entry.hiddenCount}
-        iconSubtleColor={iconSubtleColor}
         onlyToolActivities={entry.onlyToolActivities}
         onToggle={() => props.onToggleWorkGroup(entry.groupId)}
       />
@@ -1058,43 +1828,215 @@ function renderFeedEntry(
       !message.streaming;
 
     if (isUser) {
-      const messageFooter = (
-        <View
-          className={
-            message.senderThreadId
-              ? "mt-1 flex-row items-center gap-1"
-              : "mt-1 flex-row items-center justify-end gap-1 pr-0.5"
-          }
-        >
-          <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
-            {timestampLabel}
-          </Text>
-          {message.text.trim().length > 0 ? (
-            <CopyTextButton
-              accessibilityLabel="Copy message"
-              text={message.text}
-              tintColor={iconSubtleColor}
-              buttonSize={28}
-              iconSize={13}
-            />
-          ) : null}
-        </View>
+      // Incoming Messages bridge texts carry internal model instructions; show
+      // only the contact name and their message while keeping the full prompt
+      // intact for the model. Other chat-to-chat messages drop their opening
+      // "From the X chat:" clause since the sender chip already names them.
+      const incomingMessages = isIncomingMessagesOrigin(message)
+        ? parseIncomingMessagesText(message.text)
+        : null;
+      const originalText = visibleAttachmentMessageText(
+        incomingMessages !== null
+          ? incomingMessages.body
+          : hasChatSender(message)
+            ? stripSenderIntroduction(message.text)
+            : message.text,
+        attachments.some((attachment) => attachment.type === "image"),
       );
+      const replyCount = props.repliesByMessageId.get(message.id)?.length ?? 0;
+      const edits = props.editsByOriginalId.get(message.id) ?? [];
+      const latestEdit = edits.at(-1) ?? null;
+      const isHighlighted = props.highlightedMessageId === message.id;
+      const parsedEdit = parseEditedMessage(message);
+      const parsedShipIt = parsedEdit === null ? parseShipItMessage(message) : null;
       const enterAnimated = isFreshTimestamp(message.createdAt);
-      if (isBrowserTabCleanupMessageId(message.id)) {
+
+      if (parsedShipIt !== null) {
         return (
           <Animated.View
             className="mb-4 items-end"
             {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
           >
-            <View className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 dark:border-white/10 dark:bg-white/[0.06]">
-              <Text className="font-t3-medium text-xs text-foreground-muted">
-                Browser tab cleanup
-              </Text>
-              <SymbolView name="safari" size={13} tintColor={iconSubtleColor} type="monochrome" />
-            </View>
+            <ShipItMessageChipRow
+              key={message.id}
+              parsedShipIt={parsedShipIt}
+              highlighted={isHighlighted}
+              iconSubtleColor={iconSubtleColor}
+              userBubbleMaxWidth={props.userBubbleMaxWidth}
+              timestampLabel={timestampLabel}
+              replyCount={replyCount}
+              onOpenReplies={() => props.onOpenReplies(message.id)}
+              onDelete={() => props.onDeleteMessage(message.id)}
+            />
           </Animated.View>
         );
+      }
+
+      if (parsedEdit !== null) {
+        return (
+          <Animated.View
+            className="mb-4 items-end"
+            {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
+          >
+            <EditedMessageChipRow
+              key={message.id}
+              parsedEdit={parsedEdit}
+              highlighted={isHighlighted}
+              iconSubtleColor={iconSubtleColor}
+              userBubbleMaxWidth={props.userBubbleMaxWidth}
+              timestampLabel={timestampLabel}
+              replyCount={replyCount}
+              laterEditCount={edits.length}
+              latestLaterEditId={latestEdit?.id ?? null}
+              onOpenReplies={() => props.onOpenReplies(message.id)}
+              onScrollToMessage={props.onScrollToMessage}
+              {...(props.onStartEditMessage && parsedEdit.editedText.trim().length > 0
+                ? {
+                    onEdit: () =>
+                      props.onStartEditMessage!({
+                        messageId: message.id,
+                        originalText: parsedEdit.editedText,
+                      }),
+                  }
+                : {})}
+              onDelete={() => props.onDeleteMessage(message.id)}
+            />
+          </Animated.View>
+        );
+      }
+
+      const editedText =
+        latestEdit === null ? undefined : parseEditedMessage(latestEdit)?.editedText;
+      const showOriginal = props.originalVersionForEditId === latestEdit?.id;
+      const userText = showOriginal ? originalText : (editedText ?? originalText);
+      const questionResponse =
+        editedText === undefined || showOriginal
+          ? parseUserInputResponseMessage(message.id, userText)
+          : null;
+      const editableText = (editedText ?? originalText).trim();
+      const canEditUserMessage =
+        !message.senderThreadId &&
+        props.onStartEditMessage !== undefined &&
+        editableText.length > 0 &&
+        !(attachments.some((a) => a.type === "audio") && editableText === "[Voice note attached]");
+
+      const messageFooter = (
+        <View
+          className={
+            message.senderThreadId
+              ? "mt-1 flex-row items-center gap-1"
+              : "mt-1 flex-row flex-wrap items-center justify-end gap-1 pr-0.5"
+          }
+        >
+          {latestEdit !== null ? (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${edits.length === 1 ? "Edited" : `Edited (${edits.length})`}. Jump to edited message.`}
+                onPress={() => props.onScrollToMessage(latestEdit.id)}
+                hitSlop={6}
+                className="px-1 py-0.5 active:opacity-60"
+              >
+                <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {edits.length === 1 ? "Edited" : `Edited (${edits.length})`}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => props.onToggleOriginalVersion(latestEdit.id)}
+                hitSlop={6}
+                className="px-1 py-0.5 active:opacity-60"
+              >
+                <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {showOriginal ? "Show latest" : "Show original"}
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
+          {replyCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${replyCountLabel(replyCount)} to this message. Show them.`}
+              onPress={() => props.onOpenReplies(message.id)}
+              hitSlop={6}
+              className="min-h-8 flex-row items-center gap-1 rounded-full px-2"
+            >
+              <SymbolView
+                name="arrow.turn.left.up"
+                size={12}
+                tintColor={iconSubtleColor}
+                type="monochrome"
+              />
+              <Text className="font-t3-medium text-xs text-neutral-600 dark:text-neutral-400">
+                {replyCountLabel(replyCount)}
+              </Text>
+            </Pressable>
+          ) : null}
+          <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
+            {timestampLabel}
+          </Text>
+          {canEditUserMessage ? (
+            <EditMessageButton
+              onPress={() =>
+                props.onStartEditMessage!({ messageId: message.id, originalText: editableText })
+              }
+              tintColor={iconSubtleColor}
+            />
+          ) : null}
+          {Boolean(message.senderThreadId) &&
+          props.onReplyToMessage !== undefined &&
+          userText.trim().length > 0 ? (
+            <ReplyMessageButton
+              onPress={() => props.onReplyToMessage!(userText)}
+              tintColor={iconSubtleColor}
+            />
+          ) : null}
+          {userText.trim().length > 0 ? (
+            <CopyTextButton
+              accessibilityLabel="Copy message"
+              text={userText}
+              tintColor={iconSubtleColor}
+              buttonSize={28}
+              iconSize={13}
+            />
+          ) : null}
+          <DeleteMessageButton
+            onPress={() => props.onDeleteMessage(message.id)}
+            tintColor={iconSubtleColor}
+          />
+        </View>
+      );
+      const automaticChip = automaticMessageChip(message);
+      if (automaticChip !== null) {
+        return (
+          <Animated.View
+            className="mb-4 items-end"
+            {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
+          >
+            <AutomaticMessageChipRow
+              key={message.id}
+              chip={automaticChip}
+              text={userText}
+              attachments={attachments}
+              environmentId={props.environmentId}
+              imageGallery={props.imageGallery}
+              userBubbleMaxWidth={props.userBubbleMaxWidth}
+              iconSubtleColor={iconSubtleColor}
+              onDelete={() => props.onDeleteMessage(message.id)}
+            />
+          </Animated.View>
+        );
+      }
+      const visibleAttachments = attachments.filter(
+        (attachment) =>
+          attachment.type === "audio" ||
+          !props.imageGallery.unavailable.has(messageThreadImage(attachment).id),
+      );
+      const showUserText =
+        userText.trim().length > 0 &&
+        !(attachments.some((a) => a.type === "audio") && userText === "[Voice note attached]");
+      if (!showUserText && visibleAttachments.length === 0 && !message.senderThreadId) {
+        return null;
       }
       return (
         <Animated.View
@@ -1102,37 +2044,57 @@ function renderFeedEntry(
           {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
         >
           <View
-            className="min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5"
+            className={cn(
+              "min-w-0 gap-2 rounded-[20px] px-3.5 py-2.5",
+              message.senderThreadId ? "rounded-tl-[6px]" : "rounded-tr-[6px]",
+            )}
             style={{
               backgroundColor: message.senderThreadId
                 ? "rgba(14, 165, 233, 0.07)"
                 : userBubbleColor,
               maxWidth: props.userBubbleMaxWidth,
               ...(hasReviewCommentContext ? { width: props.reviewCommentBubbleWidth } : null),
+              ...(isHighlighted ? { borderColor: "#d9a93a", borderWidth: 1.5 } : null),
             }}
           >
             {message.senderThreadId ? (
               <SenderThreadChip
                 environmentId={props.environmentId}
                 senderThreadId={message.senderThreadId}
-                title={message.senderThreadTitle}
+                title={incomingMessages ? incomingMessages.senderName : message.senderThreadTitle}
                 onOpen={props.onOpenSenderThread}
               />
             ) : null}
-            {message.text.trim().length > 0 &&
-            !(
-              attachments.some((a) => a.type === "audio") &&
-              message.text === "[Voice note attached]"
-            ) ? (
+            {questionResponse ? (
+              <View className="gap-2.5">
+                {questionResponse.sections.map((section) => (
+                  <View key={section.offset} className="gap-0.5">
+                    {section.question ? (
+                      <Text className="text-xs text-foreground-muted">{section.question}</Text>
+                    ) : null}
+                    <UserMessageContent
+                      text={section.answer}
+                      markdownStyles={styles}
+                      reviewCommentColors={props.reviewCommentColors}
+                      skills={props.skills}
+                      onLinkPress={props.onMarkdownLinkPress}
+                    />
+                  </View>
+                ))}
+                {questionResponse.preferFewerQuestions ? (
+                  <Text className="text-xs text-foreground-muted">Ask fewer questions</Text>
+                ) : null}
+              </View>
+            ) : showUserText ? (
               <UserMessageContent
-                text={message.text}
+                text={userText}
                 markdownStyles={styles}
                 reviewCommentColors={props.reviewCommentColors}
                 skills={props.skills}
                 onLinkPress={props.onMarkdownLinkPress}
               />
             ) : null}
-            {attachments.map((attachment) => {
+            {visibleAttachments.map((attachment) => {
               if (attachment.type === "audio")
                 return (
                   <MessageVoiceNote
@@ -1164,10 +2126,16 @@ function renderFeedEntry(
     // A `<proposed_plan>` block is shown as its plan; the feed draws no plan
     // card, so the plan stays but its raw tags go.
     const assistantText = unwrapProposedPlanBlocks(message.text);
+    const referencedLinks = message.streaming ? [] : extractReferencedLinks(assistantText, 4);
 
-    // Skip empty assistant messages (no text, no attachments) — they would
-    // render as an orphaned timestamp and break adjacent activity-group merging.
-    if (assistantText.trim().length === 0 && attachments.length === 0) {
+    const visibleAssistantAttachments = attachments.filter(
+      (attachment) =>
+        attachment.type === "audio" ||
+        !props.imageGallery.unavailable.has(messageThreadImage(attachment).id),
+    );
+    // Skip empty assistant messages (no text, no available attachments) — they
+    // would render as an orphaned timestamp and break adjacent activity-group merging.
+    if (assistantText.trim().length === 0 && visibleAssistantAttachments.length === 0) {
       return null;
     }
 
@@ -1177,6 +2145,19 @@ function renderFeedEntry(
         className={cn(showAssistantMeta ? "mb-5 px-1" : "mb-2 px-1")}
         {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
       >
+        {message.replyTo ? (
+          <View className="mb-1.5 flex-row items-start gap-1.5">
+            <SymbolView
+              name="arrow.turn.left.up"
+              size={12}
+              tintColor={iconSubtleColor}
+              type="monochrome"
+            />
+            <Text numberOfLines={2} className="shrink text-xs text-foreground-muted">
+              Replying to “{message.replyTo.excerpt}”
+            </Text>
+          </View>
+        ) : null}
         {assistantText.trim().length > 0 ? (
           hasNativeSelectableMarkdownText() ? (
             <SelectableMarkdownText
@@ -1196,7 +2177,7 @@ function renderFeedEntry(
             </Markdown>
           )
         ) : null}
-        {attachments.map((attachment) => {
+        {visibleAssistantAttachments.map((attachment) => {
           if (attachment.type === "audio")
             return (
               <MessageVoiceNote
@@ -1215,14 +2196,31 @@ function renderFeedEntry(
             />
           );
         })}
+        {referencedLinks.length > 0 ? (
+          <MessageLinkPreviews
+            environmentId={props.environmentId}
+            links={referencedLinks}
+            onOpenUrl={props.onMarkdownLinkPress}
+          />
+        ) : null}
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
+            {props.onReplyToMessage !== undefined && assistantText.trim().length > 0 ? (
+              <ReplyMessageButton
+                onPress={() => props.onReplyToMessage!(assistantText)}
+                tintColor={iconSubtleColor}
+              />
+            ) : null}
             <CopyTextButton
               accessibilityLabel="Copy message"
               text={assistantText}
               tintColor={iconSubtleColor}
               buttonSize={28}
               iconSize={13}
+            />
+            <DeleteMessageButton
+              onPress={() => props.onDeleteMessage(message.id)}
+              tintColor={iconSubtleColor}
             />
             <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
               {timestampLabel}
@@ -1243,8 +2241,83 @@ function renderFeedEntry(
       iconSubtleColor={iconSubtleColor}
       onCopyRow={props.onCopyWorkRow}
       onToggleRow={props.onToggleWorkRow}
+      onOpenChat={props.onOpenSenderThread}
       imageGallery={props.imageGallery}
     />
+  );
+}
+
+type FeedMessage = Extract<ThreadFeedEntry, { type: "message" }>["message"];
+
+/** The replies an agent posted to one of the person's messages, readable in place. */
+function MessageRepliesSheet(props: {
+  readonly replies: ReadonlyArray<FeedMessage> | null;
+  readonly markdownStyles: MarkdownStyleSets;
+  readonly skills: ThreadFeedProps["skills"];
+  readonly onLinkPress: (href: string) => void;
+  readonly onClose: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const styles = props.markdownStyles.assistant;
+  const replies = props.replies ?? [];
+  return (
+    <Modal
+      visible={props.replies !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+    >
+      <Pressable
+        accessibilityLabel="Close replies"
+        className="flex-1 justify-end bg-black/40"
+        onPress={props.onClose}
+      >
+        <Pressable
+          className="max-h-[75%] rounded-t-3xl bg-sheet px-4 pt-3"
+          style={{ paddingBottom: insets.bottom + 12 }}
+          onPress={() => {}}
+        >
+          <View className="mb-2 flex-row items-center justify-between">
+            <Text className="font-t3-bold text-base text-foreground">
+              {replyCountLabel(replies.length)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={props.onClose}
+              className="min-h-9 justify-center px-2"
+            >
+              <Text className="font-t3-bold text-foreground">Done</Text>
+            </Pressable>
+          </View>
+          <ScrollView className="shrink">
+            {replies.map((reply) => (
+              <View key={reply.id} className="mb-4">
+                {hasNativeSelectableMarkdownText() ? (
+                  <SelectableMarkdownText
+                    markdown={reply.text}
+                    skills={props.skills}
+                    textStyle={styles.nativeTextStyle}
+                    onLinkPress={props.onLinkPress}
+                  />
+                ) : (
+                  <Markdown
+                    options={{ gfm: true }}
+                    renderers={styles.renderers}
+                    styles={styles.styles}
+                    theme={styles.theme}
+                  >
+                    {reply.text}
+                  </Markdown>
+                )}
+                <Text className="mt-1 text-xs tabular-nums text-foreground-muted">
+                  {formatMessageTime(reply.createdAt)}
+                </Text>
+              </View>
+            ))}
+          </ScrollView>
+        </Pressable>
+      </Pressable>
+    </Modal>
   );
 }
 
@@ -1634,8 +2707,55 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     failure: openFileFailure,
     dismissFailure: dismissOpenFileFailure,
   } = useThreadFileOpener(props.environmentId, props.threadId);
+  const openChatTarget = useCallback(
+    (target: ScopedThreadRef) => {
+      const resolved = resolveChatNavigation({
+        targetRef: target,
+        getThread: readThreadShell,
+      });
+      navigation.dispatch(
+        CommonActions.navigate("Thread", {
+          environmentId: String(resolved.owningRef.environmentId),
+          threadId: resolved.owningRef.threadId,
+          sideChatId: resolved.sideChat ? resolved.sideChat.threadId : undefined,
+        }),
+      );
+    },
+    [navigation],
+  );
   const onMarkdownLinkPress = useCallback(
     (href: string) => {
+      const reference = parseComposerReferenceHref(href);
+      if (reference) {
+        if (reference.kind === "chat") {
+          void Haptics.selectionAsync();
+          openChatTarget({
+            environmentId: (reference.environmentId ?? props.environmentId) as EnvironmentId,
+            threadId: reference.id as ThreadId,
+          });
+        } else if (
+          reference.threadId &&
+          (reference.kind === "artifact" || reference.kind === "tab")
+        ) {
+          const environmentId = reference.environmentId ?? props.environmentId;
+          void Haptics.selectionAsync();
+          if (reference.kind === "artifact") {
+            navigation.navigate("ThreadArtifact", {
+              environmentId,
+              threadId: reference.threadId,
+              artifactId: reference.id,
+            });
+          } else {
+            navigation.navigate("ThreadBrowser", {
+              environmentId,
+              threadId: reference.threadId,
+              tabId: reference.id,
+            });
+          }
+        }
+        return;
+      }
+
       const presentation = resolveMarkdownLinkPresentation(href);
       if (presentation.kind === "file") {
         const relativePath = resolveWorkspaceRelativeFilePath(
@@ -1665,17 +2785,66 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       props.threadId,
       props.workspaceRoot,
       navigation,
+      openChatTarget,
       openFileFromHost,
       openThreadUrl,
     ],
   );
   const markdownStyles = useMarkdownStyles(onMarkdownLinkPress);
   const reviewCommentColors = useReviewCommentColors();
+  // Rebuilt only when a reply arrives: replies are posted whole and never
+  // stream, so streamed text elsewhere keeps the same map and the rows still.
+  const feedMessages = props.feed.flatMap((entry) =>
+    entry.type === "message" ? [entry.message] : [],
+  );
+  const replySignature = repliesSignature(feedMessages);
+  const repliesRef = useRef<{
+    readonly signature: string;
+    readonly byTarget: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
+  }>({ signature: "", byTarget: new Map() });
+  if (repliesRef.current.signature !== replySignature) {
+    repliesRef.current = { signature: replySignature, byTarget: repliesByMessageId(feedMessages) };
+  }
+  const repliesByTarget = repliesRef.current.byTarget;
+  const editsSig = editedMessagesSignature(feedMessages);
+  const editsRef = useRef<{
+    readonly signature: string;
+    readonly byOriginal: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
+  }>({ signature: "", byOriginal: new Map() });
+  if (editsRef.current.signature !== editsSig) {
+    editsRef.current = {
+      signature: editsSig,
+      byOriginal: buildEditedMessageLinks(feedMessages).editsByOriginalId,
+    };
+  }
+  const editsByOriginalId = editsRef.current.byOriginal;
+  const [originalVersionForEditId, setOriginalVersionForEditId] = useState<MessageId | null>(null);
+  const onToggleOriginalVersion = useCallback((editId: MessageId) => {
+    setOriginalVersionForEditId((current) => (current === editId ? null : editId));
+  }, []);
+  const [openRepliesFor, setOpenRepliesFor] = useState<string | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{
+    readonly messageId: MessageId;
+    readonly originalText: string;
+  } | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<MessageId | null>(null);
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (highlightTimeoutRef.current !== null) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+    };
+  }, []);
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
   // Keep row-local interaction props in extraData so disclosures and copy feedback repaint.
   const listAppearanceData = useMemo(
     () => ({
       navigation,
+      repliesByTarget,
+      editsByOriginalId,
+      originalVersionForEditId,
+      highlightedMessageId,
       copiedRowId,
       expandedWorkRows,
       iconSubtleColor,
@@ -1686,6 +2855,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       viewportWidth,
     }),
     [
+      repliesByTarget,
+      editsByOriginalId,
+      originalVersionForEditId,
+      highlightedMessageId,
       copiedRowId,
       expandedWorkRows,
       iconSubtleColor,
@@ -1706,10 +2879,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     },
     [props.onHeaderMaterialVisibilityChange],
   );
-  // True while the viewport sits within ~one screen of the list end — the
-  // only region where layout shifts should animate. Starts true because the
-  // list opens pinned to the end.
-  const nearListEnd = useSharedValue(true);
+  const followingListEnd = useSharedValue(true);
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -1718,7 +2888,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       // UIKit's adjustedContentInset, so topContentInset is 0 here). Add the
       // header height back or the material toggles a full header too late.
       reportHeaderMaterialVisibility(event.nativeEvent.contentOffset.y + anchorTopInset > 6);
-      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      const { contentOffset } = event.nativeEvent;
       if (
         props.hasOlderHistory === true &&
         props.olderHistoryLoading !== true &&
@@ -1726,30 +2896,22 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       ) {
         props.onLoadOlderHistory?.();
       }
-      nearListEnd.value =
-        contentSize.height - layoutMeasurement.height - contentOffset.y < layoutMeasurement.height;
     },
     [
       reportHeaderMaterialVisibility,
       anchorTopInset,
-      nearListEnd,
       props.hasOlderHistory,
       props.olderHistoryLoading,
       props.onLoadOlderHistory,
     ],
   );
 
-  // Gated variant of the 180ms feed layout slide. Instant while browsing
-  // history: maintainVisibleContentPosition compensates the scroll offset in
-  // the same frame a row's measured size lands, so an instant reposition is
-  // invisible — animating it is exactly what made cold upward scrolls slide
-  // and jump. Near the end the slide stays on: streaming growth and sends
-  // shift rows at rest, where the animation is the thing preventing a hard
-  // visual snap.
+  // Animate live output at the end. When reading history, the row position
+  // and its compensating scroll offset must change in the same frame.
   const feedItemLayoutTransition = useMemo(() => {
     return (values: LayoutAnimationsValues) => {
       "worklet";
-      const duration = nearListEnd.value ? FEED_ITEM_LAYOUT_DURATION_MS : 0;
+      const duration = followingListEnd.value ? FEED_ITEM_LAYOUT_DURATION_MS : 0;
       return {
         initialValues: {
           originX: values.currentOriginX,
@@ -1765,7 +2927,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         },
       };
     };
-  }, [nearListEnd]);
+  }, [followingListEnd]);
   const handleViewportLayout = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     const nextHeight = Math.round(event.nativeEvent.layout.height);
@@ -1776,6 +2938,87 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   useEffect(() => {
     reportHeaderMaterialVisibility(false);
   }, [props.threadId, reportHeaderMaterialVisibility]);
+
+  const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const feedThreadKeyRef = useRef(feedThreadKey);
+  const lastResetFeedThreadKeyRef = useRef(feedThreadKey);
+  feedThreadKeyRef.current = feedThreadKey;
+  const onInitialSettleRef = useRef(props.onInitialSettle);
+  onInitialSettleRef.current = props.onInitialSettle;
+  const canSettleInitialLoad =
+    props.contentPresentation.kind === "ready" && (props.canSettleInitialLoad ?? true);
+  const contentReadyRef = useRef(canSettleInitialLoad);
+  contentReadyRef.current = canSettleInitialLoad;
+  const isWorkingRef = useRef(props.activeWorkStartedAt !== null || props.backgroundWork !== null);
+  isWorkingRef.current = props.activeWorkStartedAt !== null || props.backgroundWork !== null;
+  const initialSettledRef = useRef(false);
+  const initialListLoadedRef = useRef(false);
+  const initialSettleTimersRef = useRef<{
+    quiet: ReturnType<typeof setTimeout> | null;
+    softCap: ReturnType<typeof setTimeout> | null;
+    emptyFrame: number | null;
+  }>({ quiet: null, softCap: null, emptyFrame: null });
+
+  const clearInitialSettleTimers = useCallback(() => {
+    const timers = initialSettleTimersRef.current;
+    if (timers.quiet !== null) {
+      clearTimeout(timers.quiet);
+      timers.quiet = null;
+    }
+    if (timers.softCap !== null) {
+      clearTimeout(timers.softCap);
+      timers.softCap = null;
+    }
+    if (timers.emptyFrame !== null) {
+      cancelAnimationFrame(timers.emptyFrame);
+      timers.emptyFrame = null;
+    }
+  }, []);
+
+  const finishInitialSettle = useCallback(() => {
+    if (initialSettledRef.current || !contentReadyRef.current) return;
+    initialSettledRef.current = true;
+    clearInitialSettleTimers();
+    onInitialSettleRef.current?.(feedThreadKeyRef.current);
+  }, [clearInitialSettleTimers]);
+
+  const recordInitialSettleActivity = useCallback(() => {
+    if (initialSettledRef.current || !contentReadyRef.current) return;
+    const timers = initialSettleTimersRef.current;
+    if (timers.emptyFrame !== null) {
+      cancelAnimationFrame(timers.emptyFrame);
+      timers.emptyFrame = null;
+    }
+    if (timers.quiet !== null) {
+      clearTimeout(timers.quiet);
+    }
+    timers.quiet = setTimeout(finishInitialSettle, CHAT_LOAD_SETTLE_QUIET_MS);
+    if (isWorkingRef.current && timers.softCap === null) {
+      timers.softCap = setTimeout(finishInitialSettle, CHAT_LOAD_SETTLE_SOFT_CAP_MS);
+    }
+  }, [finishInitialSettle]);
+
+  const handleInitialListLoad = useCallback(() => {
+    initialListLoadedRef.current = true;
+    recordInitialSettleActivity();
+  }, [recordInitialSettleActivity]);
+
+  const handleInitialListItemSizeChanged = useCallback(() => {
+    initialListLoadedRef.current = true;
+    recordInitialSettleActivity();
+  }, [recordInitialSettleActivity]);
+
+  useEffect(() => {
+    if (lastResetFeedThreadKeyRef.current !== feedThreadKey) {
+      lastResetFeedThreadKeyRef.current = feedThreadKey;
+      initialSettledRef.current = false;
+      initialListLoadedRef.current = false;
+      clearInitialSettleTimers();
+    }
+    return () => {
+      clearInitialSettleTimers();
+    };
+  }, [clearInitialSettleTimers, feedThreadKey]);
 
   const expandedWorkGroupIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1806,6 +3049,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ],
   );
 
+  const presentedFeedRef = useRef(presentedFeed);
+  presentedFeedRef.current = presentedFeed;
+
   // The empty↔filled key below remounts the list, which resets its imperative
   // content-inset override — and useKeyboardChatComposerInset (mounted above
   // the remount boundary) deduplicates by height, so it never re-reports the
@@ -1813,7 +3059,50 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // initial scroll-to-end computes with a zero end inset and rests one
   // composer-height short of the end. Layout effect: it must land before the
   // list's first positioning tick or the one-shot initial scroll misses it.
-  const listMountKey = `${props.threadId}:${props.feed.length === 0 ? "empty" : "filled"}`;
+  const listMountKey = `${feedThreadKey}:${props.feed.length === 0 ? "empty" : "filled"}`;
+  const feedAvailable = props.contentPresentation.kind !== "unavailable";
+  useEffect(() => {
+    const list = feedAvailable ? props.listRef.current : null;
+    if (!list) return;
+    const state = list.getState();
+    followingListEnd.value = state.isAtEnd;
+    return state.listen("isAtEnd", (atEnd) => {
+      followingListEnd.value = atEnd;
+    });
+  }, [feedAvailable, followingListEnd, listMountKey, props.listRef]);
+  useEffect(() => {
+    if (!canSettleInitialLoad) {
+      clearInitialSettleTimers();
+      return;
+    }
+    if (initialSettledRef.current) {
+      return;
+    }
+    if (presentedFeed.length === 0) {
+      const timers = initialSettleTimersRef.current;
+      if (timers.emptyFrame !== null) {
+        cancelAnimationFrame(timers.emptyFrame);
+      }
+      timers.emptyFrame = requestAnimationFrame(() => {
+        timers.emptyFrame = null;
+        if (contentReadyRef.current && presentedFeedRef.current.length === 0) {
+          finishInitialSettle();
+        }
+      });
+      return;
+    }
+    if (initialListLoadedRef.current || viewportHeight > 0) {
+      recordInitialSettleActivity();
+    }
+  }, [
+    canSettleInitialLoad,
+    clearInitialSettleTimers,
+    feedThreadKey,
+    finishInitialSettle,
+    presentedFeed.length,
+    recordInitialSettleActivity,
+    viewportHeight,
+  ]);
   useLayoutEffect(() => {
     const bottom = props.contentInsetEndAdjustment.value;
     if (bottom > 0) {
@@ -1846,30 +3135,22 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       ? props.latestTurn.turnId
       : null;
 
+  // Pressing Stop leaves that turn expanded; a turn the person's own message
+  // cut short is kept open by `deriveThreadFeedPresentation` instead.
   useEffect(() => {
     const previous = previousLatestTurnRef.current;
     previousLatestTurnRef.current = props.latestTurn;
-    if (!props.latestTurn || !previous) {
-      return;
+    if (
+      previous?.state === "running" &&
+      props.latestTurn?.turnId === previous.turnId &&
+      props.latestTurn.state === "interrupted"
+    ) {
+      const turnId = props.latestTurn.turnId;
+      setInteractionState((current) => ({
+        ...current,
+        expandedTurnIds: new Set(current.expandedTurnIds).add(turnId),
+      }));
     }
-    if (props.latestTurn.turnId === previous.turnId) {
-      if (previous.state === "running" && props.latestTurn.state === "interrupted") {
-        const interruptedTurnId = props.latestTurn.turnId;
-        setInteractionState((current) => ({
-          ...current,
-          expandedTurnIds: new Set(current.expandedTurnIds).add(interruptedTurnId),
-        }));
-      }
-      return;
-    }
-    setInteractionState((current) => {
-      if (!current.expandedTurnIds.has(previous.turnId)) {
-        return current;
-      }
-      const next = new Set(current.expandedTurnIds);
-      next.delete(previous.turnId);
-      return { ...current, expandedTurnIds: next };
-    });
   }, [props.latestTurn]);
 
   useEffect(() => {
@@ -1914,6 +3195,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     () => ({
       data: true,
       size: true,
+      preferRestorePosition: (entry: ThreadFeedEntry) => entry.type === "message",
       shouldRestorePosition: shouldRestoreVisibleContentPosition,
     }),
     [shouldRestoreVisibleContentPosition],
@@ -1965,14 +3247,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
 
   const onToggleTurnFold = useCallback(
-    (turnId: TurnId) => {
-      suspendEndScrollMaintenanceForDisclosure(`turn-fold:${turnId}`);
+    (turnIds: readonly TurnId[]) => {
+      // The row is keyed by its first turn.
+      suspendEndScrollMaintenanceForDisclosure(`turn-fold:${turnIds[0]}`);
       setInteractionState((current) => {
         const next = new Set(current.expandedTurnIds);
-        if (next.has(turnId)) {
-          next.delete(turnId);
-        } else {
-          next.add(turnId);
+        const allOpen = turnIds.every((turnId) => next.has(turnId));
+        for (const turnId of turnIds) {
+          if (allOpen) next.delete(turnId);
+          else next.add(turnId);
         }
         return { ...current, expandedTurnIds: next };
       });
@@ -2038,6 +3321,55 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [expandedWorkRows, workingRowHeight, appearance.baseFontSize, unavailableImages],
   );
 
+  const eraseMessage = useAtomCommand(threadEnvironment.eraseMessage, { reportFailure: false });
+  const onDeleteMessage = useCallback(
+    (messageId: MessageId) => {
+      showConfirmDialog({
+        title: "Delete this message for good?",
+        message:
+          "Stops the chat if it is working, removes the message from Solla's history, and blanks it out of the Claude and Codex transcripts on this computer. Your next message restarts the session and invalidates the provider's prompt cache from that point onward. Solla can't recall or clear anything already sent to or cached on the provider's servers — if it held a password, change that password.",
+        confirmText: "Delete",
+        destructive: true,
+        onConfirm: () => {
+          void eraseMessage({
+            environmentId: props.environmentId,
+            input: { threadId: props.threadId, messageId },
+          }).then((result) => {
+            if (result._tag === "Success") return;
+            const cause = squashAtomCommandFailure(result);
+            showConfirmDialog({
+              title: "Couldn't delete the message",
+              message: cause instanceof Error ? cause.message : "Try again.",
+              confirmText: "OK",
+              onConfirm: () => undefined,
+            });
+          });
+        },
+      });
+    },
+    [eraseMessage, props.environmentId, props.threadId],
+  );
+
+  const onScrollToMessage = useCallback(
+    (targetMessageId: MessageId) => {
+      const index = presentedFeedRef.current.findIndex(
+        (entry) => entry.type === "message" && entry.message.id === targetMessageId,
+      );
+      if (index < 0) return;
+      void Haptics.selectionAsync();
+      props.listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.35 });
+      setHighlightedMessageId(targetMessageId);
+      if (highlightTimeoutRef.current !== null) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+      highlightTimeoutRef.current = setTimeout(() => {
+        setHighlightedMessageId((current) => (current === targetMessageId ? null : current));
+        highlightTimeoutRef.current = null;
+      }, 1_600);
+    },
+    [props.listRef],
+  );
+
   const renderItem = useCallback(
     (info: { item: ThreadFeedEntry; index: number }) =>
       renderFeedEntry(info, {
@@ -2053,13 +3385,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         onToggleTurnFold,
         imageGallery,
         onMarkdownLinkPress,
-        onOpenSenderThread: (target) =>
-          navigation.dispatch(
-            CommonActions.navigate("Thread", {
-              environmentId: String(target.environmentId),
-              threadId: target.threadId,
-            }),
-          ),
+        onOpenSenderThread: openChatTarget,
         iconSubtleColor,
         userBubbleColor,
         markdownStyles,
@@ -2067,8 +3393,27 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         reviewCommentBubbleWidth,
         userBubbleMaxWidth,
         skills: props.skills,
+        repliesByMessageId: repliesByTarget,
+        onOpenReplies: setOpenRepliesFor,
+        editsByOriginalId,
+        originalVersionForEditId,
+        onToggleOriginalVersion,
+        highlightedMessageId,
+        onScrollToMessage,
+        ...(props.onEditMessage ? { onStartEditMessage: setEditingMessage } : {}),
+        onReplyToMessage: props.onReplyToMessage,
+        onDeleteMessage,
       }),
     [
+      repliesByTarget,
+      editsByOriginalId,
+      originalVersionForEditId,
+      onToggleOriginalVersion,
+      highlightedMessageId,
+      onScrollToMessage,
+      props.onEditMessage,
+      props.onReplyToMessage,
+      onDeleteMessage,
       copiedRowId,
       expandedWorkRows,
       terminalAssistantMessageIds,
@@ -2188,12 +3533,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                   }
             }
             maintainVisibleContentPosition={maintainVisibleContentPosition}
+            maintainScrollAtEndThreshold={0}
             data={presentedFeed}
             extraData={listAppearanceData}
             renderItem={renderItem}
             keyExtractor={(entry) => entry.id}
             getItemType={(entry) =>
-              entry.type === "message" ? `message:${entry.message.role}` : entry.type
+              entry.type === "message"
+                ? `message:${entry.message.role}`
+                : // A folded thought is one line; sharing a type with full
+                  // thoughts would skew the size estimate for both.
+                  entry.type === "thought" && entry.folded
+                  ? "thought:folded"
+                  : entry.type
             }
             getFixedItemSize={getFixedItemSize}
             // Measure rows well before they scroll into view so estimate→actual
@@ -2224,6 +3576,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             // overflow the viewport (the padding clamps to zero).
             alignItemsAtEnd
             initialScrollAtEnd
+            onLoad={handleInitialListLoad}
+            onItemSizeChanged={handleInitialListItemSizeChanged}
             onScroll={handleScroll}
             scrollEventThrottle={16}
             ListHeaderComponent={
@@ -2274,8 +3628,23 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         ) : null}
       </View>
 
+      <MessageRepliesSheet
+        replies={openRepliesFor === null ? null : (repliesByTarget.get(openRepliesFor) ?? null)}
+        markdownStyles={markdownStyles}
+        skills={props.skills}
+        onLinkPress={onMarkdownLinkPress}
+        onClose={() => setOpenRepliesFor(null)}
+      />
+      {props.onEditMessage ? (
+        <EditMessageModal
+          target={editingMessage}
+          onClose={() => setEditingMessage(null)}
+          onSubmit={props.onEditMessage}
+        />
+      ) : null}
       <ThreadImageViewer
         environmentId={props.environmentId}
+        threadId={props.threadId}
         gallery={openGallery}
         onClose={() => setOpenGallery(null)}
         onUnavailable={markImageUnavailable}

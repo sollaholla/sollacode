@@ -92,6 +92,18 @@ export function deriveQueuedGrokMessageIds(input: {
 }
 
 /**
+ * The server refuses to cancel or edit a queued message it has already handed
+ * to the running turn. Say that, rather than the orchestration invariant text.
+ */
+export function describeQueuedMessageActionError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("already being sent or has been delivered")) {
+    return "The agent already has this message, so it can't be cancelled or edited now.";
+  }
+  return message || "Could not update queued message.";
+}
+
+/**
  * Whether a held (queued) message still owes a delivery.
  *
  * The two id sets come from thread activities, which arrive live and settle a
@@ -236,68 +248,6 @@ export function settleQueuedMessagePromotion(input: {
   if (outcome === null) return null;
   setQueuedMessagePromotionPhase({ ...input, state: null });
   return outcome;
-}
-
-/**
- * Is the newest user message a steer the provider accepted but cannot read yet
- * because the turn is inside a subagent call?
- *
- * OpenCode appends a mid-turn prompt to its session and only feeds it to the
- * model at the next loop step; a synchronous `task` tool call blocks that step
- * until the subagent returns. On 2026-09-17 two steers sat behind a 13-minute
- * subagent retry loop with delivered checkmarks under a bare "Working" row.
- * The checkmark is honest (the provider holds the message); this says why
- * nothing has answered it yet.
- */
-export function isSteerWaitingBehindSubagent(input: {
-  activities: Thread["activities"];
-  messages: ReadonlyArray<ChatMessage>;
-  latestTurn: Thread["latestTurn"];
-  isWorking: boolean;
-  deliveredMessageIds: ReadonlySet<string>;
-}): boolean {
-  const turn = input.latestTurn;
-  if (!input.isWorking || !turn || turn.state !== "running" || !turn.startedAt) {
-    return false;
-  }
-  const startedAt = turn.startedAt;
-  let steer: ChatMessage | null = null;
-  for (let index = input.messages.length - 1; index >= 0; index -= 1) {
-    const message = input.messages[index];
-    if (message?.role === "user" && message.voiceTranscript !== true) {
-      steer = message;
-      break;
-    }
-  }
-  // The turn's own opening message is not a steer; an undelivered one is
-  // "queued", a different label.
-  if (!steer || steer.createdAt <= startedAt || !input.deliveredMessageIds.has(steer.id)) {
-    return false;
-  }
-  const steerAt = steer.createdAt;
-  if (
-    input.messages.some((message) => message.role === "assistant" && message.createdAt > steerAt)
-  ) {
-    return false;
-  }
-  const completedTaskIds = new Set<string>();
-  for (const activity of input.activities) {
-    if (activity.kind !== "task.completed") continue;
-    const payload = activity.payload as { taskId?: unknown; metadataOnly?: unknown } | null;
-    if (payload?.metadataOnly === true) continue;
-    if (typeof payload?.taskId === "string") completedTaskIds.add(payload.taskId);
-  }
-  return input.activities.some((activity) => {
-    if (activity.kind !== "task.started") return false;
-    if (activity.turnId !== null && activity.turnId !== turn.turnId) return false;
-    // Only a subagent that was already running when the steer arrived can be
-    // holding it; one started afterwards means the model read the message.
-    if (activity.createdAt < startedAt || activity.createdAt > steerAt) return false;
-    const payload = activity.payload as { taskId?: unknown; taskType?: unknown } | null;
-    // Background monitors run beside the model, not instead of it.
-    if (payload?.taskType === "local_monitor") return false;
-    return typeof payload?.taskId === "string" && !completedTaskIds.has(payload.taskId);
-  });
 }
 
 export function startNewThreadForProject(

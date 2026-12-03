@@ -9,12 +9,14 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 /**
  * What to ask before a person closes right-panel tabs, or null when nothing
- * they would lose is among them.
+ * they would lose is among them. One question covers the whole close, however
+ * many tabs it takes: "Close all" used to ask once per side chat, so twenty
+ * side chats meant twenty Archive clicks.
  *
- * Only tabs holding live state ask: a browser tab with a page open, and a
- * terminal, whose process and history are deleted with it. Files, diffs, the
- * plan and artifacts reopen from their source, side chats have their own
- * archive confirmation, and a blank new browser tab has nothing in it.
+ * Tabs that ask: a browser tab with a page open, a terminal (its process and
+ * history are deleted with it), and a side chat (its conversation moves to
+ * Archived). Files, diffs, the plan and artifacts reopen from their source,
+ * and a blank new browser tab has nothing in it.
  *
  * This runs only for closes the person starts (the tab's X, middle-click, its
  * menu). An agent's `preview_close` and a tab expiring never come through here.
@@ -24,11 +26,30 @@ export function describeRightPanelCloseConfirmation(
 ): RightPanelCloseConfirmation | null {
   let browserTabs = 0;
   let terminals = 0;
+  const sideChatTitles: string[] = [];
   for (const surface of surfaces) {
     if (surface.kind === "preview" && surface.resourceId !== null) browserTabs += 1;
     if (surface.kind === "terminal") terminals += Math.max(1, surface.terminalIds.length);
+    if (surface.kind === "side-chat") sideChatTitles.push(surface.title);
   }
-  if (browserTabs === 0 && terminals === 0) return null;
+  const sideChats = sideChatTitles.length;
+  if (browserTabs === 0 && terminals === 0 && sideChats === 0) return null;
+
+  const archiveSentence =
+    sideChats === 1
+      ? "It moves to Archived, where you can restore it."
+      : "They move to Archived, where you can restore them.";
+  if (browserTabs === 0 && terminals === 0) {
+    return sideChats === 1
+      ? {
+          message: `Archive the side chat “${sideChatTitles[0]}”? ${archiveSentence}`,
+          confirmLabel: "Archive",
+        }
+      : {
+          message: `Archive ${sideChats} side chats? ${archiveSentence}`,
+          confirmLabel: "Archive all",
+        };
+  }
 
   const only = browserTabs + terminals === 1;
   const subjects: string[] = [];
@@ -49,10 +70,15 @@ export function describeRightPanelCloseConfirmation(
         : "their running processes and history are deleted",
     );
   }
+  const closeQuestion = `Close ${only ? "this " : ""}${subjects.join(" and ")}`;
+  const closeConsequence = `${consequences
+    .join(" and ")
+    .replace(/^./, (first) => first.toUpperCase())}.`;
+  if (sideChats === 0) {
+    return { message: `${closeQuestion}? ${closeConsequence}`, confirmLabel: "Close" };
+  }
   return {
-    message: `Close ${only ? "this " : ""}${subjects.join(" and ")}? ${consequences
-      .join(" and ")
-      .replace(/^./, (first) => first.toUpperCase())}.`,
+    message: `${closeQuestion} and archive ${plural(sideChats, "side chat", "side chats")}? ${closeConsequence} The side ${sideChats === 1 ? "chat moves" : "chats move"} to Archived, where you can restore ${sideChats === 1 ? "it" : "them"}.`,
     confirmLabel: "Close",
   };
 }

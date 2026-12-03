@@ -34,6 +34,13 @@ describe("runtimeEventToActivities turn usage", () => {
           outputTokens: 50,
           costUsd: 0.25,
           model: "claude-opus-5-5",
+          adeInjection: {
+            sessionPolicies: 850,
+            agentAndSideChatContext: 0,
+            hostToolsHints: 180,
+            automatedPrompts: 0,
+            totalTokens: 1_030,
+          },
         },
       }),
     );
@@ -50,6 +57,13 @@ describe("runtimeEventToActivities turn usage", () => {
         cacheWriteTokens: 100,
         outputTokens: 50,
         costUsd: 0.25,
+        adeInjection: {
+          sessionPolicies: 850,
+          agentAndSideChatContext: 0,
+          hostToolsHints: 180,
+          automatedPrompts: 0,
+          totalTokens: 1_030,
+        },
       },
     });
   });

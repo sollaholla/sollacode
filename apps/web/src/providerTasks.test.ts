@@ -3,7 +3,6 @@ import { describe, it } from "vite-plus/test";
 import type { OrchestrationThreadActivity } from "@t3tools/contracts";
 
 import {
-  PROVIDER_TASK_FINISHED_MAX_COUNT,
   applyProviderTaskDismissals,
   canStopProviderTask,
   countActiveProviderTasks,
@@ -169,14 +168,24 @@ describe("deriveProviderTasks", () => {
   });
 
   it("does not rewrite a task that already reported how it finished", () => {
-    const settled = deriveProviderTasks(
+    const settled = foldProviderTasks(
       [
         activity("task.started", "2026-08-01T10:00:00Z", { taskId: "a1", detail: "Work" }),
         activity("task.completed", "2026-08-01T10:00:01Z", { taskId: "a1", status: "failed" }),
       ],
-      { nowMs: Date.parse("2026-08-01T10:00:02Z"), providerSessionEnded: true },
+      { providerSessionEnded: true },
     );
     NodeAssert.equal(settled[0]?.status, "failed");
+    NodeAssert.equal(
+      deriveProviderTasks(
+        [
+          activity("task.started", "2026-08-01T10:00:00Z", { taskId: "a1", detail: "Work" }),
+          activity("task.completed", "2026-08-01T10:00:01Z", { taskId: "a1", status: "failed" }),
+        ],
+        { nowMs: Date.parse("2026-08-01T10:00:02Z"), providerSessionEnded: true },
+      ).length,
+      0,
+    );
   });
 
   it("stamps a stopped long-running command with the session end time", () => {
@@ -198,16 +207,18 @@ describe("deriveProviderTasks", () => {
     );
   });
 
-  it("preserves a failed status rather than overwriting it", () => {
-    const tasks = deriveProviderTasks(
-      [
-        activity("task.started", "2026-08-01T10:00:00Z", { taskId: "a1", detail: "Work" }),
-        activity("task.completed", "2026-08-01T10:00:01Z", { taskId: "a1", status: "failed" }),
-      ],
-      { nowMs: Date.parse("2026-08-01T10:00:02Z") },
+  it("preserves a failed status in foldProviderTasks and auto-clears it from deriveProviderTasks", () => {
+    const activities = [
+      activity("task.started", "2026-08-01T10:00:00Z", { taskId: "a1", detail: "Work" }),
+      activity("task.completed", "2026-08-01T10:00:01Z", { taskId: "a1", status: "failed" }),
+    ];
+    const folded = foldProviderTasks(activities);
+    NodeAssert.equal(folded[0]?.status, "failed");
+    NodeAssert.equal(countActiveProviderTasks(folded), 0);
+    NodeAssert.deepEqual(
+      deriveProviderTasks(activities, { nowMs: Date.parse("2026-08-01T10:00:02Z") }),
+      [],
     );
-    NodeAssert.equal(tasks[0]?.status, "failed");
-    NodeAssert.equal(countActiveProviderTasks(tasks), 0);
   });
 
   it("shows progress for a task whose start was never seen", () => {
@@ -220,18 +231,19 @@ describe("deriveProviderTasks", () => {
     NodeAssert.equal(tasks[0]?.status, "running");
   });
 
-  it("sorts running tasks ahead of finished ones", () => {
+  it("orders running tasks most-recently-updated first and excludes finished work", () => {
     const tasks = deriveProviderTasks(
       [
-        activity("task.started", "2026-08-01T10:00:00Z", { taskId: "done", detail: "Done" }),
-        activity("task.completed", "2026-08-01T10:00:01Z", { taskId: "done", status: "failed" }),
-        activity("task.started", "2026-08-01T09:00:00Z", { taskId: "live", detail: "Live" }),
+        activity("task.started", "2026-08-01T09:00:00Z", { taskId: "done", detail: "Done" }),
+        activity("task.completed", "2026-08-01T09:00:05Z", { taskId: "done", status: "failed" }),
+        activity("task.started", "2026-08-01T09:00:01Z", { taskId: "older-live", detail: "Older" }),
+        activity("task.started", "2026-08-01T09:00:04Z", { taskId: "newer-live", detail: "Newer" }),
       ],
       { nowMs: Date.parse("2026-08-01T09:00:10Z") },
     );
     NodeAssert.deepEqual(
       tasks.map((task) => task.taskId),
-      ["live", "done"],
+      ["newer-live", "older-live"],
     );
   });
 
@@ -243,30 +255,43 @@ describe("deriveProviderTasks", () => {
     NodeAssert.deepEqual(tasks, []);
   });
 
-  it("downgrades a silent running task to stale instead of claiming it is live", () => {
-    // The real failure: a runtime dies mid-turn, never emits task.completed,
-    // and the task claims to be running for hours afterwards.
+  it("auto-dismisses a silent running task past the staleness threshold instead of stranding a ghost", () => {
+    // The real failure: a runtime dies or finishes without emitting task.completed,
+    // and the task lingers as "No updates for Xm" until manually dismissed.
     const nowMs = Date.parse("2026-08-01T14:31:00Z");
     const tasks = deriveProviderTasks(
       [activity("task.started", "2026-08-01T12:33:00Z", { taskId: "ghost", detail: "Render" })],
       { nowMs },
     );
-    NodeAssert.equal(tasks[0]?.status, "stale");
-    NodeAssert.equal(countActiveProviderTasks(tasks), 0);
-    NodeAssert.equal(providerTaskStatusLabel(tasks[0]!, nowMs), "No updates for 1h");
+    NodeAssert.deepEqual(tasks, []);
+    NodeAssert.equal(
+      providerTaskStatusLabel(
+        {
+          taskId: "ghost",
+          taskType: "local_agent",
+          title: "Render",
+          summary: null,
+          lastToolName: null,
+          status: "stale",
+          startedAt: "2026-08-01T12:33:00Z",
+          updatedAt: "2026-08-01T12:33:00Z",
+          toolUses: null,
+        },
+        nowMs,
+      ),
+      "No updates for 1h",
+    );
   });
 
-  it("drops day-old ghosts that never reported completion", () => {
-    // Regression: the age cut originally applied only to finished tasks, so a
-    // task whose runtime died without emitting task.completed stayed on the
-    // list forever — "No updates for 3d", hundreds deep.
+  it("drops stale and day-old ghosts while keeping recently active tasks", () => {
     const nowMs = Date.parse("2026-08-04T14:00:00Z");
     const tasks = deriveProviderTasks(
       [
         activity("task.started", "2026-08-01T10:00:00Z", { taskId: "g3", detail: "3 days" }),
         activity("task.started", "2026-08-02T10:00:00Z", { taskId: "g2", detail: "2 days" }),
         activity("task.started", "2026-08-03T10:00:00Z", { taskId: "g1", detail: "1 day" }),
-        activity("task.started", "2026-08-04T13:00:00Z", { taskId: "recent", detail: "1 hour" }),
+        activity("task.started", "2026-08-04T13:00:00Z", { taskId: "stale-1h", detail: "1 hour" }),
+        activity("task.started", "2026-08-04T13:45:00Z", { taskId: "recent", detail: "15 min" }),
       ],
       { nowMs },
     );
@@ -274,7 +299,7 @@ describe("deriveProviderTasks", () => {
       tasks.map((task) => task.taskId),
       ["recent"],
     );
-    NodeAssert.equal(tasks[0]?.status, "stale");
+    NodeAssert.equal(tasks[0]?.status, "running");
   });
 
   it("keeps a recently-updated running task running", () => {
@@ -298,7 +323,7 @@ describe("deriveProviderTasks", () => {
     NodeAssert.equal(tasks[0]?.status, "running");
   });
 
-  it("completed work clears at once while failures hold on for an hour", () => {
+  it("auto-clears completed, stopped, and failed work while keeping running work", () => {
     const nowMs = Date.parse("2026-08-02T12:00:00Z");
     const tasks = deriveProviderTasks(
       [
@@ -310,30 +335,24 @@ describe("deriveProviderTasks", () => {
         activity("task.started", "2026-08-02T11:50:00Z", { taskId: "fresh", detail: "New" }),
         activity("task.completed", "2026-08-02T11:55:00Z", {
           taskId: "fresh",
-          status: "completed",
+          status: "stopped",
         }),
-        activity("task.started", "2026-08-02T11:00:00Z", { taskId: "broke", detail: "Boom" }),
-        activity("task.completed", "2026-08-02T11:20:00Z", {
+        activity("task.started", "2026-08-02T11:50:00Z", { taskId: "broke", detail: "Boom" }),
+        activity("task.completed", "2026-08-02T11:58:00Z", {
           taskId: "broke",
           status: "failed",
         }),
-        activity("task.started", "2026-08-02T10:00:00Z", { taskId: "old-broke", detail: "Boom" }),
-        activity("task.completed", "2026-08-02T10:45:00Z", {
-          taskId: "old-broke",
-          status: "failed",
-        }),
+        activity("task.started", "2026-08-02T11:59:00Z", { taskId: "live", detail: "Active" }),
       ],
       { nowMs },
     );
-    // Completed work is gone however recent. A forty-minute failure stays,
-    // and seventy-five minutes is too old even for a failure.
     NodeAssert.deepEqual(
       tasks.map((task) => task.taskId),
-      ["broke"],
+      ["live"],
     );
   });
 
-  it("caps failed rows so a burst cannot flood the list", () => {
+  it("drops a burst of failed rows while never capping live work", () => {
     const nowMs = Date.parse("2026-08-01T12:06:00Z");
     const burst = Array.from({ length: 25 }, (_, index) =>
       activity("task.completed", `2026-08-01T12:05:${String(index).padStart(2, "0")}Z`, {
@@ -348,20 +367,13 @@ describe("deriveProviderTasks", () => {
       ],
       { nowMs },
     );
-    NodeAssert.equal(tasks.length, 1 + PROVIDER_TASK_FINISHED_MAX_COUNT);
-    // Live work is never capped, and the newest finished rows are the ones kept.
-    NodeAssert.equal(tasks[0]?.taskId, "live");
-    NodeAssert.equal(
-      tasks.some((task) => task.taskId === "t24"),
-      true,
-    );
-    NodeAssert.equal(
-      tasks.some((task) => task.taskId === "t4"),
-      false,
+    NodeAssert.deepEqual(
+      tasks.map((task) => task.taskId),
+      ["live"],
     );
   });
 
-  it("orders running ahead of stale ahead of finished", () => {
+  it("keeps live work while auto-dismissing failed work and stale ghosts", () => {
     const nowMs = Date.parse("2026-08-01T14:00:00Z");
     const tasks = deriveProviderTasks(
       [
@@ -374,7 +386,7 @@ describe("deriveProviderTasks", () => {
     );
     NodeAssert.deepEqual(
       tasks.map((task) => task.taskId),
-      ["live", "ghost", "done"],
+      ["live"],
     );
   });
 

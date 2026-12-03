@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  type CSSProperties,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { wasImageDisplayed } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
 import {
   IMAGE_ZOOM_RESET,
@@ -22,6 +30,77 @@ const TAP_SLOP_PX = 10;
 /** Trackpad pinches arrive as ctrl+wheel; this turns their delta into a scale factor. */
 const WHEEL_ZOOM_SENSITIVITY = 0.01;
 const SNAP_TRANSITION = "transform 180ms ease-out";
+/**
+ * A screen copy whose longest side reaches this was made smaller than its
+ * picture, so zooming past it has detail to fetch. Matches the `screen` size.
+ */
+const SCREEN_COPY_LONGEST_SIDE = 2048;
+
+/**
+ * A copy the page has already drawn, so the browser holds it and it can be
+ * shown before anything arrives. Asked without loading anything: probing with
+ * an image element would download every copy that isn't held.
+ */
+function firstDrawnSrc(candidates: ReadonlyArray<string> | undefined): string | null {
+  return candidates?.find(wasImageDisplayed) ?? null;
+}
+
+/**
+ * Which picture to draw: a copy already in the browser first, then the screen
+ * copy, then the original once asked for, each kept until the next has loaded.
+ */
+function useProgressiveSrc(props: {
+  readonly src: string;
+  readonly originalSrc: string;
+  readonly placeholderSrcs: ReadonlyArray<string> | undefined;
+  readonly originalWanted: boolean;
+  readonly onError: (() => void) | undefined;
+}) {
+  const { src, originalSrc, originalWanted, onError } = props;
+  // The original itself, when the page already drew it, beats any copy.
+  const [shown, setShown] = useState(
+    () => firstDrawnSrc([originalSrc, ...(props.placeholderSrcs ?? [])]) ?? src,
+  );
+  const onErrorRef = useRef(onError);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
+  const showingPlaceholder = shown !== src && shown !== originalSrc;
+  useEffect(() => {
+    if (!showingPlaceholder) return;
+    const loader = new Image();
+    let current = true;
+    loader.addEventListener("load", () => {
+      if (current) setShown((previous) => (previous === originalSrc ? previous : src));
+    });
+    loader.addEventListener("error", () => {
+      if (current) onErrorRef.current?.();
+    });
+    loader.src = src;
+    return () => {
+      current = false;
+    };
+  }, [originalSrc, showingPlaceholder, src]);
+  const [originalFailed, setOriginalFailed] = useState(false);
+  useEffect(() => {
+    if (!originalWanted || originalSrc === src) return;
+    const loader = new Image();
+    let current = true;
+    // The copy stays on screen until the original has arrived; if it never
+    // does, the copy is what there is, and the button says so.
+    loader.addEventListener("load", () => {
+      if (current) setShown(originalSrc);
+    });
+    loader.addEventListener("error", () => {
+      if (current) setOriginalFailed(true);
+    });
+    loader.src = originalSrc;
+    return () => {
+      current = false;
+    };
+  }, [originalSrc, originalWanted, src]);
+  return { shown, originalFailed };
+}
 
 type Gesture =
   | { readonly kind: "pan"; readonly zoom: ImageZoom; readonly origin: ImageZoomPoint }
@@ -35,14 +114,22 @@ const midpoint = (a: ImageZoomPoint, b: ImageZoomPoint) => ({
 
 /**
  * An image the viewer can pinch, drag, and double-tap to zoom; on a desktop
- * a trackpad pinch (ctrl+wheel) and double click do the same. The page itself
+ * a click zooms in and out, and a trackpad pinch (ctrl+wheel) zooms too. The page itself
  * is pinned at its initial scale, so the surface claims every touch
  * (`touch-action: none`). Zoom lives in a ref and is written straight to the
  * image's transform, so a gesture never re-renders anything. Remount it (a
  * `key`) to start a new image unzoomed.
  */
 export function ZoomableImage(props: {
+  /** What the viewer shows: a screen-sized copy, or the image itself. */
   readonly src: string;
+  /**
+   * The full image, fetched only when someone zooms past what `src` covers or
+   * asks for it. Omitted when `src` is the full image.
+   */
+  readonly originalSrc?: string;
+  /** Smaller copies the page may already hold, shown at once while `src` loads. */
+  readonly placeholderSrcs?: ReadonlyArray<string>;
   readonly alt: string;
   /** Classes for the image, which keeps its fitted size while zoomed. */
   readonly className?: string;
@@ -58,6 +145,33 @@ export function ZoomableImage(props: {
   const pressRef = useRef<{ readonly at: number; readonly origin: ImageZoomPoint } | null>(null);
   const lastTapRef = useRef<{ readonly at: number; readonly point: ImageZoomPoint } | null>(null);
   const [zoomed, setZoomed] = useState(false);
+  const originalSrc = props.originalSrc ?? props.src;
+  const [originalWanted, setOriginalWanted] = useState(false);
+  const { shown, originalFailed } = useProgressiveSrc({
+    src: props.src,
+    originalSrc,
+    placeholderSrcs: props.placeholderSrcs,
+    originalWanted,
+    onError: props.onError,
+  });
+  const hasOriginal = originalSrc !== props.src;
+  const showingOriginal = shown === originalSrc;
+  /**
+   * Whether the screen copy on screen was made smaller than its picture. A
+   * picture smaller than the copy's size is sent as it is, so its copy already
+   * is the original and there is nothing more to view. Unknown until it loads.
+   */
+  const [copyReduced, setCopyReduced] = useState<boolean | null>(null);
+  /**
+   * The picture's shape, from whichever copy loads first. A placeholder, the
+   * screen copy and the original share it, so the image is sized from the
+   * shape, never its pixel count: it used to draw a small copy at its own
+   * few pixels, then jump to the original's full size. `--image-aspect` lets
+   * the caller's classes fit it to their box; 1 until anything has loaded.
+   */
+  const [aspect, setAspect] = useState<number | null>(null);
+  const offerOriginal =
+    hasOriginal && !showingOriginal && shown === props.src && copyReduced === true;
 
   const bounds = useCallback((): ImageZoomBounds => {
     const surface = surfaceRef.current;
@@ -70,6 +184,11 @@ export function ZoomableImage(props: {
     };
   }, []);
 
+  const hasOriginalRef = useRef(hasOriginal);
+  useEffect(() => {
+    hasOriginalRef.current = hasOriginal;
+  }, [hasOriginal]);
+
   const apply = useCallback((next: ImageZoom, animate = false) => {
     zoomRef.current = next;
     const image = imageRef.current;
@@ -78,6 +197,22 @@ export function ZoomableImage(props: {
       image.style.transform = isImageZoomed(next)
         ? `translate3d(${next.x}px, ${next.y}px, 0) scale(${next.scale})`
         : "";
+      // Zoomed past the screen copy's own pixels: fetch the original, if the
+      // copy was made smaller than it.
+      const drawnPx =
+        next.scale *
+        image.offsetWidth *
+        (typeof window === "undefined" ? 1 : window.devicePixelRatio);
+      const copyWasReduced =
+        Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE;
+      if (
+        hasOriginalRef.current &&
+        image.naturalWidth > 0 &&
+        copyWasReduced &&
+        drawnPx > image.naturalWidth * 1.05
+      ) {
+        setOriginalWanted(true);
+      }
     }
     setZoomed(isImageZoomed(next));
   }, []);
@@ -155,21 +290,31 @@ export function ZoomableImage(props: {
     const point = pointers.get(event.pointerId);
     if (!point || !pointers.delete(event.pointerId)) return;
     const press = pressRef.current;
+    // A mouse click may be held as long as it likes; it is a click while it
+    // stays put. A touch tap has to be quick to tell it from a hold.
+    const isMouse = event.pointerType === "mouse";
     const tapped =
       event.type === "pointerup" &&
       pointers.size === 0 &&
       press !== null &&
-      event.timeStamp - press.at < DOUBLE_TAP_MS;
+      (isMouse || event.timeStamp - press.at < DOUBLE_TAP_MS);
     pressRef.current = null;
     restartGesture();
     if (!tapped) return;
 
     const lastTap = lastTapRef.current;
-    if (
-      lastTap &&
+    const secondTap =
+      lastTap !== null &&
       event.timeStamp - lastTap.at < DOUBLE_TAP_MS &&
-      distance(point, lastTap.point) < DOUBLE_TAP_SLOP_PX
-    ) {
+      distance(point, lastTap.point) < DOUBLE_TAP_SLOP_PX;
+    if (isMouse) {
+      // The zoom-in cursor promises a click zooms. The second click of a
+      // double click is swallowed, so a habitual double click zooms once.
+      lastTapRef.current = secondTap ? null : { at: event.timeStamp, point };
+      if (!secondTap) apply(toggleImageZoomAt(zoomRef.current, point, bounds()), true);
+      return;
+    }
+    if (secondTap) {
       lastTapRef.current = null;
       apply(toggleImageZoomAt(zoomRef.current, point, bounds()), true);
       return;
@@ -222,7 +367,7 @@ export function ZoomableImage(props: {
       ref={surfaceRef}
       data-zoomable-image={zoomed ? "zoomed" : "fit"}
       className={cn(
-        "touch-none select-none",
+        "relative touch-none select-none",
         zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",
         props.surfaceClassName,
       )}
@@ -233,12 +378,50 @@ export function ZoomableImage(props: {
     >
       <img
         ref={imageRef}
-        src={props.src}
+        src={shown}
         alt={props.alt}
         draggable={false}
         className={cn("select-none [-webkit-touch-callout:none]", props.className)}
-        onError={props.onError}
+        style={
+          {
+            aspectRatio: aspect ?? 1,
+            "--image-aspect": aspect ?? 1,
+          } as CSSProperties
+        }
+        onLoad={(event) => {
+          const loaded = event.currentTarget;
+          if (aspect === null && loaded.naturalWidth > 0 && loaded.naturalHeight > 0) {
+            setAspect(loaded.naturalWidth / loaded.naturalHeight);
+          }
+          if (shown !== props.src) return;
+          const image = event.currentTarget;
+          setCopyReduced(
+            Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE,
+          );
+        }}
+        onError={() => {
+          // Only the screen copy failing means the image can't be shown.
+          if (shown === props.src) props.onError?.();
+        }}
       />
+      {offerOriginal ? (
+        <button
+          type="button"
+          className="absolute bottom-2 right-2 z-10 rounded-full bg-black/60 px-3 py-1 text-xs text-white/90 hover:bg-black/75 disabled:opacity-70"
+          disabled={originalWanted}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOriginalWanted(true);
+          }}
+        >
+          {originalFailed
+            ? "Original unavailable"
+            : originalWanted
+              ? "Loading original…"
+              : "View original"}
+        </button>
+      ) : null}
     </div>
   );
 }

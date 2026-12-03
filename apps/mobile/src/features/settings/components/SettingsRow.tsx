@@ -20,18 +20,18 @@ export function SettingsRow(props: {
   readonly onPress?: () => void;
 }) {
   const navigation = useNavigation();
-  const icon = useThemeColor("--color-icon");
+  const icon = useThemeColor("--color-primary");
   const chevron = useThemeColor("--color-chevron");
   const content = (
     <View
       className={
         props.disabled
-          ? "flex-row items-center gap-4 p-4 opacity-[0.45]"
-          : "flex-row items-center gap-4 p-4"
+          ? "flex-row items-center gap-3.5 px-4 py-3.5 opacity-[0.45]"
+          : "flex-row items-center gap-3.5 px-4 py-3.5"
       }
     >
-      <SymbolView name={props.icon} size={22} tintColor={icon} type="monochrome" weight="regular" />
-      <Text className="shrink-0 text-lg text-foreground" numberOfLines={1}>
+      <SymbolView name={props.icon} size={20} tintColor={icon} type="monochrome" weight="regular" />
+      <Text className="shrink-0 text-base font-t3-medium text-foreground" numberOfLines={1}>
         {props.label}
       </Text>
       <View className="min-w-0 flex-1 items-end">

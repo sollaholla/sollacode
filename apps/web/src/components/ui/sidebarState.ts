@@ -40,3 +40,100 @@ export function shouldIgnoreSheetDismiss(input: {
   if (elapsed < 0) return false;
   return elapsed < SHEET_OPEN_DISMISS_GUARD_MS;
 }
+
+/**
+ * Fallback ceiling for yielding to the mobile sidebar's close transition before
+ * starting route navigation (e.g. if animation frames are paused in a background
+ * tab).
+ */
+export const MOBILE_SIDEBAR_NAVIGATE_FALLBACK_MS = 80;
+
+let cancelPendingMobileSidebarNavigation: (() => void) | null = null;
+
+function prefersReducedMotionMedia(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/**
+ * Closes the mobile sidebar and yields two animation frames so the browser
+ * commits and promotes the sheet's fold-back transition onto the compositor
+ * before React begins mounting the next route. On desktop or with reduced
+ * motion, navigation runs synchronously.
+ */
+export function navigateAfterMobileSidebarClose(input: {
+  readonly isMobile: boolean;
+  readonly closeMobileSidebar: () => void;
+  readonly navigate: () => void;
+  readonly startTransition?: (callback: () => void) => void;
+  readonly reducedMotion?: boolean;
+}): void {
+  cancelPendingMobileSidebarNavigation?.();
+  cancelPendingMobileSidebarNavigation = null;
+
+  if (!input.isMobile) {
+    input.navigate();
+    return;
+  }
+
+  input.closeMobileSidebar();
+
+  const reducedMotion = input.reducedMotion ?? prefersReducedMotionMedia();
+  if (reducedMotion || typeof globalThis.requestAnimationFrame !== "function") {
+    input.navigate();
+    return;
+  }
+
+  let finished = false;
+  let firstFrame: number | null = null;
+  let secondFrame: number | null = null;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (firstFrame !== null) {
+      globalThis.cancelAnimationFrame(firstFrame);
+      firstFrame = null;
+    }
+    if (secondFrame !== null) {
+      globalThis.cancelAnimationFrame(secondFrame);
+      secondFrame = null;
+    }
+    if (fallbackTimer !== null) {
+      globalThis.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (cancelPendingMobileSidebarNavigation === cancel) {
+      cancelPendingMobileSidebarNavigation = null;
+    }
+  };
+
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+  };
+
+  const run = () => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    if (input.startTransition) {
+      input.startTransition(input.navigate);
+    } else {
+      input.navigate();
+    }
+  };
+
+  cancelPendingMobileSidebarNavigation = cancel;
+  fallbackTimer = globalThis.setTimeout(run, MOBILE_SIDEBAR_NAVIGATE_FALLBACK_MS);
+  firstFrame = globalThis.requestAnimationFrame(() => {
+    firstFrame = null;
+    secondFrame = globalThis.requestAnimationFrame(() => {
+      secondFrame = null;
+      run();
+    });
+  });
+}

@@ -104,7 +104,9 @@ describe("ProviderAccountSwitchOverlay", () => {
 
     expect(isProviderAccountSwitchActive(succeeded)).toBe(false);
     expect(markup).toContain("Account switched");
-    expect(markup).toContain("new@example.com");
+    expect(markup).toContain("Signed in as");
+    expect(markup).toContain("blur-[2px]");
+    expect(markup).not.toContain("new@example.com");
     expect(markup).not.toContain(">Cancel</button>");
   });
 });
@@ -144,4 +146,57 @@ it("allows closing the panel even while cancellation is waiting on the host", as
     container.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it("finishes a pasted-code login on a device that is not the host", () => {
+  const waitingForCode = {
+    ...baseState,
+    instanceId: ProviderInstanceId.make("claude_account_2"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+    status: "waiting_for_code",
+    authUrl: "https://claude.com/cai/oauth/authorize?code=true",
+  } satisfies ProviderAccountSwitchState;
+  const render = (onOpenAuthLinkHere?: () => void) =>
+    renderToStaticMarkup(
+      <ProviderAccountSwitchOverlay
+        state={waitingForCode}
+        provider={null}
+        cancelling={false}
+        submittingCode={false}
+        onCancel={vi.fn()}
+        onDismiss={vi.fn()}
+        onOpenAuthLink={vi.fn()}
+        onOpenAuthLinkHere={onOpenAuthLinkHere}
+        onRetry={vi.fn()}
+        onSubmitAuthCode={vi.fn(async () => true)}
+      />,
+    );
+
+  const remote = render(vi.fn());
+  expect(remote).toContain("Open sign-in page");
+  expect(remote).toContain("Open on the host instead");
+  // The page is opened before the code is pasted.
+  expect(remote.indexOf("Open sign-in page<")).toBeLessThan(remote.indexOf("authenticationCode"));
+  expect(remote).not.toContain("autofocus");
+
+  const host = render(undefined);
+  expect(host).not.toContain("Open on the host instead");
+  expect(host).toContain("Don’t see the browser? Open sign-in link");
+
+  // A login without a code to paste (a localhost callback) finishes on the host.
+  const noCode = renderToStaticMarkup(
+    <ProviderAccountSwitchOverlay
+      state={{ ...waitingForCode, status: "waiting_for_authentication" }}
+      provider={null}
+      cancelling={false}
+      submittingCode={false}
+      onCancel={vi.fn()}
+      onDismiss={vi.fn()}
+      onOpenAuthLink={vi.fn()}
+      onOpenAuthLinkHere={vi.fn()}
+      onRetry={vi.fn()}
+      onSubmitAuthCode={vi.fn(async () => true)}
+    />,
+  );
+  expect(noCode).not.toContain("Open on the host instead");
 });

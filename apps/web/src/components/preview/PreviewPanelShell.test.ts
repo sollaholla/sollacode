@@ -15,10 +15,32 @@ describe("getPreviewPanelMaxWidth", () => {
 
   it("keeps inline panels inside their containing workspace", () => {
     const markup = renderToStaticMarkup(
-      jsx(PreviewPanelShell, { mode: "inline", defaultWidth: 1_000, children: "Panel" }),
+      jsx(PreviewPanelShell, { mode: "inline", children: "Panel" }),
     );
 
     expect(markup).toContain("max-w-full");
+  });
+
+  it("uses the per-thread persisted width when provided and defaults cleanly when unset", () => {
+    const expanded = renderToStaticMarkup(
+      jsx(PreviewPanelShell, {
+        mode: "inline",
+        persistedWidth: 780,
+        onWidthCommit: () => {},
+        children: "Panel",
+      }),
+    );
+    expect(expanded).toContain("width:780px");
+
+    const defaultSized = renderToStaticMarkup(
+      jsx(PreviewPanelShell, {
+        mode: "inline",
+        persistedWidth: undefined,
+        onWidthCommit: () => {},
+        children: "Panel",
+      }),
+    );
+    expect(defaultSized).toContain("width:540px");
   });
 
   it("reserves the sibling column minimum when the flex row is known", () => {

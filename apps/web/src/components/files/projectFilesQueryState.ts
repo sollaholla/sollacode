@@ -50,14 +50,19 @@ export function setProjectFileQueryData(
   cwd: string,
   relativePath: string,
   contents: string,
+  mtimeMs?: number,
 ): void {
-  appAtomRegistry.set(optimisticFileAtom(environmentId, cwd, relativePath), {
+  const atom = optimisticFileAtom(environmentId, cwd, relativePath);
+  const existingMtimeMs = appAtomRegistry.get(atom)?.data.mtimeMs;
+  const resolvedMtimeMs = mtimeMs ?? existingMtimeMs;
+  appAtomRegistry.set(atom, {
     confirmedAgainst: undefined,
     data: {
       relativePath,
       contents,
       byteLength: new TextEncoder().encode(contents).byteLength,
       truncated: false,
+      ...(resolvedMtimeMs !== undefined ? { mtimeMs: resolvedMtimeMs } : {}),
     },
   });
 }
@@ -75,6 +80,7 @@ export function confirmProjectFileQueryData(
   cwd: string,
   relativePath: string,
   contents: string,
+  mtimeMs?: number,
 ): boolean {
   const atom = optimisticFileAtom(environmentId, cwd, relativePath);
   const optimisticFile = appAtomRegistry.get(atom);
@@ -83,6 +89,7 @@ export function confirmProjectFileQueryData(
   const queryAtom = getProjectFileQueryAtom(environmentId, cwd, relativePath);
   const confirmed = {
     ...optimisticFile,
+    data: mtimeMs !== undefined ? { ...optimisticFile.data, mtimeMs } : optimisticFile.data,
     confirmedAgainst: appAtomRegistry.get(queryAtom),
   };
   appAtomRegistry.set(atom, confirmed);
@@ -116,6 +123,20 @@ export function clearProjectFileQueryData(
   appAtomRegistry.set(optimisticFileAtom(environmentId, cwd, relativePath), null);
 }
 
+/**
+ * Clear any optimistic draft and force the cached `projects.readFile` query
+ * atom to refetch on next access so newly created, renamed, or recreated files
+ * never display stale 30-second cached contents.
+ */
+export function invalidateProjectFileQueryData(
+  environmentId: EnvironmentId,
+  cwd: string,
+  relativePath: string,
+): void {
+  appAtomRegistry.set(optimisticFileAtom(environmentId, cwd, relativePath), null);
+  appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, cwd, relativePath));
+}
+
 function errorMessage<A>(result: AsyncResult.AsyncResult<A, unknown>): string | null {
   if (result._tag !== "Failure") return null;
   const cause = Cause.squash(result.cause);
@@ -127,6 +148,11 @@ const PROJECT_FILE_FAILURES: ReadonlySet<string> = new Set<ProjectFileFailure>([
   "resolved_path_outside_root",
   "path_not_file",
   "binary_file",
+  "file_conflict",
+  "protected_path",
+  "target_exists",
+  "not_found",
+  "directory_not_empty",
   "operation_failed",
 ]);
 
@@ -147,8 +173,30 @@ function projectFileFailure<A>(
     : null;
 }
 
+/**
+ * Whether the read failed because nothing is at the path: the server could
+ * not resolve it at all. Kept apart from `failure` so an older server, which
+ * sends the same fields, answers the same way.
+ */
+function projectFileMissing<A>(result: AsyncResult.AsyncResult<A, unknown>): boolean {
+  if (result._tag !== "Failure") return false;
+  const cause: unknown = Cause.squash(result.cause);
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "failure" in cause &&
+    cause.failure === "operation_failed" &&
+    "operation" in cause &&
+    cause.operation === "realpath-target"
+  );
+}
+
 export interface ProjectFileQueryState extends ProjectQueryState<ProjectReadFileResult> {
+  /** Latest server-backed file read result (ignoring unsaved optimistic edits). */
+  readonly diskData: ProjectReadFileResult | null;
   readonly failure: ProjectFileFailure | null;
+  /** Nothing exists at the path, as opposed to a file that can't be read. */
+  readonly missing: boolean;
 }
 
 export function useProjectEntriesQuery(
@@ -213,8 +261,10 @@ export function useProjectFileQuery(
 
   return {
     data: optimisticFile?.data ?? data,
+    diskData: data,
     error: errorMessage(result),
     failure: projectFileFailure(result),
+    missing: projectFileMissing(result),
     isPending: result.waiting,
     refresh,
   };

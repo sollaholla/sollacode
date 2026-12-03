@@ -20,7 +20,7 @@ import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 import type { ProviderMaintenanceCapabilities } from "../providerMaintenance.ts";
 
-export type ProviderMaintenanceActionKind = "update" | "install";
+export type ProviderMaintenanceActionKind = "update" | "install" | "uninstall";
 
 export interface ProviderRegistryShape {
   /**
@@ -51,11 +51,29 @@ export interface ProviderRegistryShape {
     instanceId: ProviderInstanceId,
   ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+  /**
+   * Refresh only the enabled instances whose last check is at least
+   * `maxAgeMs` old. A connecting client asks for this instead of `refresh`,
+   * so a client that reconnects in a loop cannot re-probe every provider
+   * CLI each time.
+   */
+  readonly refreshStale: (maxAgeMs: number) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
   readonly consumeUsageReset: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly creditId?: string | undefined;
     readonly idempotencyKey: string;
   }) => Effect.Effect<ProviderUsageResetOutcome, ProviderUsageResetError>;
+
+  /**
+   * Another computer used a usage reset for an account. Re-reads usage for
+   * this server's signed-in instances of `driver` on that account (every one
+   * when `email` is null) and lets their usage fall. Returns the instances.
+   */
+  readonly applyUsageResetNotice: (input: {
+    readonly driver: ProviderDriverKind;
+    readonly email: string | null;
+  }) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
 
   /**
    * Record an account-usage snapshot emitted by a live provider session.

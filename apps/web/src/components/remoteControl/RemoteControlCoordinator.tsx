@@ -39,6 +39,7 @@ import {
   encodeBlobToBase64,
   higherCaptureLimits,
   openDisplayStream,
+  openSecureDesktopStream,
   REMOTE_CONTROL_TIMESLICE_MS,
   REMOTE_CONTROL_VIDEO_BITS_PER_SECOND,
   selectRemoteControlMimeType,
@@ -80,6 +81,17 @@ function hostPlatform(): RemoteControlHost["platform"] {
   if (platform.includes("win")) return "windows";
   if (platform.includes("linux")) return "linux";
   return "unknown";
+}
+
+/** Copies the host's selection for a viewer; nothing copied when this desktop cannot. */
+async function copyForViewer(
+  bridge: NonNullable<typeof window.desktopBridge>,
+): Promise<{ readonly copied: boolean; readonly text: string }> {
+  try {
+    return (await bridge.copyRemoteControlSelection?.()) ?? { copied: false, text: "" };
+  } catch {
+    return { copied: false, text: "" };
+  }
 }
 
 function commandError(result: Parameters<typeof squashAtomCommandFailure>[0]): Error {
@@ -211,6 +223,13 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
    * the more specific and more actionable of the two, so it wins.
    */
   const inputBlockRef = useRef<RemoteControlHostStatusReason | null>(null);
+  const secureDesktopPromptRef = useRef<boolean | undefined>(undefined);
+  /**
+   * Windows only: true while `SollaElevationService` is actively routing input
+   * onto `WinSta0\Winlogon`. Flipping this switches capture seamlessly between
+   * hardware display capture and elevated Winlogon frames.
+   */
+  const secureDesktopActiveRef = useRef(false);
   const captureInterruptedRef = useRef(false);
   /**
    * Input failing is not capture failing. Reporting them as one condition told
@@ -236,7 +255,13 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
           ? "input-interrupted"
           : null);
     const status: RemoteControlHostStatus = reason
-      ? { state: "interrupted", reason }
+      ? {
+          state: "interrupted",
+          reason,
+          ...(reason === "secure-desktop" && secureDesktopPromptRef.current !== undefined
+            ? { secureDesktopPrompt: secureDesktopPromptRef.current }
+            : {}),
+        }
       : { state: "ok" };
     if (isSameHostStatus(lastHostStatusRef.current, status)) return;
     lastHostStatusRef.current = status;
@@ -250,6 +275,13 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
       },
     });
   }, [clientId, environmentId, reportHostStatus]);
+
+  const updateSecureDesktopActive = useCallback((nextActive: boolean) => {
+    if (secureDesktopActiveRef.current === nextActive) return;
+    secureDesktopActiveRef.current = nextActive;
+    mediaPublisherRef.current?.restartSource();
+    videoRestartListenerRef.current?.();
+  }, []);
 
   const dispatchHostInput = useCallback(
     async (input: RemoteControlInput) => {
@@ -265,6 +297,8 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
         // The host refusing input is a condition, not a failure: a UAC prompt,
         // the lock screen, or an elevated window owns the desktop temporarily.
         inputBlockRef.current = result.blocked ?? null;
+        secureDesktopPromptRef.current = result.secureDesktopPrompt;
+        updateSecureDesktopActive(result.secureDesktopActive === true);
         inputInterruptedRef.current = false;
         syncHostStatus();
         return result;
@@ -294,7 +328,7 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
         throw cause;
       }
     },
-    [bridge, clientId, endByHost, environmentId, syncHostStatus],
+    [bridge, clientId, endByHost, environmentId, syncHostStatus, updateSecureDesktopActive],
   );
 
   const hostInputScheduler = useMemo(
@@ -316,6 +350,8 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
       // or its first genuine outage would be de-duplicated away.
       lastHostStatusRef.current = null;
       inputBlockRef.current = null;
+      secureDesktopPromptRef.current = undefined;
+      secureDesktopActiveRef.current = false;
       captureInterruptedRef.current = false;
       return;
     }
@@ -345,6 +381,8 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
         // is blocked, so it owns the recovery edge: nobody typing during a UAC
         // prompt would otherwise leave the viewer stuck on the warning.
         inputBlockRef.current = result.blocked ?? null;
+        secureDesktopPromptRef.current = result.secureDesktopPrompt;
+        updateSecureDesktopActive(result.secureDesktopActive === true);
         inputInterruptedRef.current = false;
         syncHostStatus();
       } catch {
@@ -358,7 +396,16 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
       stopPolling();
       pointerLockedRef.current = false;
     };
-  }, [active, bridge, clientId, environmentId, hostInputScheduler, reportPointer, syncHostStatus]);
+  }, [
+    active,
+    bridge,
+    clientId,
+    environmentId,
+    hostInputScheduler,
+    reportPointer,
+    syncHostStatus,
+    updateSecureDesktopActive,
+  ]);
 
   useEffect(() => () => hostInputScheduler.clear(), [hostInputScheduler]);
 
@@ -415,6 +462,25 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
               repeat: false,
             });
           }
+          return;
+        }
+        // A viewer's Copy: the desktop presses this OS's copy shortcut and
+        // reads back what it copied, which rides home on the receipt.
+        if (event.input.type === "copy-selection") {
+          void copyForViewer(bridge).then((copy) => {
+            if (!event.acknowledge) return;
+            return acknowledgeInput({
+              environmentId,
+              input: {
+                clientId,
+                connectionId: event.connectionId,
+                sessionId: event.sessionId,
+                sequence: event.sequence,
+                applied: copy.copied,
+                clipboardText: copy.text,
+              },
+            });
+          });
           return;
         }
         if (event.acknowledge && event.input.type === "pointer" && event.input.action === "down") {
@@ -525,6 +591,29 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
         return mediaChannelUrl(connection.socketUrl, result.value.ticket);
       },
       openSource: async ({ highResolution }) => {
+        if (secureDesktopActiveRef.current) {
+          const secure = await openSecureDesktopStream(() =>
+            bridge.captureRemoteControlFrame({
+              maxWidth: 1_600,
+              jpegQuality: 65,
+              ...(selectedDisplayIdRef.current !== undefined
+                ? { displayId: selectedDisplayIdRef.current }
+                : {}),
+            }),
+          );
+          const track = secure.stream.getVideoTracks()[0];
+          if (!track) {
+            secure.close();
+            throw new Error("No secure-desktop video track was captured.");
+          }
+          activeDisplayIdRef.current = secure.displayId;
+          displaysRef.current = secure.displays;
+          publisher.broadcast(REMOTE_CONTROL_MEDIA_DISPLAYS_KEY, {
+            ...(secure.displayId ? { activeDisplayId: secure.displayId } : {}),
+            displays: secure.displays.map(({ scaleFactor: _scaleFactor, ...display }) => display),
+          });
+          return { track, close: secure.close, canCaptureHigher: false };
+        }
         const catalog = await bridge.listRemoteControlCaptureSources();
         const match =
           catalog.sources.find(
@@ -580,6 +669,7 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
     let cancelled = false;
     let sequence = 0;
     let stream: MediaStream | null = null;
+    let closeCustomStream: (() => void) | null = null;
     let recorder: MediaRecorder | null = null;
     let restartTimer: number | null = null;
     let recoveryTimer: number | null = null;
@@ -634,6 +724,8 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
         // A recorder already stopped by an error path throws; nothing to undo.
       }
       recorder = null;
+      closeCustomStream?.();
+      closeCustomStream = null;
       stopStream(stream);
       stream = null;
     };
@@ -678,25 +770,45 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
 
     const startRecorder = async () => {
       const attempt = generation;
-      const catalog = await bridge.listRemoteControlCaptureSources();
-      if (cancelled || attempt !== generation) return;
-      displaysRef.current = catalog.displays;
-      const requested = selectedDisplayIdRef.current;
-      const match =
-        catalog.sources.find((candidate) => candidate.displayId === requested) ??
-        catalog.sources.find(
-          (candidate) =>
-            candidate.displayId === catalog.displays.find((display) => display.isPrimary)?.id,
-        ) ??
-        catalog.sources[0];
-      if (!match) throw new Error("No capturable display was found on this computer.");
-      activeDisplayIdRef.current = match.displayId;
+      if (secureDesktopActiveRef.current) {
+        const secure = await openSecureDesktopStream(() =>
+          bridge.captureRemoteControlFrame({
+            maxWidth: 1_600,
+            jpegQuality: 65,
+            ...(selectedDisplayIdRef.current !== undefined
+              ? { displayId: selectedDisplayIdRef.current }
+              : {}),
+          }),
+        );
+        if (cancelled || attempt !== generation) {
+          secure.close();
+          return;
+        }
+        displaysRef.current = secure.displays;
+        activeDisplayIdRef.current = secure.displayId;
+        stream = secure.stream;
+        closeCustomStream = secure.close;
+      } else {
+        const catalog = await bridge.listRemoteControlCaptureSources();
+        if (cancelled || attempt !== generation) return;
+        displaysRef.current = catalog.displays;
+        const requested = selectedDisplayIdRef.current;
+        const match =
+          catalog.sources.find((candidate) => candidate.displayId === requested) ??
+          catalog.sources.find(
+            (candidate) =>
+              candidate.displayId === catalog.displays.find((display) => display.isPrimary)?.id,
+          ) ??
+          catalog.sources[0];
+        if (!match) throw new Error("No capturable display was found on this computer.");
+        activeDisplayIdRef.current = match.displayId;
 
-      stream = await openDisplayStream(match.sourceId);
-      if (cancelled || attempt !== generation) {
-        stopStream(stream);
-        stream = null;
-        return;
+        stream = await openDisplayStream(match.sourceId);
+        if (cancelled || attempt !== generation) {
+          stopStream(stream);
+          stream = null;
+          return;
+        }
       }
       // A capture whose surface is invalidated ends its track rather than
       // raising anything, so without this the stream simply goes quiet and the
@@ -837,6 +949,8 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
       } catch {
         // A recorder already stopped by an error path throws; nothing to undo.
       }
+      closeCustomStream?.();
+      closeCustomStream = null;
       stopStream(stream);
     };
   }, [

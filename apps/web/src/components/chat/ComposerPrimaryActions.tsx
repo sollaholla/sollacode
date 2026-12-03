@@ -47,6 +47,12 @@ interface ComposerPrimaryActionsProps {
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
+  /**
+   * When true and the composer is empty, the Send button stays enabled and
+   * clicking it dispatches the default resume prompt (which collapses into the
+   * Resume chip in the timeline).
+   */
+  canSendEmptyResume?: boolean;
   pushToTalkStatus?: "recording" | "loading" | "transcribing" | "refining" | null;
   pushToTalkDisabled?: boolean;
   pushToTalkDisabledReason?: string | null;
@@ -59,6 +65,7 @@ interface ComposerPrimaryActionsProps {
   preserveComposerFocusOnPointerDown?: boolean;
   /** A tap on the microphone: starts a voice note, or ends the one being recorded. */
   onPushToTalkToggle?: () => void;
+  onEmptyResumeClick?: () => void;
   onApplySettings?: () => void;
   onRevertSettings?: () => void;
   onPromoteQueued?: () => void;
@@ -151,6 +158,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
+  canSendEmptyResume = false,
   pushToTalkStatus = null,
   pushToTalkDisabled = true,
   pushToTalkDisabledReason = null,
@@ -162,6 +170,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isPromotingQueued: _isPromotingQueued = false,
   preserveComposerFocusOnPointerDown = false,
   onPushToTalkToggle = noop,
+  onEmptyResumeClick,
   onApplySettings = noop,
   onRevertSettings = noop,
   onPromoteQueued: _onPromoteQueued = noop,
@@ -548,13 +557,26 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
+  const isEmptyResumeAction = !hasSendableContent && canSendEmptyResume;
+  const emptyResumeTooltip =
+    isEmptyResumeAction &&
+    !isEnvironmentUnavailable &&
+    !sendDisabledReason &&
+    pushToTalkStatus === null &&
+    !isConnecting &&
+    !isPreparingWorktree &&
+    !isSendBusy
+      ? "Resume conversation"
+      : undefined;
+
   return (
     <div className="flex items-center justify-end gap-1.5">
       {settingsUpdateAction}
       {microphoneAction}
 
       <button
-        type="submit"
+        type={isEmptyResumeAction && onEmptyResumeClick ? "button" : "submit"}
+        onClick={isEmptyResumeAction && onEmptyResumeClick ? onEmptyResumeClick : undefined}
         className={cn(
           // The one gold square in the composer: every other control is a
           // circle, so the send button reads as the primary action on shape
@@ -562,8 +584,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // Always solid gold: the per-channel stage art used to paint this
           // square (a dark nightly sky in artwork mode), which read as a dead
           // control. Channel identity lives in the sidebar header instead.
-          // Ready to send: a soft gold glow says "go" without moving anything.
-          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gold-500 text-(--gold-500-foreground) transition-[background-color,box-shadow] duration-200 enabled:cursor-pointer enabled:shadow-[0_0_0_1px_rgba(217,169,58,0.35),0_0_18px_-2px_rgba(217,169,58,0.6)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_rgba(217,169,58,0.5),0_0_24px_-2px_rgba(217,169,58,0.8)] disabled:pointer-events-none disabled:text-(--gold-500-foreground)/45 sm:h-8 sm:w-8",
+          // Ready to send: a soft glow says "go" without moving anything. It is
+          // mixed from --gold-500, so it takes the theme's accent like the fill.
+          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gold-500 text-(--gold-500-foreground) transition-[background-color,box-shadow] duration-200 enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:pointer-events-none disabled:text-(--gold-500-foreground)/45 sm:h-8 sm:w-8",
         )}
         {...pointerFocusProps}
         // Reconnecting and disconnected deliberately do NOT disable this. A
@@ -572,8 +595,15 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         // from mobile Safari as needing a force-quit to escape. Left enabled,
         // the press reaches onSend, which says why it could not go. What stays
         // disabled is only what the button itself already explains: a send in
-        // flight, an empty composer, a recording in progress.
-        disabled={isSendBusy || isSendDisabled || pushToTalkStatus !== null || !hasSendableContent}
+        // flight, an empty composer on a thread with nothing to resume, or a
+        // recording in progress.
+        disabled={
+          isSendBusy ||
+          isSendDisabled ||
+          pushToTalkStatus !== null ||
+          (!hasSendableContent && !canSendEmptyResume)
+        }
+        title={emptyResumeTooltip}
         aria-label={
           isEnvironmentUnavailable
             ? "Environment disconnected"
@@ -587,7 +617,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                     ? "Preparing worktree"
                     : isSendBusy
                       ? "Sending"
-                      : "Send message"
+                      : isEmptyResumeAction
+                        ? "Resume conversation"
+                        : "Send message"
         }
       >
         {isConnecting || isSendBusy ? (

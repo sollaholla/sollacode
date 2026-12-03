@@ -43,6 +43,10 @@ export interface DesktopSettings {
   // Version of the macOS permission explainer the user has completed or
   // skipped. Zero means the current onboarding has not been shown yet.
   readonly permissionSetupVersion: number;
+  // User preference for launching Solla Code automatically at OS sign-in.
+  // Null means the user has not explicitly configured it in Solla Code yet,
+  // so startup leaves the OS login item state untouched.
+  readonly launchAtStartup: boolean | null;
 }
 
 export interface DesktopSettingsChange {
@@ -86,6 +90,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   wslOnly: false,
   orchestratorBubblePosition: null,
   permissionSetupVersion: 0,
+  launchAtStartup: null,
 };
 
 const DesktopWindowBoundsDocument = Schema.Struct({
@@ -112,6 +117,7 @@ const DesktopSettingsDocument = Schema.Struct({
     Schema.NullOr(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
   ),
   permissionSetupVersion: Schema.optionalKey(Schema.Number),
+  launchAtStartup: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
 });
 
 type DesktopSettingsDocument = typeof DesktopSettingsDocument.Type;
@@ -165,6 +171,9 @@ export class DesktopAppSettings extends Context.Service<
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setPermissionSetupVersion: (
       version: number,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setLaunchAtStartup: (
+      enabled: boolean | null,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
@@ -232,6 +241,7 @@ function normalizeDesktopSettingsDocument(parsed: DesktopSettingsDocument): Desk
       parsed.permissionSetupVersion >= 0
         ? parsed.permissionSetupVersion
         : 0,
+    launchAtStartup: typeof parsed.launchAtStartup === "boolean" ? parsed.launchAtStartup : null,
   };
 }
 
@@ -271,6 +281,9 @@ function toDesktopSettingsDocument(
   if (settings.permissionSetupVersion !== defaults.permissionSetupVersion) {
     document.permissionSetupVersion = settings.permissionSetupVersion;
   }
+  if (settings.launchAtStartup !== defaults.launchAtStartup) {
+    document.launchAtStartup = settings.launchAtStartup;
+  }
 
   return document;
 }
@@ -294,6 +307,15 @@ function setPermissionSetupVersion(settings: DesktopSettings, version: number): 
     return settings;
   }
   return { ...settings, permissionSetupVersion: version };
+}
+
+function setLaunchAtStartup(settings: DesktopSettings, enabled: boolean | null): DesktopSettings {
+  return settings.launchAtStartup === enabled
+    ? settings
+    : {
+        ...settings,
+        launchAtStartup: enabled,
+      };
 }
 
 function setServerExposureMode(
@@ -524,6 +546,12 @@ export const make = Effect.gen(function* () {
           attributes: { version },
         }),
       ),
+    setLaunchAtStartup: (enabled) =>
+      persist((settings) => setLaunchAtStartup(settings, enabled)).pipe(
+        Effect.withSpan("desktop.settings.setLaunchAtStartup", {
+          attributes: { enabled },
+        }),
+      ),
     setServerExposureMode: (mode) =>
       persist((settings) => setServerExposureMode(settings, mode)).pipe(
         Effect.withSpan("desktop.settings.setServerExposureMode", { attributes: { mode } }),
@@ -583,6 +611,8 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
           update((settings) => setOrchestratorBubblePosition(settings, position)),
         setPermissionSetupVersion: (version) =>
           update((settings) => setPermissionSetupVersion(settings, version)),
+        setLaunchAtStartup: (enabled) =>
+          update((settings) => setLaunchAtStartup(settings, enabled)),
         setServerExposureMode: (mode) =>
           update((settings) => setServerExposureMode(settings, mode)),
         setTailscaleServe: (input) => update((settings) => setTailscaleServe(settings, input)),

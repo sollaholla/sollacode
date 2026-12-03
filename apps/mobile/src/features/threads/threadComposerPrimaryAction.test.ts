@@ -83,4 +83,33 @@ describe("mobile thread composer primary action", () => {
       null,
     );
   });
+
+  it("enables empty Send as Resume on an idle existing thread and dispatches send-resume on tap", () => {
+    expect(
+      resolveThreadComposerPrimaryAction({
+        activeThreadBusy: false,
+        connectionConnected: true,
+        hasContent: false,
+        hasQueuedSendNow: false,
+        isPromotingQueued: false,
+        queueCount: 0,
+        canResumeOnEmpty: true,
+      }),
+    ).toEqual({
+      canSend: true,
+      canPromoteQueued: false,
+      queuedPromotionLabel: "Send queued now",
+      sendLabel: "Resume",
+      showQueuedPromotionAction: false,
+      showStopAction: false,
+    });
+
+    expect(
+      resolveThreadComposerSubmitAction({
+        hasContent: false,
+        hasQueuedSendNow: false,
+        allowEmptyResume: true,
+      }),
+    ).toBe("send-resume");
+  });
 });

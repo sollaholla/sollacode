@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -255,9 +256,12 @@ for (const targetKind of ["ephemeral", "agent"] as const) {
           assert.strictEqual(fork.browserProfileThreadId, browserRootThreadId);
           assert.strictEqual(fork.isSideChat, true);
           assert.strictEqual(fork.sideChatParentThreadId, threadId);
+          // "Start chats in Agent mode" is off by default: the worker starts in Default mode.
+          assert.strictEqual(fork.interactionMode, "default");
         }
         const startedTurn = commands.find((command) => command.type === "thread.turn.start");
         assert.strictEqual(startedTurn?.threadId, workerThreadId);
+        assert.strictEqual(startedTurn?.interactionMode, "default");
         assert.include(startedTurn?.message.text ?? "", "Verify the signed-in browser session.");
         assert.include(startedTurn?.message.text ?? "", queuedCorrection);
         assert.isFalse(
@@ -277,7 +281,7 @@ const collaborationUpdatesLayer = Layer.mock(VmAgentCollaboration)({
   refresh: Effect.void,
 });
 const VmAgentTaskSchedulerLive = VmAgentTaskSchedulerLiveBase.pipe(
-  Layer.provide(collaborationUpdatesLayer),
+  Layer.provide(Layer.merge(collaborationUpdatesLayer, ServerSettingsService.layerTest())),
 );
 
 it.effect("defers a queued task while the dedicated conversation is busy, then dispatches it", () =>
@@ -550,74 +554,96 @@ it.effect("fails a running run whose projected turn never left pending", () =>
   }),
 );
 
-it.effect("persists a deduplicated notification before terminalizing a completed run", () =>
-  Effect.gen(function* () {
-    const order: string[] = [];
-    const completed = yield* Deferred.make<void>();
-    const runningRun: VmAgentTaskRun = {
-      ...run,
-      status: "running",
-      messageId: MessageId.make(`vm-task:${run.runId}`),
-      startedAt: iso,
-    };
-    const storeLayer = Layer.mock(VmAgentWorkspaceStore)({
-      listRunObservations: () =>
-        Effect.succeed([
-          {
-            run: runningRun,
-            projectionState: "completed" as const,
-            projectionTurnId: "turn-completed",
-            assistantText: "Dashboard summary ready.",
-          },
-        ]),
-      getTask: () => Effect.succeed(Option.some(task)),
-      claimNextDue: () => Effect.succeed(Option.none()),
-      completeRun: () =>
-        Effect.sync(() => order.push("complete")).pipe(
-          Effect.andThen(Deferred.succeed(completed, undefined)),
-          Effect.asVoid,
-        ),
-    });
-    const workspaceLayer = Layer.mock(VmAgentWorkspace)({
-      snapshot: () =>
-        Effect.succeed({
-          type: "snapshot" as const,
-          vmAgentId,
-          tasks: [task],
-          runs: [runningRun],
-          artifact: null,
-          notifications: [],
-          blockers: [],
-          notificationPreferences: {
+for (const scenario of [
+  {
+    label: "notifies before terminalizing a manual run",
+    schedule: null,
+    state: "completed",
+    order: ["notify", "complete"],
+  },
+  {
+    label: "records a scheduled completion without alerting",
+    schedule: task.schedule,
+    state: "completed",
+    order: ["complete"],
+  },
+  {
+    label: "records a scheduled failure without alerting",
+    schedule: task.schedule,
+    state: "error",
+    order: ["complete"],
+  },
+] as const) {
+  it.effect(scenario.label, () =>
+    Effect.gen(function* () {
+      const order: string[] = [];
+      const completed = yield* Deferred.make<void>();
+      const runTask = { ...task, schedule: scenario.schedule };
+      const runningRun: VmAgentTaskRun = {
+        ...run,
+        status: "running",
+        messageId: MessageId.make(`vm-task:${run.runId}`),
+        startedAt: iso,
+      };
+      const storeLayer = Layer.mock(VmAgentWorkspaceStore)({
+        listRunObservations: () =>
+          Effect.succeed([
+            {
+              run: runningRun,
+              projectionState: scenario.state,
+              projectionTurnId: "turn-completed",
+              assistantText: "Dashboard summary ready.",
+            },
+          ]),
+        getTask: () => Effect.succeed(Option.some(runTask)),
+        claimNextDue: () => Effect.succeed(Option.none()),
+        completeRun: () =>
+          Effect.sync(() => order.push("complete")).pipe(
+            Effect.andThen(Deferred.succeed(completed, undefined)),
+            Effect.asVoid,
+          ),
+      });
+      const workspaceLayer = Layer.mock(VmAgentWorkspace)({
+        snapshot: () =>
+          Effect.succeed({
+            type: "snapshot" as const,
             vmAgentId,
-            enabled: true,
-            taskCompletions: true,
-            taskFailures: true,
-            agentMessages: true,
-            updatedAt: iso,
-          },
-        }),
-      notify: () => Effect.sync(() => order.push("notify")).pipe(Effect.as(true)),
-      refresh: () => Effect.void,
-    });
-    const dependencies = Layer.mergeAll(
-      storeLayer,
-      workspaceLayer,
-      Layer.mock(VmAgentStore)({}),
-      Layer.mock(ProjectionSnapshotQuery)({}),
-      Layer.mock(OrchestrationEngineService)({}),
-      collaborationLayer,
-    );
-    const schedulerLayer = VmAgentTaskSchedulerLive.pipe(Layer.provide(dependencies));
+            tasks: [runTask],
+            runs: [runningRun],
+            artifact: null,
+            notifications: [],
+            blockers: [],
+            notificationPreferences: {
+              vmAgentId,
+              enabled: true,
+              taskCompletions: true,
+              taskFailures: true,
+              agentMessages: true,
+              updatedAt: iso,
+            },
+          }),
+        notify: () => Effect.sync(() => order.push("notify")).pipe(Effect.as(true)),
+        refresh: () => Effect.void,
+      });
+      const dependencies = Layer.mergeAll(
+        storeLayer,
+        workspaceLayer,
+        Layer.mock(VmAgentStore)({}),
+        Layer.mock(ProjectionSnapshotQuery)({}),
+        Layer.mock(OrchestrationEngineService)({}),
+        collaborationLayer,
+      );
+      const schedulerLayer = VmAgentTaskSchedulerLive.pipe(Layer.provide(dependencies));
 
-    yield* Effect.gen(function* () {
-      const scheduler = yield* VmAgentTaskScheduler;
-      yield* scheduler.start();
-      yield* Deferred.await(completed);
-      assert.deepStrictEqual(order, ["notify", "complete"]);
-    }).pipe(Effect.provide(schedulerLayer), Effect.scoped);
-  }),
-);
+      yield* Effect.gen(function* () {
+        const scheduler = yield* VmAgentTaskScheduler;
+        yield* scheduler.start();
+        yield* Deferred.await(completed);
+        assert.deepStrictEqual(order, [...scenario.order]);
+      }).pipe(Effect.provide(schedulerLayer), Effect.scoped);
+    }),
+  );
+}
 
 it.effect("re-arms a pending delegation follow-up after the current turn settles", () =>
   Effect.gen(function* () {
@@ -1093,7 +1119,9 @@ it.effect(
             }),
         }),
       );
-      const testLayer = VmAgentTaskSchedulerLiveBase.pipe(Layer.provideMerge(dependencies));
+      const testLayer = VmAgentTaskSchedulerLiveBase.pipe(
+        Layer.provideMerge(Layer.merge(dependencies, ServerSettingsService.layerTest())),
+      );
 
       yield* Effect.gen(function* () {
         const collaborationUpdates = yield* VmAgentCollaboration;

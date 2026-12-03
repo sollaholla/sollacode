@@ -4,6 +4,7 @@ import {
   isLoopbackHost,
   isPreviewableUrl,
   isPublicWebPreviewUrl,
+  normalizePreviewPressKey,
   normalizePreviewUrl,
   PreviewUrlNormalizationError,
   restartSafePreviewUrl,
@@ -170,5 +171,15 @@ describe("restartSafePreviewUrl", () => {
     expect(restartSafePreviewUrl("file:///tmp/callback?code=secret")).toBe(
       "file:///tmp/callback?code=secret",
     );
+  });
+});
+
+describe("normalizePreviewPressKey", () => {
+  it("normalizes Space aliases while leaving other keys unchanged", () => {
+    expect(normalizePreviewPressKey(" ")).toBe("Space");
+    expect(normalizePreviewPressKey("Spacebar")).toBe("Space");
+    expect(normalizePreviewPressKey("Space")).toBe("Space");
+    expect(normalizePreviewPressKey("Enter")).toBe("Enter");
+    expect(normalizePreviewPressKey("a")).toBe("a");
   });
 });

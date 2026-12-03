@@ -328,6 +328,12 @@ export function createVcsEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: invalidateRefs,
     }),
+    discardFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:discard-file",
+      tag: WS_METHODS.vcsDiscardFile,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+    }),
     init: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:init",
       tag: WS_METHODS.vcsInit,

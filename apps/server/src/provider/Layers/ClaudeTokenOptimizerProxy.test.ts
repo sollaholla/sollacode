@@ -132,6 +132,72 @@ describe("ClaudeTokenOptimizerProxy", () => {
     ]);
   });
 
+  it("holds the request-level effort of an Auto session and leaves other requests alone", async () => {
+    const received: Array<{ path: string; contentLength: number; bytes: number; body: unknown }> =
+      [];
+    const upstream = NodeHttp.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks);
+        received.push({
+          path: req.url ?? "",
+          contentLength: Number(req.headers["content-length"]),
+          bytes: raw.byteLength,
+          body: JSON.parse(raw.toString("utf8")) as unknown,
+        });
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) =>
+          upstream.close((error) => (error ? reject(error) : resolve())),
+        ),
+    );
+
+    const state: Parameters<typeof startClaudeTokenOptimizerProxy>[0]["state"] = {
+      enabled: false,
+      activeTurnId: TurnId.make("turn-pinned-effort"),
+      pinnedEffort: "high",
+    };
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-pinned-effort"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: upstreamUrl,
+      state,
+      onApplied: () => undefined,
+    });
+    cleanup.push(() => proxy.close());
+
+    // A side request with no effort inside the conversation keeps its own value.
+    const plain = {
+      messages: [{ role: "user", content: "title?" }],
+      output_config: { effort: "low" },
+    };
+    await postJson(`${proxy.baseUrl}/v1/messages`, plain);
+    expect(received[0]?.body).toEqual(plain);
+    expect(state.perMessageEffort).toBeUndefined();
+
+    const conversation = {
+      messages: [
+        { role: "user", content: "Status?" },
+        { role: "system", content: [], output_config: { effort: "low" } },
+      ],
+      output_config: { effort: "low" },
+    };
+    await postJson(`${proxy.baseUrl}/v1/messages?beta=true`, conversation);
+    expect(received[1]?.body).toEqual({ ...conversation, output_config: { effort: "high" } });
+    // The rewritten body is longer than the one the CLI sent.
+    expect(received[1]?.contentLength).toBe(received[1]?.bytes);
+    expect(state.perMessageEffort).toBe(true);
+
+    await postJson(`${proxy.baseUrl}/v1/messages/count_tokens`, conversation);
+    expect(received[2]?.body).toEqual(conversation);
+  });
+
   it("retries an upstream reset after headers but before the first response byte", async () => {
     let requests = 0;
     const upstream = NodeHttp.createServer((_req, res) => {

@@ -1,12 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - A long-lived native input helper needs bidirectional stdio, private helper scripts, and per-command acknowledgements.
-// @effect-diagnostics globalTimers:off - Each native input acknowledgement has a short transport timeout.
+// @effect-diagnostics globalTimers:off globalDate:off - Each native input acknowledgement has a short transport timeout and pipe reconnect backoff.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
 import type { DesktopRemoteControlInput } from "@t3tools/contracts";
+
+import { WINDOWS_ELEVATION_PIPE_PATH } from "./HostElevationManager.ts";
 
 const MACOS_REMOTE_INPUT_SOURCE = String.raw`
 ObjC.import("ApplicationServices");
@@ -255,13 +258,35 @@ function postKey(input) {
 
 var systemEventsApp = null;
 
-// Literal text from touch keyboards. System Events types with the active
-// layout, which is exactly the behaviour a code table cannot give.
+// Literal text from touch keyboards and shifted characters. Prefer
+// CGEventKeyboardSetUnicodeString so text types layout-independently even in
+// password fields where System Events is blocked by Secure Event Input; fall
+// back to System Events only if the CoreGraphics unicode helper is unavailable.
 function postText(input) {
+  var text = String(input.text || "");
+  if (text.length === 0) return;
+  try {
+    for (var i = 0; i < text.length; i += 1) {
+      var codeUnit = text.charCodeAt(i);
+      var down = $.CGEventCreateKeyboardEvent(null, 0, true);
+      var up = $.CGEventCreateKeyboardEvent(null, 0, false);
+      var buf = Ref("uint16");
+      buf[0] = codeUnit;
+      $.CGEventKeyboardSetUnicodeString(down, 1, buf);
+      $.CGEventKeyboardSetUnicodeString(up, 1, buf);
+      $.CGEventSetFlags(down, 0);
+      $.CGEventSetFlags(up, 0);
+      $.CGEventPost($.kCGHIDEventTap, down);
+      $.CGEventPost($.kCGHIDEventTap, up);
+    }
+    return;
+  } catch (error) {
+    // Fall back to System Events if JXA Ref/CGEventKeyboardSetUnicodeString fails.
+  }
   if (systemEventsApp === null) {
     systemEventsApp = Application("System Events");
   }
-  systemEventsApp.keystroke(input.text);
+  systemEventsApp.keystroke(text);
 }
 
 function resetInput() {
@@ -1219,6 +1244,8 @@ export interface RemoteInputSendResult {
   readonly blocked?: RemoteInputBlockReason;
   /** Windows only: whether UAC still draws on the secure desktop. */
   readonly secureDesktopPrompt?: boolean;
+  /** Windows only: true while the elevated SYSTEM service is driving WinSta0\Winlogon. */
+  readonly secureDesktopActive?: boolean;
 }
 
 export interface RemoteInputHostState {
@@ -1226,6 +1253,8 @@ export interface RemoteInputHostState {
   readonly blocked?: RemoteInputBlockReason;
   /** Windows only: whether UAC still draws on the secure desktop. */
   readonly secureDesktopPrompt?: boolean;
+  /** Windows only: true while the elevated SYSTEM service is driving WinSta0\Winlogon. */
+  readonly secureDesktopActive?: boolean;
   /** Host cursor as a CSS cursor keyword ("default", "text", "none", …). */
   readonly cursor?: string;
 }
@@ -1238,6 +1267,130 @@ interface RemoteInputReply {
   readonly blocked?: string;
   readonly cursor?: string;
   readonly secureDesktopPrompt?: boolean;
+  readonly secureDesktopActive?: boolean;
+}
+
+export interface RemoteInputPipeSession {
+  readonly writeLine: (line: string, onError: (cause: Error) => void) => void;
+  readonly onLine: (handler: (line: string) => void) => void;
+  readonly onClose: (handler: () => void) => void;
+  readonly close: () => void;
+}
+
+export type ConnectElevatedRemoteInputPipe = () => Promise<RemoteInputPipeSession | null>;
+
+const ELEVATED_PIPE_HANDSHAKE_TIMEOUT_MS = 1_200;
+const ELEVATED_PIPE_RETRY_BACKOFF_MS = 5_000;
+const ELEVATED_PIPE_MISS_BACKOFF_MS = 10_000;
+
+function connectDefaultWindowsElevatedPipe(): Promise<RemoteInputPipeSession | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = NodeNet.createConnection(WINDOWS_ELEVATION_PIPE_PATH);
+    let handshakeBuffer = "";
+    const finish = (session: RemoteInputPipeSession | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!session) {
+        try {
+          socket.destroy();
+        } catch {
+          // Ignore teardown errors on failed handshake.
+        }
+      }
+      resolve(session);
+    };
+    const timer = setTimeout(() => finish(null), ELEVATED_PIPE_HANDSHAKE_TIMEOUT_MS);
+
+    const onHandshakeError = () => finish(null);
+    const onHandshakeEnd = () => finish(null);
+    const onHandshakeData = (chunk: Buffer | string) => {
+      handshakeBuffer += String(chunk);
+      const newline = handshakeBuffer.indexOf("\n");
+      if (newline < 0) return;
+      const firstLine = handshakeBuffer.slice(0, newline).trim();
+      const remainder = handshakeBuffer.slice(newline + 1);
+      socket.off("data", onHandshakeData);
+      socket.off("error", onHandshakeError);
+      socket.off("end", onHandshakeEnd);
+      try {
+        const parsed = JSON.parse(firstLine) as {
+          readonly ok?: unknown;
+          readonly ready?: unknown;
+        };
+        if (parsed.ok !== true || parsed.ready !== true) {
+          finish(null);
+          return;
+        }
+      } catch {
+        finish(null);
+        return;
+      }
+
+      let lineHandler: ((line: string) => void) | null = null;
+      let closeHandler: (() => void) | null = null;
+      let closed = false;
+      let pending = remainder;
+
+      const emitLines = () => {
+        if (!lineHandler) return;
+        let idx = pending.indexOf("\n");
+        while (idx >= 0) {
+          const line = pending.slice(0, idx).trim();
+          pending = pending.slice(idx + 1);
+          if (line.length > 0) lineHandler(line);
+          idx = pending.indexOf("\n");
+        }
+      };
+
+      const handleClose = () => {
+        if (closed) return;
+        closed = true;
+        closeHandler?.();
+      };
+
+      socket.on("data", (chunk: Buffer | string) => {
+        pending += String(chunk);
+        emitLines();
+      });
+      socket.once("error", handleClose);
+      socket.once("close", handleClose);
+      socket.once("end", handleClose);
+
+      finish({
+        writeLine: (line, onError) => {
+          socket.write(`${line}\n`, (cause) => {
+            if (cause) onError(cause);
+          });
+        },
+        onLine: (handler) => {
+          lineHandler = handler;
+          emitLines();
+        },
+        onClose: (handler) => {
+          closeHandler = handler;
+          if (closed) handler();
+        },
+        close: () => {
+          closed = true;
+          try {
+            socket.end();
+            socket.destroy();
+          } catch {
+            // Ignore teardown errors.
+          }
+        },
+      });
+    };
+
+    socket.once("error", onHandshakeError);
+    socket.once("end", onHandshakeEnd);
+    socket.on("data", onHandshakeData);
+    socket.once("connect", () => {
+      socket.write(`${JSON.stringify({ kind: "remote-input-session" })}\n`);
+    });
+  });
 }
 
 /** Helper output crosses a process boundary; accept only cursor keywords. */
@@ -1302,13 +1455,32 @@ export function remoteInputCommand(platform: NodeJS.Platform): {
 
 export class RemoteInputController {
   private child: NodeChildProcess.ChildProcessWithoutNullStreams | null = null;
+  private elevatedPipe: RemoteInputPipeSession | null = null;
+  private elevatedConnectAttempt: Promise<RemoteInputPipeSession | null> | null = null;
+  private elevatedRetryAfterMs = 0;
+  private secureDesktopActive = false;
   private nextCommandId = 1;
   private readonly pending = new Map<number, PendingCommand>();
   private stderrTail = "";
   private readonly platform: NodeJS.Platform;
+  private readonly connectElevatedPipe: ConnectElevatedRemoteInputPipe | null;
 
-  constructor(platform: NodeJS.Platform) {
+  constructor(
+    platform: NodeJS.Platform,
+    options: { readonly connectElevatedPipe?: ConnectElevatedRemoteInputPipe | null } = {},
+  ) {
     this.platform = platform;
+    this.connectElevatedPipe =
+      options.connectElevatedPipe !== undefined
+        ? options.connectElevatedPipe
+        : platform === "win32"
+          ? connectDefaultWindowsElevatedPipe
+          : null;
+  }
+
+  /** True when the Windows elevated SYSTEM worker is currently driving WinSta0\Winlogon. */
+  get isSecureDesktopActive(): boolean {
+    return this.secureDesktopActive;
   }
 
   /**
@@ -1322,13 +1494,24 @@ export class RemoteInputController {
    */
   async send(input: DesktopRemoteControlInput["input"]): Promise<RemoteInputSendResult> {
     const reply = await this.sendCommand({ kind: "input", input });
+    this.secureDesktopActive = reply.secureDesktopActive === true;
     const blocked = asBlockReason(reply.blocked);
-    if (!blocked) return { delivered: true };
+    if (!blocked) {
+      return {
+        delivered: true,
+        ...(typeof reply.secureDesktopActive === "boolean"
+          ? { secureDesktopActive: reply.secureDesktopActive }
+          : {}),
+      };
+    }
     return {
       delivered: false,
       blocked,
       ...(typeof reply.secureDesktopPrompt === "boolean"
         ? { secureDesktopPrompt: reply.secureDesktopPrompt }
+        : {}),
+      ...(typeof reply.secureDesktopActive === "boolean"
+        ? { secureDesktopActive: reply.secureDesktopActive }
         : {}),
     };
   }
@@ -1338,7 +1521,7 @@ export class RemoteInputController {
   }
 
   async reset(): Promise<void> {
-    if (!this.child || this.child.exitCode !== null) return;
+    if (!this.elevatedPipe && (!this.child || this.child.exitCode !== null)) return;
     await this.sendCommand({ kind: "reset" });
   }
 
@@ -1363,6 +1546,7 @@ export class RemoteInputController {
    */
   async readHostState(): Promise<RemoteInputHostState> {
     const reply = await this.sendCommand({ kind: "cursor" });
+    this.secureDesktopActive = reply.secureDesktopActive === true;
     const blocked = asBlockReason(reply.blocked);
     const cursor = asCursorShape(reply.cursor);
     return {
@@ -1372,16 +1556,102 @@ export class RemoteInputController {
       ...(typeof reply.secureDesktopPrompt === "boolean"
         ? { secureDesktopPrompt: reply.secureDesktopPrompt }
         : {}),
+      ...(typeof reply.secureDesktopActive === "boolean"
+        ? { secureDesktopActive: reply.secureDesktopActive }
+        : {}),
     };
   }
 
   async dispose(): Promise<void> {
+    const pipe = this.elevatedPipe;
     const child = this.child;
-    if (!child) return;
-    await this.reset().catch(() => undefined);
-    child.stdin.end();
-    child.kill();
-    if (this.child === child) this.child = null;
+    this.secureDesktopActive = false;
+    if (pipe || child) {
+      await this.reset().catch(() => undefined);
+    }
+    if (pipe) {
+      this.elevatedPipe = null;
+      pipe.close();
+    }
+    if (child) {
+      child.stdin.end();
+      child.kill();
+      if (this.child === child) this.child = null;
+    }
+  }
+
+  private handleReplyLine(line: string): void {
+    let reply: RemoteInputReply;
+    try {
+      reply = JSON.parse(line) as RemoteInputReply;
+    } catch {
+      return;
+    }
+    const pending = this.pending.get(reply.id);
+    if (!pending) return;
+    clearTimeout(pending.timeout);
+    this.pending.delete(reply.id);
+    if (reply.ok) pending.resolve(reply);
+    else pending.reject(new Error(reply.error?.trim() || "The host rejected remote input."));
+  }
+
+  private rejectAllPending(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timeout);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  private async ensureElevatedPipe(): Promise<RemoteInputPipeSession | null> {
+    if (this.elevatedPipe) return this.elevatedPipe;
+    if (!this.connectElevatedPipe) return null;
+    if (Date.now() < this.elevatedRetryAfterMs) return null;
+    if (this.elevatedConnectAttempt) return this.elevatedConnectAttempt;
+
+    const connect = this.connectElevatedPipe;
+    const attempt: Promise<RemoteInputPipeSession | null> = (async () => {
+      try {
+        const session = await connect();
+        if (!session) {
+          this.elevatedRetryAfterMs = Date.now() + ELEVATED_PIPE_MISS_BACKOFF_MS;
+          return null;
+        }
+        // Release any fallback child once the elevated SYSTEM session is ready so
+        // pressed-key state never splits across two helpers.
+        const oldChild = this.child;
+        if (oldChild && oldChild.exitCode === null) {
+          this.child = null;
+          try {
+            oldChild.stdin.end();
+            oldChild.kill();
+          } catch {
+            // Best-effort teardown of fallback child.
+          }
+        }
+        this.elevatedPipe = session;
+        session.onLine((line) => this.handleReplyLine(line));
+        session.onClose(() => {
+          if (this.elevatedPipe !== session) return;
+          this.elevatedPipe = null;
+          this.secureDesktopActive = false;
+          this.elevatedRetryAfterMs = Date.now() + ELEVATED_PIPE_RETRY_BACKOFF_MS;
+          this.rejectAllPending(new Error("The elevated remote-input helper disconnected."));
+        });
+        return session;
+      } catch {
+        this.elevatedRetryAfterMs = Date.now() + ELEVATED_PIPE_MISS_BACKOFF_MS;
+        return null;
+      }
+    })();
+
+    this.elevatedConnectAttempt = attempt;
+    void attempt.finally(() => {
+      if (this.elevatedConnectAttempt === attempt) {
+        this.elevatedConnectAttempt = null;
+      }
+    });
+    return attempt;
   }
 
   private ensureChild(): NodeChildProcess.ChildProcessWithoutNullStreams {
@@ -1395,20 +1665,7 @@ export class RemoteInputController {
     this.stderrTail = "";
 
     const lines = NodeReadline.createInterface({ input: child.stdout });
-    lines.on("line", (line) => {
-      let reply: RemoteInputReply;
-      try {
-        reply = JSON.parse(line) as RemoteInputReply;
-      } catch {
-        return;
-      }
-      const pending = this.pending.get(reply.id);
-      if (!pending) return;
-      clearTimeout(pending.timeout);
-      this.pending.delete(reply.id);
-      if (reply.ok) pending.resolve(reply);
-      else pending.reject(new Error(reply.error?.trim() || "The host rejected remote input."));
-    });
+    lines.on("line", (line) => this.handleReplyLine(line));
     child.stderr.on("data", (chunk: Buffer | string) => {
       this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2_000);
     });
@@ -1420,32 +1677,46 @@ export class RemoteInputController {
           ? `The remote-input helper stopped: ${detail}`
           : "The remote-input helper stopped unexpectedly.",
       );
-      for (const pending of this.pending.values()) {
-        clearTimeout(pending.timeout);
-        pending.reject(error);
-      }
-      this.pending.clear();
+      this.rejectAllPending(error);
     };
     child.once("error", rejectPending);
     child.once("exit", rejectPending);
     return child;
   }
 
-  private sendCommand(
+  private async sendCommand(
     command:
       | { readonly kind: "input"; readonly input: DesktopRemoteControlInput["input"] }
       | { readonly kind: "reset" }
       | { readonly kind: "cursor" },
   ): Promise<RemoteInputReply> {
-    const child = this.ensureChild();
+    const elevatedPipe = await this.ensureElevatedPipe();
     const id = this.nextCommandId++;
+    const payload = JSON.stringify({ id, ...command });
+
+    if (elevatedPipe) {
+      return new Promise<RemoteInputReply>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error("The elevated host helper did not acknowledge remote input in time."));
+        }, 3_000);
+        this.pending.set(id, { resolve, reject, timeout });
+        elevatedPipe.writeLine(payload, (cause) => {
+          clearTimeout(timeout);
+          this.pending.delete(id);
+          reject(cause);
+        });
+      });
+    }
+
+    const child = this.ensureChild();
     return new Promise<RemoteInputReply>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error("The host did not acknowledge remote input in time."));
       }, 3_000);
       this.pending.set(id, { resolve, reject, timeout });
-      child.stdin.write(`${JSON.stringify({ id, ...command })}\n`, (cause) => {
+      child.stdin.write(`${payload}\n`, (cause) => {
         if (!cause) return;
         clearTimeout(timeout);
         this.pending.delete(id);

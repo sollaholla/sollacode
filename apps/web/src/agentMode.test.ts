@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { AGENT_STOP_TOKEN } from "@t3tools/shared/agentMode";
+import {
+  AGENT_CONTINUE_PROMPT_WITH_RULES,
+  AGENT_MODE_RULES,
+  AGENT_STOP_TOKEN,
+} from "@t3tools/shared/agentMode";
 
 import {
   AGENT_CONTINUE_PROMPT,
@@ -22,6 +26,8 @@ import {
 describe("isAgentContinuePrompt", () => {
   it("only identifies the app-authored Agent mode continuation", () => {
     expect(isAgentContinuePrompt(AGENT_CONTINUE_PROMPT)).toBe(true);
+    // Messages stored by earlier builds keep their label.
+    expect(isAgentContinuePrompt(AGENT_CONTINUE_PROMPT_WITH_RULES)).toBe(true);
     expect(isAgentContinuePrompt(`prefix ${AGENT_CONTINUE_PROMPT}`)).toBe(false);
     expect(isAgentContinuePrompt("Agent auto-resuming")).toBe(false);
   });
@@ -141,33 +147,42 @@ describe("buildAgentAnswers", () => {
 });
 
 describe("AGENT_CONTINUE_PROMPT", () => {
-  it("names the stop token so the model knows how to end the loop", () => {
+  it("is one short line that names the stop token", () => {
+    // Every unanswered copy stays in the provider's context; with the old
+    // 1,400-character text a run of failed turns stacked up thousands of tokens.
     expect(AGENT_CONTINUE_PROMPT).toContain(AGENT_STOP_TOKEN);
-    expect(AGENT_CONTINUE_PROMPT).toContain("autonomously");
-  });
-
-  it("offers finishing as a legitimate exit, not only being blocked", () => {
-    // The earlier wording told the model to stop only if it "absolutely CAN
-    // NOT continue", which contradicted the completion exit offered in the
-    // same sentence — a diligent model can always find more polish, so it
-    // would never sign off at all.
-    expect(AGENT_CONTINUE_PROMPT.toLowerCase()).toContain("finish");
-    expect(AGENT_CONTINUE_PROMPT).not.toContain("absolutely CAN NOT");
-  });
-
-  it("treats the stop token as verified completion rather than a pause between passes", () => {
-    expect(AGENT_CONTINUE_PROMPT).toContain("strict completion signal, not a pause button");
-    expect(AGENT_CONTINUE_PROMPT).toContain("every requested deliverable and acceptance criterion");
-    expect(AGENT_CONTINUE_PROMPT).toContain("sweep, iteration, phase, or milestone");
-    expect(AGENT_CONTINUE_PROMPT).toContain("diminishing returns");
-    expect(AGENT_CONTINUE_PROMPT).toContain("failed check");
-    expect(AGENT_CONTINUE_PROMPT).toContain("unverified claim");
-    expect(AGENT_CONTINUE_PROMPT).toContain("planned step remains");
-    expect(AGENT_CONTINUE_PROMPT).toContain("exhausted safe alternatives");
-    expect(AGENT_CONTINUE_PROMPT).toContain("honors that stop signal immediately");
-    expect(AGENT_CONTINUE_PROMPT).not.toContain("final completion audit");
+    expect(AGENT_CONTINUE_PROMPT.length).toBeLessThan(80);
   });
 });
+
+for (const [name, rules] of [
+  ["AGENT_MODE_RULES", AGENT_MODE_RULES],
+  ["AGENT_CONTINUE_PROMPT_WITH_RULES", AGENT_CONTINUE_PROMPT_WITH_RULES],
+] as const) {
+  describe(name, () => {
+    it("names the stop token so the model knows how to end the loop", () => {
+      expect(rules).toContain(AGENT_STOP_TOKEN);
+    });
+
+    it("offers finishing as a legitimate exit, not only being blocked", () => {
+      // The earlier wording told the model to stop only if it "absolutely CAN
+      // NOT continue", so a diligent model never signed off at all.
+      expect(rules.toLowerCase()).toContain("finish");
+      expect(rules).not.toContain("absolutely CAN NOT");
+    });
+
+    it("treats the stop token as verified completion rather than a pause between passes", () => {
+      expect(rules).toContain("strict completion signal, not a pause button");
+      expect(rules).toContain("every requested deliverable and acceptance criterion");
+      expect(rules).toContain("diminishing returns");
+      expect(rules).toContain("failed check");
+      expect(rules).toContain("unverified claim");
+      expect(rules).toContain("planned step remains");
+      expect(rules).toContain("exhausted safe alternatives");
+      expect(rules).toContain("immediately");
+    });
+  });
+}
 
 describe("shouldAnnounceAgentAutoResume", () => {
   const base = { pending: true, isWorking: false, hasRunningBackgroundTask: false };

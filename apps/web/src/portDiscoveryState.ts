@@ -25,7 +25,11 @@ export function useThreadDiscoveredPorts(input: {
   return useMemo(
     () =>
       input.threadId
-        ? ports.filter((port) => port.terminal?.threadId === input.threadId)
+        ? ports.filter(
+            (port) =>
+              port.terminal?.threadId === input.threadId ||
+              port.startedByThreadId === input.threadId,
+          )
         : EMPTY_PORTS,
     [input.threadId, ports],
   );

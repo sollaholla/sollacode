@@ -13,6 +13,7 @@ import type {
 import {
   BrowserSignInPrompts,
   isPersonOnlySignInOrigin,
+  isSameCredentialSite,
   type SignInPromptDependencies,
 } from "./browserSignInPrompts.ts";
 
@@ -267,7 +268,195 @@ describe("fill a saved password", () => {
     expect(prompts).toMatchObject([{ kind: "fill-saved", username: "me@example.com" }]);
     expect(fillForPerson).not.toHaveBeenCalled();
     await subject.answer("prompt-1", "accept");
-    expect(fillForPerson).toHaveBeenCalledWith("tab", "hunter2");
+    expect(fillForPerson).toHaveBeenCalledWith("tab", SITE, "hunter2", "me@example.com");
+  });
+
+  it("accepts a remote fill only once and only for the tab that raised it", async () => {
+    saved = [{ summary: summary({}), secret: "fake-password" }];
+    const subject = makePrompts();
+    await subject.notePage(page(SITE, true));
+    await expect(subject.answer("prompt-1", "accept", "some-other-tab")).rejects.toThrow(
+      "The saved login is no longer available for this browser tab.",
+    );
+    expect(fillForPerson).not.toHaveBeenCalled();
+    await subject.answer("prompt-1", "accept", "tab");
+    expect(fillForPerson).toHaveBeenCalledWith("tab", SITE, "fake-password", "me@example.com");
+    await expect(subject.answer("prompt-1", "accept", "tab")).rejects.toThrow();
+    expect(fillForPerson).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports when a saved password is removed before a remote fill", async () => {
+    saved = [{ summary: summary({}), secret: "fake-password" }];
+    const subject = makePrompts();
+    await subject.notePage(page(SITE, true));
+    saved = [];
+
+    await expect(subject.answer("prompt-1", "accept", "tab")).rejects.toThrow(
+      "The saved login is no longer available.",
+    );
+    expect(fillForPerson).not.toHaveBeenCalled();
+  });
+
+  it("offers every saved password for an origin as selectable choices", async () => {
+    saved = [
+      {
+        summary: summary({ id: "cred-work", label: "Work", username: "work@example.com" }),
+        secret: "work-secret",
+      },
+      {
+        summary: summary({
+          id: "cred-personal",
+          label: "Personal",
+          username: "personal@example.com",
+        }),
+        secret: "personal-secret",
+      },
+    ];
+    const subject = makePrompts();
+    await subject.notePage(page(SITE, true));
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0];
+    expect(prompt?.kind).toBe("fill-saved");
+    if (prompt?.kind !== "fill-saved") throw new Error("expected fill-saved");
+    expect(prompt.choices).toHaveLength(2);
+    expect(prompt.choices?.map((choice) => choice.username)).toEqual([
+      "work@example.com",
+      "personal@example.com",
+    ]);
+
+    const secondChoice = prompt.choices?.[1];
+    if (!secondChoice) throw new Error("missing second choice");
+    await subject.answer(secondChoice.promptId, "accept");
+    expect(fillForPerson).toHaveBeenCalledWith(
+      "tab",
+      SITE,
+      "personal-secret",
+      "personal@example.com",
+    );
+    expect(prompts).toEqual([]);
+
+    // Sibling choice actions were cleaned up once the prompt closed.
+    fillForPerson.mockClear();
+    await subject.answer(prompt.choices![0]!.promptId, "accept");
+    expect(fillForPerson).not.toHaveBeenCalled();
+  });
+
+  it("offers same-site saved passwords (e.g. apex and sign-in subdomain) as selectable choices", async () => {
+    saved = [
+      {
+        summary: summary({
+          id: "cred-apex",
+          origin: "https://example.com",
+          label: "Personal",
+          username: "personal@example.com",
+        }),
+        secret: "apex-secret",
+      },
+      {
+        summary: summary({
+          id: "cred-signin",
+          origin: "https://accounts.example.com",
+          label: "Work",
+          username: "work@example.com",
+        }),
+        secret: "signin-secret",
+      },
+      {
+        summary: summary({
+          id: "cred-other-site",
+          origin: "https://other.test",
+          label: "Other",
+          username: "other@other.test",
+        }),
+        secret: "other-secret",
+      },
+    ];
+    const readSecretCalls: Array<{ id: string; origin: string }> = [];
+    let sequence = 0;
+    const subject = new BrowserSignInPrompts({
+      listCredentials: async () => saved.map((entry) => entry.summary),
+      listCredentialsForOrigin: async (origin) =>
+        saved.filter((entry) => entry.summary.origin === origin).map((entry) => entry.summary),
+      readSecret: async (id, origin) => {
+        readSecretCalls.push({ id, origin });
+        return (
+          saved.find((entry) => entry.summary.id === id && entry.summary.origin === origin)
+            ?.secret ?? null
+        );
+      },
+      saveCredential: saveCredential as unknown as SignInPromptDependencies["saveCredential"],
+      setPrompts: (_tabId, next) => {
+        prompts = next;
+      },
+      fillForPerson: fillForPerson as unknown as SignInPromptDependencies["fillForPerson"],
+      profileKindOf: () => kind,
+      findLiveElsewhere: () => liveElsewhere,
+      linkAccount: linkAccount as unknown as SignInPromptDependencies["linkAccount"],
+      newestLiveIdentity: () => "resolved@example.com",
+      neverListPath: NodePath.join(directory, "never.json"),
+      newId: () => `prompt-${++sequence}`,
+      nowMs: () => clock,
+      onFailure: () => undefined,
+    });
+
+    await subject.notePage(page("https://accounts.example.com", true));
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0];
+    expect(prompt?.kind).toBe("fill-saved");
+    if (prompt?.kind !== "fill-saved") throw new Error("expected fill-saved");
+    // Exact-origin match comes first, followed by the same-site apex credential.
+    expect(prompt.choices?.map((choice) => choice.credentialId)).toEqual([
+      "cred-signin",
+      "cred-apex",
+    ]);
+
+    const apexChoice = prompt.choices?.[1];
+    if (!apexChoice) throw new Error("missing apex choice");
+    await subject.answer(apexChoice.promptId, "accept", "tab");
+    expect(readSecretCalls).toEqual([{ id: "cred-apex", origin: "https://example.com" }]);
+    expect(fillForPerson).toHaveBeenCalledWith(
+      "tab",
+      "https://accounts.example.com",
+      "apex-secret",
+      "personal@example.com",
+    );
+  });
+
+  it("clears a stale fill-saved prompt once the password field disappears", async () => {
+    saved = [{ summary: summary({}), secret: "hunter2" }];
+    const subject = makePrompts();
+    await subject.notePage(page(SITE, true));
+    expect(prompts).toHaveLength(1);
+
+    await subject.notePage(page(SITE, false));
+    expect(prompts).toEqual([]);
+  });
+
+  it("still asks to save a password even when a PIN code exists on the same site", async () => {
+    saved = [{ summary: summary({ kind: "code", username: "me@example.com" }), secret: "hunter2" }];
+    const subject = makePrompts();
+    subject.noteAttempt(attempt());
+    await subject.notePage(page(SITE, false));
+    expect(prompts).toMatchObject([{ kind: "remember", origin: SITE, update: false }]);
+  });
+
+  it("drops an abandoned attempt on another site so saved logins for the new site can show", async () => {
+    saved = [
+      {
+        summary: summary({
+          id: "cred-other",
+          origin: "https://other.test",
+          username: "a@other.test",
+        }),
+        secret: "other-secret",
+      },
+    ];
+    const subject = makePrompts();
+    subject.noteAttempt(attempt({ origin: SITE }));
+    await subject.notePage(page("https://other.test", true));
+    expect(prompts).toMatchObject([
+      { kind: "fill-saved", origin: "https://other.test", username: "a@other.test" },
+    ]);
   });
 
   it("does not offer a PIN as a password", async () => {
@@ -284,6 +473,19 @@ describe("fill a saved password", () => {
     await subject.notePage(page(SITE, true));
     expect(prompts).toHaveLength(1);
     expect(prompts[0]?.id).toBe("prompt-1");
+  });
+});
+
+describe("isSameCredentialSite", () => {
+  it("matches HTTPS subdomains and apex on the same registrable site while isolating public suffixes", () => {
+    expect(isSameCredentialSite("https://accounts.google.com", "https://google.com")).toBe(true);
+    expect(isSameCredentialSite("https://login.example.com", "https://app.example.com")).toBe(true);
+    expect(isSameCredentialSite("https://a.github.io", "https://b.github.io")).toBe(false);
+    expect(isSameCredentialSite("https://a.vercel.app", "https://b.vercel.app")).toBe(false);
+    expect(isSameCredentialSite("https://accounts.example.com", "http://example.com")).toBe(false);
+    expect(isSameCredentialSite("http://localhost:3000", "http://localhost:4000")).toBe(false);
+    expect(isSameCredentialSite("http://localhost:3000", "http://localhost:3000")).toBe(true);
+    expect(isSameCredentialSite("https://evil-google.com", "https://google.com")).toBe(false);
   });
 });
 

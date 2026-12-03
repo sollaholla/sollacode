@@ -1,4 +1,5 @@
 import type { OrchestrationThreadShell, ThreadId } from "@t3tools/contracts";
+import { threadRenameIdentityFields } from "@t3tools/shared/threadTitleAliases";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 
 import type { RelatedChatSummary, ThreadRelationship } from "./types.ts";
@@ -27,6 +28,7 @@ export const relatedChatSummary = (
 ): RelatedChatSummary => ({
   threadId: target.id,
   title: target.title,
+  ...threadRenameIdentityFields(target.previousTitles),
   relationship: directRelationship(caller, target),
   isSideChat: target.isSideChat === true,
   parentThreadId: parentThreadId(target),

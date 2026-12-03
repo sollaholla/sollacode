@@ -1,6 +1,9 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
+import { AGENT_MODE_RULES } from "@t3tools/shared/agentMode";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
+import { LOCAL_SERVER_POLICY } from "./sollaThreadTag.ts";
+import { SYSTEM_PROMPT_MEMORY_POLICY, WORKSPACE_STORAGE_POLICY } from "./workspaceStoragePolicy.ts";
 
 const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -13,6 +16,18 @@ ${T3_BROWSER_CONTROL_POLICY}
 After opening or selecting a tab, use \`preview_navigate\`, \`preview_snapshot\`, and the focused interaction tools. Prefer snapshot-provided locators over coordinates.
 
 Treat \`preview_open\` lifecycle results as authoritative. If it returns \`selection-required\`, choose an offered tab ID to reuse or explicitly request a new tab on the next call. If it reports that it created a tab, reuse that tab for the browsing task and call \`preview_close\` with its exact ID when the task is finished. Never close a reused tab merely as cleanup.
+
+## Servers you start
+
+${LOCAL_SERVER_POLICY}
+
+## Storage and workspace organization
+
+${WORKSPACE_STORAGE_POLICY}
+
+## Standing instructions
+
+${SYSTEM_PROMPT_MEMORY_POLICY}
 
 `;
 
@@ -157,7 +172,7 @@ Your active mode changes only when new developer instructions with a different \
 
 Use the \`request_user_input\` tool only when it is listed in the available tools for this turn.
 
-In Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions. If you absolutely must ask a question because the answer cannot be discovered from local context and a reasonable assumption would be risky, ask it with the \`request_user_input\` tool, so the user gets a question card to answer. Only when that tool is not available, ask directly with a concise plain-text question. Never write a multiple choice question as a textual assistant message.
+In Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions. If you absolutely must ask a question because the answer cannot be discovered from local context and a reasonable assumption would be risky, ask it with the \`request_user_input\` tool, so the user gets a question card to answer. If \`request_user_input\` is not available, fall back to the Solla host \`ask_user_question\` tool when available; only when neither tool is available, ask directly with a concise plain-text question. Never write a multiple choice question as a textual assistant message.
 ${T3_CODE_BROWSER_TOOL_INSTRUCTIONS}
 </collaboration_mode>`;
 
@@ -171,15 +186,22 @@ function toSingleLine(value: string): string {
   return value.replaceAll(/\s+/g, " ").trim();
 }
 
+/**
+ * `agentContext` is the thread's standing agent or side-chat context. Codex
+ * records these instructions only when they change, so it costs nothing on
+ * later turns.
+ */
 export function buildCodexDeveloperInstructions(
   interactionMode: ProviderInteractionMode,
   runtime: CodexRuntimeInfo,
+  agentContext?: string,
 ): string {
   const base =
     interactionMode === "plan"
       ? CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS
       : CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS;
+  const agentRules = interactionMode === "agent" ? `\n${AGENT_MODE_RULES}\n` : "";
   return `${base}
-
+${agentRules}${agentContext ? `\n${agentContext}\n` : ""}
 <runtime_info>In case you're asked: you are running in Solla Code through the Codex harness, as ${toSingleLine(runtime.model)} with ${toSingleLine(runtime.reasoningEffort)} reasoning effort. No need to mention this otherwise.</runtime_info>`;
 }

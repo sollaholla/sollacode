@@ -40,7 +40,7 @@ it("does not expose an archived snapshot failure message", () => {
   registry.dispose();
 });
 
-it("plans one cleanup per environment up to the newest archive time it showed", () => {
+it("freezes the displayed archive IDs and snapshot sequence per environment", () => {
   const mac = EnvironmentId.make("env-mac");
   const windows = EnvironmentId.make("env-windows");
   const snapshot = (
@@ -72,7 +72,7 @@ it("plans one cleanup per environment up to the newest archive time it showed", 
         { threadId: "old", archivedAt: "2026-10-10T23:19:55.165Z" },
         { threadId: "newest", archivedAt: "2026-10-12T19:39:23.880Z" },
       ],
-      archivedBefore: "2026-10-12T19:39:23.880Z",
+      snapshotSequence: 1,
     },
   ]);
 });

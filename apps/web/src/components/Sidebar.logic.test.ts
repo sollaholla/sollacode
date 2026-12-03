@@ -14,6 +14,7 @@ import {
   hasUnseenCompletion,
   isContextMenuPointerDown,
   isTrailingDoubleClick,
+  joinContextMenuGroups,
   orderItemsByPreferredIds,
   resolveProjectStatusIndicator,
   resolveSidebarStageBadgeLabel,
@@ -172,17 +173,69 @@ describe("archiveSelectedThreadEntries", () => {
   });
 });
 
+describe("joinContextMenuGroups", () => {
+  it("marks the first item of each non-empty subsequent group with separatorBefore", () => {
+    expect(
+      joinContextMenuGroups([
+        [],
+        [
+          { id: "settle", label: "Settle thread" },
+          { id: "snooze", label: "Snooze" },
+        ],
+        [],
+        [{ id: "rename", label: "Rename thread" }],
+        [{ id: "delete", label: "Delete", destructive: true }],
+      ]),
+    ).toEqual([
+      { id: "settle", label: "Settle thread" },
+      { id: "snooze", label: "Snooze" },
+      { id: "rename", label: "Rename thread", separatorBefore: true },
+      { id: "delete", label: "Delete", destructive: true, separatorBefore: true },
+    ]);
+  });
+});
+
 describe("buildMultiSelectThreadContextMenuItems", () => {
   it("offers bulk archive with the selected count", () => {
     expect(
       buildMultiSelectThreadContextMenuItems({ count: 3, hasRunningThread: false }),
-    ).toContainEqual({ id: "archive", label: "Archive (3)", disabled: false });
+    ).toContainEqual({
+      id: "archive",
+      label: "Archive (3)",
+      disabled: false,
+      separatorBefore: true,
+    });
   });
 
   it("disables bulk archive when a selected thread is running", () => {
     expect(
       buildMultiSelectThreadContextMenuItems({ count: 2, hasRunningThread: true }),
-    ).toContainEqual({ id: "archive", label: "Archive (2)", disabled: true });
+    ).toContainEqual({
+      id: "archive",
+      label: "Archive (2)",
+      disabled: true,
+      separatorBefore: true,
+    });
+  });
+
+  it("offers Mark as read and Mark all as read only when matching completed checkmarks exist", () => {
+    const none = buildMultiSelectThreadContextMenuItems({
+      count: 2,
+      hasRunningThread: false,
+      unreadCompletedCount: 0,
+      hasAnyCompleted: false,
+    });
+    expect(none.map((item) => item.id)).not.toContain("mark-read");
+    expect(none.map((item) => item.id)).not.toContain("mark-all-read");
+
+    const some = buildMultiSelectThreadContextMenuItems({
+      count: 3,
+      hasRunningThread: false,
+      unreadCompletedCount: 2,
+      hasAnyCompleted: true,
+    });
+    expect(some).toContainEqual({ id: "mark-read", label: "Mark as read (2)" });
+    expect(some).toContainEqual({ id: "mark-all-read", label: "Mark all as read" });
   });
 });
 
@@ -754,6 +807,17 @@ describe("resolveSidebarV2Status", () => {
     expect(
       resolveSidebarV2Status({
         ...idle,
+        session: {
+          ...session,
+          status: "stopped" as const,
+          activeTurnId: null,
+          lastError: "You've hit your weekly limit · out of usage credits",
+        },
+      }),
+    ).toBe("failed");
+    expect(
+      resolveSidebarV2Status({
+        ...idle,
         session: { ...session, status: "stopped" as const, lastError: "persisted" },
       }),
     ).toBe("ready");
@@ -1000,6 +1064,14 @@ describe("resolveThreadStatusPill", () => {
         nowMs: Date.parse("2026-03-09T10:06:00.000Z"),
       }),
     ).toMatchObject({ label: "Working", pulse: true });
+  });
+
+  it("shows a chat whose browser holds a download as pending approval", () => {
+    expect(
+      resolveThreadStatusPill({
+        thread: { ...baseThread, hasPendingUserInput: true, hasHeldDownloads: true },
+      }),
+    ).toMatchObject({ label: "Pending Approval" });
   });
 
   it("shows pending approval before all other statuses", () => {
@@ -1758,14 +1830,17 @@ describe("promoteAgentRowStatus", () => {
 });
 
 describe("agentRowAvatarMood", () => {
-  it("matches the avatar's face to what the agent is doing", () => {
+  it("matches the avatar's animation mood to what the agent is doing", () => {
     const mood = (
       status: Parameters<typeof agentRowAvatarMood>[0]["status"],
       done = false,
       lastTurnFailed = false,
-    ) => agentRowAvatarMood({ status, done, lastTurnFailed });
-    expect(mood("approval")).toBe("waiting");
+      onCall = false,
+    ) => agentRowAvatarMood({ status, done, lastTurnFailed, onCall });
+    expect(mood("approval", false, false, true)).toBe("waiting");
     expect(mood("input", true, true)).toBe("waiting");
+    expect(mood("ready", false, false, true)).toBe("speaking");
+    expect(mood("working", false, false, true)).toBe("speaking");
     expect(mood("working", true)).toBe("working");
     expect(mood("failed")).toBe("blocked");
     expect(mood("ready", true, true)).toBe("blocked");

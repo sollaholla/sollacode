@@ -77,6 +77,7 @@ import {
   type CodexSessionRuntimeOptions,
   type CodexSessionRuntimeShape,
 } from "./CodexSessionRuntime.ts";
+import * as SessionAgentContext from "../sessionAgentContext.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 import { resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 const isCodexAppServerProcessExitedError = Schema.is(CodexErrors.CodexAppServerProcessExitedError);
@@ -414,18 +415,18 @@ function toUserInputQuestions(questions: ReadonlyArray<CodexToolUserInputQuestio
         question.options
           ?.map((option) => {
             const label = trimText(option.label);
-            const description = trimText(option.description);
-            if (!label || !description) {
+            if (!label) {
               return undefined;
             }
+            const description = trimText(option.description) ?? label;
             return { label, description };
           })
           .filter((option) => option !== undefined) ?? [];
 
       const id = trimText(question.id);
-      const header = trimText(question.header);
+      const header = trimText(question.header) ?? "Question";
       const prompt = trimText(question.question);
-      if (!id || !header || !prompt || options.length === 0) {
+      if (!id || !prompt) {
         return undefined;
       }
       return {
@@ -620,10 +621,12 @@ function mapToRuntimeEvents(
         ? task.totalTokens
         : undefined;
     const summary = fieldText(task?.summary);
+    const output = fieldText(task?.output);
     const common = {
       taskId: RuntimeTaskId.make(codexBackgroundTaskId(nativeThreadId)),
       title,
       ...(summary ? { summary } : {}),
+      ...(output ? { output, outputFormat: "markdown" as const } : {}),
       ...(totalTokens !== undefined ? { usage: { total_tokens: totalTokens } } : {}),
     };
     const started: ProviderRuntimeEvent[] =
@@ -1868,6 +1871,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       input.modelSelection?.instanceId === boundInstanceId
         ? getCodexServiceTierOptionValue(input.modelSelection)
         : undefined;
+    const agentContext = SessionAgentContext.readSessionAgentContext(input.threadId);
     const result = yield* session.runtime
       .sendTurn({
         ...(input.input !== undefined ? { input: input.input } : {}),
@@ -1881,6 +1885,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           : {}),
         ...(serviceTier ? { serviceTier } : {}),
         ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+        ...(agentContext ? { agentContext: agentContext.text } : {}),
         ...(codexAttachments.length > 0 ? { attachments: codexAttachments } : {}),
       })
       .pipe(Effect.mapError((cause) => mapCodexRuntimeError(input.threadId, "turn/start", cause)));
@@ -2071,6 +2076,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       messageDeliveryReceipts: true,
       taskStop: true,
       nativeHostTools: true,
+      sessionAgentContext: "every-turn",
+      agentModeRulesInSession: true,
     },
     startSession,
     sendTurn,

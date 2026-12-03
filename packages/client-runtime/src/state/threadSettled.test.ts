@@ -109,6 +109,27 @@ describe("effectiveSettled", () => {
       }
     }
   });
+  it("never settles a side chat until it is promoted", () => {
+    for (const settledOverride of [null, "settled"] as const) {
+      const shell = { ...makeShell({ activityAt: STALE, settledOverride }), isSideChat: true };
+      expect(canSettle(shell, { now: NOW })).toBe(false);
+      for (const changeRequestState of [null, "merged", "closed"] as const) {
+        expect(
+          effectiveSettled(shell, { now: NOW, autoSettleAfterDays: 1, changeRequestState }),
+        ).toBe(false);
+      }
+
+      const promoted = { ...shell, isSideChat: false };
+      expect(canSettle(promoted, { now: NOW })).toBe(true);
+      expect(
+        effectiveSettled(promoted, {
+          now: NOW,
+          autoSettleAfterDays: 1,
+          changeRequestState: null,
+        }),
+      ).toBe(true);
+    }
+  });
   it.each([
     ORCHESTRATOR_THREAD_ID,
     AGENT_BUILDER_THREAD_ID,

@@ -4,6 +4,7 @@ import {
   MODEL_MAX_IMAGE_EDGE,
   SEND_IMAGE_MAX_BYTES,
   SEND_IMAGE_PAYLOAD_LIMIT_BYTES,
+  SEND_IMAGE_TARGET_BYTES,
   SendImagePreparationError,
   prepareImageAttachmentsForSend,
   prepareImageForSend,
@@ -22,7 +23,12 @@ function stubCanvasPipeline(
     readonly quality: number;
     readonly width: number;
   }) => number,
-  options?: { readonly supportsWebp?: boolean },
+  options?: {
+    readonly supportsWebp?: boolean;
+    /** The pixels read back: opaque, transparent, or (when omitted) unreadable. */
+    readonly pixels?: "opaque" | "transparent";
+    readonly bitmap?: { readonly width: number; readonly height: number };
+  },
 ) {
   const close = vi.fn();
   const fillRect = vi.fn();
@@ -30,7 +36,7 @@ function stubCanvasPipeline(
   const encodings: Array<{ type: string; quality: number; width: number }> = [];
   vi.stubGlobal(
     "createImageBitmap",
-    vi.fn(async () => ({ width: 6000, height: 4000, close })),
+    vi.fn(async () => ({ ...(options?.bitmap ?? { width: 6000, height: 4000 }), close })),
   );
   vi.stubGlobal(
     "OffscreenCanvas",
@@ -40,7 +46,23 @@ function stubCanvasPipeline(
         public height: number,
       ) {}
       getContext() {
-        return { fillStyle: "", fillRect, drawImage };
+        const pixels = options?.pixels;
+        const width = this.width;
+        const height = this.height;
+        return {
+          fillStyle: "",
+          fillRect,
+          drawImage,
+          ...(pixels
+            ? {
+                getImageData: () => {
+                  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+                  if (pixels === "transparent") data[data.length - 1] = 0;
+                  return { data };
+                },
+              }
+            : {}),
+        };
       }
       async convertToBlob({ type, quality }: { type: string; quality: number }) {
         encodings.push({ type, quality, width: this.width });
@@ -77,7 +99,7 @@ describe("prepareImageForSend", () => {
 
   it("does not admit an exact 2 MiB encoding and continues until strictly below it", async () => {
     const { encodings } = stubCanvasPipeline(({ quality }) =>
-      quality === 0.9 ? SEND_IMAGE_PAYLOAD_LIMIT_BYTES : SEND_IMAGE_MAX_BYTES,
+      quality === 0.85 ? SEND_IMAGE_PAYLOAD_LIMIT_BYTES : SEND_IMAGE_MAX_BYTES,
     );
 
     const result = await prepareImageForSend(
@@ -87,7 +109,83 @@ describe("prepareImageForSend", () => {
     expect(result.ok).toBe(true);
     expect(result.ok && result.image.sizeBytes).toBe(SEND_IMAGE_MAX_BYTES);
     expect(result.ok && result.image.sizeBytes).toBeLessThan(SEND_IMAGE_PAYLOAD_LIMIT_BYTES);
-    expect(encodings.map(({ quality }) => quality).slice(0, 2)).toEqual([0.9, 0.8]);
+    expect(encodings.map(({ quality }) => quality).slice(0, 2)).toEqual([0.85, 0.8]);
+  });
+
+  it("lowers the quality before the size to land near the target", async () => {
+    const { encodings } = stubCanvasPipeline(({ quality, width }) =>
+      width === MODEL_MAX_IMAGE_EDGE && quality <= 0.65 ? 590_000 : 900_000,
+    );
+
+    const result = await prepareImageForSend(makeFile(5_000_000, "image/jpeg"));
+
+    expect(result.ok && result.image.sizeBytes).toBe(590_000);
+    expect(encodings.map(({ quality }) => quality)).toEqual([0.85, 0.8, 0.75, 0.7, 0.65]);
+    expect(new Set(encodings.map(({ width }) => width))).toEqual(new Set([MODEL_MAX_IMAGE_EDGE]));
+  });
+
+  it("takes one step smaller when no quality reaches the target, then the smallest that fits", async () => {
+    const { encodings } = stubCanvasPipeline(({ quality, width }) =>
+      width < MODEL_MAX_IMAGE_EDGE ? 700_000 + quality * 100_000 : 1_500_000,
+    );
+
+    const result = await prepareImageForSend(makeFile(5_000_000, "image/jpeg"));
+
+    // Nothing reached the target: the smallest under the ceiling is sent,
+    // not something shrunk until text is unreadable.
+    expect(result.ok && result.image.sizeBytes).toBe(760_000);
+    expect(Math.min(...encodings.map(({ width }) => width))).toBe(
+      Math.floor(MODEL_MAX_IMAGE_EDGE * 0.75),
+    );
+  });
+
+  it("sends an opaque screenshot PNG as JPEG, and one with transparency as WebP", async () => {
+    const opaque = stubCanvasPipeline(() => 400_000, {
+      pixels: "opaque",
+      bitmap: { width: 1179, height: 2556 },
+    });
+    const screenshot = await prepareImageForSend(makeFile(1_900_000, "image/png", "IMG_0001.PNG"));
+    expect(screenshot.ok && screenshot.image).toMatchObject({
+      name: "IMG_0001.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 400_000,
+    });
+    expect(opaque.fillRect).toHaveBeenCalled();
+    expect(opaque.encodings[0]?.width).toBe(Math.round(1179 * (MODEL_MAX_IMAGE_EDGE / 2556)));
+
+    vi.unstubAllGlobals();
+    const clear = stubCanvasPipeline(() => 400_000, { pixels: "transparent" });
+    const overlay = await prepareImageForSend(makeFile(3_000_000, "image/png", "overlay.png"));
+    expect(overlay.ok && overlay.image.mimeType).toBe("image/webp");
+    expect(clear.fillRect).not.toHaveBeenCalled();
+  });
+
+  it("re-encodes an in-spec image above the target, and leaves one below it alone", async () => {
+    const { encodings } = stubCanvasPipeline(() => 300_000, {
+      pixels: "opaque",
+      bitmap: { width: 1200, height: 800 },
+    });
+
+    const large = await prepareImageForSend(makeFile(1_500_000, "image/png", "render.png"));
+    expect(large.ok && large.image).toMatchObject({ mimeType: "image/jpeg", sizeBytes: 300_000 });
+
+    const encoded = encodings.length;
+    const small = await prepareImageForSend(
+      makeFile(SEND_IMAGE_TARGET_BYTES, "image/png", "small.png"),
+    );
+    expect(small.ok && small.image.recompressed).toBe(false);
+    expect(encodings.length).toBe(encoded);
+  });
+
+  it("sends a GIF within the limits as it is, keeping its motion", async () => {
+    const { encodings } = stubCanvasPipeline(() => 100_000, {
+      bitmap: { width: 480, height: 270 },
+    });
+
+    const result = await prepareImageForSend(makeFile(1_500_000, "image/gif", "loop.gif"));
+
+    expect(result.ok && result.image.recompressed).toBe(false);
+    expect(encodings).toEqual([]);
   });
 
   it("compresses an oversized JPEG, applies orientation at decode, and updates its payload", async () => {

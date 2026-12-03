@@ -12,6 +12,8 @@ import {
   PreviewAutomationMalformedResponseError,
   PreviewAutomationNoAvailableHostError,
   PreviewAutomationTargetNotEditableError,
+  PreviewAutomationUserInControlError,
+  PREVIEW_USER_CONTROL_WAIT_MS,
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
@@ -20,11 +22,13 @@ import {
   type PreviewAutomationStreamEvent,
   type PreviewCredentialVaultError,
   type PreviewCredentialVaultRequest,
+  type PreviewEvent,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
 import * as Fiber from "effect/Fiber";
+import * as PubSub from "effect/PubSub";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -51,14 +55,49 @@ const projectionsStub = ProjectionSnapshotQuery.of({
 } as never);
 
 const activityReports: Array<{ threadId: string; tabId: string; interacted: boolean }> = [];
+/** Every report the broker made as the person (remote viewers), with its control fields. */
+const personReports: Array<Record<string, unknown>> = [];
+/** Agent calls the broker recorded: `take` is a page action claiming the tab. */
+const agentClaims: Array<{ threadId: string; tabId: string; take: boolean }> = [];
+/** Tabs the person holds in the stub, with the hold's end. */
+const heldByUser = new Map<string, string | undefined>();
+/** What the stub's `list` returns, for status stamping and the wait for a held tab. */
+let listedSessions: ReadonlyArray<Record<string, unknown>> = [];
+/** Completed when the stub's `list` is next read, so a test knows a wait has begun. */
+let listRead: Deferred.Deferred<void> | undefined;
+/** The stub's preview events: a test publishes a control change here. */
+const previewEvents = Effect.runSync(PubSub.unbounded<PreviewEvent>());
 const makeBroker = PreviewAutomationBroker.make.pipe(
   Effect.provideService(
     PreviewManager,
     PreviewManager.of({
-      reportActivity: (input: { threadId: string; tabId: string; interacted: boolean }) =>
+      reportActivity: (input: {
+        threadId: string;
+        tabId: string;
+        interacted: boolean;
+        pageInput?: boolean;
+        requestControl?: string;
+      }) =>
         Effect.sync(() => {
-          activityReports.push(input);
+          const { pageInput: _pageInput, requestControl, ...activity } = input;
+          activityReports.push(activity);
+          personReports.push(input);
+          if (requestControl === "user") heldByUser.set(input.tabId, "2026-11-18T00:00:30.000Z");
         }),
+      noteAgentActivity: (input: { threadId: string; tabId: string; take: boolean }) =>
+        Effect.sync(() => {
+          agentClaims.push(input);
+          activityReports.push({ threadId: input.threadId, tabId: input.tabId, interacted: true });
+          return input.take && heldByUser.has(input.tabId)
+            ? { refused: true, userControlUntil: heldByUser.get(input.tabId) }
+            : { refused: false };
+        }),
+      list: () =>
+        Effect.gen(function* () {
+          if (listRead !== undefined) yield* Deferred.succeed(listRead, undefined);
+          return { sessions: listedSessions, serverEpoch: "epoch", revision: 0 };
+        }),
+      subscribeEvents: PubSub.subscribe(previewEvents),
     } as never),
   ),
   Effect.provide(NodeServices.layer),
@@ -1956,4 +1995,465 @@ it.effect("gives up on a desktop that never answers a vault change", () =>
       });
     }),
   ),
+);
+
+/** Answers every request from a host, recording what reached it. */
+const serveHost = Effect.fn(function* (
+  broker: Effect.Success<typeof makeBroker>,
+  respond: (request: RoutedRequest) => unknown = (request) => ({
+    tabId: request.tabId ?? "tab-new",
+  }),
+) {
+  const seen: RoutedRequest[] = [];
+  const requests = requestsFrom(yield* broker.connect(makeHost()));
+  yield* Stream.runForEach(requests, (request) => {
+    seen.push(request);
+    return broker.respond({
+      clientId: "client-1",
+      connectionId: request.connectionId,
+      requestId: request.requestId,
+      ok: true,
+      result: respond(request),
+    });
+  }).pipe(Effect.forkScoped);
+  yield* Effect.yieldNow;
+  return seen;
+});
+
+it.effect("refuses an agent's page action on a tab the person holds, before the host sees it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker);
+      const tabId = PreviewTabId.make("tab-held");
+      heldByUser.set(tabId, "2026-11-18T00:00:30.000Z");
+      listedSessions = [
+        { tabId, controller: "user", userControlUntil: "2026-11-18T00:00:30.000Z" },
+      ];
+      listRead = yield* Deferred.make<void>();
+      try {
+        const refused = yield* broker
+          .invoke<void>({ scope, tabId, operation: "click", input: {} })
+          .pipe(Effect.flip, Effect.forkScoped);
+        // The refusal waits for the tab to come back before it answers.
+        yield* Deferred.await(listRead);
+        yield* TestClock.adjust(PREVIEW_USER_CONTROL_WAIT_MS);
+        const error = yield* Fiber.join(refused);
+        expect(error).toBeInstanceOf(PreviewAutomationUserInControlError);
+        expect(error).toMatchObject({ controlReturned: false });
+        expect(error.message).toContain("The person has taken control of tab tab-held");
+        expect(error.message).toContain("still using it after a 40-second wait");
+        expect(error.message).toContain("2026-11-18T00:00:30.000Z");
+        expect(error.message).toContain("preview_status");
+        // The model keeps waiting for this tab rather than redoing the work in
+        // a new one or stopping, but stays free to open tabs for other work.
+        expect(error.message).toContain("call the same action again");
+        expect(error.message).toContain("do not give up, end your turn or reply AGENT_STOP");
+        expect(error.message).toContain("Do not open a new tab (preview_open)");
+        expect(error.message).toContain("A new tab for unrelated work");
+        expect(seen).toHaveLength(0);
+        // Observing still works and reaches the host.
+        yield* broker.invoke({ scope, tabId, operation: "snapshot", input: {} });
+        yield* broker.invoke({ scope, tabId, operation: "status", input: {} });
+        expect(seen.map((request) => request.operation)).toEqual(["snapshot", "status"]);
+        // The refused call still marks the agent as active on the tab.
+        expect(agentClaims.filter((claim) => claim.tabId === tabId).map((c) => c.take)).toEqual([
+          true,
+          false,
+          false,
+        ]);
+      } finally {
+        heldByUser.clear();
+        listedSessions = [];
+        listRead = undefined;
+      }
+    }),
+  ),
+);
+
+it.effect("answers a refused action as soon as the person hands the tab back", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker);
+      const tabId = PreviewTabId.make("tab-handed-back");
+      heldByUser.set(tabId, "2026-11-18T00:00:30.000Z");
+      listedSessions = [
+        { tabId, controller: "user", userControlUntil: "2026-11-18T00:00:30.000Z" },
+      ];
+      listRead = yield* Deferred.make<void>();
+      try {
+        const refused = yield* broker
+          .invoke<void>({ scope, tabId, operation: "type", input: { text: "x" } })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(listRead);
+        // Another tab's change does not end the wait; this tab's hand-back does.
+        listedSessions = [{ tabId, controller: "agent" }];
+        yield* PubSub.publish(previewEvents, {
+          type: "navigated",
+          threadId: scope.threadId,
+          tabId,
+        } as never);
+        const error = yield* Fiber.join(refused);
+        expect(error).toMatchObject({ controlReturned: true });
+        expect(error.message).toContain("They have handed it back now");
+        expect(error.message).toContain("take a preview_snapshot first");
+        // Nothing ran for the agent: the page may have changed under the person.
+        expect(seen).toHaveLength(0);
+      } finally {
+        heldByUser.clear();
+        listedSessions = [];
+        listRead = undefined;
+      }
+    }),
+  ),
+);
+
+it.effect("refuses a side chat's page action on a held tab of its parent's browser", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread-control-parent");
+      const sideChatThreadId = ThreadId.make("thread-control-side");
+      threadShells.set(sideChatThreadId, {
+        isSideChat: true,
+        sideChatParentThreadId: parentThreadId,
+      });
+      threadShells.set(parentThreadId, {});
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker);
+      const tabId = PreviewTabId.make("tab-parent-held");
+      heldByUser.set(tabId, undefined);
+      try {
+        const error = yield* Effect.flip(
+          broker.invoke<void>({
+            scope: { ...scope, threadId: sideChatThreadId },
+            tabId,
+            operation: "type",
+            input: { text: "x" },
+          }),
+        );
+        expect(error._tag).toBe("PreviewAutomationUserInControlError");
+        // Checked against the parent's tabs, where the side chat browses.
+        // Filed under the parent's tab, and remembered as the side chat's claim.
+        expect(agentClaims.at(-1)).toEqual({
+          threadId: parentThreadId,
+          tabId,
+          take: true,
+          agentThreadId: sideChatThreadId,
+        });
+        expect(seen).toHaveLength(0);
+      } finally {
+        heldByUser.clear();
+        threadShells.clear();
+      }
+    }),
+  ),
+);
+
+it.effect("treats a remote viewer's page input as the person taking the tab over", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker);
+      const tabId = PreviewTabId.make("tab-remote");
+      const mobileScope = {
+        ...scope,
+        providerInstanceId: ProviderInstanceId.make("mobileBrowser"),
+      };
+      const start = personReports.length;
+      try {
+        yield* broker.invoke({ scope: mobileScope, tabId, operation: "click", input: {} });
+        expect(personReports[start]).toMatchObject({
+          tabId,
+          interacted: true,
+          pageInput: true,
+          requestControl: "user",
+        });
+        // The person's own taps keep working while they hold the tab.
+        yield* broker.invoke({ scope: mobileScope, tabId, operation: "type", input: {} });
+        expect(seen.map((request) => request.operation)).toEqual(["click", "type"]);
+        expect(seen.map((request) => request.remoteUserInput)).toEqual([true, true]);
+        // An agent is now refused on it.
+        const error = yield* Effect.flip(
+          broker.invoke<void>({ scope, tabId, operation: "navigate", input: { url: "x.test" } }),
+        );
+        expect(error._tag).toBe("PreviewAutomationUserInControlError");
+      } finally {
+        heldByUser.clear();
+      }
+    }),
+  ),
+);
+
+it.effect("lets a remote viewer scroll without taking the tab from an agent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker);
+      const tabId = PreviewTabId.make("tab-remote-scroll");
+      const mobileScope = {
+        ...scope,
+        providerInstanceId: ProviderInstanceId.make("mobileBrowser"),
+      };
+      const start = personReports.length;
+      try {
+        yield* broker.invoke({ scope: mobileScope, tabId, operation: "scroll", input: {} });
+        expect(personReports[start]).toMatchObject({ tabId, interacted: true, pageInput: true });
+        expect(personReports[start]).not.toHaveProperty("requestControl");
+        expect(heldByUser.has(tabId)).toBe(false);
+        // The agent keeps driving the tab.
+        yield* broker.invoke({ scope, tabId, operation: "navigate", input: { url: "x.test" } });
+        expect(seen.map((request) => request.operation)).toEqual(["scroll", "navigate"]);
+        expect(seen.map((request) => request.remoteUserInput)).toEqual([undefined, undefined]);
+      } finally {
+        heldByUser.clear();
+      }
+    }),
+  ),
+);
+
+it.effect("maps a host's refusal of an implicitly targeted action to the takeover error", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const requests = requestsFrom(yield* broker.connect(makeHost()));
+      yield* Stream.runForEach(requests, (request) =>
+        broker.respond({
+          clientId: "client-1",
+          connectionId: request.connectionId,
+          requestId: request.requestId,
+          ok: false,
+          error: {
+            _tag: "PreviewAutomationUserInControlError",
+            message: "held",
+            detail: { tabId: "tab-visible", userControlUntil: "2026-11-18T00:01:00.000Z" },
+          },
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      const error = yield* Effect.flip(
+        broker.invoke<void>({ scope, operation: "click", input: {} }),
+      );
+      expect(error).toBeInstanceOf(PreviewAutomationUserInControlError);
+      expect(error.message).toContain("tab tab-visible");
+      // The stub lists no such tab, so the wait finds it is not held any more.
+      expect(error).toMatchObject({
+        controlReturned: true,
+        userControlUntil: "2026-11-18T00:01:00.000Z",
+      });
+    }),
+  ),
+);
+
+it.effect("stamps each status tab with its controller alongside heldBy", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      yield* serveHost(broker, (request) =>
+        request.operation === "status"
+          ? {
+              tabId: "tab-mine",
+              tabs: ["tab-mine", "tab-taken", "tab-own"].map((tabId) => ({
+                tabId,
+                url: null,
+                title: null,
+                loading: false,
+                visible: false,
+                active: false,
+                updatedAt: "t",
+              })),
+            }
+          : { tabId: request.tabId ?? "tab-mine" },
+      );
+      listedSessions = [
+        { tabId: "tab-mine", controller: "agent" },
+        { tabId: "tab-taken", controller: "user", userControlUntil: "2026-11-18T00:00:30.000Z" },
+        { tabId: "tab-own" },
+      ];
+      try {
+        yield* broker.invoke({
+          scope,
+          tabId: PreviewTabId.make("tab-mine"),
+          operation: "navigate",
+          input: {},
+        });
+        const status = (yield* broker.invoke({ scope, operation: "status", input: {} })) as {
+          controller?: string;
+          tabs: ReadonlyArray<{
+            tabId: string;
+            heldBy?: string;
+            controller?: string;
+            userControlUntil?: string;
+          }>;
+        };
+        expect(status.controller).toBe("agent");
+        const byId = Object.fromEntries(status.tabs.map((tab) => [tab.tabId, tab]));
+        expect(byId["tab-mine"]).toMatchObject({ heldBy: "you", controller: "agent" });
+        expect(byId["tab-taken"]).toMatchObject({
+          controller: "user",
+          userControlUntil: "2026-11-18T00:00:30.000Z",
+        });
+        expect(byId["tab-own"]?.controller).toBeUndefined();
+      } finally {
+        listedSessions = [];
+      }
+    }),
+  ),
+);
+
+it.effect("lets an agent open a new tab while the person holds the one it used last", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const seen = yield* serveHost(broker, (request) => ({
+        tabId: request.operation === "open" && !request.tabIdExplicit ? "tab-fresh" : request.tabId,
+      }));
+      const callerScope = { ...scope, threadId: ThreadId.make("thread-open-while-held") };
+      const tabA = PreviewTabId.make("tab-a-last");
+      yield* broker.invoke({ scope: callerScope, tabId: tabA, operation: "click", input: {} });
+      heldByUser.set(tabA, "2026-11-18T00:00:30.000Z");
+      const claimsOnA = () => agentClaims.filter((claim) => claim.tabId === tabA && claim.take);
+      const claimedBefore = claimsOnA().length;
+      try {
+        const opened = (yield* broker.invoke({
+          scope: callerScope,
+          operation: "open",
+          input: { url: "https://example.test", reuseExistingTab: false },
+        })) as { tabId: string };
+        expect(opened.tabId).toBe("tab-fresh");
+        expect(seen.at(-1)).toMatchObject({ operation: "open", tabIdExplicit: false });
+        // The new tab is the agent's; the held one was never claimed.
+        expect(claimsOnA()).toHaveLength(claimedBefore);
+        expect(agentClaims.at(-1)).toMatchObject({ tabId: "tab-fresh", take: true });
+      } finally {
+        heldByUser.clear();
+      }
+    }),
+  ),
+);
+
+it.effect(
+  "leaves an observation's own failure alone on a held tab, but explains a stopped action",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const requests = requestsFrom(yield* broker.connect(makeHost()));
+        yield* Stream.runForEach(requests, (request) =>
+          broker.respond({
+            clientId: "client-1",
+            connectionId: request.connectionId,
+            requestId: request.requestId,
+            ok: false,
+            error: {
+              _tag: "PreviewAutomationExecutionError",
+              message: "failed",
+              detail: { reason: "PreviewAutomationControlInterruptedError: interrupted" },
+            },
+          }),
+        ).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        const tabId = PreviewTabId.make("tab-stopped");
+        listedSessions = [
+          { tabId, controller: "user", userControlUntil: "2026-11-18T00:00:30.000Z" },
+        ];
+        try {
+          const waitError = yield* Effect.flip(
+            broker.invoke<void>({ scope, tabId, operation: "waitFor", input: {} }),
+          );
+          expect(waitError._tag).toBe("PreviewAutomationExecutionError");
+          // The click was admitted before the takeover and stopped by it; it
+          // then waits for the tab like a refused one.
+          listRead = yield* Deferred.make<void>();
+          const stopped = yield* broker
+            .invoke<void>({ scope, tabId, operation: "click", input: {} })
+            .pipe(Effect.flip, Effect.forkScoped);
+          yield* Deferred.await(listRead);
+          yield* TestClock.adjust(PREVIEW_USER_CONTROL_WAIT_MS);
+          const clickError = yield* Fiber.join(stopped);
+          expect(clickError).toBeInstanceOf(PreviewAutomationUserInControlError);
+          expect(clickError).toMatchObject({ interrupted: true, controlReturned: false });
+          expect(clickError.message).toContain("may already have reached the page");
+          expect(clickError.message).toContain("take a preview_snapshot before retrying");
+        } finally {
+          listedSessions = [];
+          listRead = undefined;
+        }
+      }),
+    ),
+);
+
+it.effect(
+  "never lets a remote viewer or simulator session hijack the thread agent's implicit tabId",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const seen = yield* serveHost(broker);
+        const simTabId = PreviewTabId.make("tab-sim-1");
+        const mobileScope = {
+          ...scope,
+          providerInstanceId: ProviderInstanceId.make("mobileBrowser"),
+        };
+        listedSessions = [
+          {
+            tabId: simTabId,
+            simulator: {
+              platform: "ios",
+              deviceId: "SIM-1",
+              deviceName: "iPhone 17 Pro",
+              deviceKind: "phone",
+            },
+          },
+        ];
+        const claimsStart = agentClaims.length;
+        try {
+          // Remote viewer frames and taps the simulator session.
+          yield* broker.invoke({
+            scope: mobileScope,
+            tabId: simTabId,
+            operation: "snapshot",
+            input: {},
+          });
+          yield* broker.invoke({
+            scope: mobileScope,
+            tabId: simTabId,
+            operation: "click",
+            input: {},
+          });
+
+          // The thread's coding agent then opens a URL with no tabId: the broker
+          // must NOT fill in `tab-sim-1` as its implicit reuse hint.
+          yield* broker.invoke({
+            scope,
+            operation: "open",
+            input: { url: "https://example.com" },
+          });
+          const agentOpenRequest = seen.at(-1);
+          expect(agentOpenRequest?.operation).toBe("open");
+          expect(agentOpenRequest?.tabId).toBeUndefined();
+          expect(agentOpenRequest?.tabIdExplicit).toBe(false);
+          // No agent control claim was placed on the simulator session.
+          expect(agentClaims.slice(claimsStart).some((claim) => claim.tabId === simTabId)).toBe(
+            false,
+          );
+
+          // Even an explicit agent call mentioning a simulator tab never claims
+          // agent control on it and never pins it into `tabByCaller`.
+          yield* broker.invoke({ scope, tabId: simTabId, operation: "click", input: {} });
+          expect(agentClaims.slice(claimsStart).some((claim) => claim.tabId === simTabId)).toBe(
+            false,
+          );
+          yield* broker.invoke({
+            scope,
+            operation: "open",
+            input: { url: "https://example.org" },
+          });
+          expect(seen.at(-1)?.tabId).not.toBe(simTabId);
+        } finally {
+          listedSessions = [];
+          heldByUser.clear();
+        }
+      }),
+    ),
 );

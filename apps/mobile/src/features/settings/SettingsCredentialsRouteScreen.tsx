@@ -30,7 +30,10 @@ import type {
   PreviewCredentialSummary,
 } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
-import { useCallback, useEffect, useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -43,10 +46,18 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { vmAgentEnvironment } from "../../state/vmAgents";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import { SettingsSection } from "./components/SettingsSection";
 import { EnvironmentPasskeys } from "./EnvironmentPasskeys";
+import {
+  ACCOUNTS_CONFIRM_ACTION,
+  ACCOUNTS_CONFIRM_DESCRIPTION,
+  isMobileAccountsAccessGranted,
+  promptMobileAccountsConfirmation,
+  revokeMobileAccountsAccess,
+} from "./accountsAccessGate";
 
 const FIELD_LABEL_CLASS = "text-2xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted";
 
@@ -65,6 +76,57 @@ export function SettingsCredentialsRouteScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { connectedEnvironments } = useRemoteConnectionStatus();
+  const [unlocked, setUnlocked] = useState(() => isMobileAccountsAccessGranted());
+  const autoPromptedRef = useRef(false);
+  const iconColor = useThemeColor("--color-primary");
+
+  useEffect(() => () => revokeMobileAccountsAccess(), []);
+
+  useEffect(() => {
+    if (unlocked || autoPromptedRef.current) return;
+    autoPromptedRef.current = true;
+    promptMobileAccountsConfirmation({
+      onConfirm: () => setUnlocked(true),
+      onCancel: () => navigation.goBack(),
+    });
+  }, [navigation, unlocked]);
+
+  if (!unlocked) {
+    return (
+      <View collapsable={false} className="flex-1 bg-sheet">
+        {Platform.OS === "android" ? (
+          <>
+            <NativeStackScreenOptions options={{ headerShown: false }} />
+            <AndroidScreenHeader title="Accounts" onBack={() => navigation.goBack()} />
+          </>
+        ) : null}
+        <View className="flex-1 items-center justify-center px-6">
+          <View className="w-full max-w-sm items-center gap-3 rounded-[24px] border border-border bg-card p-6">
+            <SymbolView name="lock.fill" size={26} tintColor={iconColor} />
+            <Text className="text-center text-base font-t3-bold text-foreground">
+              Accounts protected
+            </Text>
+            <Text className="text-center text-sm leading-normal text-foreground-muted">
+              {ACCOUNTS_CONFIRM_DESCRIPTION}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              className="mt-2 min-h-11 w-full items-center justify-center rounded-xl bg-primary px-4 active:opacity-80"
+              onPress={() =>
+                promptMobileAccountsConfirmation({
+                  onConfirm: () => setUnlocked(true),
+                })
+              }
+            >
+              <Text className="text-sm font-t3-bold text-primary-foreground">
+                {ACCOUNTS_CONFIRM_ACTION}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
@@ -141,6 +203,12 @@ function EnvironmentAccounts(props: {
   const signOut = useAtomCommand(previewEnvironment.accountsSignOut, { reportFailure: false });
   const projects = useProjects();
   const threadShells = useThreadShells();
+  const agentsAtom = useMemo(
+    () => vmAgentEnvironment.agents({ environmentId, input: {} }),
+    [environmentId],
+  );
+  const agentsSnapshot = Option.getOrNull(AsyncResult.value(useAtomValue(agentsAtom)));
+  const agents = agentsSnapshot?.type === "snapshot" ? agentsSnapshot.agents : [];
   const [accounts, setAccounts] = useState<PreviewAccountsSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -165,10 +233,14 @@ function EnvironmentAccounts(props: {
           (project) =>
             project.environmentId === owner.environmentId && project.id === owner.ownerId,
         )?.title ?? "a removed project")
-      : `${
+      : // The agent's current name: its chat keeps the title it was created with
+        // on hosts from before 0.1.898, which never retitled it on a rename.
+        `${
+          agents.find((agent) => agent.threadId === owner.ownerId)?.name ??
           threadShells.find(
             (thread) => thread.environmentId === owner.environmentId && thread.id === owner.ownerId,
-          )?.title ?? "An agent"
+          )?.title ??
+          "An agent"
         } (agent)`;
 
   const summaries = accounts ? summarizeAccounts(accounts.sessions) : [];
@@ -424,7 +496,13 @@ function EnvironmentCredentials(props: {
               }
             >
               <SymbolView
-                name={credentialKindOf(credential) === "code" ? "number" : "key"}
+                name={
+                  credentialKindOf(credential) === "code"
+                    ? "number"
+                    : credentialKindOf(credential) === "username"
+                      ? "person"
+                      : "key"
+                }
                 size={20}
                 tintColor={iconColor}
                 type="monochrome"
@@ -434,7 +512,11 @@ function EnvironmentCredentials(props: {
                   {credential.label}
                 </Text>
                 <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                  {credentialKindOf(credential) === "code" ? "PIN or code · " : ""}
+                  {credentialKindOf(credential) === "code"
+                    ? "PIN or code · "
+                    : credentialKindOf(credential) === "username"
+                      ? "Protected username · "
+                      : ""}
                   {credential.username ? `${credential.username} · ` : ""}
                   {credential.origin}
                 </Text>
@@ -571,7 +653,13 @@ function CredentialForm(props: {
           autoCapitalize="words"
           autoCorrect={false}
           maxLength={128}
-          placeholder={draft.kind === "code" ? "Rent payment PIN" : "Work GitHub"}
+          placeholder={
+            draft.kind === "code"
+              ? "Rent payment PIN"
+              : draft.kind === "username"
+                ? "Work payroll user ID"
+                : "Work GitHub"
+          }
           value={draft.label}
           onChangeText={update("label")}
         />
@@ -618,7 +706,7 @@ function CredentialForm(props: {
           maxLength={4096}
           placeholder={editing ? "Unchanged" : undefined}
           secureTextEntry
-          textContentType={draft.kind === "code" ? "none" : "password"}
+          textContentType={draft.kind === "password" ? "password" : "none"}
           value={draft.secret}
           onChangeText={update("secret")}
         />

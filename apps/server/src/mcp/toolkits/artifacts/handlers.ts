@@ -21,6 +21,7 @@ import {
   findMissingAssetReferences,
   normalizeArtifactPath,
 } from "./assetReferences.ts";
+import { describeArtifactMediaWarnings, findArtifactMediaWarnings } from "./mediaChecks.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { resolveOwningThreadId } from "../../owningThread.ts";
 import { ThreadArtifactToolkit } from "./tools.ts";
@@ -157,11 +158,19 @@ export const handleThreadArtifact = Effect.fn("ThreadArtifact.handle")(function*
         ...(input.iconSvg === undefined ? {} : { iconSvg: input.iconSvg }),
       });
       const urls = yield* issueDetailUrls(invocation, artifactThreadId, detail);
+      // Media that only fails on a phone ships looking finished; say so now,
+      // while the agent still has the files open.
+      const warnings = kind === "web" ? findArtifactMediaWarnings(decodedFiles) : [];
+      const publishedRevision = detail.revision?.revision ?? detail.artifact.currentRevision;
       return {
         action: input.action,
-        status: `Artifact revision ${detail.revision.revision} published.`,
+        status:
+          warnings.length === 0
+            ? `Artifact revision ${publishedRevision} published.`
+            : `Artifact revision ${publishedRevision} published with ${describeArtifactMediaWarnings(warnings)}`,
         detail,
         ...urls,
+        ...(warnings.length === 0 ? {} : { warnings }),
       };
     }
     case "delete": {
@@ -198,9 +207,16 @@ const issueDetailUrls = Effect.fn("ThreadArtifact.issueDetailUrls")(function* (
   artifactThreadId: ThreadId,
   detail: {
     readonly artifact: { readonly artifactId: ThreadArtifactId };
-    readonly revision: { readonly revision: number; readonly entryPath: string };
+    readonly revision: { readonly revision: number; readonly entryPath: string } | null;
   },
 ) {
+  const openPath = `/${encodeURIComponent(invocation.environmentId)}/${encodeURIComponent(artifactThreadId)}?artifact=${encodeURIComponent(detail.artifact.artifactId)}`;
+  if (detail.revision === null) {
+    return {
+      openPath,
+      deepLink: openPath,
+    };
+  }
   const resource = {
     threadId: artifactThreadId,
     artifactId: detail.artifact.artifactId,
@@ -222,7 +238,6 @@ const issueDetailUrls = Effect.fn("ThreadArtifact.issueDetailUrls")(function* (
         }),
     ),
   );
-  const openPath = `/${encodeURIComponent(invocation.environmentId)}/${encodeURIComponent(artifactThreadId)}?artifact=${encodeURIComponent(detail.artifact.artifactId)}`;
   const resourcePath = detail.revision.entryPath
     .split("/")
     .map((segment) => encodeURIComponent(segment))

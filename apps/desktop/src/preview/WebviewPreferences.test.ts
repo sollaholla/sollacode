@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES,
   PREVIEW_POPUP_WEB_PREFERENCES,
+  previewPopupWebPreferences,
   PREVIEW_WEBVIEW_PREFERENCES,
 } from "./WebviewPreferences.ts";
 
@@ -92,6 +94,26 @@ describe("PREVIEW_WEBVIEW_PREFERENCES", () => {
     // Electron splits on `,` without trimming, so any whitespace would turn
     // a key into an unknown one and silently drop the security flag.
     expect(PREVIEW_WEBVIEW_PREFERENCES).not.toMatch(/\s/);
+  });
+});
+
+describe("previewPopupWebPreferences", () => {
+  it("takes WebAuthn away from Google's sign-in window only", () => {
+    expect(previewPopupWebPreferences("https://accounts.google.com/v3/signin/identifier")).toBe(
+      GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES,
+    );
+    expect(GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES.disableBlinkFeatures.split(",")).toEqual([
+      "FedCm",
+      "WebAuth",
+    ]);
+    for (const url of [
+      "https://accounts.example.com/oauth",
+      "https://accounts.google.com.example.net/",
+      "http://accounts.google.com/",
+      "about:blank",
+    ]) {
+      expect(previewPopupWebPreferences(url)).toBe(PREVIEW_POPUP_WEB_PREFERENCES);
+    }
   });
 });
 

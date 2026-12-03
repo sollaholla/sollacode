@@ -9,6 +9,7 @@ import { createStaticNavigation, DarkTheme, DefaultTheme } from "@react-navigati
 
 import { RegistryContext } from "@effect/atom-react";
 import { ConfirmDialogHost } from "./components/ConfirmDialogHost";
+import { HostApprovalModalHost } from "./components/HostApprovalModalHost";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import {
   AppearancePreferencesProvider,
@@ -98,6 +99,7 @@ export default function App() {
                   />
                 </IncomingShareProvider>
                 <ConfirmDialogHost />
+                <HostApprovalModalHost />
               </AppBlurTarget>
               {/* Anchored-menu overlays render here — in-window, so the
                     keyboard stays up while a dropdown is open. */}

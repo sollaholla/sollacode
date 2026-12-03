@@ -42,6 +42,13 @@ export function describeProviderModelAccess(
       action: null,
     };
   }
+  if (provider.availability === "unavailable") {
+    return {
+      title: `${provider.displayName} unavailable`,
+      detail: `${provider.displayName} is unavailable on this environment. Choose another provider to continue.`,
+      action: null,
+    };
+  }
   if (!provider.installed) {
     return {
       title: "Not installed",

@@ -77,12 +77,23 @@ export function GalacticOrb({
       <img
         className="galactic-orb__corona"
         src={orbLayerUrl(ORCHESTRATOR_ORB, "corona")}
+        fetchPriority="low"
         alt=""
         draggable={false}
       />
       <div className="galactic-orb__sphere" aria-hidden>
-        <img src={orbLayerUrl(ORCHESTRATOR_ORB, "deep")} alt="" draggable={false} />
-        <img src={orbLayerUrl(ORCHESTRATOR_ORB, "dust")} alt="" draggable={false} />
+        <img
+          src={orbLayerUrl(ORCHESTRATOR_ORB, "deep")}
+          alt=""
+          draggable={false}
+          fetchPriority="low"
+        />
+        <img
+          src={orbLayerUrl(ORCHESTRATOR_ORB, "dust")}
+          alt=""
+          draggable={false}
+          fetchPriority="low"
+        />
         {/* Always here, so pausing keeps its place. Nothing loads until it first plays. */}
         <video
           ref={clipRef}
@@ -92,7 +103,12 @@ export function GalacticOrb({
           playsInline
           preload="none"
         />
-        <img src={orbLayerUrl(ORCHESTRATOR_ORB, "glass")} alt="" draggable={false} />
+        <img
+          src={orbLayerUrl(ORCHESTRATOR_ORB, "glass")}
+          alt=""
+          draggable={false}
+          fetchPriority="low"
+        />
       </div>
       <div className="galactic-orb__glyph">{children}</div>
     </div>

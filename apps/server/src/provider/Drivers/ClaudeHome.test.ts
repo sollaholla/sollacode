@@ -1,7 +1,10 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
@@ -9,6 +12,8 @@ import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
+  materializeClaudeShadowHome,
+  resolveClaudeHomeLayout,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 
@@ -38,6 +43,126 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         );
       }),
     );
+
+    it.effect("keeps the shared folder apart from an account's own folder", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const shared = path.join(NodeOS.homedir(), ".claude");
+        const account = path.resolve(NodeOS.homedir(), ".claude-accounts/work");
+
+        expect(yield* resolveClaudeHomeLayout({ homePath: "", shadowHomePath: "" }, {})).toEqual({
+          sharedConfigPath: shared,
+          shadowConfigPath: undefined,
+        });
+        expect(
+          yield* resolveClaudeHomeLayout(
+            { homePath: "", shadowHomePath: "~/.claude-accounts/work" },
+            { CLAUDE_CONFIG_DIR: "/tmp/ambient" },
+          ),
+        ).toEqual({ sharedConfigPath: "/tmp/ambient", shadowConfigPath: account });
+      }),
+    );
+
+    describe("account folders", () => {
+      const withFolders = <A, E, R>(
+        run: (folders: { shared: string; account: string }) => Effect.Effect<A, E, R>,
+      ) =>
+        Effect.acquireUseRelease(
+          Effect.promise(() => NodeFSP.mkdtemp(`${NodeOS.tmpdir()}/claude-home-`)),
+          (root) =>
+            Effect.gen(function* () {
+              const shared = `${root}/shared`;
+              yield* Effect.promise(() => NodeFSP.mkdir(shared));
+              return yield* run({ shared, account: `${root}/accounts/work` });
+            }),
+          (root) => Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true })),
+        );
+
+      it.effect("shares conversations and settings but never the login", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(async () => {
+              await NodeFSP.writeFile(`${shared}/settings.json`, "{}");
+              await NodeFSP.writeFile(`${shared}/.credentials.json`, "private");
+              await NodeFSP.writeFile(`${shared}/.claude.json`, "private");
+            });
+            const layout = { sharedConfigPath: shared, shadowConfigPath: account };
+
+            yield* materializeClaudeShadowHome(layout);
+            // Runs on every provider rebuild.
+            yield* materializeClaudeShadowHome(layout);
+
+            const entries = yield* Effect.promise(() => NodeFSP.readdir(account));
+            expect(entries).toContain("projects");
+            expect(entries).toContain("settings.json");
+            expect(entries).not.toContain(".credentials.json");
+            expect(entries).not.toContain(".claude.json");
+            const projectsLink = yield* Effect.promise(() =>
+              NodeFSP.readlink(`${account}/projects`),
+            );
+            expect(projectsLink).toBe(`${shared}/projects`);
+
+            yield* Effect.promise(() =>
+              NodeFSP.writeFile(`${account}/projects/session.jsonl`, "conversation"),
+            );
+            expect(
+              yield* Effect.promise(() =>
+                NodeFSP.readFile(`${shared}/projects/session.jsonl`, "utf8"),
+              ),
+            ).toBe("conversation");
+          }),
+        ),
+      );
+
+      it.effect("copies settings on Windows, where file links need a privilege", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() => NodeFSP.writeFile(`${shared}/settings.json`, "{}"));
+
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            }).pipe(Effect.provideService(HostProcessPlatform, "win32"));
+
+            const settings = yield* Effect.promise(() => NodeFSP.lstat(`${account}/settings.json`));
+            expect(settings.isSymbolicLink()).toBe(false);
+            const projects = yield* Effect.promise(() => NodeFSP.lstat(`${account}/projects`));
+            expect(projects.isSymbolicLink()).toBe(true);
+          }),
+        ),
+      );
+
+      it.effect("refuses to hide conversations already in the account folder", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            yield* Effect.promise(async () => {
+              await NodeFSP.mkdir(`${account}/projects`, { recursive: true });
+              await NodeFSP.writeFile(`${account}/projects/session.jsonl`, "conversation");
+            });
+
+            const failure = yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            }).pipe(Effect.flip);
+
+            expect(failure.message).toContain("already holds Claude conversations");
+          }),
+        ),
+      );
+
+      it.effect("refuses an account folder that is the shared folder", () =>
+        withFolders(({ shared }) =>
+          Effect.gen(function* () {
+            const failure = yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: shared,
+            }).pipe(Effect.flip);
+
+            expect(failure.message).toContain("must be different");
+          }),
+        ),
+      );
+    });
 
     it.effect("separates capability probes by cwd", () =>
       Effect.gen(function* () {

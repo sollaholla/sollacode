@@ -14,7 +14,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { InlineAgentAttention } from "./agentNotifications";
+import type { AgentAlertSummary, InlineAgentAttention } from "./agentNotifications";
 
 // happy-dom does not implement Element.getAnimations, and @base-ui/react's
 // ScrollArea viewport calls it from a timeout that lands AFTER the test has
@@ -50,6 +50,8 @@ const mocks = vi.hoisted(() => {
     revealChat: vi.fn(),
     updateNotification: vi.fn(async () => ({ _tag: "Success" as const })),
     updateNotificationToken: Symbol.for("agent-notification-update"),
+    dismissAll: vi.fn(async () => ({ _tag: "Success" as const })),
+    dismissAllToken: Symbol.for("agent-notification-dismiss-all"),
   };
 });
 
@@ -70,6 +72,7 @@ vi.mock("~/state/vmAgents", () => ({
     markNotificationRead: mocks.markReadToken,
     resolveBlocker: mocks.resolveBlockerToken,
     updateNotification: mocks.updateNotificationToken,
+    dismissAllNotifications: mocks.dismissAllToken,
   },
 }));
 
@@ -82,6 +85,7 @@ vi.mock("~/state/use-atom-command", () => ({
     if (command === mocks.markReadToken) return mocks.markRead;
     if (command === mocks.resolveBlockerToken) return mocks.resolveBlocker;
     if (command === mocks.updateNotificationToken) return mocks.updateNotification;
+    if (command === mocks.dismissAllToken) return mocks.dismissAll;
     if (command === mocks.openPreviewToken) return mocks.openPreview;
     // The expanded notification renders real ChatMarkdown, which reaches for
     // unrelated commands of its own (opening a file in the preferred editor).
@@ -164,12 +168,16 @@ function buttonLabelled(label: string): HTMLButtonElement {
   return button;
 }
 
-async function renderAttention(attention: InlineAgentAttention): Promise<void> {
+async function renderAttention(
+  attention: InlineAgentAttention,
+  alertSummary?: AgentAlertSummary,
+): Promise<void> {
   await act(async () => {
     root.render(
       <AgentAttentionStack
         environmentId={environmentId}
         attention={attention}
+        alertSummary={alertSummary}
         threadRef={threadRef}
         onRevealChat={mocks.revealChat}
       />,
@@ -198,6 +206,7 @@ beforeEach(() => {
   mocks.revealChat.mockClear();
   detachWaitingOnYou(scopedThreadKey(threadRef));
   mocks.updateNotification.mockClear();
+  mocks.dismissAll.mockClear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -225,6 +234,10 @@ describe("AgentAttentionStack", () => {
       hiddenCount: 0,
     });
 
+    const preview = container.querySelector('[data-slot="notification-preview"]');
+    expect(preview?.querySelector("strong")?.textContent).toContain("yes, he does slow down");
+    expect(preview?.textContent).not.toContain("**yes");
+
     const trigger = container.querySelector('button[aria-label="Show the full notification"]');
     if (!(trigger instanceof HTMLButtonElement)) throw new Error("Missing show-more control.");
 
@@ -232,9 +245,6 @@ describe("AgentAttentionStack", () => {
       trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    // Scoped to the dialog: the card preview stays deliberately plain, so it
-    // still shows the raw asterisks and asserting on the whole document would
-    // be measuring the preview rather than the expanded view.
     const dialog = document.body.querySelector('[role="dialog"]');
     if (!(dialog instanceof HTMLElement)) throw new Error("Full notification did not open.");
     // Rendered, not raw: the asterisks became emphasis rather than being shown.
@@ -243,6 +253,36 @@ describe("AgentAttentionStack", () => {
     expect(dialog.textContent).not.toContain("**yes");
     // And the part past the three-line clamp is now reachable.
     expect(dialog.textContent).toContain("second point");
+  });
+
+  it("renders paragraph breaks in the capped preview and in the dialog", async () => {
+    const body = [
+      "Finishing the tracker scan and disk hygiene verification.",
+      "",
+      "",
+      "Second paragraph starts here.",
+    ].join("\n");
+    await renderAttention({
+      items: [notificationItem(notification("notification-blank-lines", { body }))],
+      hiddenCount: 0,
+    });
+
+    const preview = container.querySelector('[data-slot="notification-preview"]');
+    expect(preview?.className).toContain("max-h-16");
+    expect([...preview!.querySelectorAll("p")].map((paragraph) => paragraph.textContent)).toEqual([
+      "Finishing the tracker scan and disk hygiene verification.",
+      "Second paragraph starts here.",
+    ]);
+
+    const trigger = container.querySelector('button[aria-label="Show the full notification"]');
+    if (!(trigger instanceof HTMLButtonElement)) throw new Error("Missing show-more control.");
+    await flushAction(() => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    const paragraphs = dialog?.querySelectorAll("p") ?? [];
+    expect(paragraphs.length).toBeGreaterThanOrEqual(2);
   });
 
   it("does not offer to expand a notification that already fits", async () => {
@@ -340,5 +380,72 @@ describe("AgentAttentionStack", () => {
       },
     });
     expect(mocks.resolveBlocker).not.toHaveBeenCalled();
+  });
+
+  it("renders the selected alert with a Markdown preview and dismisses it after archival", async () => {
+    const alert = notification("selected", { body: "**Finished**\n\nMore details." });
+    const onDismiss = vi.fn();
+    await act(async () => {
+      root.render(
+        <AgentAttentionStack
+          environmentId={environmentId}
+          attention={{ items: [notificationItem(alert)], hiddenCount: 0 }}
+          threadRef={threadRef}
+          onRevealChat={mocks.revealChat}
+          highlighted
+          onHighlightedDismiss={onDismiss}
+        />,
+      );
+    });
+
+    expect(
+      container.querySelector('[aria-label="Selected notification"] strong')?.textContent,
+    ).toBe("Finished");
+    expect(buttonLabelled("Show the full notification")).toBeTruthy();
+    await flushAction(() => buttonLabelled("Dismiss agent alert").click());
+    expect(mocks.updateNotification).toHaveBeenCalledWith({
+      environmentId,
+      input: {
+        vmAgentId: alert.vmAgentId,
+        notificationId: alert.notificationId,
+        read: true,
+        archived: true,
+      },
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears every waiting alert in one request instead of one click per alert", async () => {
+    const alert = notification("notification-100", { createdAt: "2026-08-25T14:00:00.000Z" });
+    await renderAttention(
+      { items: [notificationItem(alert)], hiddenCount: 0 },
+      { count: 100, capped: false, through: "2026-08-25T14:00:00.000Z" },
+    );
+
+    expect(container.querySelector("[data-agent-alert-count]")?.textContent).toBe("100 alerts");
+    const header = container.querySelector('[data-slot="alert-header"]');
+    expect(header?.contains(container.querySelector("[data-agent-alert-count]"))).toBe(true);
+    expect(header?.contains(buttonLabelled("Dismiss all 100 agent alerts"))).toBe(true);
+    expect(header?.contains(buttonLabelled("Dismiss agent alert"))).toBe(true);
+    expect(header?.contains(container.querySelector('[data-slot="alert-description"]'))).toBe(
+      false,
+    );
+    await flushAction(() => buttonLabelled("Dismiss all 100 agent alerts").click());
+
+    expect(mocks.dismissAll).toHaveBeenCalledTimes(1);
+    expect(mocks.dismissAll).toHaveBeenCalledWith({
+      environmentId,
+      input: { vmAgentId: alert.vmAgentId, through: "2026-08-25T14:00:00.000Z" },
+    });
+    expect(mocks.updateNotification).not.toHaveBeenCalled();
+  });
+
+  it("offers Dismiss all only when more than one alert is waiting", async () => {
+    await renderAttention(
+      { items: [notificationItem(notification("notification-1"))], hiddenCount: 0 },
+      { count: 1, capped: false, through: "2026-08-25T13:00:00.000Z" },
+    );
+    expect(container.querySelector('button[aria-label^="Dismiss all"]')).toBeNull();
+    expect(container.querySelector("[data-agent-alert-count]")).toBeNull();
   });
 });

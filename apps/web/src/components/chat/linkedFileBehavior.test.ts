@@ -65,7 +65,28 @@ describe("resolveLinkedFilePrimaryAction", () => {
     );
   });
 
-  it("reveals any same-machine path outside the current workspace", () => {
+  it("prefers the in-app preview tab for paths outside the current workspace", () => {
+    expect(
+      resolveLinkedFilePrimaryAction({
+        ...base,
+        filePath: "/tmp/exports.lock",
+        workspaceRelativePath: null,
+        canOpenHostInPreview: true,
+      }),
+    ).toBe("host-preview");
+    expect(
+      resolveLinkedFilePrimaryAction({
+        ...base,
+        filePath: "C:\\demo\\clip.mp4",
+        workspaceRelativePath: null,
+        canRevealOnThisDevice: false,
+        canOpenHostInPreview: true,
+        canOpenHostLink: true,
+      }),
+    ).toBe("host-preview");
+  });
+
+  it("falls back cleanly outside the workspace when in-app preview is unavailable", () => {
     expect(
       resolveLinkedFilePrimaryAction({
         ...base,
@@ -73,9 +94,6 @@ describe("resolveLinkedFilePrimaryAction", () => {
         workspaceRelativePath: null,
       }),
     ).toBe("reveal");
-  });
-
-  it("does not offer outside-workspace HTML or PDF to the authenticated browser preview", () => {
     expect(
       resolveLinkedFilePrimaryAction({
         ...base,
@@ -95,7 +113,7 @@ describe("resolveLinkedFilePrimaryAction", () => {
     ).toBe("editor");
   });
 
-  it("keeps image and integrated-browser actions ahead of reveal", () => {
+  it("keeps image and integrated-browser actions ahead of panel preview", () => {
     expect(resolveLinkedFilePrimaryAction({ ...base, hasImageAction: true })).toBe("image");
     expect(resolveLinkedFilePrimaryAction({ ...base, hasBrowserAction: true })).toBe("browser");
   });
@@ -194,7 +212,7 @@ describe("resolveLinkedFileAbsolutePath", () => {
     }
   });
 
-  it("opens a genuinely unrenderable file in its own application", () => {
+  it("opens workspace files in the in-app editor/preview panel by default instead of native OS apps", () => {
     expect(
       resolveLinkedFilePrimaryAction({
         filePath: "report.docx",
@@ -204,8 +222,7 @@ describe("resolveLinkedFileAbsolutePath", () => {
         canRevealOnThisDevice: true,
         canOpenInDefaultApp: true,
       }),
-    ).toBe("default-app");
-    // Without the bridge, locating it is still better than nothing.
+    ).toBe("preview");
     expect(
       resolveLinkedFilePrimaryAction({
         filePath: "report.docx",
@@ -215,7 +232,7 @@ describe("resolveLinkedFileAbsolutePath", () => {
         canRevealOnThisDevice: true,
         canOpenInDefaultApp: false,
       }),
-    ).toBe("reveal");
+    ).toBe("preview");
   });
 
   it("never leaves a click with nowhere to go", () => {
@@ -248,17 +265,25 @@ describe("a file outside the workspace on a device that cannot reveal it", () =>
     expect(resolveLinkedFilePrimaryAction({ ...outside, canOpenViewerTab: false })).toBe("editor");
   });
 
-  it("still prefers revealing it on a computer that holds it", () => {
+  it("prefers in-app preview over external browser tabs and Finder when available", () => {
+    expect(
+      resolveLinkedFilePrimaryAction({
+        ...outside,
+        canRevealOnThisDevice: true,
+        canOpenHostInPreview: true,
+        canOpenViewerTab: true,
+      }),
+    ).toBe("host-preview");
     expect(
       resolveLinkedFilePrimaryAction({
         ...outside,
         canRevealOnThisDevice: true,
         canOpenViewerTab: true,
       }),
-    ).toBe("reveal");
+    ).toBe("viewer");
   });
 
-  it("opens a host-signed link where the viewer's cookie can't reach", () => {
+  it("opens a host-signed link where the viewer's cookie can't reach and preview is unavailable", () => {
     const outside = {
       filePath: "/Users/me/Downloads/report.pdf",
       workspaceRelativePath: null,
@@ -276,7 +301,7 @@ describe("a file outside the workspace on a device that cannot reveal it", () =>
         canOpenHostLink: true,
         canRevealOnThisDevice: true,
       }),
-    ).toBe("reveal");
+    ).toBe("host-link");
     expect(
       resolveLinkedFilePrimaryAction({
         ...outside,

@@ -21,24 +21,32 @@ const message = (overrides: Partial<OfflineOutboxMessage> = {}): OfflineOutboxMe
   attachmentCount: 0,
   savedAt: new Date(NOW).toISOString(),
   error: undefined,
+  sent: false,
   ...overrides,
 });
 
 const noop = () => undefined;
+const noopRemove = async () => undefined;
 
 describe("outbox chip timing", () => {
   let phase: OfflineOutboxChipPhase = "hidden";
   let root: ReturnType<typeof createRoot>;
   let container: HTMLDivElement;
 
-  function Probe(props: { readonly messages: ReadonlyArray<OfflineOutboxMessage> }) {
-    phase = useOfflineOutboxChipPhase(props.messages);
+  function Probe(props: {
+    readonly messages: ReadonlyArray<OfflineOutboxMessage>;
+    readonly removedIds?: ReadonlySet<string>;
+  }) {
+    phase = useOfflineOutboxChipPhase(props.messages, props.removedIds);
     return null;
   }
 
-  const render = async (messages: ReadonlyArray<OfflineOutboxMessage>) => {
+  const render = async (
+    messages: ReadonlyArray<OfflineOutboxMessage>,
+    removedIds?: ReadonlySet<string>,
+  ) => {
     await act(async () => {
-      root.render(<Probe messages={messages} />);
+      root.render(<Probe messages={messages} {...(removedIds ? { removedIds } : {})} />);
     });
   };
   const wait = async (ms: number) => {
@@ -86,6 +94,14 @@ describe("outbox chip timing", () => {
     expect(phase).toBe("hidden");
   });
 
+  it("leaves without saying Sent when the user cancelled the last message", async () => {
+    await render([message()]);
+    await wait(3_000);
+    expect(phase).toBe("waiting");
+    await render([], new Set(["command-1"]));
+    expect(phase).toBe("hidden");
+  });
+
   it("shows a refused message at once", async () => {
     await render([message({ error: "The thread was deleted." })]);
     expect(phase).toBe("failed");
@@ -109,7 +125,7 @@ describe("OfflineOutboxChip", () => {
         messages={messages}
         timestampFormat="24-hour"
         onRetry={noop}
-        onDiscard={noop}
+        onRemove={noopRemove}
       />,
     );
 
@@ -142,7 +158,7 @@ describe("OfflineOutboxChip", () => {
 });
 
 describe("OfflineOutboxDetails", () => {
-  it("lists each waiting message with when it was saved, and no actions", () => {
+  it("lists each waiting message with when it was saved, to edit or cancel", () => {
     const markup = renderToStaticMarkup(
       <OfflineOutboxDetails
         messages={[
@@ -151,7 +167,7 @@ describe("OfflineOutboxDetails", () => {
         ]}
         timestampFormat="24-hour"
         onRetry={noop}
-        onDiscard={noop}
+        onRemove={noopRemove}
       />,
     );
     expect(markup).toContain("2 messages waiting to send");
@@ -159,6 +175,22 @@ describe("OfflineOutboxDetails", () => {
     expect(markup).toContain("Saved ");
     expect(markup).toContain("2 attachments");
     expect(markup).not.toContain("Retry");
+    expect(markup.match(/>Edit</g)).toHaveLength(2);
+    expect(markup.match(/>Cancel</g)).toHaveLength(2);
+  });
+
+  it("offers nothing to change once a message may already have arrived", () => {
+    const markup = renderToStaticMarkup(
+      <OfflineOutboxDetails
+        messages={[message({ sent: true })]}
+        timestampFormat="24-hour"
+        onRetry={noop}
+        onRemove={noopRemove}
+      />,
+    );
+    expect(markup).toContain("the chat may have it");
+    expect(markup).not.toContain(">Cancel<");
+    expect(markup).not.toContain(">Edit<");
   });
 
   it("offers Retry and Discard for a refused message", () => {
@@ -167,12 +199,15 @@ describe("OfflineOutboxDetails", () => {
         messages={[message({ error: "The thread was deleted." }), message({ id: "b" })]}
         timestampFormat="24-hour"
         onRetry={noop}
-        onDiscard={noop}
+        onRemove={noopRemove}
       />,
     );
     expect(markup).toContain("A saved message couldn&#x27;t be sent");
     expect(markup).toContain("The thread was deleted.");
     expect(markup.match(/>Retry</g)).toHaveLength(1);
     expect(markup.match(/>Discard</g)).toHaveLength(1);
+    // The refused one can be edited; the one waiting behind it can be cancelled.
+    expect(markup.match(/>Edit</g)).toHaveLength(2);
+    expect(markup.match(/>Cancel</g)).toHaveLength(1);
   });
 });

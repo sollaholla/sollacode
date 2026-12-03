@@ -15,7 +15,22 @@ Other ways in:
 ## The list
 
 Four totals sit at the top: projects, storage, tokens in the last 30 days, and what those tokens
-would cost at API rates. Each row shows the project's folder, its chats, when it was last active,
+would cost at API rates. Directly below them, **Usage analytics** breaks down token consumption
+over the last 30 days or all time:
+
+- **By project**, **By provider**, and **By category** segmented bars show how spend splits across
+  your projects, providers (Claude, Codex, Antigravity, Cursor, Grok, OpenCode, and others), custom
+  agents, orchestrator, side chats, and automated turns. Use the provider selector buttons—or select
+  a provider slice—to filter projects, categories, cache hit rates, and ADE prompt injections to a
+  single provider, then select **All providers** to return to the combined view.
+- **Cache usage** shows your prompt-cache hit rate (overall and per provider) and separates direct
+  provider-reported cache reads and writes from estimates made for turns whose provider did not
+  report usage.
+- **ADE prompt injections** estimates how many input tokens went to Solla's own session rules and
+  policies, agent and side-chat context, host-tools hints, and automated follow-up prompts, overall
+  or for a specific provider.
+
+Each row in the project list shows the project's folder, its chats, when it was last active,
 its storage (with a bar sized against your largest project), and its tokens over the last 30
 days. In a narrow browser window, such as a phone's, rows keep storage and leave out tokens;
 open the project to see them.
@@ -71,10 +86,10 @@ instead.
 finishes after you update to the release that added this page. Turns from before then weren't
 measured, so they never appear. The page notes the date tracking began.
 
-Claude and Codex report turn usage. A Claude turn includes everything the session used during it,
-sub-agents included. Grok, OpenCode, Cursor, Antigravity, Muse, Deep Code, and MCP-bridged providers
-don't report per-turn usage to Solla Code yet, so their turns are counted in **Turns** but add no
-tokens.
+Claude, Codex, and Antigravity report per-turn usage directly. A Claude turn includes everything
+the session used during it, sub-agents included. For providers or historical turns that do not
+report native usage, **Usage analytics** estimates input, output, and prompt-cache reuse from
+persisted turn history and clearly labels those quantities as estimated.
 
 **Cost** is the price the provider reports at API rates. A Claude subscription may cover the work,
 in which case you weren't billed this amount. Codex doesn't report a price, so its tokens show

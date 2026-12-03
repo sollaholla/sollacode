@@ -1,10 +1,18 @@
-import type {
-  OrchestrationEvent,
-  OrchestrationThreadActivity,
-  OrchestrationThreadDetailSnapshot,
-  OrchestrationThreadHistoryPage,
+import {
+  isToolLifecycleItemType,
+  type OrchestrationEvent,
+  type OrchestrationThreadActivity,
+  type OrchestrationThreadDetailSnapshot,
+  type OrchestrationThreadHistoryPage,
 } from "@t3tools/contracts";
 import { readImageToolOutputPath } from "@t3tools/shared/filePreview";
+import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
+import {
+  extractToolChangeDiff,
+  PROJECTED_TOOL_CHANGE_DIFF_OPTIONS,
+  toProjectedToolChangeDiff,
+} from "@t3tools/shared/toolChangeDiff";
+import { unprojectedPayloadHasDroppedText } from "./activityFullOutput.ts";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -34,13 +42,14 @@ function collectChangedFiles(
   target: string[],
   seen: Set<string>,
   depth: number,
+  includeToolInputPaths: boolean,
 ): void {
   if (depth > 4 || target.length >= 12) {
     return;
   }
   if (Array.isArray(value)) {
     for (const entry of value) {
-      collectChangedFiles(entry, target, seen, depth + 1);
+      collectChangedFiles(entry, target, seen, depth + 1, includeToolInputPaths);
       if (target.length >= 12) {
         return;
       }
@@ -59,23 +68,49 @@ function collectChangedFiles(
   pushChangedFile(target, seen, record.filename);
   pushChangedFile(target, seen, record.newPath);
   pushChangedFile(target, seen, record.oldPath);
+  if (includeToolInputPaths) {
+    pushChangedFile(target, seen, record.Path);
+    pushChangedFile(target, seen, record.AbsolutePath);
+    pushChangedFile(target, seen, record.TargetFile);
+    pushChangedFile(target, seen, record.file_path);
+  }
 
-  for (const nestedKey of [
-    "item",
-    "result",
-    "input",
-    "data",
-    "changes",
-    "files",
-    "edits",
-    "patch",
-    "patches",
-    "operations",
-  ]) {
+  const nestedKeys = includeToolInputPaths
+    ? [
+        "item",
+        "result",
+        "input",
+        "arguments",
+        "args",
+        "rawInput",
+        "state",
+        "data",
+        "changes",
+        "files",
+        "edits",
+        "patch",
+        "patches",
+        "operations",
+        "content",
+      ]
+    : [
+        "item",
+        "result",
+        "input",
+        "data",
+        "changes",
+        "files",
+        "edits",
+        "patch",
+        "patches",
+        "operations",
+      ];
+
+  for (const nestedKey of nestedKeys) {
     if (!(nestedKey in record)) {
       continue;
     }
-    collectChangedFiles(record[nestedKey], target, seen, depth + 1);
+    collectChangedFiles(record[nestedKey], target, seen, depth + 1, includeToolInputPaths);
     if (target.length >= 12) {
       return;
     }
@@ -225,14 +260,44 @@ function projectMcpToolCallActivity(
   const hasDuplicate =
     "structuredContent" in result && Array.isArray(result.content) && result.content.length > 0;
   const { structuredContent: _duplicate, ...withoutDuplicate } = result;
-  const trimmed = capStrings(hasDuplicate ? withoutDuplicate : result);
-  if (!hasDuplicate && trimmed === result) {
+  const baseResult = hasDuplicate ? withoutDuplicate : result;
+  const trimmed = capStrings(baseResult);
+  const stringsCapped = trimmed !== baseResult;
+  if (!hasDuplicate && !stringsCapped) {
     return activity;
   }
   return {
     ...activity,
-    payload: { ...payload, data: { ...data, item: { ...item, result: trimmed } } },
+    payload: {
+      ...payload,
+      ...(stringsCapped ? { hasFullOutput: true } : {}),
+      data: { ...data, item: { ...item, result: trimmed } },
+    },
   };
+}
+
+/**
+ * The stored copies of the images a tool returned (a Read of a picture), as
+ * `{ type: "image", mimeType, attachmentId }` blocks. The host saves each
+ * picture as an attachment when the row is written, and clients show that
+ * copy before trying the file. Dropping `result` with the rest of the payload
+ * left them only the file, which on another computer needs a slower lookup
+ * and is gone once a scratch folder is cleaned (2026-11-11).
+ */
+function projectStoredResultImages(result: unknown): Array<Record<string, unknown>> | null {
+  const content = Array.isArray(result) ? result : asRecord(result)?.content;
+  if (!Array.isArray(content)) return null;
+  const images: Array<Record<string, unknown>> = [];
+  for (const block of content) {
+    const record = asRecord(block);
+    if (record?.type !== "image" || typeof record.attachmentId !== "string") continue;
+    images.push({
+      type: "image",
+      ...(typeof record.mimeType === "string" ? { mimeType: record.mimeType } : {}),
+      attachmentId: record.attachmentId,
+    });
+  }
+  return images.length > 0 ? images : null;
 }
 
 /**
@@ -242,13 +307,19 @@ function projectMcpToolCallActivity(
 export function projectActivityPayload(
   activity: OrchestrationThreadActivity,
 ): OrchestrationThreadActivity {
-  const payload = asRecord(activity.payload);
-  const data = asRecord(payload?.data);
-  if (!payload || !data) {
+  const rawPayload = asRecord(activity.payload);
+  const rawData = asRecord(rawPayload?.data);
+  if (!rawPayload || !rawData) {
     return activity;
   }
+  // Normalize historical provider rows (such as Antigravity image reads stored
+  // as dynamic_tool_call) before pruning drops `data.name` and `data.arguments`,
+  // so older threads reach clients with the same fields as newly recorded ones.
+  const payload = asRecord(normalizeToolActivityPayload(rawPayload)) ?? rawPayload;
+  const data = asRecord(payload.data) ?? rawData;
   if (payload.itemType === "mcp_tool_call") {
-    return projectMcpToolCallActivity(activity, payload, data);
+    const normalizedActivity = payload === rawPayload ? activity : { ...activity, payload };
+    return projectMcpToolCallActivity(normalizedActivity, payload, data);
   }
 
   const projectedData: Record<string, unknown> = {};
@@ -264,11 +335,30 @@ export function projectActivityPayload(
     projectedData.command = data.command;
   }
 
+  const itemType =
+    typeof payload.itemType === "string" && isToolLifecycleItemType(payload.itemType)
+      ? payload.itemType
+      : undefined;
+  const includeToolInputPaths = itemType === "file_change" || payload.requestKind === "file-change";
   const changedFiles: string[] = [];
-  collectChangedFiles(data, changedFiles, new Set<string>(), 0);
+  collectChangedFiles(data, changedFiles, new Set<string>(), 0, includeToolInputPaths);
   if (changedFiles.length > 0) {
     // Both clients discover file names by walking objects with path-like keys.
     projectedData.files = changedFiles.map((path) => ({ path }));
+  }
+  const fileChangeDiff = extractToolChangeDiff(
+    {
+      itemType,
+      payloadData: data,
+      changedFiles,
+    },
+    PROJECTED_TOOL_CHANGE_DIFF_OPTIONS,
+  );
+  if (fileChangeDiff) {
+    projectedData.fileChangeDiff = toProjectedToolChangeDiff(fileChangeDiff);
+    if (changedFiles.length === 0) {
+      projectedData.files = fileChangeDiff.files.map((file) => ({ path: file.path }));
+    }
   }
 
   if ("toolCallId" in data) {
@@ -283,12 +373,25 @@ export function projectActivityPayload(
     projectedData.rawOutput = rawOutput;
   }
 
+  const storedImages = projectStoredResultImages(data.result);
+  if (storedImages) {
+    projectedData.result = { content: storedImages };
+  }
+
+  const projectedPayload: Record<string, unknown> = {
+    ...payload,
+    data: projectedData,
+  };
+  if (
+    projectedPayload.hasFullOutput !== true &&
+    unprojectedPayloadHasDroppedText(payload, projectedPayload)
+  ) {
+    projectedPayload.hasFullOutput = true;
+  }
+
   return {
     ...activity,
-    payload: {
-      ...payload,
-      data: projectedData,
-    },
+    payload: projectedPayload,
   };
 }
 

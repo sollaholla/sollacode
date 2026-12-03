@@ -22,6 +22,18 @@ describe("provider account switch", () => {
     ).toBe("http://localhost:1455/login");
   });
 
+  it("reads the link out of a terminal hyperlink", () => {
+    const url =
+      "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=xyz";
+    for (const end of ["\u0007", "\u001b\\"]) {
+      expect(
+        providerAccountSwitchInternals.extractAuthUrl(
+          `If the browser didn't open, visit: \u001b]8;;${url}${end}${url}\u001b]8;;${end}\nPaste code here if prompted > `,
+        ),
+      ).toBe(url);
+    }
+  });
+
   it("detects Claude Code's browser authentication-code prompt", () => {
     expect(
       providerAccountSwitchInternals.hasManualAuthCodePrompt(

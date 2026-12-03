@@ -45,6 +45,29 @@ const SUPPORTED_FAMILIES = new Map<string, DeviceKind>([
   ["iPad", "tablet"],
 ]);
 
+function deviceKindForSimType(
+  type:
+    | {
+        readonly identifier?: string | undefined;
+        readonly name?: string | undefined;
+        readonly productFamily?: string | undefined;
+      }
+    | undefined,
+): DeviceKind | null {
+  if (!type) return null;
+  const exact = SUPPORTED_FAMILIES.get(type.productFamily ?? "");
+  if (exact !== undefined) return exact;
+  if (type.productFamily) {
+    if (type.productFamily.startsWith("iPhone")) return "phone";
+    if (type.productFamily.startsWith("iPad")) return "tablet";
+    return null;
+  }
+  const label = `${type.name ?? ""} ${type.identifier ?? ""}`;
+  if (/\biPhone\b|SimDeviceType\.iPhone-/i.test(label)) return "phone";
+  if (/\biPad\b|SimDeviceType\.iPad-/i.test(label)) return "tablet";
+  return null;
+}
+
 /** Only iPhone and iPad runtimes; watchOS, tvOS, and visionOS are not offered. */
 function iosRuntimes(list: SimctlList) {
   return (list.runtimes ?? []).filter(
@@ -98,7 +121,12 @@ export function parseSimulators(list: SimctlList): DeviceSummary[] {
       const type = device.deviceTypeIdentifier
         ? deviceTypes.get(device.deviceTypeIdentifier)
         : undefined;
-      const kind = SUPPORTED_FAMILIES.get(type?.productFamily ?? "") ?? null;
+      const kind = deviceKindForSimType(
+        type ??
+          (device.deviceTypeIdentifier
+            ? { identifier: device.deviceTypeIdentifier, name: device.name }
+            : undefined),
+      );
       if (kind === null) continue;
       devices.push({
         platform: "ios",
@@ -127,8 +155,8 @@ export function simulatorCatalog(list: SimctlList): DevicePlatformCatalog {
   for (const runtime of runtimes) {
     const modelIds: string[] = [];
     for (const type of runtime.supportedDeviceTypes ?? []) {
-      const kind = SUPPORTED_FAMILIES.get(type.productFamily ?? "");
-      if (kind === undefined) continue;
+      const kind = deviceKindForSimType(type);
+      if (kind === null) continue;
       modelIds.push(type.identifier);
       if (!models.has(type.identifier)) {
         models.set(type.identifier, { id: type.identifier, name: type.name, kind });

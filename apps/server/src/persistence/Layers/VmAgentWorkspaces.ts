@@ -1,6 +1,9 @@
 import {
   VmAgentArtifact,
   VmAgentArtifactDefinition,
+  VmAgentAttentionItem,
+  VmAgentInboxCursor,
+  VM_AGENT_INBOX_PAGE_SIZE,
   type VmAgentAttentionSnapshot,
   VmAgentBlocker,
   VmAgentNotification,
@@ -329,6 +332,18 @@ const make = Effect.gen(function* () {
     `,
   });
 
+  // Old generated outcomes can outlive the task that identified their schedule.
+  const showNotification = sql`NOT (
+    notification.kind IN ('task-completed', 'task-failed')
+    AND (
+      (notification.task_id IS NULL AND notification.notification_id LIKE 'task-run:%')
+      OR EXISTS (
+        SELECT 1 FROM vm_agent_tasks task
+        WHERE task.task_id = notification.task_id AND task.schedule_json IS NOT NULL
+      )
+    )
+  )`;
+
   const listNotifications = SqlSchema.findAll({
     Request: AgentRef,
     Result: VmAgentNotification,
@@ -337,8 +352,8 @@ const make = Effect.gen(function* () {
              task_id AS "taskId", run_id AS "runId", kind, title, body,
              deep_link AS "deepLink", read_at AS "readAt",
              archived_at AS "archivedAt", created_at AS "createdAt"
-      FROM vm_agent_notifications
-      WHERE vm_agent_id = ${vmAgentId}
+      FROM vm_agent_notifications notification
+      WHERE vm_agent_id = ${vmAgentId} AND ${showNotification}
       ORDER BY (archived_at IS NULL) DESC, created_at DESC
       LIMIT 200
     `,
@@ -356,6 +371,7 @@ const make = Effect.gen(function* () {
           WHERE notification.vm_agent_id = agent.vm_agent_id
             AND notification.read_at IS NULL
             AND notification.archived_at IS NULL
+            AND ${showNotification}
         ) AS INTEGER) AS "unreadNotificationCount",
         CAST((
           SELECT COUNT(*)
@@ -365,6 +381,40 @@ const make = Effect.gen(function* () {
         ) AS INTEGER) AS "openBlockerCount"
       FROM vm_agents agent
       ORDER BY agent.created_at ASC, agent.vm_agent_id ASC
+    `,
+  });
+
+  const listInboxItems = SqlSchema.findAll({
+    Request: Schema.NullOr(VmAgentInboxCursor),
+    Result: Schema.Struct({ ...VmAgentAttentionItem.fields, inboxTotal: Schema.Number }),
+    execute: (before) => sql`
+      SELECT *, COUNT(*) OVER () AS "inboxTotal" FROM (
+        SELECT notification.notification_id AS id, agent.vm_agent_id AS "vmAgentId",
+               agent.thread_id AS "threadId", 'agent-alert' AS kind, notification.title,
+               SUBSTR(notification.body, 1, 480) AS preview, notification.created_at AS "occurredAt"
+        FROM vm_agent_notifications notification
+        JOIN vm_agents agent ON agent.vm_agent_id = notification.vm_agent_id
+        WHERE agent.thread_id IS NOT NULL AND notification.archived_at IS NULL
+          AND ${showNotification}
+          AND (notification.kind != 'task-blocked' OR notification.title NOT LIKE 'Waiting on you:%')
+        UNION ALL
+        SELECT blocker.blocker_id AS id, agent.vm_agent_id AS "vmAgentId",
+               agent.thread_id AS "threadId", 'blocker' AS kind, blocker.title,
+               SUBSTR(blocker.detail, 1, 480) AS preview, blocker.created_at AS "occurredAt"
+        FROM vm_agent_blockers blocker
+        JOIN vm_agents agent ON agent.vm_agent_id = blocker.vm_agent_id
+        WHERE agent.thread_id IS NOT NULL AND blocker.resolved_at IS NULL
+      )
+      ${
+        before === null
+          ? sql``
+          : sql`
+        WHERE "occurredAt" < ${before.occurredAt}
+          OR ("occurredAt" = ${before.occurredAt} AND (kind, id) > (${before.kind}, ${before.id}))
+      `
+      }
+      ORDER BY "occurredAt" DESC, kind ASC, id ASC
+      LIMIT ${VM_AGENT_INBOX_PAGE_SIZE}
     `,
   });
 
@@ -401,6 +451,22 @@ const make = Effect.gen(function* () {
       UPDATE vm_agent_notifications
       SET read_at = COALESCE(read_at, ${readAt})
       WHERE vm_agent_id = ${vmAgentId} AND notification_id = ${notificationId}
+    `,
+  });
+
+  const archiveNotificationsThroughRow = SqlSchema.void({
+    Request: Schema.Struct({
+      vmAgentId: VmAgentNotification.fields.vmAgentId,
+      through: VmAgentNotification.fields.createdAt,
+      archivedAt: VmAgentNotification.fields.createdAt,
+    }),
+    execute: ({ vmAgentId, through, archivedAt }) => sql`
+      UPDATE vm_agent_notifications
+      SET read_at = COALESCE(read_at, ${archivedAt}),
+          archived_at = ${archivedAt}
+      WHERE vm_agent_id = ${vmAgentId}
+        AND archived_at IS NULL
+        AND created_at <= ${through}
     `,
   });
 
@@ -816,14 +882,25 @@ const make = Effect.gen(function* () {
     );
 
   const attentionSnapshot: VmAgentWorkspaceStoreShape["attentionSnapshot"] = () =>
-    listAttention(undefined).pipe(
+    Effect.all({
+      agents: listAttention(undefined),
+      rows: listInboxItems(null),
+    }).pipe(
       mapError("attentionSnapshot"),
       Effect.map(
-        (agents): VmAgentAttentionSnapshot => ({
+        ({ agents, rows }): VmAgentAttentionSnapshot => ({
           type: "snapshot",
           agents,
+          items: rows.map(({ inboxTotal: _total, ...item }) => item),
+          inboxTotal: rows[0]?.inboxTotal ?? 0,
         }),
       ),
+    );
+
+  const inboxPage: VmAgentWorkspaceStoreShape["inboxPage"] = (before) =>
+    listInboxItems(before).pipe(
+      mapError("inboxPage"),
+      Effect.map((rows) => rows.map(({ inboxTotal: _total, ...item }) => item)),
     );
 
   const getTask: VmAgentWorkspaceStoreShape["getTask"] = (vmAgentId, taskId) =>
@@ -1093,6 +1170,10 @@ const make = Effect.gen(function* () {
       archivedAt: input.archivedAt ?? null,
     }).pipe(mapError("updateNotification"));
 
+  const archiveNotificationsThrough: VmAgentWorkspaceStoreShape["archiveNotificationsThrough"] = (
+    input,
+  ) => archiveNotificationsThroughRow(input).pipe(mapError("archiveNotificationsThrough"));
+
   const purgeExpiredArchivedNotifications: VmAgentWorkspaceStoreShape["purgeExpiredArchivedNotifications"] =
     (input) =>
       purgeExpiredArchivedNotificationsRow(input).pipe(
@@ -1155,6 +1236,7 @@ const make = Effect.gen(function* () {
     ensureDefaults,
     snapshot,
     attentionSnapshot,
+    inboxPage,
     getTask,
     createTask,
     updateTask,
@@ -1170,6 +1252,7 @@ const make = Effect.gen(function* () {
     createNotification,
     markNotificationRead,
     updateNotification,
+    archiveNotificationsThrough,
     purgeExpiredArchivedNotifications,
     updateNotificationPreferences,
     upsertArtifact,

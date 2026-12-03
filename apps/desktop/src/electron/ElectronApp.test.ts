@@ -6,6 +6,8 @@ const {
   appendSwitchMock,
   exitMock,
   getAppPathMock,
+  getLoginItemSettingsMock,
+  getPathMock,
   getVersionMock,
   isDefaultProtocolClientMock,
   onMock,
@@ -18,6 +20,7 @@ const {
   setAsDefaultProtocolClientMock,
   setDesktopNameMock,
   setDockIconMock,
+  setLoginItemSettingsMock,
   setNameMock,
   setPathMock,
   whenReadyMock,
@@ -25,6 +28,17 @@ const {
   appendSwitchMock: vi.fn(),
   exitMock: vi.fn(),
   getAppPathMock: vi.fn(() => "/app"),
+  getLoginItemSettingsMock: vi.fn(() => ({
+    openAtLogin: false,
+    openAsHidden: false,
+    wasOpenedAtLogin: false,
+    wasOpenedAsHidden: false,
+    restoreState: false,
+    status: "not-registered" as const,
+    executableWillLaunchAtLogin: false,
+    launchItems: [],
+  })),
+  getPathMock: vi.fn((name: string) => `/path/${name}`),
   getVersionMock: vi.fn(() => "1.2.3"),
   isDefaultProtocolClientMock: vi.fn(() => false),
   onMock: vi.fn(),
@@ -37,6 +51,7 @@ const {
   setAsDefaultProtocolClientMock: vi.fn(() => true),
   setDesktopNameMock: vi.fn(),
   setDockIconMock: vi.fn(),
+  setLoginItemSettingsMock: vi.fn(),
   setNameMock: vi.fn(),
   setPathMock: vi.fn(),
   whenReadyMock: vi.fn(() => Promise.resolve()),
@@ -51,6 +66,8 @@ vi.mock("electron", () => ({
       setIcon: setDockIconMock,
     },
     getAppPath: getAppPathMock,
+    getLoginItemSettings: getLoginItemSettingsMock,
+    getPath: getPathMock,
     getVersion: getVersionMock,
     isDefaultProtocolClient: isDefaultProtocolClientMock,
     isPackaged: true,
@@ -65,6 +82,7 @@ vi.mock("electron", () => ({
     setAsDefaultProtocolClient: setAsDefaultProtocolClientMock,
     setAppUserModelId: setAppUserModelIdMock,
     setDesktopName: setDesktopNameMock,
+    setLoginItemSettings: setLoginItemSettingsMock,
     setName: setNameMock,
     setPath: setPathMock,
     whenReady: whenReadyMock,
@@ -78,10 +96,13 @@ describe("ElectronApp", () => {
   beforeEach(() => {
     appendSwitchMock.mockClear();
     exitMock.mockClear();
+    getLoginItemSettingsMock.mockClear();
+    getPathMock.mockClear();
     onMock.mockClear();
     quitMock.mockClear();
     relaunchMock.mockClear();
     removeListenerMock.mockClear();
+    setLoginItemSettingsMock.mockClear();
     setPathMock.mockClear();
   });
 
@@ -151,6 +172,37 @@ describe("ElectronApp", () => {
 
       assert.deepEqual(onMock.mock.calls, [["activate", listener]]);
       assert.deepEqual(removeListenerMock.mock.calls, [["activate", listener]]);
+    }).pipe(Effect.provide(ElectronApp.layer)),
+  );
+
+  it.effect("reads and updates login item settings and app paths", () =>
+    Effect.gen(function* () {
+      const electronApp = yield* ElectronApp.ElectronApp;
+      const exePath = yield* electronApp.getPath("exe");
+      assert.strictEqual(exePath, "/path/exe");
+
+      yield* electronApp.setLoginItemSettings({
+        openAtLogin: true,
+        enabled: true,
+        name: "Solla Code",
+        path: exePath,
+        args: [],
+      });
+      const loginItems = yield* electronApp.getLoginItemSettings({ path: exePath, args: [] });
+
+      assert.strictEqual(loginItems.openAtLogin, false);
+      assert.deepEqual(setLoginItemSettingsMock.mock.calls, [
+        [
+          {
+            openAtLogin: true,
+            enabled: true,
+            name: "Solla Code",
+            path: "/path/exe",
+            args: [],
+          },
+        ],
+      ]);
+      assert.deepEqual(getLoginItemSettingsMock.mock.calls, [[{ path: "/path/exe", args: [] }]]);
     }).pipe(Effect.provide(ElectronApp.layer)),
   );
 });

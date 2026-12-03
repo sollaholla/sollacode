@@ -4,8 +4,11 @@ import type { AgentAvatarMood } from "./agentAppearance.ts";
 import {
   AGENT_AVATAR_DRIFT,
   AGENT_AVATAR_PULSE,
+  AGENT_AVATAR_SHAKE,
+  AGENT_AVATAR_SURGE,
   AGENT_AVATAR_SWIRL,
   agentAvatarMoodGesture,
+  isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
 } from "./agentAvatarMotion.ts";
@@ -21,10 +24,17 @@ const MOODS: ReadonlyArray<AgentAvatarMood> = [
 ];
 
 describe("orb gestures", () => {
-  it("pop the status mark in and leave it at full size", () => {
-    const badge = agentAvatarMoodGesture("working")?.badge;
-    expect(badge?.[0]?.transform).toBe("scale(0)");
-    expect(badge?.at(-1)?.transform).toBe("scale(1)");
+  it("uses the swirling galaxy motion for working and speaking, and distinct gestures for attention, blocked, and done", () => {
+    expect(agentAvatarMoodGesture("working")).toBe(AGENT_AVATAR_SWIRL);
+    expect(agentAvatarMoodGesture("speaking")).toBe(AGENT_AVATAR_SWIRL);
+    expect(agentAvatarMoodGesture("waiting")).toBe(AGENT_AVATAR_PULSE);
+    expect(agentAvatarMoodGesture("blocked")).toBe(AGENT_AVATAR_SHAKE);
+    expect(agentAvatarMoodGesture("happy")).toBe(AGENT_AVATAR_SURGE);
+    expect(isAgentAvatarMovingMood("working")).toBe(true);
+    expect(isAgentAvatarMovingMood("speaking")).toBe(true);
+    for (const mood of ["idle", "waiting", "blocked", "happy", "sleeping"] as const) {
+      expect(isAgentAvatarMovingMood(mood)).toBe(false);
+    }
   });
 
   it("turn the gas and the stars opposite ways, for depth", () => {
@@ -75,6 +85,20 @@ describe("the avatar director", () => {
     );
     vi.advanceTimersByTime(60_000);
     expect(played.length).toBeLessThanOrEqual(25);
+    for (const cancel of cancels) cancel();
+  });
+
+  it("keeps every orb still most of the time, however busy they are", () => {
+    // Motion redraws the window at the display's rate; a move every 2.5 s kept
+    // it redrawing ~96% of the time with just two agents online.
+    const played: Array<AgentAvatarGesture> = [];
+    const cancels = Array.from({ length: 6 }, (_, index) =>
+      scheduleAgentAvatarMotion(`agent-${index}`, stage(played), { mood: () => "working" }),
+    );
+    vi.advanceTimersByTime(120_000);
+    const movingMs = played.reduce((total, gesture) => total + gesture.duration, 0);
+    expect(movingMs / 120_000).toBeLessThan(0.3);
+    expect(played.length).toBeGreaterThan(0);
     for (const cancel of cancels) cancel();
   });
 

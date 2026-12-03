@@ -47,16 +47,26 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server understands thread.snooze / thread.unsnooze commands. Same
       version-skew contract as threadSettlement. */
   threadSnooze: Schema.optionalKey(Schema.Boolean),
+  /** Server answers questions for chats in Agent mode itself, so a client
+      must not also answer them. Absent on servers that leave it to the client. */
+  agentModeAnswers: Schema.optionalKey(Schema.Boolean),
   /** Server persists disposable side-chat forks and promotion metadata. */
   threadSideChats: Schema.optionalKey(Schema.Boolean),
   /** Server answers orchestration.deleteArchivedThreads. Older servers get the
       archive cleaned one chat at a time. */
   archivedThreadBulkDelete: Schema.optionalKey(Schema.Boolean),
+  /** Bulk deletion accepts exact chat IDs and their archive snapshot sequence. */
+  archivedThreadBulkDeleteSnapshot: Schema.optionalKey(Schema.Boolean),
   /** Server answers orchestration.resumePausedThreads. Clients resume one chat at a time without it. */
   pausedThreadBulkResume: Schema.optionalKey(Schema.Boolean),
+  /** Server honors `expectedActiveTurnId` on thread.turn.start. Without it a
+      client must not send a start meant only for a chat that is still working:
+      an older server would start it unconditionally. */
+  turnStartActiveTurnGuard: Schema.optionalKey(Schema.Boolean),
   /** Server answers server.getDatabaseStorage and can compact its database
       at the next start. Clients hide the Storage section without it. */
   databaseCompaction: Schema.optionalKey(Schema.Boolean),
+  chatHistoryCleanup: Schema.optionalKey(Schema.Boolean),
   /** Server relays remote-control video over the binary media channel
       (`/ws/media`) and answers remoteControl.mediaTicket. Viewers stay on the
       watch stream's MediaRecorder/JPEG picture without it. */

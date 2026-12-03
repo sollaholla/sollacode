@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { normalizeModelSlug } from "@t3tools/shared/model";
+import { isRasterImagePath } from "@t3tools/shared/filePreview";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -48,6 +49,7 @@ import { buildCodexInitializeParams } from "./CodexProvider.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import { expandHomePath } from "../../pathExpansion.ts";
 import { buildCodexDeveloperInstructions } from "../CodexDeveloperInstructions.ts";
+import { SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
 const decodeV2TurnStartResponse = Schema.decodeUnknownEffect(EffectCodexSchema.V2TurnStartResponse);
 
 /** Read only child identity once; failures never stall the provider event stream. */
@@ -189,7 +191,10 @@ export function mcpFormElicitationQuestions(
 
   const questions = entries.map(([propertyName, property]) => {
     const options = elicitationOptions(property);
-    if (!options || options.length === 0) return null;
+    const hasOptions = options !== null && options.length > 0;
+    const isFreeTextString =
+      !hasOptions && property.type === "string" && !("oneOf" in property) && !("enum" in property);
+    if (!hasOptions && !isFreeTextString) return null;
     const header = elicitationHeader(propertyName, property);
     const propertyDescription =
       typeof property.description === "string" && property.description.trim().length > 0
@@ -202,9 +207,9 @@ export function mcpFormElicitationQuestions(
         entries.length === 1
           ? payload.message
           : `${payload.message}\n\n${propertyDescription ?? header}`,
-      isOther: false,
+      isOther: isFreeTextString,
       isSecret: false,
-      options: options.map((option) => ({
+      options: (options ?? []).map((option) => ({
         label: option.label,
         description: `Select ${option.label}.`,
       })),
@@ -309,6 +314,8 @@ export interface CodexSessionRuntimeSendTurnInput {
   readonly serviceTier?: CodexServiceTier | undefined;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort | undefined;
   readonly interactionMode?: ProviderInteractionMode;
+  /** Standing agent or side-chat context for the developer instructions. */
+  readonly agentContext?: string;
 }
 
 export interface CodexThreadTurnSnapshot {
@@ -535,6 +542,28 @@ type CodexServerNotification = {
   };
 }[CodexRpc.ServerNotificationMethod];
 
+/** Route a completed child image view through the same work log as a root image view. */
+export function codexBackgroundImageViewEvent(
+  notification: CodexServerNotification,
+  threadId: ThreadId,
+  tasks: ReadonlyMap<string, CodexBackgroundTask>,
+): Omit<ProviderEvent, "id" | "provider" | "createdAt"> | undefined {
+  if (notification.method !== "item/completed") return;
+  const { threadId: childId, item } = notification.params;
+  if (item.type !== "imageView" || !isRasterImagePath(item.path)) return;
+  const parentTurnId = tasks.get(childId)?.parentTurnId;
+  if (!parentTurnId) return;
+
+  return {
+    kind: "notification",
+    threadId,
+    turnId: parentTurnId,
+    itemId: ProviderItemId.make(`${codexBackgroundTaskId(childId)}:${item.id}`),
+    method: notification.method,
+    payload: notification.params,
+  };
+}
+
 function makeCodexServerNotification<M extends CodexRpc.ServerNotificationMethod>(
   method: M,
   params: CodexRpc.ServerNotificationParamsByMethod[M],
@@ -686,6 +715,7 @@ function buildCodexCollaborationMode(input: {
   readonly interactionMode?: ProviderInteractionMode;
   readonly model?: string;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort;
+  readonly agentContext?: string;
 }): EffectCodexSchema.V2TurnStartParams__CollaborationMode | undefined {
   if (input.interactionMode === undefined) {
     return undefined;
@@ -702,10 +732,11 @@ function buildCodexCollaborationMode(input: {
     settings: {
       model,
       reasoning_effort: reasoningEffort,
-      developer_instructions: buildCodexDeveloperInstructions(input.interactionMode, {
-        model,
-        reasoningEffort,
-      }),
+      developer_instructions: buildCodexDeveloperInstructions(
+        input.interactionMode,
+        { model, reasoningEffort },
+        input.agentContext,
+      ),
     },
   };
 }
@@ -722,15 +753,22 @@ export function buildTurnStartParams(input: {
   readonly serviceTier?: CodexServiceTier;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly agentContext?: string;
 }): Effect.Effect<
   CodexTurnStartParamsWithCollaborationMode,
   CodexErrors.CodexAppServerProtocolParseError
 > {
   const turnInput: Array<EffectCodexSchema.V2TurnStartParams__UserInput> = [];
-  if (input.prompt) {
+  // Without a mode there are no developer instructions this turn, so the
+  // agent context rides on the prompt instead.
+  const prompt =
+    input.agentContext && input.interactionMode === undefined
+      ? [input.agentContext, input.prompt].filter(Boolean).join("\n\n")
+      : input.prompt;
+  if (prompt) {
     turnInput.push({
       type: "text",
-      text: input.prompt,
+      text: prompt,
     });
   }
   for (const attachment of input.attachments ?? []) {
@@ -742,6 +780,7 @@ export function buildTurnStartParams(input: {
     ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.agentContext ? { agentContext: input.agentContext } : {}),
   });
 
   return decodeCodexTurnStartParamsWithCollaborationMode({
@@ -1025,6 +1064,8 @@ export const makeCodexSessionRuntime = (
     const env = {
       ...options.environment,
       ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
+      // Inherited by the servers Codex starts, so they can be traced to this chat.
+      [SOLLA_THREAD_ENV]: options.threadId,
     };
     const extendEnv = options.environment === undefined;
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
@@ -1170,6 +1211,12 @@ export const makeCodexSessionRuntime = (
               ...(backgroundTask.parentTurnId ? { turnId: backgroundTask.parentTurnId } : {}),
               payload: backgroundTask,
             });
+          const imageView = codexBackgroundImageViewEvent(
+            notification,
+            options.threadId,
+            backgroundTasks,
+          );
+          if (imageView) yield* emitEvent(imageView);
           if (backgroundTask?.discovered) {
             yield* hydrateCodexBackgroundTaskMetadata({
               providerThreadId: backgroundTask.providerThreadId,
@@ -1783,6 +1830,7 @@ export const makeCodexSessionRuntime = (
             ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
             ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+            ...(input.agentContext ? { agentContext: input.agentContext } : {}),
           });
           const rawResponse = yield* client.raw.request("turn/start", params);
           const response = yield* decodeV2TurnStartResponse(rawResponse).pipe(

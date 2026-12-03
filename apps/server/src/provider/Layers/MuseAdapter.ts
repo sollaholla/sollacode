@@ -505,7 +505,11 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (config: 
       // narrating its own state, which the client keeps inline in the work
       // group. An untitled row is the model thinking, drawn as its own thought
       // between the tool calls it narrates.
-      emit({ ...eventBase, type: "item.updated", payload: { itemType: "reasoning", detail } });
+      emit({
+        ...eventBase,
+        type: "item.updated",
+        payload: { itemType: "reasoning", detail, folded: true },
+      });
       return;
     }
 
@@ -857,7 +861,7 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (config: 
           emit({
             ...eventBase,
             type: "item.updated",
-            payload: { itemType: "reasoning", detail: item.text },
+            payload: { itemType: "reasoning", detail: item.text, folded: true },
           });
         return;
       }

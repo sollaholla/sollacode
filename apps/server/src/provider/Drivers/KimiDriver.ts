@@ -62,7 +62,7 @@ import {
 const decodeKimiSettings = Schema.decodeSync(KimiSettings);
 
 /** Install commands are the CLI's own (`NATIVE_INSTALL_COMMAND_*` in kimi 0.28). */
-const UPDATE = makeScriptInstalledProviderMaintenanceResolver({
+export const KimiProviderMaintenance = makeScriptInstalledProviderMaintenanceResolver({
   provider: KIMI_DRIVER_KIND,
   update: {
     executable: (options) => kimiBinaryPath({ binaryPath: options?.binaryPath ?? "" }),
@@ -80,6 +80,17 @@ const UPDATE = makeScriptInstalledProviderMaintenanceResolver({
       args: ["-NoProfile", "-Command", "irm https://code.kimi.com/kimi-code/install.ps1 | iex"],
     },
   },
+  // install.sh writes one binary, `<install dir>/bin/kimi`, and keeps the one
+  // it replaced as `kimi.bak`. Only its default install dir is recognised;
+  // that folder is also Kimi's data folder, so nothing else in it is touched.
+  standaloneInstall: ({ commandPath, realPath }) =>
+    realPath.endsWith("/.kimi-code/bin/kimi")
+      ? [
+          ...(commandPath === realPath ? [] : [{ path: commandPath, type: "file" as const }]),
+          { path: realPath, type: "file" as const },
+          { path: `${realPath}.bak`, type: "file" as const },
+        ]
+      : null,
 });
 
 /**
@@ -157,10 +168,13 @@ export const KimiDriver: ProviderDriver<KimiSettings, KimiDriverEnv> = {
         continuationGroupKey: continuationIdentity.continuationKey,
       });
       const effectiveConfig = { ...config, enabled } satisfies KimiSettings;
-      const maintenanceCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
-        binaryPath: effectiveConfig.binaryPath,
-        env: processEnv,
-      });
+      const maintenanceCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        KimiProviderMaintenance,
+        {
+          binaryPath: effectiveConfig.binaryPath,
+          env: processEnv,
+        },
+      );
 
       const adapter = yield* makeKimiAdapter(effectiveConfig, {
         environment: processEnv,
@@ -224,6 +238,9 @@ export const KimiDriver: ProviderDriver<KimiSettings, KimiDriverEnv> = {
           correctVoiceTranscript: () => unavailableTextGeneration("correctVoiceTranscript"),
           generatePlanRefresh: () => unavailableTextGeneration("generatePlanRefresh"),
           generateVmAgentTaskPrompt: () => unavailableTextGeneration("generateVmAgentTaskPrompt"),
+          generateFollowUpSuggestion: () => unavailableTextGeneration("generateFollowUpSuggestion"),
+          generateMessageSummary: () => unavailableTextGeneration("generateMessageSummary"),
+          generateProviderHandoff: () => unavailableTextGeneration("generateProviderHandoff"),
         },
       } satisfies ProviderInstance;
     }),

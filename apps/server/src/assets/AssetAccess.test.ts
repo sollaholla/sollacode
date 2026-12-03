@@ -271,6 +271,51 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("issues exact workspace URLs for GLB 3D models without exposing siblings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-glb-asset-" });
+      const modelsDir = path.join(root, "models");
+      yield* fs.makeDirectory(modelsDir, { recursive: true });
+      const glbPath = path.join(modelsDir, "chair.glb");
+      const siblingPath = path.join(modelsDir, "other.glb");
+      // Minimal 12-byte GLB header fixture
+      const glbHeader = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 12, 0, 0, 0]);
+      yield* fs.writeFile(glbPath, glbHeader);
+      yield* fs.writeFile(siblingPath, glbHeader);
+
+      const result = yield* issueAssetUrl({
+        resource: {
+          _tag: "workspace-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "models/chair.glb",
+        },
+        workspaceRoot: root,
+      });
+      const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const token = suffix.slice(0, suffix.indexOf("/"));
+
+      expect(yield* resolveAsset(token, "chair.glb")).toEqual({
+        kind: "file",
+        path: yield* fs.realPath(glbPath),
+        contentType: "model/gltf-binary",
+      });
+      expect(yield* resolveAsset(token, "other.glb")).toBeNull();
+      expect(yield* resolveAsset(token, "../models/chair.glb")).toBeNull();
+
+      const rejected = yield* issueAssetUrl({
+        resource: {
+          _tag: "workspace-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "../outside.glb",
+        },
+        workspaceRoot: root,
+      }).pipe(Effect.flip);
+      expect(rejected._tag).toBe("AssetWorkspacePathValidationError");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("rejects workspace files outside the authorized root", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -462,7 +507,56 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
-  it.effect("refuses a file no message names, a folder, and a missing or relative path", () =>
+  it.effect("signs a named folder outside the workspace for read-only directory browsing", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const outside = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-thread-dir-",
+      });
+      const subDir = path.join(outside, "sub");
+      yield* fileSystem.makeDirectory(subDir, { recursive: true });
+      const childFile = path.join(subDir, "clip.mp4");
+      yield* fileSystem.writeFileString(childFile, "mp4data");
+      const canonicalOutside = yield* fileSystem.realPath(outside);
+      const canonicalSubDir = yield* fileSystem.realPath(subDir);
+      const canonicalChildFile = yield* fileSystem.realPath(childFile);
+
+      const resource = {
+        _tag: "thread-file",
+        threadId: ThreadId.make("thread-1"),
+        path: outside,
+      } as const;
+      const result = yield* issueAssetUrl({ resource, threadNamesFile: true });
+      const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separatorIndex = suffix.indexOf("/");
+      const token = suffix.slice(0, separatorIndex);
+      const rootSegment = suffix.slice(separatorIndex + 1);
+
+      expect(yield* resolveAsset(token, rootSegment)).toEqual({
+        kind: "directory",
+        path: canonicalOutside,
+        rootPath: canonicalOutside,
+        tokenPrefix: `${ASSET_ROUTE_PREFIX}/${token}/${rootSegment}`,
+        fileViewer: true,
+      });
+      expect(yield* resolveAsset(token, `${rootSegment}/sub`)).toEqual({
+        kind: "directory",
+        path: canonicalSubDir,
+        rootPath: canonicalOutside,
+        tokenPrefix: `${ASSET_ROUTE_PREFIX}/${token}/${rootSegment}`,
+        fileViewer: true,
+      });
+      expect(yield* resolveAsset(token, `${rootSegment}/sub/clip.mp4`)).toEqual({
+        kind: "file",
+        path: canonicalChildFile,
+        fileViewer: true,
+      });
+      expect(yield* resolveAsset(token, `${rootSegment}/../outside.txt`)).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("refuses a file no message names, and a missing or relative path", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -480,10 +574,6 @@ describe("AssetAccess", () => {
       expect(yield* issue(filePath, false)).toMatchObject({
         _tag: "AssetThreadFileRefusedError",
         reason: "not-named",
-      });
-      expect(yield* issue(outside, true)).toMatchObject({
-        _tag: "AssetThreadFileRefusedError",
-        reason: "not-a-file",
       });
       expect((yield* issue(path.join(outside, "gone.pdf"), true))._tag).toBe(
         "AssetWorkspaceAssetNotFoundError",
@@ -678,6 +768,7 @@ describe("AssetAccess", () => {
       expect(yield* resolveAsset(token, "ignored.png")).toEqual({
         kind: "file",
         path: attachmentPath,
+        immutable: true,
       });
     }).pipe(Effect.provide(testLayer)),
   );
@@ -698,6 +789,7 @@ describe("AssetAccess", () => {
         kind: "file",
         path: attachmentPath,
         contentType: "audio/wav",
+        immutable: true,
       });
     }).pipe(Effect.provide(testLayer)),
   );
@@ -757,7 +849,7 @@ describe("AssetAccess", () => {
           faviconSuffix.slice(0, faviconSeparatorIndex),
           faviconSuffix.slice(faviconSeparatorIndex + 1),
         ),
-      ).toEqual({ kind: "file", path: canonicalFaviconPath });
+      ).toEqual({ kind: "file", path: canonicalFaviconPath, revisioned: true });
 
       yield* fileSystem.writeFileString(faviconPath, updatedFavicon);
       const updatedFaviconResult = yield* issueAssetUrl({

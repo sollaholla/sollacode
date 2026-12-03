@@ -1,5 +1,7 @@
+import { useHeaderHeight } from "@react-navigation/elements";
 import { ThreadOutboxRecovery } from "./ThreadOutboxRecovery";
 import { scriptsForThread } from "@t3tools/shared/projectScripts";
+import { buildQuotedPrompt, truncateReplyQuote } from "@t3tools/shared/composerQuote";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import {
   StackActions,
@@ -48,6 +50,7 @@ import {
 } from "../terminal/terminalLaunchContext";
 import { terminalDebugLog } from "../terminal/terminalDebugLog";
 import { ThreadDetailScreen } from "./ThreadDetailScreen";
+import { useThreadTakenOverPreviewTabs } from "../preview/useThreadTakenOverPreviewTabs";
 import {
   ThreadGitControls,
   useThreadGitCenterHeaderItems,
@@ -101,6 +104,7 @@ function OpeningThreadLoadingScreen() {
 type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly threadId: string;
+  readonly sideChatId?: string | undefined;
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -134,7 +138,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
   const { selectedThread } = useThreadSelection();
   const params = props.route.params;
   const environmentIdRaw = firstRouteParam(params.environmentId);
-  const threadIdRaw = firstRouteParam(params.threadId);
+  const threadIdRaw = firstRouteParam(params.sideChatId) ?? firstRouteParam(params.threadId);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeConnectionState =
@@ -202,7 +206,15 @@ function ThreadRouteContent(
   const params = props.route.params;
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
-  const threadId = firstRouteParam(params.threadId);
+  const sideChatId = firstRouteParam(params.sideChatId);
+  const navigationHeaderHeight = useHeaderHeight();
+  const returnToParentChat = () =>
+    navigation.navigate("Thread", {
+      environmentId: params.environmentId,
+      threadId: params.threadId,
+      sideChatId: undefined,
+    });
+  const threadId = sideChatId ?? firstRouteParam(params.threadId);
   const routeThreadIdentity =
     environmentIdRaw !== null && threadId !== null ? `${environmentIdRaw}:${threadId}` : null;
   const [inspectorSelection, setInspectorSelection] = useState<ThreadInspectorSelection | null>(
@@ -300,6 +312,14 @@ function ThreadRouteContent(
   const knownTerminalSessions = useKnownTerminalSessions({
     environmentId: selectedThread?.environmentId ?? null,
     threadId: selectedThread?.id ?? null,
+  });
+  const previewOwnerThreadId =
+    selectedThread?.isSideChat === true && selectedThread.sideChatParentThreadId
+      ? selectedThread.sideChatParentThreadId
+      : (selectedThread?.id ?? null);
+  const takenOverPreview = useThreadTakenOverPreviewTabs({
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: previewOwnerThreadId,
   });
   const terminalMenuSessions = useMemo(
     () =>
@@ -765,6 +785,34 @@ function ThreadRouteContent(
     [navigation],
   );
 
+  const handleReplyToMessage = useCallback(
+    (text: string) => {
+      const pending = requests.activePendingUserInput;
+      const targetQuestion =
+        pending && !pending.contactChangeRequest && !pending.credentialRequest
+          ? pending.questions[0]
+          : undefined;
+      if (pending && targetQuestion) {
+        const quoted = truncateReplyQuote(text);
+        if (quoted.length === 0) return;
+        const current =
+          requests.activePendingUserInputDrafts[targetQuestion.id]?.customAnswer ?? "";
+        const { prompt } = buildQuotedPrompt({ prompt: current, selection: quoted });
+        if (prompt !== current) {
+          requests.onChangeUserInputCustomAnswer(pending.requestId, targetQuestion.id, prompt);
+        }
+        return;
+      }
+      composer.onReplyToMessage(text);
+    },
+    [
+      composer.onReplyToMessage,
+      requests.activePendingUserInput,
+      requests.activePendingUserInputDrafts,
+      requests.onChangeUserInputCustomAnswer,
+    ],
+  );
+
   if (!environmentId || !threadId) {
     return <OpeningThreadLoadingScreen />;
   }
@@ -795,6 +843,8 @@ function ThreadRouteContent(
         )}
         <ThreadDetailScreen
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+          notificationTopInset={usesNativeHeaderGlass ? navigationHeaderHeight : 0}
+          onReturnToParentChat={sideChatId ? returnToParentChat : undefined}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(routeConnectionState)}
           connectionError={routeConnectionError}
@@ -835,6 +885,24 @@ function ThreadRouteContent(
           serverConfig={serverConfig}
           onStopThread={handleStopThread}
           onSendMessage={composer.onSendMessage}
+          onEditMessage={composer.onEditMessage}
+          activeShipItCta={composer.activeShipItCta}
+          selectedThreadActivities={composer.selectedThreadActivities}
+          onConfirmShipIt={composer.onConfirmShipIt}
+          onDismissShipItCta={composer.onDismissShipItCta}
+          takenOverPreviewTabs={takenOverPreview.takenOverTabs}
+          isHandingBackPreviewTabs={takenOverPreview.isHandingBack}
+          onHandBackPreviewTabs={() => {
+            void takenOverPreview.handBackAll();
+          }}
+          onFocusTakenOverPreviewTab={(tab) => {
+            navigation.navigate("ThreadBrowser", {
+              environmentId: String(selectedThread.environmentId),
+              threadId: tab.threadId,
+              tabId: tab.tabId,
+            });
+          }}
+          onReplyToMessage={handleReplyToMessage}
           pendingProposedPlan={composer.pendingProposedPlan}
           isImplementingProposedPlan={composer.isImplementingProposedPlan}
           onImplementProposedPlan={composer.onImplementProposedPlan}
@@ -843,8 +911,12 @@ function ThreadRouteContent(
           onReopenProposedPlan={composer.onReopenProposedPlan}
           composerInteractionMode={composer.interactionMode}
           onResumeSession={composer.onResumeSession}
+          onSwitchPausedModel={composer.onSwitchPausedModel}
           otherPausedThreadCount={composer.otherPausedThreadCount}
           onResumeAllPaused={composer.onResumeAllPaused}
+          pendingUsageLockedSwitch={composer.pendingUsageLockedSwitch}
+          onConfirmUsageLockedSwitch={composer.onConfirmUsageLockedSwitch}
+          onCancelUsageLockedSwitch={composer.onCancelUsageLockedSwitch}
           isResumingSession={composer.isResumingSession}
           onPromoteQueuedMessages={composer.onPromoteQueuedMessages}
           onReconnectEnvironment={handleReconnectEnvironment}
@@ -903,7 +975,13 @@ function ThreadRouteContent(
         <AndroidScreenHeader
           title={selectedThread.title}
           subtitle={headerSubtitle}
-          onBack={layout.usesSplitView ? undefined : () => navigation.goBack()}
+          onBack={
+            sideChatId
+              ? returnToParentChat
+              : layout.usesSplitView
+                ? undefined
+                : () => navigation.goBack()
+          }
           actions={androidHeaderActions}
         />
       ) : null}

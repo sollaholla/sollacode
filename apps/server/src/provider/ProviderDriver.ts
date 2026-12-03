@@ -132,6 +132,12 @@ export interface ProviderCommandAccountAuthCapability {
 export interface ProviderContinuationIdentity {
   readonly driverKind: ProviderDriverKind;
   readonly continuationKey: string;
+  /**
+   * Instances with equal keys read one native session store, so a resume
+   * cursor stays valid when a thread moves between them. Off for drivers whose
+   * history may not replay under another login.
+   */
+  readonly resumesAcrossInstances?: boolean;
 }
 
 export function defaultProviderContinuationIdentity(input: {

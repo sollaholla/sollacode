@@ -1,8 +1,10 @@
 import {
   WS_METHODS,
-  type AssetResource,
   type EnvironmentId,
   type ScopedThreadRef,
+  type ThreadArtifact,
+  type ThreadArtifactEntryResource,
+  type ThreadArtifactIconResource,
   type ThreadArtifactId,
   type ThreadArtifactSummary,
 } from "@t3tools/contracts";
@@ -21,14 +23,29 @@ import { resubscribeVmStreamOnApplicationActive } from "./vmAgents.ts";
 const ARTIFACT_QUERY_STALE_TIME_MS = 2_000;
 const ARTIFACT_QUERY_IDLE_TTL_MS = 60_000;
 
+export function isPendingThreadArtifact(
+  artifact: Pick<ThreadArtifact, "currentRevision" | "pendingRequest">,
+): boolean {
+  return artifact.currentRevision === 0;
+}
+
+export function isRevisingThreadArtifact(
+  artifact: Pick<ThreadArtifact, "currentRevision" | "pendingRequest">,
+): boolean {
+  return artifact.currentRevision > 0 && artifact.pendingRequest?.kind === "revise";
+}
+
 export function threadArtifactRevisionResource(
   summary: ThreadArtifactSummary,
   path?: string,
-): AssetResource {
+): ThreadArtifactEntryResource | null {
+  if (summary.entryResource === null) return null;
   return path ? { ...summary.entryResource, path } : summary.entryResource;
 }
 
-export function threadArtifactIconResource(summary: ThreadArtifactSummary): AssetResource {
+export function threadArtifactIconResource(
+  summary: ThreadArtifactSummary,
+): ThreadArtifactIconResource | null {
   return summary.iconResource;
 }
 
@@ -53,6 +70,21 @@ export function createThreadArtifactEnvironmentAtoms<R, E>(
       tag: WS_METHODS.threadArtifactsGet,
       staleTimeMs: ARTIFACT_QUERY_STALE_TIME_MS,
       idleTtlMs: ARTIFACT_QUERY_IDLE_TTL_MS,
+    }),
+    request: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-artifacts:request",
+      tag: WS_METHODS.threadArtifactsRequest,
+      scheduler: mutationScheduler,
+    }),
+    requestRevision: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-artifacts:request-revision",
+      tag: WS_METHODS.threadArtifactsRequestRevision,
+      scheduler: mutationScheduler,
+    }),
+    cancelRequest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-artifacts:cancel-request",
+      tag: WS_METHODS.threadArtifactsCancelRequest,
+      scheduler: mutationScheduler,
     }),
     archive: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:thread-artifacts:archive",

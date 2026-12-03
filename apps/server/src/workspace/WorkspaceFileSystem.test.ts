@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -69,6 +72,7 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           contents: "export const answer = 42;\n",
           byteLength: 26,
           truncated: false,
+          mtimeMs: expect.any(Number),
         });
       }),
     );
@@ -207,7 +211,10 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           .readFileString(path.join(cwd, "plans/effect-rpc.md"))
           .pipe(Effect.orDie);
 
-        expect(result).toEqual({ relativePath: "plans/effect-rpc.md" });
+        expect(result).toEqual({
+          relativePath: "plans/effect-rpc.md",
+          mtimeMs: expect.any(Number),
+        });
         expect(saved).toBe("# Plan\n");
       }),
     );
@@ -262,6 +269,306 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           .stat(escapedPath)
           .pipe(Effect.orElseSucceed(() => null));
         expect(escapedStat).toBeNull();
+      }),
+    );
+
+    it.effect("enforces expectedMtimeMs optimistic concurrency and reports conflicts", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "src/app.ts", "export const v = 1;\n");
+
+        const initial = yield* workspaceFileSystem.readFile({
+          cwd,
+          relativePath: "src/app.ts",
+        });
+        expect(initial.mtimeMs).toEqual(expect.any(Number));
+
+        // Matching mtime succeeds and returns updated mtime.
+        const updated = yield* workspaceFileSystem.writeFile({
+          cwd,
+          relativePath: "src/app.ts",
+          contents: "export const v = 2;\n",
+          expectedMtimeMs: initial.mtimeMs!,
+        });
+        expect(updated.mtimeMs).toEqual(expect.any(Number));
+
+        // Simulate external modification advancing disk mtime.
+        const absPath = path.join(cwd, "src/app.ts");
+        yield* Effect.tryPromise(() => NodeFSP.utimes(absPath, 1_700_000_050, 1_700_000_050));
+
+        const conflict = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "src/app.ts",
+            contents: "export const v = 3;\n",
+            expectedMtimeMs: updated.mtimeMs!,
+          })
+          .pipe(Effect.flip);
+        expect(conflict).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileConflictError);
+
+        // External deletion also causes a conflict instead of silently recreating.
+        yield* Effect.tryPromise(() => NodeFSP.unlink(absPath));
+        const deletedConflict = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "src/app.ts",
+            contents: "export const v = 4;\n",
+            expectedMtimeMs: updated.mtimeMs!,
+          })
+          .pipe(Effect.flip);
+        expect(deletedConflict).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileConflictError);
+      }),
+    );
+
+    it.effect("rejects createOnly on existing files, .git paths, and symlink escapes", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const outsideDir = yield* makeTempDir;
+        yield* writeTextFile(cwd, "src/existing.ts", "keep\n");
+
+        const existsError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "src/existing.ts",
+            contents: "overwrite\n",
+            createOnly: true,
+          })
+          .pipe(Effect.flip);
+        expect(existsError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceTargetExistsError);
+
+        const gitError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: ".git/config",
+            contents: "bad",
+          })
+          .pipe(Effect.flip);
+        expect(gitError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+        // Symlink parent directory pointing outside root
+        yield* fileSystem.symlink(outsideDir, path.join(cwd, "linked-dir"));
+        const escapeParentError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "linked-dir/nested/pwn.txt",
+            contents: "nope",
+          })
+          .pipe(Effect.flip);
+        expect(escapeParentError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+
+        // Dangling symlink pointing outside root
+        yield* fileSystem.symlink(
+          path.join(outsideDir, "dangling.txt"),
+          path.join(cwd, "dangling.txt"),
+        );
+        const danglingError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "dangling.txt",
+            contents: "nope",
+          })
+          .pipe(Effect.flip);
+        expect(danglingError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+
+        // Dangling symlink ancestor fails closed as escape error
+        yield* fileSystem.symlink(
+          path.join(outsideDir, "missing-dir"),
+          path.join(cwd, "dangling-dir"),
+        );
+        const danglingAncestorError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "dangling-dir/child.txt",
+            contents: "nope",
+          })
+          .pipe(Effect.flip);
+        expect(danglingAncestorError).toBeInstanceOf(
+          WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+        );
+
+        // Symlink pointing to an in-root directory fails as path_not_file
+        yield* fileSystem.makeDirectory(path.join(cwd, "real-dir"));
+        yield* fileSystem.symlink(path.join(cwd, "real-dir"), path.join(cwd, "dir-link"));
+        const symlinkDirError = yield* workspaceFileSystem
+          .writeFile({
+            cwd,
+            relativePath: "dir-link",
+            contents: "nope",
+          })
+          .pipe(Effect.flip);
+        expect(symlinkDirError).toBeInstanceOf(WorkspaceFileSystem.WorkspacePathNotFileError);
+
+        // Symlinks targeting .git internals are rejected across all mutating operations
+        yield* writeTextFile(cwd, ".git/config", "[core]\n");
+        yield* writeTextFile(cwd, ".git/HEAD", "ref: refs/heads/main\n");
+        yield* fileSystem.makeDirectory(path.join(cwd, ".git/hooks"), { recursive: true });
+        yield* fileSystem.symlink(path.join(cwd, ".git"), path.join(cwd, "git-link"));
+        yield* fileSystem.symlink(path.join(cwd, ".git/config"), path.join(cwd, "git-cfg-link"));
+        yield* fileSystem.symlink(path.join(cwd, ".git/hooks"), path.join(cwd, "git-hooks-link"));
+
+        const writeGitLinkError = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "git-cfg-link", contents: "pwn" })
+          .pipe(Effect.flip);
+        expect(writeGitLinkError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+        const writeGitHookError = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "git-hooks-link/post-checkout", contents: "pwn" })
+          .pipe(Effect.flip);
+        expect(writeGitHookError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+        const mkdirGitLinkError = yield* workspaceFileSystem
+          .createDirectory({ cwd, relativePath: "git-link/pwn" })
+          .pipe(Effect.flip);
+        expect(mkdirGitLinkError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+        const renameIntoGitError = yield* workspaceFileSystem
+          .renameEntry({
+            cwd,
+            fromRelativePath: "src/existing.ts",
+            toRelativePath: "git-hooks-link/post-checkout",
+          })
+          .pipe(Effect.flip);
+        expect(renameIntoGitError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+        const deleteInsideGitLinkError = yield* workspaceFileSystem
+          .deleteEntry({ cwd, relativePath: "git-link/HEAD" })
+          .pipe(Effect.flip);
+        expect(deleteInsideGitLinkError).toBeInstanceOf(
+          WorkspaceFileSystem.WorkspaceProtectedPathError,
+        );
+      }),
+    );
+  });
+
+  describe("createDirectory, renameEntry, deleteEntry", () => {
+    it.effect(
+      "creates directories, rejects duplicates and protected paths, and refreshes entries",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const cwd = yield* makeTempDir;
+
+          const created = yield* workspaceFileSystem.createDirectory({
+            cwd,
+            relativePath: "src/features/editor",
+          });
+          expect(created).toEqual({ relativePath: "src/features/editor" });
+
+          const listing = yield* workspaceEntries.list({ cwd });
+          expect(listing.entries).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ path: "src/features/editor", kind: "directory" }),
+            ]),
+          );
+
+          const dupError = yield* workspaceFileSystem
+            .createDirectory({ cwd, relativePath: "src/features/editor" })
+            .pipe(Effect.flip);
+          expect(dupError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceTargetExistsError);
+
+          const gitError = yield* workspaceFileSystem
+            .createDirectory({ cwd, relativePath: ".git/hooks" })
+            .pipe(Effect.flip);
+          expect(gitError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+        }),
+    );
+
+    it.effect("renames files and folders while preventing collisions and self-nesting", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "src/old.ts", "hello\n");
+        yield* writeTextFile(cwd, "src/taken.ts", "existing\n");
+
+        const collision = yield* workspaceFileSystem
+          .renameEntry({
+            cwd,
+            fromRelativePath: "src/old.ts",
+            toRelativePath: "src/taken.ts",
+          })
+          .pipe(Effect.flip);
+        expect(collision).toBeInstanceOf(WorkspaceFileSystem.WorkspaceTargetExistsError);
+
+        const renamed = yield* workspaceFileSystem.renameEntry({
+          cwd,
+          fromRelativePath: "src/old.ts",
+          toRelativePath: "src/nested/new.ts",
+        });
+        expect(renamed).toEqual({
+          fromRelativePath: "src/old.ts",
+          toRelativePath: "src/nested/new.ts",
+        });
+        const movedContents = yield* fileSystem
+          .readFileString(path.join(cwd, "src/nested/new.ts"))
+          .pipe(Effect.orDie);
+        expect(movedContents).toBe("hello\n");
+
+        const selfNest = yield* workspaceFileSystem
+          .renameEntry({
+            cwd,
+            fromRelativePath: "src",
+            toRelativePath: "src/sub",
+          })
+          .pipe(Effect.flip);
+        expect(selfNest).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+      }),
+    );
+
+    it.effect("deletes files, folders, and symlinks safely without touching external targets", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const outsideDir = yield* makeTempDir;
+        yield* writeTextFile(outsideDir, "precious.txt", "do not delete\n");
+        yield* writeTextFile(cwd, "dir/child.txt", "child\n");
+        yield* fileSystem.symlink(outsideDir, path.join(cwd, "link-to-outside"));
+
+        // Non-empty directory without recursive fails cleanly.
+        const notEmpty = yield* workspaceFileSystem
+          .deleteEntry({ cwd, relativePath: "dir" })
+          .pipe(Effect.flip);
+        expect(notEmpty).toBeInstanceOf(WorkspaceFileSystem.WorkspaceDirectoryNotEmptyError);
+
+        // Recursive delete removes directory and child.
+        const deletedDir = yield* workspaceFileSystem.deleteEntry({
+          cwd,
+          relativePath: "dir",
+          recursive: true,
+        });
+        expect(deletedDir).toEqual({ relativePath: "dir" });
+
+        // Deleting a symlink pointing outside root removes ONLY the symlink, never the target!
+        const deletedLink = yield* workspaceFileSystem.deleteEntry({
+          cwd,
+          relativePath: "link-to-outside",
+          recursive: true,
+        });
+        expect(deletedLink).toEqual({ relativePath: "link-to-outside" });
+        const outsideStillExists = yield* fileSystem
+          .readFileString(path.join(outsideDir, "precious.txt"))
+          .pipe(Effect.orDie);
+        expect(outsideStillExists).toBe("do not delete\n");
+
+        // Workspace root and .git cannot be deleted.
+        const rootDelete = yield* workspaceFileSystem
+          .deleteEntry({ cwd, relativePath: "." })
+          .pipe(Effect.flip);
+        expect(rootDelete).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+
+        const gitDelete = yield* workspaceFileSystem
+          .deleteEntry({ cwd, relativePath: ".git" })
+          .pipe(Effect.flip);
+        expect(gitDelete).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
       }),
     );
   });

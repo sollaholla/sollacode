@@ -338,6 +338,36 @@ describe("environment entity projections", () => {
     expect(harness.registry.get(threadsAtom)).toBe(threads);
   });
 
+  it("turns a pasted thread id into a chat mention, and leaves other text alone", () => {
+    const remote = EnvironmentId.make("remote");
+    const other = EnvironmentId.make("other");
+    const harness = makeHarness([ENVIRONMENT_ID, remote, other]);
+    const paste = (text: string) =>
+      harness.threadShells.chatLinkForPastedId(harness.registry, ENVIRONMENT_ID, text);
+    const withoutThreads = AsyncResult.success(shellState({ ...SNAPSHOT, threads: [] }));
+
+    // Known on this computer: a mention with no host, whitespace around it ignored.
+    expect(paste(` ${THREAD_SHELL.id}\n`)).toBe(
+      `[${THREAD_SHELL.title}](solla://chat/${THREAD_SHELL.id})`,
+    );
+
+    // Gone from this computer but on two others: ambiguous, so it stays text.
+    harness.registry.set(harness.shellStateAtom, withoutThreads);
+    expect(paste(THREAD_SHELL.id)).toBeNull();
+
+    // On exactly one other computer: the mention names that computer.
+    harness.registry.set(harness.shellStateAtomForEnvironment(other), withoutThreads);
+    expect(paste(THREAD_SHELL.id)).toContain(
+      `solla://chat/${THREAD_SHELL.id}?environmentId=remote)`,
+    );
+
+    expect(paste("read the code")).toBeNull();
+    expect(paste("no-such-thread-id")).toBeNull();
+    expect(paste("short")).toBeNull();
+    expect(paste(`${THREAD_SHELL.id} and more`)).toBeNull();
+    expect(paste("x".repeat(4_096))).toBeNull();
+  });
+
   it("shares list values with point reads without retaining one atom per listed thread", () => {
     const harness = makeHarness();
     let snapshot: OrchestrationShellSnapshot = {

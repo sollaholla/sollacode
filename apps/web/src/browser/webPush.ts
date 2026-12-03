@@ -42,14 +42,37 @@ export async function currentBrowserPushSubscription() {
   return registration?.pushManager ? registration.pushManager.getSubscription() : null;
 }
 
+const SERVICE_WORKER_URL = "/web-push-worker.js";
+const SERVICE_WORKER_OPTIONS: RegistrationOptions = { scope: "/", updateViaCache: "none" };
+
+/**
+ * Installs the app's service worker on every web load, not only when push is
+ * turned on, so a phone that later can't reach the computer gets the offline
+ * screen instead of a blank page. Registering the same script again is a no-op
+ * for an existing push subscription. Skipped in development (the test tooling
+ * owns the worker there) and in the desktop app, which has its own shell.
+ */
+export function registerAppServiceWorker(input: {
+  readonly production: boolean;
+  readonly desktop: boolean;
+}): void {
+  if (!input.production || input.desktop) return;
+  if (typeof window === "undefined" || !window.isSecureContext) return;
+  if (!("serviceWorker" in navigator)) return;
+  const register = () =>
+    void navigator.serviceWorker
+      .register(SERVICE_WORKER_URL, SERVICE_WORKER_OPTIONS)
+      .catch(() => undefined);
+  // After the page has loaded, so the worker never competes with app startup.
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
+}
+
 /** Call from the user's tap: Safari requires permission to be requested synchronously. */
 export async function enableBrowserPush(publicKey: string) {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new Error("Notification permission was not granted.");
-  await navigator.serviceWorker.register("/web-push-worker.js", {
-    scope: "/",
-    updateViaCache: "none",
-  });
+  await navigator.serviceWorker.register(SERVICE_WORKER_URL, SERVICE_WORKER_OPTIONS);
   const registration = await navigator.serviceWorker.ready;
   const existing = await registration.pushManager.getSubscription();
   const raw = atob(publicKey.replaceAll("-", "+").replaceAll("_", "/"));

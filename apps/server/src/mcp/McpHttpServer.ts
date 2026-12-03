@@ -17,6 +17,9 @@ import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import { ActionApprovalToolkitHandlersLive } from "./toolkits/actionApproval/handlers.ts";
 import * as ActionApprovalPrompt from "./toolkits/actionApproval/prompt.ts";
 import { ActionApprovalToolkit } from "./toolkits/actionApproval/tools.ts";
+import { UserQuestionToolkitHandlersLive } from "./toolkits/userQuestion/handlers.ts";
+import * as UserQuestionPrompt from "./toolkits/userQuestion/prompt.ts";
+import { UserQuestionToolkit } from "./toolkits/userQuestion/tools.ts";
 import { CredentialRequestToolkitHandlersLive } from "./toolkits/credentialRequest/handlers.ts";
 import * as CredentialRequestPrompt from "./toolkits/credentialRequest/prompt.ts";
 import { CredentialRequestToolkit } from "./toolkits/credentialRequest/tools.ts";
@@ -30,18 +33,29 @@ import { ThreadCollaborationToolkit } from "./toolkits/collaboration/tools.ts";
 import { ThreadHistoryToolkitHandlersLive } from "./toolkits/history/handlers.ts";
 import * as ThreadHistoryQuery from "./toolkits/history/ThreadHistoryQuery.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
+import { ReplyToolkitHandlersLive } from "./toolkits/reply/handlers.ts";
+import { ReplyToolkit } from "./toolkits/reply/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { JevToolkitHandlersLive } from "./toolkits/jev/handlers.ts";
+import { ProjectActionsToolkitHandlersLive } from "./toolkits/projectActions/handlers.ts";
+import { ProjectActionsToolkit } from "./toolkits/projectActions/tools.ts";
+import { ShipItToolkitHandlersLive } from "./toolkits/shipIt/handlers.ts";
+import { ShipItToolkit } from "./toolkits/shipIt/tools.ts";
 import { ThreadTerminalsToolkitHandlersLive } from "./toolkits/terminals/handlers.ts";
 import { ThreadTerminalsToolkit } from "./toolkits/terminals/tools.ts";
 import { WorkspaceConsultToolkitHandlersLive } from "./toolkits/consult/handlers.ts";
 import { WorkspaceConsultToolkit } from "./toolkits/consult/tools.ts";
+import { ProjectChatToolkitHandlersLive } from "./toolkits/projectChat/handlers.ts";
+import { ProjectChatToolkit } from "./toolkits/projectChat/tools.ts";
 import { WorkspaceOrchestrationToolkitHandlersLive } from "./toolkits/workspace/handlers.ts";
 import { WorkspaceOrchestrationToolkit } from "./toolkits/workspace/tools.ts";
 import { AgentBuilderToolkitHandlersLive } from "./toolkits/agentBuilder/handlers.ts";
 import { AgentBuilderToolkit } from "./toolkits/agentBuilder/tools.ts";
 import { AgentWorkspaceToolkitHandlersLive } from "./toolkits/agentWorkspace/handlers.ts";
 import { AgentWorkspaceToolkit } from "./toolkits/agentWorkspace/tools.ts";
+import { ContactsToolkitHandlersLive } from "./toolkits/contacts/handlers.ts";
+import * as ContactChangePrompt from "./toolkits/contacts/prompt.ts";
+import { ContactsToolkit } from "./toolkits/contacts/tools.ts";
 import { AgentCollaborationToolkitHandlersLive } from "./toolkits/agentCollaboration/handlers.ts";
 import { AgentCollaborationToolkit } from "./toolkits/agentCollaboration/tools.ts";
 import {
@@ -335,6 +349,10 @@ export const ThreadHistoryToolkitRegistrationLive = McpServer.toolkit(ThreadHist
   Layer.provide(ThreadHistoryQuery.layer),
 );
 
+export const ReplyToolkitRegistrationLive = McpServer.toolkit(ReplyToolkit).pipe(
+  Layer.provide(ReplyToolkitHandlersLive),
+);
+
 export const JevToolkitRegistrationLive = McpServer.toolkit(JevToolkit).pipe(
   Layer.provide(JevToolkitHandlersLive),
 );
@@ -356,6 +374,11 @@ export const ActionApprovalToolkitRegistrationLive = McpServer.toolkit(ActionApp
   Layer.provide(ActionApprovalPrompt.layer),
 );
 
+export const UserQuestionToolkitRegistrationLive = McpServer.toolkit(UserQuestionToolkit).pipe(
+  Layer.provide(UserQuestionToolkitHandlersLive),
+  Layer.provide(UserQuestionPrompt.layer),
+);
+
 export const CredentialRequestToolkitRegistrationLive = McpServer.toolkit(
   CredentialRequestToolkit,
 ).pipe(
@@ -371,12 +394,29 @@ export const ThreadTerminalsToolkitRegistrationLive = McpServer.toolkit(
   ThreadTerminalsToolkit,
 ).pipe(Layer.provide(ThreadTerminalsToolkitHandlersLive));
 
+export const ProjectActionsToolkitRegistrationLive = McpServer.toolkit(ProjectActionsToolkit).pipe(
+  Layer.provide(ProjectActionsToolkitHandlersLive),
+);
+
+export const ShipItToolkitRegistrationLive = McpServer.toolkit(ShipItToolkit).pipe(
+  Layer.provide(ShipItToolkitHandlersLive),
+);
+
 export const WorkspaceConsultToolkitRegistrationLive = McpServer.toolkit(
   WorkspaceConsultToolkit,
 ).pipe(Layer.provide(WorkspaceConsultToolkitHandlersLive), Layer.provide(ThreadHistoryQuery.layer));
 
+export const ProjectChatToolkitRegistrationLive = McpServer.toolkit(ProjectChatToolkit).pipe(
+  Layer.provide(ProjectChatToolkitHandlersLive),
+);
+
 export const AgentWorkspaceToolkitRegistrationLive = McpServer.toolkit(AgentWorkspaceToolkit).pipe(
   Layer.provide(AgentWorkspaceToolkitHandlersLive),
+);
+
+export const ContactsToolkitRegistrationLive = McpServer.toolkit(ContactsToolkit).pipe(
+  Layer.provide(ContactsToolkitHandlersLive),
+  Layer.provide(ContactChangePrompt.layer),
 );
 
 export const AgentBuilderToolkitRegistrationLive = McpServer.toolkit(AgentBuilderToolkit).pipe(
@@ -401,14 +441,20 @@ export const layer = Layer.mergeAll(
   JevToolkitRegistrationLive,
   PreviewToolkitRegistrationLive,
   ThreadHistoryToolkitRegistrationLive,
+  ReplyToolkitRegistrationLive,
   ThreadCollaborationToolkitRegistrationLive,
   ActionApprovalToolkitRegistrationLive,
+  UserQuestionToolkitRegistrationLive,
   CredentialRequestToolkitRegistrationLive,
   AppUpdateToolkitRegistrationLive,
   WorkspaceOrchestrationToolkitRegistrationLive,
   ThreadTerminalsToolkitRegistrationLive,
+  ProjectActionsToolkitRegistrationLive,
+  ShipItToolkitRegistrationLive,
   WorkspaceConsultToolkitRegistrationLive,
+  ProjectChatToolkitRegistrationLive,
   AgentWorkspaceToolkitRegistrationLive,
+  ContactsToolkitRegistrationLive,
   AgentBuilderToolkitRegistrationLive,
   AgentCollaborationToolkitRegistrationLive,
   ThreadArtifactToolkitRegistrationLive,

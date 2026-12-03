@@ -5,6 +5,7 @@ import {
   WS_METHODS,
   type AssetCreateUrlInput,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/unstable/reactivity";
@@ -18,6 +19,23 @@ const ASSET_URL_STALE_TIME_MS = 5 * 60_000;
 const ASSET_URL_IDLE_TTL_MS = 60 * 60_000;
 /** A signed link outlives the socket that fetched it; well inside its one-hour expiry. */
 const ASSET_URL_KEEP_ACROSS_RECONNECT_MS = 20 * 60_000;
+/**
+ * Bounds how long `assets.createUrl` may wait on a stalled or congested remote
+ * socket before settling as a transient failure that image tiles can retry.
+ */
+export const ASSET_CREATE_URL_TIMEOUT_MS = 20_000;
+
+export class AssetUrlTimeoutError extends Schema.TaggedErrorClass<AssetUrlTimeoutError>()(
+  "AssetUrlTimeoutError",
+  {
+    resource: AssetResource,
+    timeoutMs: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `Timed out requesting an asset link after ${this.timeoutMs} ms.`;
+  }
+}
 
 /** An artifact page's link, kept while the page is open. */
 export interface HeldArtifactUrl {
@@ -73,16 +91,46 @@ export function parseAssetCollectionKey(
 }
 
 /**
- * The same image as a small JPEG, for a thumbnail tile: the server sends the
- * original when it can't make one. Plain string work, since React Native's
- * `URL` has no writable search params.
+ * Longest sides a client may ask an image link for. `tile` is a 320-pixel
+ * thumbnail; `bubble` fills a chat bubble's image grid; `wide` a full-width
+ * picture on a phone; `screen` the enlarged viewer, which fetches the original
+ * only when someone zooms past it or asks for it. Each is a fraction of a
+ * large screenshot's bytes.
  */
-export function assetThumbnailUrl(url: string): string {
+export const ASSET_THUMBNAIL_SIZES = {
+  tile: "1",
+  bubble: "640",
+  wide: "1024",
+  screen: "2048",
+} as const;
+export type AssetThumbnailSize = keyof typeof ASSET_THUMBNAIL_SIZES;
+
+/**
+ * The same image as a smaller JPEG: the server sends the original when it
+ * can't make one, or when it is no bigger. Only server links are resized; a
+ * local `blob:`, `data:` or `file:` preview is returned as it is. Plain string work,
+ * since React Native's `URL` has no writable search params.
+ */
+export function assetThumbnailUrl(url: string, size: AssetThumbnailSize = "tile"): string {
+  if (/^(?:blob|data|file):/iu.test(url)) return url;
   const hashAt = url.indexOf("#");
   const base = hashAt < 0 ? url : url.slice(0, hashAt);
   const hash = hashAt < 0 ? "" : url.slice(hashAt);
-  if (/[?&]thumbnail=1(?:&|$)/u.test(base)) return url;
-  return `${base}${base.includes("?") ? "&" : "?"}thumbnail=1${hash}`;
+  if (/[?&]thumbnail=/u.test(base)) return url;
+  const value = ASSET_THUMBNAIL_SIZES[size];
+  return `${base}${base.includes("?") ? "&" : "?"}thumbnail=${value}${hash}`;
+}
+
+/**
+ * The link with a load counter the host ignores, so the browser fetches it
+ * again instead of reusing a stalled or failed request for the same URL.
+ */
+export function withLoadAttempt(url: string, attempt: number): string {
+  if (attempt === 0 || /^(?:blob|data|file):/iu.test(url)) return url;
+  const hashAt = url.indexOf("#");
+  const base = hashAt < 0 ? url : url.slice(0, hashAt);
+  const hash = hashAt < 0 ? "" : url.slice(hashAt);
+  return `${base}${base.includes("?") ? "&" : "?"}solla_attempt=${attempt}${hash}`;
 }
 
 export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): string | null {
@@ -138,12 +186,24 @@ export function createAssetEnvironmentAtoms<R, E>(
     keepAcrossReconnectMs: ASSET_URL_KEEP_ACROSS_RECONNECT_MS,
     execute: (input: AssetCreateUrlInput) => {
       const { resource } = input;
+      const createUrlRequest = request(WS_METHODS.assetsCreateUrl, input).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(ASSET_CREATE_URL_TIMEOUT_MS),
+          orElse: () =>
+            Effect.fail(
+              new AssetUrlTimeoutError({
+                resource,
+                timeoutMs: ASSET_CREATE_URL_TIMEOUT_MS,
+              }),
+            ),
+        }),
+      );
       const attachmentId = resource._tag === "attachment" ? resource.attachmentId : null;
-      if (attachmentId === null) return request(WS_METHODS.assetsCreateUrl, input);
+      if (attachmentId === null) return createUrlRequest;
       if (missingAttachments.isMissing(attachmentId)) {
         return Effect.fail(new AssetAttachmentNotFoundError({ resource }));
       }
-      return request(WS_METHODS.assetsCreateUrl, input).pipe(
+      return createUrlRequest.pipe(
         Effect.tap(() => Effect.sync(() => missingAttachments.recordFound(attachmentId))),
         Effect.tapError((error) =>
           Effect.sync(() => {

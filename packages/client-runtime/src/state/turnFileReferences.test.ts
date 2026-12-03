@@ -13,7 +13,7 @@ describe("turn file references", () => {
       activities: [],
       messages: [
         message(
-          "[Photo](<shots/my photo.png>) [Video](clips/test.mp4) [Voice](audio.wav) [Report](report.pdf) `src/main.ts:12` [Same](src/main.ts:30)",
+          "[Photo](<shots/my photo.png>) [Video](clips/test.mp4) [Voice](audio.wav) [Model](models/chair.glb) [Report](report.pdf) `src/main.ts:12` [Same](src/main.ts:30)",
         ),
       ],
     }).get("turn-1");
@@ -21,6 +21,7 @@ describe("turn file references", () => {
       ["/workspace/shots/my photo.png", "image"],
       ["/workspace/clips/test.mp4", "video"],
       ["/workspace/audio.wav", "audio"],
+      ["/workspace/models/chair.glb", "model"],
       ["/workspace/report.pdf", "document"],
       ["/workspace/src/main.ts", "file"],
     ]);

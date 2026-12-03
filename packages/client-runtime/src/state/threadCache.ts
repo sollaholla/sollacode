@@ -66,11 +66,32 @@ export function boundedThreadCacheSnapshot(
     }
   }
 
-  const tasks = new Map<string, Set<string>>();
+  const openTaskIds = new Set<string>();
+  const seenCompletedTaskIds = new Set<string>();
+  for (const activity of thread.activities) {
+    const payload = payloadRecord(activity);
+    if (typeof payload.taskId !== "string") continue;
+    if (activity.kind === "task.started") {
+      openTaskIds.add(payload.taskId);
+      seenCompletedTaskIds.delete(payload.taskId);
+    } else if (activity.kind === "task.progress") {
+      if (!seenCompletedTaskIds.has(payload.taskId)) {
+        openTaskIds.add(payload.taskId);
+      }
+    } else if (activity.kind === "task.completed") {
+      openTaskIds.delete(payload.taskId);
+      seenCompletedTaskIds.add(payload.taskId);
+    }
+  }
+  const openTaskLimit = Math.min(openTaskIds.size, TASK_LIMIT);
+  const closedTaskLimit = TASK_LIMIT - openTaskLimit;
+  const openTasks = new Map<string, Set<string>>();
+  const closedTasks = new Map<string, Set<string>>();
   const receipts = new Set<string>();
   let hasTaskList = false;
   // The live reducer keeps activities in sequence order. Match the server's
-  // pinned task roster, including terminal rows so old work cannot revive.
+  // pinned task roster: reserve slots for still-open tasks first, then keep
+  // recent terminal rows so old work cannot revive.
   for (let index = thread.activities.length - 1; index >= 0; index -= 1) {
     const activity = thread.activities[index]!;
     const payload = payloadRecord(activity);
@@ -84,10 +105,12 @@ export function boundedThreadCacheSnapshot(
         activity.kind === "task.completed") &&
       typeof payload.taskId === "string"
     ) {
-      let kinds = tasks.get(payload.taskId);
-      if (kinds === undefined && tasks.size < TASK_LIMIT) {
+      const bucket = openTaskIds.has(payload.taskId) ? openTasks : closedTasks;
+      const limit = openTaskIds.has(payload.taskId) ? openTaskLimit : closedTaskLimit;
+      let kinds = bucket.get(payload.taskId);
+      if (kinds === undefined && bucket.size < limit) {
         kinds = new Set();
-        tasks.set(payload.taskId, kinds);
+        bucket.set(payload.taskId, kinds);
       }
       if (kinds !== undefined && !kinds.has(activity.kind)) {
         activityIds.add(activity.id);

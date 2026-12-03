@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
+import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -70,6 +72,8 @@ import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "../../mcp/McpServerInstructions.ts";
+import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 
 const defaultServerSettingsLayer = ServerSettings.ServerSettingsService.layerTest();
@@ -84,6 +88,7 @@ const claudeAgentInstanceId = ProviderInstanceId.make("claudeAgent");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_AGENT_DRIVER = ProviderDriverKind.make("claudeAgent");
 const CURSOR_DRIVER = ProviderDriverKind.make("cursor");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 
 function makeLocalResumeTimeout(): ProviderAdapterRequestError {
   return new ProviderAdapterRequestError({
@@ -342,10 +347,12 @@ function makeProviderServiceLayer() {
     nativeHostTools: true,
   });
   const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
+  const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER);
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
     [ProviderDriverKind.make("claudeAgent")]: claude.adapter,
     [ProviderDriverKind.make("cursor")]: cursor.adapter,
+    [ProviderDriverKind.make("antigravity")]: antigravity.adapter,
   });
 
   const providerAdapterLayer = Layer.succeed(
@@ -382,6 +389,7 @@ function makeProviderServiceLayer() {
     codex,
     claude,
     cursor,
+    antigravity,
     layer,
   };
 }
@@ -1000,8 +1008,13 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
         });
         try {
           yield* provider.sendTurn({ threadId, input: "read earlier history" });
-          assert.include(adapter.sendTurn.mock.calls.at(-1)?.[0].input, "test-client");
-          assert.notInclude(adapter.sendTurn.mock.calls.at(-1)?.[0].input, "Bearer private");
+          const sent = adapter.sendTurn.mock.calls.at(-1)?.[0].input;
+          if (adapter.adapter.capabilities.nativeHostTools === true) {
+            assert.equal(sent, "read earlier history");
+          } else {
+            assert.include(sent, "test-client");
+          }
+          assert.notInclude(sent, "Bearer private");
           yield* provider.sendTurn({ threadId, input: "/compact preserve details" });
           assert.equal(adapter.sendTurn.mock.calls.at(-1)?.[0].input, "/compact preserve details");
         } finally {
@@ -1011,16 +1024,37 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
     );
   }
 
-  it.effect("sends the shell client once per session to providers with native tools", () =>
+  it.effect(
+    "sends the Agent-mode rules with the continue message where the session lacks them",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const threadId = asThreadId("agent-continue-rules");
+        yield* provider.startSession(threadId, {
+          provider: ProviderDriverKind.make("cursor"),
+          providerInstanceId: ProviderInstanceId.make("cursor"),
+          threadId,
+          cwd: "/tmp/agent-continue-rules",
+          runtimeMode: "full-access",
+        });
+        yield* provider.sendTurn({ threadId, input: AGENT_CONTINUE_PROMPT });
+        assert.include(
+          mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input,
+          AGENT_CONTINUE_PROMPT_WITH_RULES,
+        );
+      }),
+  );
+
+  it.effect("never sends the shell client to providers with native tools", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService.ProviderService;
-      const threadId = asThreadId("mcp-native-once");
+      const threadId = asThreadId("mcp-native-never");
       const instanceId = ProviderInstanceId.make("claudeAgent");
       yield* provider.startSession(threadId, {
         provider: ProviderDriverKind.make("claudeAgent"),
         providerInstanceId: instanceId,
         threadId,
-        cwd: "/tmp/mcp-native-once",
+        cwd: "/tmp/mcp-native-never",
         runtimeMode: "full-access",
       });
       const issueCredential = (client: string) =>
@@ -1028,7 +1062,7 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
           environmentId: EnvironmentId.make("test"),
           threadId,
           providerInstanceId: instanceId,
-          providerSessionId: "test-claude",
+          providerSessionId: `test-claude-${client}`,
           endpoint: "http://127.0.0.1:1/mcp",
           authorizationHeader: "Bearer private",
           shellBridgeInstructions: `[Solla host tools] ${client} [/Solla host tools]`,
@@ -1037,18 +1071,1085 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
       issueCredential("first-client");
       try {
         yield* provider.sendTurn({ threadId, input: "first message" });
-        assert.include(lastInput(), "first-client");
+        assert.equal(lastInput(), "first message");
+        // Sessions are reaped after idle time and replaced with a new
+        // credential; that used to resend the client on almost every turn.
+        issueCredential("second-client");
         yield* provider.sendTurn({ threadId, input: "second message" });
         assert.equal(lastInput(), "second message");
-
-        // A replacement session has a new client, so its first turn names it.
-        issueCredential("second-client");
-        yield* provider.sendTurn({ threadId, input: "third message" });
-        assert.include(lastInput(), "second-client");
       } finally {
         McpProviderSession.clearMcpProviderSession(threadId);
       }
     }),
+  );
+
+  it.effect(
+    "introduces each new non-native provider once per fresh session and remembers across turns and resumes",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+        const threadId = asThreadId("mcp-provider-intro-switch");
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+        const cursorInstanceId = ProviderInstanceId.make("cursor");
+
+        const setBridgeFor = (instanceId: ProviderInstanceId, tag: string) =>
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId,
+            providerInstanceId: instanceId,
+            providerSessionId: `session-${tag}`,
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            shellBridgeInstructions: `[Solla host tools] ${tag} [/Solla host tools]`,
+          });
+
+        try {
+          // Thread starts on a native-tools provider (Claude): user prompt stays clean.
+          yield* provider.startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeInstanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro",
+            runtimeMode: "full-access",
+          });
+          setBridgeFor(claudeInstanceId, "claude-1");
+          yield* provider.sendTurn({ threadId, input: "start on claude" });
+          assert.equal(mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input, "start on claude");
+
+          // Switching to an unintroduced non-native provider (Antigravity) sends
+          // Solla's initialization message once, naming tools and schema inspection.
+          yield* provider.startSession(threadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: antigravityInstanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro",
+            runtimeMode: "full-access",
+          });
+          setBridgeFor(antigravityInstanceId, "agy-1");
+          yield* provider.sendTurn({ threadId, input: "create an artifact" });
+          const agyTurn1 = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(agyTurn1, "<solla_initialization>");
+          assert.include(agyTurn1, "describe <tool_name>");
+          assert.include(agyTurn1, SOLLA_MCP_SERVER_INSTRUCTIONS);
+          assert.include(agyTurn1, "[Solla host tools] agy-1 [/Solla host tools]");
+
+          const bindingAfterAgy1 = Option.getOrThrow(yield* directory.getBinding(threadId));
+          assert.deepEqual(
+            (bindingAfterAgy1.runtimePayload as { sollaIntroducedProviders?: unknown })
+              .sollaIntroducedProviders,
+            ["antigravity"],
+          );
+
+          // Second turn on the same provider does not repeat the initialization block.
+          yield* provider.sendTurn({ threadId, input: "second turn on agy" });
+          const agyTurn2 = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(agyTurn2, "<solla_initialization>");
+          assert.include(agyTurn2, "[Solla host tools] agy-1 [/Solla host tools]");
+
+          // Resuming the same provider session after a restart keeps the remembered state.
+          yield* mcpRouting.antigravity.adapter.stopSession(threadId);
+          yield* provider.startSession(threadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: antigravityInstanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro",
+            runtimeMode: "full-access",
+          });
+          setBridgeFor(antigravityInstanceId, "agy-resumed");
+          yield* provider.sendTurn({ threadId, input: "after resume on agy" });
+          const agyTurn3 = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(agyTurn3, "<solla_initialization>");
+          assert.include(agyTurn3, "[Solla host tools] agy-resumed [/Solla host tools]");
+
+          // When Solla's standing system prompt changes (recorded fingerprint no longer matches),
+          // the updated instructions are sent once with the memory / no-AGENTS.md reminder, then skipped again.
+          const currentBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
+          yield* directory.upsert({
+            threadId,
+            provider: currentBinding.provider,
+            providerInstanceId: antigravityInstanceId,
+            ...(currentBinding.runtimeMode !== undefined
+              ? { runtimeMode: currentBinding.runtimeMode }
+              : {}),
+            ...(currentBinding.status !== undefined ? { status: currentBinding.status } : {}),
+            ...(currentBinding.resumeCursor !== undefined
+              ? { resumeCursor: currentBinding.resumeCursor }
+              : {}),
+            runtimePayload: {
+              ...(currentBinding.runtimePayload &&
+              typeof currentBinding.runtimePayload === "object" &&
+              !Array.isArray(currentBinding.runtimePayload)
+                ? currentBinding.runtimePayload
+                : {}),
+              sollaInstructionHashesByProvider: {
+                antigravity: "stale-prompt-hash",
+              },
+            },
+          });
+          yield* provider.sendTurn({ threadId, input: "turn after system prompt change" });
+          const agyUpdatedTurn = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(agyUpdatedTurn, "<solla_initialization>");
+          assert.include(agyUpdatedTurn, "standing system instructions have been updated");
+          assert.include(agyUpdatedTurn, "AGENTS.md");
+          assert.include(agyUpdatedTurn, SOLLA_MCP_SERVER_INSTRUCTIONS);
+
+          yield* provider.sendTurn({ threadId, input: "turn after update settled" });
+          const agyAfterUpdatedTurn =
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(agyAfterUpdatedTurn, "<solla_initialization>");
+
+          // Switching to another provider (Cursor) introduces Cursor once.
+          yield* provider.startSession(threadId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorInstanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro",
+            runtimeMode: "full-access",
+          });
+          setBridgeFor(cursorInstanceId, "cursor-1");
+          yield* provider.sendTurn({ threadId, input: "first turn on cursor" });
+          const cursorTurn1 = mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(cursorTurn1, "<solla_initialization>");
+          assert.include(cursorTurn1, "thread_artifact");
+          yield* provider.sendTurn({ threadId, input: "second turn on cursor" });
+          assert.notInclude(
+            mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Switching back to Antigravity starts a fresh unresumed session, so it is
+          // introduced again for that new conversation context.
+          yield* provider.startSession(threadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: antigravityInstanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro",
+            runtimeMode: "full-access",
+          });
+          setBridgeFor(antigravityInstanceId, "agy-fresh");
+          yield* provider.sendTurn({ threadId, input: "back to fresh agy" });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+          yield* provider.sendTurn({ threadId, input: "second turn after return" });
+          assert.notInclude(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+        } finally {
+          McpProviderSession.clearMcpProviderSession(threadId);
+        }
+      }),
+  );
+
+  it.effect(
+    "does not consume Solla initialization on slash commands or failed turns, and re-introduces after fresh fallback",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const threadId = asThreadId("mcp-provider-intro-retry");
+        const instanceId = ProviderInstanceId.make("antigravity");
+
+        yield* provider.startSession(threadId, {
+          provider: ANTIGRAVITY_DRIVER,
+          providerInstanceId: instanceId,
+          threadId,
+          cwd: "/tmp/mcp-intro-retry",
+          runtimeMode: "full-access",
+        });
+        McpProviderSession.setMcpProviderSession({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerInstanceId: instanceId,
+          providerSessionId: "session-agy-retry",
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorizationHeader: "Bearer private",
+          shellBridgeInstructions: "[Solla host tools] retry-client [/Solla host tools]",
+        });
+        try {
+          // A standalone slash command goes through untouched and does not mark introduced.
+          yield* provider.sendTurn({ threadId, input: "/compact" });
+          assert.equal(mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input, "/compact");
+
+          // A failed turn does not mark the provider as introduced either.
+          mcpRouting.antigravity.sendTurn.mockImplementationOnce(() =>
+            Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: "antigravity",
+                method: "session/prompt",
+                detail: "transient failure",
+              }),
+            ),
+          );
+          const failed = yield* Effect.exit(
+            provider.sendTurn({ threadId, input: "first real prompt" }),
+          );
+          assert.equal(Exit.isFailure(failed), true);
+
+          // The retry still receives Solla's initialization message.
+          yield* provider.sendTurn({ threadId, input: "first real prompt" });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // An explicit fresh session (`resumeCursor: null`) re-introduces the provider.
+          yield* provider.startSession(threadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: instanceId,
+            threadId,
+            cwd: "/tmp/mcp-intro-retry",
+            resumeCursor: null,
+            runtimeMode: "full-access",
+          });
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId,
+            providerInstanceId: instanceId,
+            providerSessionId: "session-agy-fresh",
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            shellBridgeInstructions: "[Solla host tools] fresh-client [/Solla host tools]",
+          });
+          yield* provider.sendTurn({
+            threadId,
+            input: "after context reset",
+            messageId: asMessageId("msg-reset-1"),
+            contextRecovery: (yield* provider.listSessions()).find((s) => s.threadId === threadId)
+              ?.pendingContextRecovery,
+          });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+        } finally {
+          McpProviderSession.clearMcpProviderSession(threadId);
+        }
+      }),
+  );
+
+  it.effect(
+    "deduplicates browser control policy when side-chat context already includes it and carries orchestrator instructions on orchestrator threads",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const sideThreadId = asThreadId("mcp-provider-intro-side-chat");
+        const orchestratorThreadId = ThreadId.make(ORCHESTRATOR_THREAD_ID);
+        const instanceId = ProviderInstanceId.make("antigravity");
+
+        try {
+          yield* provider.startSession(sideThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: instanceId,
+            threadId: sideThreadId,
+            cwd: "/tmp/mcp-intro-side",
+            runtimeMode: "full-access",
+          });
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId: sideThreadId,
+            providerInstanceId: instanceId,
+            providerSessionId: "session-side",
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            shellBridgeInstructions: "[Solla host tools] side-client [/Solla host tools]",
+          });
+          yield* provider.sendTurn({
+            threadId: sideThreadId,
+            input: "inspect the dashboard",
+            isSideChat: true,
+          });
+          const sideSent = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(sideSent, "<solla_side_chat_context>");
+          assert.include(sideSent, "<solla_initialization>");
+          assert.include(sideSent, "thread_artifact");
+          // Browser policy appears once (in side-chat context), not duplicated in initialization.
+          assert.equal(sideSent.split(T3_BROWSER_CONTROL_POLICY).length - 1, 1);
+
+          yield* provider.startSession(orchestratorThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: instanceId,
+            threadId: orchestratorThreadId,
+            cwd: "/tmp/mcp-intro-orch",
+            runtimeMode: "full-access",
+          });
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId: orchestratorThreadId,
+            providerInstanceId: instanceId,
+            providerSessionId: "session-orch",
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            shellBridgeInstructions: "[Solla host tools] orch-client [/Solla host tools]",
+          });
+          yield* provider.sendTurn({
+            threadId: orchestratorThreadId,
+            input: "check all computers",
+          });
+          const orchSent = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(orchSent, "<solla_initialization>");
+          assert.include(orchSent, "this computer's orchestrator");
+          assert.include(orchSent, T3_BROWSER_CONTROL_POLICY);
+        } finally {
+          McpProviderSession.clearMcpProviderSession(sideThreadId);
+          McpProviderSession.clearMcpProviderSession(orchestratorThreadId);
+        }
+      }),
+  );
+
+  it.effect(
+    "clears stale Solla introductions across cross-instance resets, recovery fresh fallbacks, and adapter-internal session ID changes",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+        const agyId = ProviderInstanceId.make("antigravity");
+        const cursorId = ProviderInstanceId.make("cursor");
+
+        // Case 1: Cross-instance continuation A1 -> A2 -> fresh session on A2 -> switch back to A1
+        // before A2 takes a turn must not leave a stale A1 entry suppressing initialization.
+        const crossThreadId = asThreadId("mcp-provider-intro-cross-instance");
+        const setBridge = (threadId: ThreadId, instanceId: ProviderInstanceId, tag: string) =>
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId,
+            providerInstanceId: instanceId,
+            providerSessionId: `session-${tag}`,
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            shellBridgeInstructions: `[Solla host tools] ${tag} [/Solla host tools]`,
+          });
+
+        try {
+          yield* provider.startSession(crossThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: crossThreadId,
+            cwd: "/tmp/mcp-cross",
+            runtimeMode: "full-access",
+          });
+          setBridge(crossThreadId, agyId, "cross-agy-1");
+          yield* provider.sendTurn({ threadId: crossThreadId, input: "turn 1 on A1" });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Shared-cursor switch A1 -> A2 preserves introduction.
+          yield* provider.startSession(crossThreadId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            threadId: crossThreadId,
+            cwd: "/tmp/mcp-cross",
+            resumeCursor: { sessionId: "shared-s1" },
+            runtimeMode: "full-access",
+          });
+          setBridge(crossThreadId, cursorId, "cross-cursor-shared");
+          yield* provider.sendTurn({ threadId: crossThreadId, input: "turn 2 on A2" });
+          assert.notInclude(
+            mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Fresh session on A2 clears ALL stale entries (including A1).
+          yield* provider.startSession(crossThreadId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            threadId: crossThreadId,
+            cwd: "/tmp/mcp-cross",
+            resumeCursor: null,
+            runtimeMode: "full-access",
+          });
+          const afterReset = Option.getOrThrow(yield* directory.getBinding(crossThreadId));
+          assert.deepEqual(
+            (afterReset.runtimePayload as { sollaIntroducedProviders?: unknown })
+              .sollaIntroducedProviders,
+            [],
+          );
+
+          // Switching back to A1 with A2's fresh unintroduced cursor still introduces A1.
+          yield* provider.startSession(crossThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: crossThreadId,
+            cwd: "/tmp/mcp-cross",
+            resumeCursor: { sessionId: "fresh-s2" },
+            runtimeMode: "full-access",
+          });
+          setBridge(crossThreadId, agyId, "cross-agy-2");
+          yield* provider.sendTurn({ threadId: crossThreadId, input: "turn 3 on fresh A1" });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Case 2: Adapter-internal silent fresh-session fallback (e.g. OpenCode 404 or Muse
+          // session/resume fallback) returning a new sessionId resets introduction.
+          const silentThreadId = asThreadId("mcp-provider-intro-silent-fallback");
+          yield* provider.startSession(silentThreadId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            threadId: silentThreadId,
+            cwd: "/tmp/mcp-silent",
+            resumeCursor: { sessionId: "sess-old" },
+            runtimeMode: "full-access",
+          });
+          setBridge(silentThreadId, cursorId, "silent-1");
+          yield* provider.sendTurn({ threadId: silentThreadId, input: "first silent turn" });
+          assert.include(
+            mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          const originalCursorStart = mcpRouting.cursor.startSession.getMockImplementation()!;
+          mcpRouting.cursor.startSession.mockImplementationOnce((startInput) =>
+            originalCursorStart({
+              ...startInput,
+              resumeCursor: { sessionId: "sess-new-after-404" },
+            }),
+          );
+          yield* mcpRouting.cursor.adapter.stopSession(silentThreadId);
+          yield* provider.startSession(silentThreadId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            threadId: silentThreadId,
+            cwd: "/tmp/mcp-silent",
+            runtimeMode: "full-access",
+          });
+          setBridge(silentThreadId, cursorId, "silent-2");
+          yield* provider.sendTurn({ threadId: silentThreadId, input: "after silent fallback" });
+          assert.include(
+            mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Case 3: recoverSessionForThread failed-resume fallback to a fresh session resets
+          // introduction before sendTurn dispatches.
+          const recoverThreadId = asThreadId("mcp-provider-intro-recover-fallback");
+          yield* provider.startSession(recoverThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: recoverThreadId,
+            cwd: "/tmp/mcp-recover",
+            resumeCursor: { conversationId: "conv-1" },
+            runtimeMode: "full-access",
+          });
+          setBridge(recoverThreadId, agyId, "recover-1");
+          yield* provider.sendTurn({ threadId: recoverThreadId, input: "before crash" });
+          assert.include(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_initialization>",
+          );
+
+          // Simulate process drop + failed native resume falling back to a fresh session.
+          yield* mcpRouting.antigravity.adapter.stopSession(recoverThreadId);
+          const originalAgyStart = mcpRouting.antigravity.startSession.getMockImplementation()!;
+          mcpRouting.antigravity.startSession
+            .mockImplementationOnce(() =>
+              Effect.fail(
+                new ProviderAdapterRequestError({
+                  provider: "antigravity",
+                  method: "session/resume",
+                  detail: "conversation not found",
+                }),
+              ),
+            )
+            .mockImplementationOnce((startInput) =>
+              Effect.sync(() => setBridge(recoverThreadId, agyId, "recover-2")).pipe(
+                Effect.andThen(originalAgyStart(startInput)),
+              ),
+            );
+          yield* provider.sendTurn({ threadId: recoverThreadId, input: "after failed resume" });
+          const recoveredSent = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(recoveredSent, "<solla_initialization>");
+          assert.include(recoveredSent, "[Solla host tools] recover-2 [/Solla host tools]");
+        } finally {
+          McpProviderSession.clearMcpProviderSession(crossThreadId);
+          McpProviderSession.clearMcpProviderSession(
+            asThreadId("mcp-provider-intro-silent-fallback"),
+          );
+          McpProviderSession.clearMcpProviderSession(
+            asThreadId("mcp-provider-intro-recover-fallback"),
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "delivers only newly added Solla MCP tools on next message or resume for native and shell-bridge providers, without repeating or breaking handoffs",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+        const claudeThreadId = asThreadId("mcp-tool-delta-claude");
+        const agyThreadId = asThreadId("mcp-tool-delta-agy");
+        const switchThreadId = asThreadId("mcp-tool-delta-switch");
+        const claudeId = ProviderInstanceId.make("claudeAgent");
+        const agyId = ProviderInstanceId.make("antigravity");
+
+        const setSession = (
+          targetThreadId: ThreadId,
+          instanceId: ProviderInstanceId,
+          tag: string,
+          capabilities: ReadonlySet<
+            | "agent-builder"
+            | "app-update"
+            | "artifacts"
+            | "collaboration"
+            | "history"
+            | "preview"
+            | "terminals"
+            | "vm"
+          > = new Set([
+            "app-update",
+            "artifacts",
+            "collaboration",
+            "history",
+            "preview",
+            "terminals",
+          ]),
+        ) =>
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId: targetThreadId,
+            providerInstanceId: instanceId,
+            providerSessionId: `session-${tag}`,
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            capabilities,
+            shellBridgeInstructions: `[Solla host tools] ${tag} [/Solla host tools]`,
+          });
+
+        try {
+          // 1. Native MCP provider (Claude): Turn 1 records baseline with zero delta.
+          yield* provider.startSession(claudeThreadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            threadId: claudeThreadId,
+            cwd: "/tmp/mcp-delta-claude",
+            runtimeMode: "full-access",
+          });
+          setSession(claudeThreadId, claudeId, "claude-initial");
+          const claudeCallbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            { threadId: claudeThreadId, input: "initial claude turn" },
+            { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+          );
+          assert.equal(
+            mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input,
+            "initial claude turn",
+          );
+          assert.equal(claudeCallbacks.length, 0);
+
+          yield* provider.sendTurn({
+            threadId: claudeThreadId,
+            input: "Use @t3-preview/open.",
+          });
+          const toolMentionSent = mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(toolMentionSent, "Use @t3-preview/open.");
+          assert.include(toolMentionSent, "@t3-preview/open maps to t3-code MCP: preview_open.");
+          assert.notInclude(toolMentionSent, "[Solla host tools]");
+
+          const claudeBinding1 = Option.getOrThrow(yield* directory.getBinding(claudeThreadId));
+          const claudeBaseline = (
+            claudeBinding1.runtimePayload as {
+              sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
+            }
+          ).sollaKnownToolsByProvider?.[String(claudeId)];
+          assert.isArray(claudeBaseline);
+          assert.include(claudeBaseline!, "present_ship_it");
+          assert.notInclude(claudeBaseline!, "agent_workspace");
+
+          // Simulate two new tools shipped since that session's baseline.
+          const olderClaudeBaseline = claudeBaseline!.filter(
+            (name) => name !== "present_ship_it" && name !== "thread_artifact",
+          );
+          yield* directory.upsert({
+            threadId: claudeThreadId,
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            runtimePayload: {
+              sollaKnownToolsByProvider: { [String(claudeId)]: olderClaudeBaseline },
+            },
+          });
+
+          // Slash command must not consume or inject the tool delta.
+          yield* provider.sendTurn(
+            { threadId: claudeThreadId, input: "/compact" },
+            { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+          );
+          assert.equal(mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input, "/compact");
+          assert.equal(claudeCallbacks.length, 0);
+
+          // Image-only turn must not consume the pending tool delta either.
+          yield* provider.sendTurn(
+            {
+              threadId: claudeThreadId,
+              attachments: [
+                {
+                  type: "image",
+                  id: "att-1",
+                  name: "shot.png",
+                  mimeType: "image/png",
+                  sizeBytes: 12,
+                },
+              ],
+            },
+            { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+          );
+          assert.equal(claudeCallbacks.length, 0);
+
+          // A failed turn must not advance sollaKnownToolsByProvider or emit a chip callback.
+          mcpRouting.claude.sendTurn.mockImplementationOnce(() =>
+            Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: "claudeAgent",
+                method: "session/prompt",
+                detail: "transient failure",
+              }),
+            ),
+          );
+          const failedExit = yield* Effect.exit(
+            provider.sendTurn(
+              { threadId: claudeThreadId, input: "retry me" },
+              { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+            ),
+          );
+          assert.isTrue(Exit.isFailure(failedExit));
+          assert.equal(claudeCallbacks.length, 0);
+
+          // Next accepted message delivers ONLY the two newly added tools (no shell bridge).
+          yield* provider.sendTurn(
+            { threadId: claudeThreadId, input: "next message after upgrade" },
+            { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+          );
+          const claudeDeltaSent = mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(claudeDeltaSent, "next message after upgrade");
+          assert.include(claudeDeltaSent, "<solla_tool_update>");
+          assert.include(claudeDeltaSent, "`present_ship_it`");
+          assert.include(claudeDeltaSent, "`thread_artifact`");
+          assert.notInclude(claudeDeltaSent, "`thread_history_query`");
+          assert.notInclude(claudeDeltaSent, "[Solla host tools]");
+          assert.equal(claudeCallbacks.length, 1);
+          assert.deepEqual(claudeCallbacks[0]?.toolNames, ["present_ship_it", "thread_artifact"]);
+
+          // Immediately following turn does not repeat the already-delivered tools.
+          yield* provider.sendTurn(
+            { threadId: claudeThreadId, input: "steady state turn" },
+            { onSollaToolUpdateDelivered: (update) => claudeCallbacks.push(update) },
+          );
+          assert.equal(
+            mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input,
+            "steady state turn",
+          );
+          assert.equal(claudeCallbacks.length, 1);
+
+          // 2. Shell-bridge provider (Antigravity): initial turn sends initialization only,
+          // then resuming after gaining the "vm" capability deltas ONLY `agent_workspace`.
+          yield* provider.startSession(agyThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: agyThreadId,
+            cwd: "/tmp/mcp-delta-agy",
+            runtimeMode: "full-access",
+          });
+          setSession(agyThreadId, agyId, "agy-1");
+          const agyCallbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            { threadId: agyThreadId, input: "first turn on agy" },
+            { onSollaToolUpdateDelivered: (update) => agyCallbacks.push(update) },
+          );
+          const agyTurn1 = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(agyTurn1, "<solla_initialization>");
+          assert.notInclude(agyTurn1, "<solla_tool_update>");
+          assert.equal(agyCallbacks.length, 0);
+
+          // Simulate restart + resume where thread now holds the "vm" capability.
+          yield* mcpRouting.antigravity.adapter.stopSession(agyThreadId);
+          yield* provider.startSession(agyThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: agyThreadId,
+            cwd: "/tmp/mcp-delta-agy",
+            runtimeMode: "full-access",
+          });
+          setSession(
+            agyThreadId,
+            agyId,
+            "agy-resumed",
+            new Set([
+              "app-update",
+              "artifacts",
+              "collaboration",
+              "history",
+              "preview",
+              "terminals",
+              "vm",
+            ]),
+          );
+          yield* provider.sendTurn(
+            { threadId: agyThreadId, input: RESUME_PROMPT },
+            { onSollaToolUpdateDelivered: (update) => agyCallbacks.push(update) },
+          );
+          const agyResumeSent = mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(agyResumeSent, "<solla_initialization>");
+          assert.include(agyResumeSent, "<solla_tool_update>");
+          assert.include(agyResumeSent, "`agent_workspace`");
+          assert.include(agyResumeSent, "describe <tool_name>");
+          assert.include(agyResumeSent, "[Solla host tools] agy-resumed [/Solla host tools]");
+          assert.equal(agyCallbacks.length, 1);
+          assert.deepEqual(agyCallbacks[0]?.toolNames, ["agent_workspace"]);
+
+          // 3. Provider switch handoff establishes fresh baseline with no redundant delta,
+          // while resuming an earlier provider instance remembers its older tool baseline.
+          yield* provider.startSession(switchThreadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            threadId: switchThreadId,
+            cwd: "/tmp/mcp-delta-switch",
+            runtimeMode: "full-access",
+          });
+          const oldClaudeCursor = Option.getOrThrow(
+            yield* directory.getBinding(switchThreadId),
+          ).resumeCursor;
+          setSession(switchThreadId, claudeId, "switch-claude-1");
+          yield* provider.sendTurn({ threadId: switchThreadId, input: "turn 1 on claude" });
+          // Mark claude's saved snapshot as predating `present_ship_it`.
+          const switchBinding = Option.getOrThrow(yield* directory.getBinding(switchThreadId));
+          const switchClaudeTools = (
+            switchBinding.runtimePayload as {
+              sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
+            }
+          ).sollaKnownToolsByProvider![String(claudeId)]!;
+          yield* directory.upsert({
+            threadId: switchThreadId,
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            runtimePayload: {
+              sollaKnownToolsByProvider: {
+                [String(claudeId)]: switchClaudeTools.filter((name) => name !== "present_ship_it"),
+              },
+            },
+          });
+
+          // Switch to fresh Antigravity with a handoff envelope: zero tool delta emitted.
+          yield* provider.startSession(switchThreadId, {
+            provider: ANTIGRAVITY_DRIVER,
+            providerInstanceId: agyId,
+            threadId: switchThreadId,
+            cwd: "/tmp/mcp-delta-switch",
+            runtimeMode: "full-access",
+          });
+          setSession(switchThreadId, agyId, "switch-agy-handoff");
+          const switchCallbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            {
+              threadId: switchThreadId,
+              input:
+                '{"version":1,"kind":"t3.provider-handoff-turn","context":{"summary":"handoff"},"currentRequest":"continue on agy"}',
+            },
+            { onSollaToolUpdateDelivered: (update) => switchCallbacks.push(update) },
+          );
+          assert.notInclude(
+            mcpRouting.antigravity.sendTurn.mock.calls.at(-1)?.[0].input ?? "",
+            "<solla_tool_update>",
+          );
+          assert.equal(switchCallbacks.length, 0);
+
+          // Switch BACK to Claude resuming its older native cursor: Claude gets ONLY `present_ship_it`!
+          yield* provider.startSession(switchThreadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            threadId: switchThreadId,
+            cwd: "/tmp/mcp-delta-switch",
+            resumeCursor: oldClaudeCursor,
+            runtimeMode: "full-access",
+          });
+          setSession(switchThreadId, claudeId, "switch-claude-resumed");
+          yield* provider.sendTurn(
+            { threadId: switchThreadId, input: "back on resumed claude" },
+            { onSollaToolUpdateDelivered: (update) => switchCallbacks.push(update) },
+          );
+          const resumedClaudeSent = mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(resumedClaudeSent, "<solla_tool_update>");
+          assert.include(resumedClaudeSent, "`present_ship_it`");
+          assert.equal(switchCallbacks.length, 1);
+          assert.deepEqual(switchCallbacks[0]?.toolNames, ["present_ship_it"]);
+
+          // 4. Handoff wrapped by a promoted side-chat notice still suppresses redundant tool deltas.
+          const promotedThreadId = asThreadId("mcp-tool-delta-promoted-handoff");
+          yield* provider.startSession(promotedThreadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            threadId: promotedThreadId,
+            cwd: "/tmp/mcp-delta-promoted",
+            runtimeMode: "full-access",
+          });
+          setSession(promotedThreadId, claudeId, "promoted-1");
+          yield* directory.upsert({
+            threadId: promotedThreadId,
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            runtimePayload: {
+              sideChatContextSent: true,
+              sollaKnownToolsByProvider: {
+                [String(claudeId)]: ["thread_history_query"],
+              },
+            },
+          });
+          const promotedCallbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            {
+              threadId: promotedThreadId,
+              input:
+                '{"version":1,"kind":"t3.provider-handoff-turn","context":{"summary":"handoff"},"currentRequest":"continue main chat"}',
+            },
+            { onSollaToolUpdateDelivered: (update) => promotedCallbacks.push(update) },
+          );
+          const promotedSent = mcpRouting.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(promotedSent, "<solla_tool_update>");
+          assert.equal(promotedCallbacks.length, 0);
+          McpProviderSession.clearMcpProviderSession(promotedThreadId);
+
+          // 5. Forked thread narrows inherited sollaKnownToolsByProvider to the forked provider instance only.
+          const forkTargetId = asThreadId("mcp-tool-delta-fork-target");
+          yield* directory.upsert({
+            threadId: claudeThreadId,
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeId,
+            runtimePayload: {
+              sollaKnownToolsByProvider: {
+                [String(claudeId)]: ["thread_history_query"],
+                [String(agyId)]: ["present_ship_it"],
+              },
+            },
+          });
+          yield* provider.forkSessionBinding!({
+            sourceThreadId: claudeThreadId,
+            targetThreadId: forkTargetId,
+            runtimeMode: "full-access",
+          });
+          const forkedBinding = Option.getOrThrow(yield* directory.getBinding(forkTargetId));
+          assert.deepEqual(
+            (
+              forkedBinding.runtimePayload as {
+                sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
+              }
+            ).sollaKnownToolsByProvider,
+            { [String(claudeId)]: ["thread_history_query"] },
+          );
+
+          // 6. Forked non-native session (cursor) inherits both introduction and known tools so
+          // Turn 1 of the fork delivers the pending tool delta instead of repeating initialization.
+          const cursorSourceId = asThreadId("mcp-tool-delta-cursor-fork-src");
+          const cursorForkId = asThreadId("mcp-tool-delta-cursor-fork-dst");
+          const cursorId = ProviderInstanceId.make("cursor");
+          yield* provider.startSession(cursorSourceId, {
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            threadId: cursorSourceId,
+            cwd: "/tmp/mcp-delta-cursor-fork",
+            runtimeMode: "full-access",
+          });
+          setSession(cursorSourceId, cursorId, "cursor-src-1");
+          yield* provider.sendTurn({ threadId: cursorSourceId, input: "initial cursor turn" });
+          const cursorBaseline = (
+            Option.getOrThrow(yield* directory.getBinding(cursorSourceId)).runtimePayload as {
+              sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
+            }
+          ).sollaKnownToolsByProvider![String(cursorId)]!;
+          yield* directory.upsert({
+            threadId: cursorSourceId,
+            provider: CURSOR_DRIVER,
+            providerInstanceId: cursorId,
+            runtimePayload: {
+              sollaKnownToolsByProvider: {
+                [String(cursorId)]: cursorBaseline.filter((name) => name !== "present_ship_it"),
+              },
+            },
+          });
+          yield* provider.forkSessionBinding!({
+            sourceThreadId: cursorSourceId,
+            targetThreadId: cursorForkId,
+            runtimeMode: "full-access",
+          });
+          setSession(cursorForkId, cursorId, "cursor-fork-1");
+          const cursorForkCallbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            { threadId: cursorForkId, input: "first turn on forked cursor" },
+            { onSollaToolUpdateDelivered: (update) => cursorForkCallbacks.push(update) },
+          );
+          const cursorForkSent = mcpRouting.cursor.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.notInclude(cursorForkSent, "<solla_initialization>");
+          assert.include(cursorForkSent, "<solla_tool_update>");
+          assert.include(cursorForkSent, "`present_ship_it`");
+          assert.equal(cursorForkCallbacks.length, 1);
+          assert.deepEqual(cursorForkCallbacks[0]?.toolNames, ["present_ship_it"]);
+        } finally {
+          McpProviderSession.clearMcpProviderSession(claudeThreadId);
+          McpProviderSession.clearMcpProviderSession(agyThreadId);
+          McpProviderSession.clearMcpProviderSession(switchThreadId);
+          McpProviderSession.clearMcpProviderSession(asThreadId("mcp-tool-delta-promoted-handoff"));
+          McpProviderSession.clearMcpProviderSession(asThreadId("mcp-tool-delta-cursor-fork-src"));
+          McpProviderSession.clearMcpProviderSession(asThreadId("mcp-tool-delta-cursor-fork-dst"));
+        }
+      }),
+  );
+
+  it.effect(
+    "carries pending tool deltas across same-driver cross-instance native resumes without replaying stale entries",
+    () =>
+      Effect.gen(function* () {
+        const claudeA = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER, {
+          messageDeliveryReceipts: true,
+          nativeHostTools: true,
+        });
+        const claudeB = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER, {
+          messageDeliveryReceipts: true,
+          nativeHostTools: true,
+        });
+        const claudeAId = ProviderInstanceId.make("claude-a");
+        const claudeBId = ProviderInstanceId.make("claude-b");
+        const adapters = new Map<ProviderInstanceId, ProviderAdapterShape<ProviderAdapterError>>([
+          [claudeAId, claudeA.adapter],
+          [claudeBId, claudeB.adapter],
+        ]);
+        const multiRegistry: ProviderAdapterRegistry.ProviderAdapterRegistryShape = {
+          getByInstance: (instanceId) => {
+            const adapter = adapters.get(instanceId);
+            return adapter
+              ? Effect.succeed(adapter)
+              : Effect.fail(
+                  new ProviderUnsupportedError({
+                    provider: ProviderDriverKind.make(String(instanceId)),
+                  }),
+                );
+          },
+          getInstanceInfo: (instanceId) =>
+            Effect.succeed({
+              instanceId,
+              driverKind: CLAUDE_AGENT_DRIVER,
+              displayName: String(instanceId),
+              enabled: true,
+              continuationIdentity: {
+                driverKind: CLAUDE_AGENT_DRIVER,
+                continuationKey: `${CLAUDE_AGENT_DRIVER}:shared`,
+              },
+            }),
+          listProviders: () => Effect.succeed([CLAUDE_AGENT_DRIVER]),
+          listInstances: () => Effect.succeed([claudeAId, claudeBId]),
+          streamChanges: Stream.empty,
+          subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
+            PubSub.subscribe(pubsub),
+          ),
+        };
+        const runtimeRepoLayer = ProviderSessionRuntime.layer.pipe(
+          Layer.provide(SqlitePersistenceMemory),
+        );
+        const dirLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepoLayer));
+        const serviceLayer = Layer.mergeAll(
+          makeProviderServiceLive().pipe(
+            Layer.provide(
+              Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistry, multiRegistry),
+            ),
+            Layer.provide(dirLayer),
+            Layer.provide(defaultServerSettingsLayer),
+            Layer.provideMerge(AnalyticsService.layerTest),
+            Layer.provide(
+              Layer.succeed(
+                ProviderEventLoggers.ProviderEventLoggers,
+                ProviderEventLoggers.NoOpProviderEventLoggers,
+              ),
+            ),
+          ),
+          dirLayer,
+          runtimeRepoLayer,
+          NodeServices.layer,
+        );
+
+        const threadId = asThreadId("mcp-cross-instance-claude");
+        const setSession = (instanceId: ProviderInstanceId, tag: string) =>
+          McpProviderSession.setMcpProviderSession({
+            environmentId: EnvironmentId.make("test"),
+            threadId,
+            providerInstanceId: instanceId,
+            providerSessionId: `session-${tag}`,
+            endpoint: "http://127.0.0.1:1/mcp",
+            authorizationHeader: "Bearer private",
+            capabilities: new Set([
+              "app-update",
+              "artifacts",
+              "collaboration",
+              "history",
+              "preview",
+              "terminals",
+            ]),
+          });
+
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService.ProviderService;
+          const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+
+          const startedA = yield* provider.startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAId,
+            threadId,
+            cwd: "/tmp/mcp-cross-claude",
+            runtimeMode: "full-access",
+          });
+          setSession(claudeAId, "a1");
+          yield* provider.sendTurn({ threadId, input: "first on claude-a" });
+          const currentTools = (
+            Option.getOrThrow(yield* directory.getBinding(threadId)).runtimePayload as {
+              sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
+            }
+          ).sollaKnownToolsByProvider![String(claudeAId)]!;
+          // claude-a is missing `present_ship_it`; claude-b had a stale older entry missing `thread_artifact`.
+          yield* directory.upsert({
+            threadId,
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeAId,
+            runtimePayload: {
+              sollaKnownToolsByProvider: {
+                [String(claudeAId)]: currentTools.filter((name) => name !== "present_ship_it"),
+                [String(claudeBId)]: currentTools.filter((name) => name !== "thread_artifact"),
+              },
+            },
+          });
+
+          // Cross-instance continuation claude-a -> claude-b with claude-a's exact resumeCursor
+          // carries claude-a's baseline (missing ONLY `present_ship_it`), not claude-b's stale entry.
+          yield* provider.startSession(threadId, {
+            provider: CLAUDE_AGENT_DRIVER,
+            providerInstanceId: claudeBId,
+            threadId,
+            cwd: "/tmp/mcp-cross-claude",
+            resumeCursor: startedA.resumeCursor,
+            runtimeMode: "full-access",
+          });
+          setSession(claudeBId, "b1");
+          const callbacks: Array<ProviderService.DeliveredSollaToolUpdate> = [];
+          yield* provider.sendTurn(
+            { threadId, input: "continued on claude-b" },
+            { onSollaToolUpdateDelivered: (update) => callbacks.push(update) },
+          );
+          assert.equal(callbacks.length, 1);
+          assert.deepEqual(callbacks[0]?.toolNames, ["present_ship_it"]);
+          const sentToB = claudeB.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(sentToB, "`present_ship_it`");
+          assert.notInclude(sentToB, "`thread_artifact`");
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              McpProviderSession.clearMcpProviderSession(threadId);
+            }),
+          ),
+          Effect.provide(serviceLayer),
+        );
+      }),
   );
 });
 

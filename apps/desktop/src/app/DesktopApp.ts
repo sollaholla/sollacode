@@ -15,6 +15,7 @@ import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import { installDesktopIpcHandlers } from "../ipc/DesktopIpcHandlers.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
+import * as DesktopLaunchAtStartup from "./DesktopLaunchAtStartup.ts";
 import { QUIT_RUNNING_APP_ARGUMENT } from "./DesktopLifecycle.logic.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopMenuBar from "../window/DesktopMenuBar.ts";
@@ -236,6 +237,7 @@ const bootstrap = Effect.gen(function* () {
 
 const startup = Effect.gen(function* () {
   const appIdentity = yield* DesktopAppIdentity.DesktopAppIdentity;
+  const launchAtStartup = yield* DesktopLaunchAtStartup.DesktopLaunchAtStartup;
   const applicationMenu = yield* DesktopApplicationMenu.DesktopApplicationMenu;
   const menuBar = yield* DesktopMenuBar.DesktopMenuBar;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -302,6 +304,11 @@ const startup = Effect.gen(function* () {
     ),
   );
   yield* appIdentity.configureAfterReady;
+  yield* launchAtStartup.reconcileOnStartup.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not reconcile launch-at-startup registration.", { cause }),
+    ),
+  );
   yield* applicationMenu.configure;
   yield* menuBar.configure;
   yield* Fiber.join(shellEnvironmentInstall);

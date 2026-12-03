@@ -21,6 +21,7 @@ import {
   reconcilePreviewServerSessions,
   rememberPreviewUrl,
   removePreviewThread,
+  readHeldDownloadThreadKeys,
   resetPreviewStateForTests,
   setActivePreviewTab,
   updatePreviewServerSnapshot,
@@ -60,6 +61,35 @@ const applyPreviewServerEvent = (eventRef: typeof ref, event: PreviewEventDraft)
 beforeEach(() => {
   nextServerRevision = 0;
   resetPreviewStateForTests();
+});
+
+describe("chats holding downloads", () => {
+  it("knows which chats wait on a download answer, from any chat's events", () => {
+    const held = makeSnapshot({
+      pendingDownloads: {
+        count: 2,
+        first: { id: "download-approval-1", domain: "example.com", fileName: "a.zip" },
+      },
+    });
+    applyPreviewServerEvent(ref, {
+      type: "navigated",
+      threadId: "thread-1",
+      tabId: held.tabId,
+      createdAt: held.updatedAt,
+      snapshot: held,
+    });
+    expect(readHeldDownloadThreadKeys()).toEqual(new Set([scopedThreadKey(ref)]));
+
+    const answered = makeSnapshot();
+    applyPreviewServerEvent(ref, {
+      type: "navigated",
+      threadId: "thread-1",
+      tabId: answered.tabId,
+      createdAt: answered.updatedAt,
+      snapshot: answered,
+    });
+    expect(readHeldDownloadThreadKeys().size).toBe(0);
+  });
 });
 
 describe("previewStateStore (single-tab)", () => {

@@ -6,6 +6,7 @@ import {
   type PreviewAutomationRequest,
   type PreviewAutomationResponse,
   previewForeignAgentTabErrorMessage,
+  previewUserInControlErrorMessage,
   PreviewTabId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -173,6 +174,31 @@ export class PreviewAutomationHumanVerificationHostError extends Schema.TaggedEr
 
   override get message(): string {
     return `Human verification is required in preview tab ${this.tabId}. Automation is paused; keep this tab staged for the user and do not retry the challenge.`;
+  }
+}
+
+/**
+ * An agent's page action that named no tab resolved to one the person has
+ * taken over. Refused here, before the desktop sees it; the server turns it
+ * into the model-facing PreviewAutomationUserInControlError.
+ */
+export class PreviewAutomationUserInControlHostError extends Schema.TaggedErrorClass<PreviewAutomationUserInControlHostError>()(
+  "PreviewAutomationUserInControlHostError",
+  {
+    requestId: TrimmedNonEmptyString,
+    operation: PreviewAutomationOperation,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    tabId: PreviewTabId,
+    userControlUntil: Schema.optional(Schema.String),
+  },
+) {
+  get responseTag() {
+    return "PreviewAutomationUserInControlError" as const;
+  }
+
+  override get message(): string {
+    return previewUserInControlErrorMessage(this.tabId, this.operation, this.userControlUntil);
   }
 }
 
@@ -507,6 +533,7 @@ export const PreviewAutomationHostError = Schema.Union([
   PreviewAutomationForeignAgentTabHostError,
   PreviewAutomationRecordingNotActiveError,
   PreviewAutomationHumanVerificationHostError,
+  PreviewAutomationUserInControlHostError,
   PreviewAutomationTargetNotEditableHostError,
   PreviewAutomationOperationError,
 ]);

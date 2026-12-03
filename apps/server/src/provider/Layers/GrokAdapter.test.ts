@@ -1911,6 +1911,68 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
     }),
   );
 
+  it.effect(
+    "sends Grok collaboration instructions only when starting or switching modes instead of every turn",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("grok-collaboration-dedupe");
+        const tempDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-grok-collab-dedupe-")),
+        );
+        const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
+        const wrapperPath = yield* Effect.promise(() =>
+          makeMockGrokWrapper({
+            T3_ACP_REQUEST_LOG_PATH: requestLogPath,
+          }),
+        );
+        const adapter = yield* makeTestAdapter(wrapperPath);
+
+        yield* adapter.startSession({
+          threadId,
+          provider: ProviderDriverKind.make("grok"),
+          cwd: process.cwd(),
+          runtimeMode: "full-access",
+        });
+        yield* adapter.sendTurn({
+          threadId,
+          input: "first plan message",
+          attachments: [],
+          interactionMode: "plan",
+        });
+        yield* waitForFileContent(requestLogPath, 80, "first plan message");
+        yield* adapter.sendTurn({
+          threadId,
+          input: "second plan message",
+          attachments: [],
+          interactionMode: "plan",
+        });
+        yield* waitForFileContent(requestLogPath, 80, "second plan message");
+        yield* adapter.sendTurn({
+          threadId,
+          input: "switch to build message",
+          attachments: [],
+          interactionMode: "default",
+        });
+        yield* waitForFileContent(requestLogPath, 80, "switch to build message");
+        yield* adapter.stopSession(threadId);
+
+        const requests = (yield* Effect.promise(() => readJsonLines(requestLogPath))).filter(
+          (entry) => entry.method === "session/prompt",
+        );
+        assert.equal(requests.length, 3);
+        const turn1 = encodeUnknownJson(requests[0]?.params);
+        const turn2 = encodeUnknownJson(requests[1]?.params);
+        const turn3 = encodeUnknownJson(requests[2]?.params);
+        assert.include(turn1, "Plan Mode");
+        assert.include(turn1, "first plan message");
+        assert.notInclude(turn2, "Plan Mode");
+        assert.notInclude(turn2, "<collaboration_mode>");
+        assert.include(turn2, "second plan message");
+        assert.include(turn3, "Default Mode");
+        assert.include(turn3, "switch to build message");
+      }),
+  );
+
   it.effect("captures a proposed plan from Grok assistant text", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-proposed-plan");

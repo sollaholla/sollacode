@@ -5,12 +5,18 @@ import {
 } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { Atom } from "effect/unstable/reactivity";
+import { useMemo } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations, useEnvironmentPresentation } from "./presentation";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { useEnvironmentQuery } from "./query";
 import { usePreparedConnection } from "./session";
+
+const EMPTY_ENVIRONMENT_PRESENTATIONS_ATOM = Atom.make<
+  ReadonlyMap<EnvironmentId, BaseEnvironmentPresentation>
+>(new Map()).pipe(Atom.withLabel("web-environment-presentations:empty"));
 
 export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -45,6 +51,20 @@ export function useEnvironments() {
     environments,
     presentationById,
   };
+}
+
+/** Every known environment, subscribed only while `enabled` (e.g. while the `@` menu is open). */
+export function useEnvironmentsWhen(enabled: boolean): ReadonlyArray<EnvironmentPresentation> {
+  const presentationById = useAtomValue(
+    enabled ? environmentPresentations.presentationsAtom : EMPTY_ENVIRONMENT_PRESENTATIONS_ATOM,
+  );
+  return useMemo(
+    () =>
+      [...presentationById.entries()].map(([environmentId, presentation]) =>
+        projectEnvironmentPresentation(environmentId, presentation),
+      ),
+    [presentationById],
+  );
 }
 
 export function usePrimaryEnvironmentId(): EnvironmentId | null {

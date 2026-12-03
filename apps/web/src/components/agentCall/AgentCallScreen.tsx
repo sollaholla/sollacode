@@ -35,15 +35,7 @@ import type {
 import { useAgentRecord } from "../../agentCall/agentCallData";
 import { cn } from "../../lib/utils";
 import { AgentGlyph } from "../agents/AgentGlyph";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { MicrophoneMenu } from "./MicrophoneMenu";
 
 /**
@@ -150,7 +142,7 @@ function AddParticipantMenu(props: {
     <div className={ROUND_BUTTON_SLOT_CLASS}>
       <Menu>
         <MenuTrigger
-          aria-label="Add someone to the call"
+          aria-label="Add an agent to the call"
           disabled={props.disabled}
           className={cn(ROUND_BUTTON_CLASS, TONE_CLASS.neutral)}
         >
@@ -159,24 +151,13 @@ function AddParticipantMenu(props: {
         <MenuPopup side="top" align="center" className="w-72">
           {addable === null ? (
             <p className="px-2 py-1.5 text-sm text-muted-foreground">Loading…</p>
-          ) : addable.agents.length + addable.chats.length === 0 ? (
-            <p className="px-2 py-1.5 text-sm text-muted-foreground">No one else to add</p>
+          ) : addable.length === 0 ? (
+            <p className="px-2 py-1.5 text-sm text-muted-foreground">No other agents to add</p>
           ) : (
-            <>
-              {addable.agents.length > 0 ? (
-                <MenuGroup>
-                  <MenuGroupLabel>Agents</MenuGroupLabel>
-                  {addable.agents.map(item)}
-                </MenuGroup>
-              ) : null}
-              {addable.agents.length > 0 && addable.chats.length > 0 ? <MenuSeparator /> : null}
-              {addable.chats.length > 0 ? (
-                <MenuGroup>
-                  <MenuGroupLabel>Chats</MenuGroupLabel>
-                  {addable.chats.map(item)}
-                </MenuGroup>
-              ) : null}
-            </>
+            <MenuGroup>
+              <MenuGroupLabel>Agents</MenuGroupLabel>
+              {addable.map(item)}
+            </MenuGroup>
           )}
         </MenuPopup>
       </Menu>
@@ -351,7 +332,7 @@ export function AgentCallScreen(props: {
             avatarColor={agent.avatarColor}
             online
             mood={mood}
-            live
+            live={open}
             className="size-32"
           />
         </div>

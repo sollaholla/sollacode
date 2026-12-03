@@ -178,6 +178,35 @@ export const FILE_VIEW_RESPONSE_HEADERS: Readonly<Record<string, string>> = {
   "X-Content-Type-Options": "nosniff",
 };
 
+/**
+ * Per-content-type viewer headers. Text and unknown binary keep the strictest
+ * `default-src 'none'; sandbox` policy; audio/video/image responses allow the
+ * browser's built-in media viewer to load its own media source (otherwise
+ * `default-src 'none'` blocks `<video>`/`<audio>` playback in MediaDocument).
+ */
+export function fileViewResponseHeaders(
+  contentType: string,
+  options?: { readonly allowCrossOrigin?: boolean },
+): Record<string, string> {
+  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  let csp = FILE_VIEW_RESPONSE_HEADERS["Content-Security-Policy"]!;
+  if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+    csp =
+      "default-src 'none'; media-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+  } else if (mime.startsWith("image/")) {
+    csp =
+      "default-src 'none'; img-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+  } else if (mime === "application/pdf") {
+    csp =
+      "default-src 'none'; object-src 'self' https: http: blob: data:; style-src 'unsafe-inline'";
+  }
+  return {
+    ...FILE_VIEW_RESPONSE_HEADERS,
+    "Content-Security-Policy": csp,
+    ...(options?.allowCrossOrigin ? { "Access-Control-Allow-Origin": "*" } : {}),
+  };
+}
+
 export const FILE_VIEW_PAGE_HEADERS: Readonly<Record<string, string>> = {
   "Cache-Control": "private, no-store, max-age=0",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
@@ -263,26 +292,29 @@ const PAGE_STYLE = `
 export function renderFileViewDirectoryPage(input: {
   readonly path: string;
   readonly entries: ReadonlyArray<FileViewDirectoryEntry>;
+  readonly linkForPath?: (absolutePath: string) => string | null;
 }): string {
+  const linkForPath = input.linkForPath ?? fileViewPath;
   const { root, segments } = splitAbsolutePath(input.path);
   const crumbs: string[] = [];
-  const rootHref = fileViewPath(root);
+  const rootHref = linkForPath(root);
   crumbs.push(
     rootHref ? `<a href="${escapeHtml(rootHref)}">${escapeHtml(root)}</a>` : escapeHtml(root),
   );
   segments.forEach((segment, index) => {
-    const href = fileViewPath(joinPath(root, segments.slice(0, index + 1)));
+    const href = linkForPath(joinPath(root, segments.slice(0, index + 1)));
     const label = escapeHtml(segment);
     crumbs.push(href ? `<a href="${escapeHtml(href)}">${label}</a>` : label);
   });
   const heading = crumbs
     .join('<span class="sep">/</span>')
-    .replace(`${escapeHtml(root)}</a><span class="sep">/</span>`, `${escapeHtml(root)}</a>`);
+    .replace(`${escapeHtml(root)}</a><span class="sep">/</span>`, `${escapeHtml(root)}</a>`)
+    .replace(`${escapeHtml(root)}<span class="sep">/</span>`, `${escapeHtml(root)}`);
 
   const rows: string[] = [];
   const parent = fileViewParentPath(input.path);
   if (parent !== null) {
-    const parentHref = fileViewPath(parent);
+    const parentHref = linkForPath(parent);
     if (parentHref) {
       rows.push(
         `<li class="dir"><a href="${escapeHtml(parentHref)}"><span class="name">..</span></a></li>`,
@@ -290,7 +322,7 @@ export function renderFileViewDirectoryPage(input: {
     }
   }
   for (const entry of sortFileViewEntries(input.entries)) {
-    const href = fileViewPath(joinPath(root, [...segments, entry.name]));
+    const href = linkForPath(joinPath(root, [...segments, entry.name]));
     if (!href) continue;
     const size = entry.kind === "file" && entry.size !== null ? formatSize(entry.size) : "";
     rows.push(

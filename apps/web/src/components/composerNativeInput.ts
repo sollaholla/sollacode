@@ -1,3 +1,8 @@
+import {
+  type ComposerReferenceKind,
+  composerReferenceLabel,
+  findComposerReferenceLinks,
+} from "@t3tools/shared/composerReferences";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "~/lib/terminalContext";
 
 export type IOSWebKitEnvironment = {
@@ -16,85 +21,149 @@ export function shouldUseNativeIOSComposer(environment: IOSWebKitEnvironment): b
   return environment.platform === "MacIntel" && environment.maxTouchPoints > 1;
 }
 
-export function composerPromptToNativeText(prompt: string): string {
-  return prompt.replaceAll(INLINE_TERMINAL_CONTEXT_PLACEHOLDER, "");
+interface NativeComposerSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly nativeStart: number;
+  readonly nativeEnd: number;
+  readonly kind: "text" | "terminal" | ComposerReferenceKind;
 }
 
-/** Convert a textarea offset back into the prompt that also contains chips. */
-export function nativeComposerOffsetToPromptOffset(prompt: string, offsetInput: number): number {
-  const nativeLength = composerPromptToNativeText(prompt).length;
-  const offset = Math.max(0, Math.min(nativeLength, Math.floor(offsetInput)));
-  let nativeOffset = 0;
+/** Give references a readable inline label while keeping terminal contexts separate. */
+export function projectNativeComposerPrompt(prompt: string) {
+  const spans: NativeComposerSpan[] = [];
+  let text = "";
+  let cursor = 0;
+  let terminal = prompt.indexOf(INLINE_TERMINAL_CONTEXT_PLACEHOLDER);
 
-  for (let promptOffset = 0; promptOffset < prompt.length; promptOffset += 1) {
-    if (prompt[promptOffset] === INLINE_TERMINAL_CONTEXT_PLACEHOLDER) continue;
-    if (nativeOffset === offset) return promptOffset;
-    nativeOffset += 1;
+  const append = (end: number, visible: string, kind: NativeComposerSpan["kind"]) => {
+    spans.push({
+      start: cursor,
+      end,
+      nativeStart: text.length,
+      nativeEnd: text.length + visible.length,
+      kind,
+    });
+    text += visible;
+    cursor = end;
+  };
+
+  const appendPlainText = (end: number) => {
+    if (terminal !== -1 && terminal < cursor) {
+      terminal = prompt.indexOf(INLINE_TERMINAL_CONTEXT_PLACEHOLDER, cursor);
+    }
+    while (terminal !== -1 && terminal < end) {
+      if (cursor < terminal) append(terminal, prompt.slice(cursor, terminal), "text");
+      append(terminal + 1, "", "terminal");
+      terminal = prompt.indexOf(INLINE_TERMINAL_CONTEXT_PLACEHOLDER, cursor);
+    }
+    if (cursor < end) append(end, prompt.slice(cursor, end), "text");
+  };
+
+  for (const token of findComposerReferenceLinks(prompt)) {
+    appendPlainText(token.start);
+    append(token.end, `@${composerReferenceLabel(token.label)}`, token.reference.kind);
   }
-
-  return prompt.length;
+  appendPlainText(prompt.length);
+  return { text, spans };
 }
 
-/** Convert a prompt offset into the visible textarea string. */
-export function promptOffsetToNativeComposerOffset(prompt: string, offsetInput: number): number {
-  const offset = Math.max(0, Math.min(prompt.length, Math.floor(offsetInput)));
-  let nativeOffset = 0;
-  for (let promptOffset = 0; promptOffset < offset; promptOffset += 1) {
-    if (prompt[promptOffset] !== INLINE_TERMINAL_CONTEXT_PLACEHOLDER) nativeOffset += 1;
+function promptOffsetAt(spans: readonly NativeComposerSpan[], offset: number): number {
+  for (const span of spans) {
+    // Empty terminal spans resolve to the right, matching the native caret.
+    if (span.nativeEnd <= offset) continue;
+    const within = offset - span.nativeStart;
+    if (span.kind === "text") return span.start + within;
+    return 2 * within < span.nativeEnd - span.nativeStart ? span.start : span.end;
   }
-  return nativeOffset;
+  return spans.at(-1)?.end ?? 0;
+}
+
+/** Convert a textarea offset back to the prompt, snapping to a mention edge. */
+export function nativeComposerOffsetToPromptOffset(prompt: string, offset: number): number {
+  return promptOffsetAt(projectNativeComposerPrompt(prompt).spans, Math.max(0, Math.floor(offset)));
+}
+
+/** Convert a canonical prompt offset to the visible textarea string. */
+export function promptOffsetToNativeComposerOffset(prompt: string, offset: number): number {
+  const { text, spans } = projectNativeComposerPrompt(prompt);
+  const bounded = Math.max(0, Math.floor(offset));
+  for (const span of spans) {
+    if (span.end <= bounded) continue;
+    const within = bounded - span.start;
+    if (span.kind === "text") return span.nativeStart + within;
+    return 2 * within < span.end - span.start ? span.nativeStart : span.nativeEnd;
+  }
+  return text.length;
 }
 
 /**
- * Apply a native textarea edit without exposing or deleting terminal-context
- * placeholders. Safari remains the sole owner of the visible text and
- * selection; this function only projects its completed value back into the
- * canonical prompt.
+ * Project Safari's completed edit back into the draft. Editing any part of a
+ * mention replaces the whole token. Terminal contexts survive textarea edits.
  */
-export function mergeNativeComposerText(previousPrompt: string, nextNativeText: string): string {
-  const previousNativeText = composerPromptToNativeText(previousPrompt);
-  if (previousNativeText === nextNativeText) return previousPrompt;
+export function mergeNativeComposerText(
+  previousPrompt: string,
+  nextNativeText: string,
+  nativeCaret?: number,
+): { prompt: string; correction?: { text: string; cursor: number } } {
+  const { text: previousNativeText, spans } = projectNativeComposerPrompt(previousPrompt);
+  if (previousNativeText === nextNativeText) return { prompt: previousPrompt };
 
-  let prefixLength = 0;
+  let start = 0;
   const sharedLength = Math.min(previousNativeText.length, nextNativeText.length);
-  while (
-    prefixLength < sharedLength &&
-    previousNativeText[prefixLength] === nextNativeText[prefixLength]
+  while (start < sharedLength && previousNativeText[start] === nextNativeText[start]) {
+    start += 1;
+  }
+  // Repeated letters can put the same edit on either side of a chip edge.
+  // Prefer the location indicated by Safari when the text after its caret agrees.
+  if (
+    nativeCaret !== undefined &&
+    nativeCaret < start &&
+    previousNativeText.endsWith(nextNativeText.slice(nativeCaret))
   ) {
-    prefixLength += 1;
+    start = nativeCaret;
   }
 
-  let suffixLength = 0;
+  let previousEnd = previousNativeText.length;
+  let nextEnd = nextNativeText.length;
   while (
-    suffixLength < previousNativeText.length - prefixLength &&
-    suffixLength < nextNativeText.length - prefixLength &&
-    previousNativeText[previousNativeText.length - suffixLength - 1] ===
-      nextNativeText[nextNativeText.length - suffixLength - 1]
+    previousEnd > start &&
+    nextEnd > start &&
+    previousNativeText[previousEnd - 1] === nextNativeText[nextEnd - 1]
   ) {
-    suffixLength += 1;
+    previousEnd -= 1;
+    nextEnd -= 1;
   }
 
-  const removedNativeEnd = previousNativeText.length - suffixLength;
-  const replacement = nextNativeText.slice(prefixLength, nextNativeText.length - suffixLength);
-  let nativeOffset = 0;
-  let inserted = false;
-  let nextPrompt = "";
-
-  for (const character of previousPrompt) {
-    if (character === INLINE_TERMINAL_CONTEXT_PLACEHOLDER) {
-      nextPrompt += character;
-      continue;
-    }
-    if (!inserted && nativeOffset === prefixLength) {
-      nextPrompt += replacement;
-      inserted = true;
-    }
-    if (nativeOffset < prefixLength || nativeOffset >= removedNativeEnd) {
-      nextPrompt += character;
-    }
-    nativeOffset += character.length;
+  let editStart = start;
+  let editEnd = previousEnd;
+  for (const span of spans) {
+    if (span.kind === "text" || span.kind === "terminal") continue;
+    if (span.nativeStart < start && start < span.nativeEnd) editStart = span.nativeStart;
+    if (span.nativeStart < previousEnd && previousEnd < span.nativeEnd) editEnd = span.nativeEnd;
   }
 
-  if (!inserted) nextPrompt += replacement;
-  return nextPrompt;
+  const promptStart = promptOffsetAt(spans, editStart);
+  const promptEnd = promptOffsetAt(spans, editEnd);
+  const replacement = nextNativeText.slice(start, nextEnd);
+  const terminalContexts = spans
+    .filter(
+      (span) => span.kind === "terminal" && span.start >= promptStart && span.end <= promptEnd,
+    )
+    .map(() => INLINE_TERMINAL_CONTEXT_PLACEHOLDER)
+    .join("");
+  const prompt =
+    previousPrompt.slice(0, promptStart) +
+    replacement +
+    terminalContexts +
+    previousPrompt.slice(promptEnd);
+
+  if (editStart === start && editEnd === previousEnd) return { prompt };
+  return {
+    prompt,
+    correction: {
+      text: projectNativeComposerPrompt(prompt).text,
+      cursor: editStart + replacement.length,
+    },
+  };
 }

@@ -21,7 +21,7 @@ const provider: ServerProvider = {
   skills: [],
 };
 
-it("reveals the account inside the popup without closing it", async () => {
+it("reveals the account inside the popup without closing it or picking it", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
@@ -33,6 +33,7 @@ it("reveals the account inside the popup without closing it", async () => {
     if (!button) throw new Error(`Missing button: ${label}`);
     await act(async () => button.click());
   };
+  const onUseAccount = vi.fn();
   try {
     await act(async () =>
       root.render(
@@ -41,20 +42,110 @@ it("reveals the account inside the popup without closing it", async () => {
           activeInstanceId={provider.instanceId}
           activeSwitch={null}
           onSwitchUser={() => undefined}
+          onUseAccount={onUseAccount}
         />,
       ),
     );
     await click("Provider account and switch-user controls");
     expect(document.body.textContent).not.toContain("work@example.com");
 
-    await click("Toggle provider account visibility");
+    await click("Toggle Claude account visibility");
     // A modal dialog counts as a press outside the popup and closes it.
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(document.querySelector('[aria-label="Confirm account reveal"]')).not.toBeNull();
 
     await click("Reveal");
     expect(document.body.textContent).toContain("work@example.com");
-    expect(document.body.textContent).toContain("Switch user");
+    expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
+    expect(onUseAccount).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("lists every Claude login with its state, and signs in, removes, and adds them", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const clickButton = async (name: string) => {
+    const button = [...document.querySelectorAll("button")].find(
+      (element) =>
+        element.getAttribute("aria-label") === name || element.textContent?.trim() === name,
+    );
+    if (!button) throw new Error(`Missing button: ${name}`);
+    await act(async () => button.click());
+  };
+  const clickRow = async (instanceId: string) => {
+    const row = document.querySelector<HTMLElement>(`[data-claude-account="${instanceId}"]`);
+    if (!row) throw new Error(`Missing account row: ${instanceId}`);
+    await act(async () => row.click());
+  };
+  const model = { slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null };
+  const signedIn: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_2"),
+    displayName: "Claude 2",
+    auth: { status: "authenticated", label: "Claude Max", email: "home@example.com" },
+    models: [model],
+  };
+  const signedOut: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_3"),
+    displayName: "Claude 3",
+    auth: { status: "unauthenticated" },
+  };
+  const onUseAccount = vi.fn();
+  const onSignInAccount = vi.fn();
+  const onAddAccount = vi.fn();
+  const onRemoveAccount = vi.fn();
+  const open = () => clickButton("Provider account and switch-user controls");
+  try {
+    await act(async () =>
+      root.render(
+        <ProviderAccountSwitcher
+          providers={[signedOut, provider, signedIn]}
+          activeInstanceId={provider.instanceId}
+          activeSwitch={null}
+          activeModel="claude-opus"
+          onSwitchUser={() => undefined}
+          onUseAccount={onUseAccount}
+          onSignInAccount={onSignInAccount}
+          onAddAccount={onAddAccount}
+          onRemoveAccount={onRemoveAccount}
+        />,
+      ),
+    );
+    await open();
+    const rows = [...document.querySelectorAll("[data-claude-account]")].map((row) =>
+      row.getAttribute("data-claude-account"),
+    );
+    // Sorted by name, whatever order the host sent.
+    expect(rows).toEqual(["claude_work", "claude_account_2", "claude_account_3"]);
+    expect(document.body.textContent).toContain("Max");
+    expect(document.body.textContent).toContain("Not signed in");
+
+    // The account in use cannot be picked again.
+    await clickRow("claude_work");
+    expect(onUseAccount).not.toHaveBeenCalled();
+    await clickRow("claude_account_2");
+    expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, "claude-opus");
+
+    await open();
+    // A login that never signed in cannot be used, only signed in or removed.
+    await clickRow("claude_account_3");
+    expect(onUseAccount).toHaveBeenCalledTimes(1);
+    await clickButton("Sign in");
+    expect(onSignInAccount).toHaveBeenCalledWith(signedOut.instanceId);
+
+    await open();
+    await clickButton("Remove Claude 3");
+    expect(onRemoveAccount).toHaveBeenCalledWith(signedOut.instanceId);
+
+    await clickButton("Add account");
+    expect(onAddAccount).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     container.remove();

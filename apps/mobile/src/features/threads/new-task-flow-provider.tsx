@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 
 import type {
   EnvironmentId,
@@ -19,7 +20,12 @@ import {
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
-import { useEnvironmentServerConfig, useProjects, useThreadShells } from "../../state/entities";
+import {
+  useCreatableProjects,
+  useEnvironmentServerConfig,
+  useProjects,
+  useThreadShells,
+} from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerImageAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
@@ -153,7 +159,10 @@ type NewTaskFlowContextValue = {
   readonly beginEditingPendingTask: (messageId: string) => boolean;
   readonly finishEditingPendingTask: () => void;
   readonly cancelEditingPendingTask: () => void;
-  readonly buildPendingTaskMessage: (metadata: TurnCommandMetadata) => QueuedThreadMessage | null;
+  readonly buildPendingTaskMessage: (
+    metadata: TurnCommandMetadata,
+    promptOverride?: string,
+  ) => QueuedThreadMessage | null;
   readonly setPrompt: (value: string) => void;
   readonly replaceAttachments: (attachments: ReadonlyArray<DraftComposerImageAttachment>) => void;
   readonly appendAttachments: (attachments: ReadonlyArray<DraftComposerImageAttachment>) => void;
@@ -173,7 +182,8 @@ type NewTaskFlowContextValue = {
 const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(null);
 
 export function NewTaskFlowProvider(props: React.PropsWithChildren) {
-  const projects = useProjects();
+  const projects = useCreatableProjects();
+  const allProjects = useProjects();
   const threads = useThreadShells();
   const { savedConnectionsById } = useSavedRemoteConnections();
 
@@ -273,6 +283,9 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
 
   const selectedProject =
     projectsForEnvironment.find(
+      (project) => scopedProjectKey(project.environmentId, project.id) === selectedProjectKey,
+    ) ??
+    allProjects.find(
       (project) => scopedProjectKey(project.environmentId, project.id) === selectedProjectKey,
     ) ??
     // While editing a queued task whose project shell is absent, keep the task
@@ -677,16 +690,26 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
   }, []);
 
   const buildPendingTaskMessage = useCallback(
-    (metadata: TurnCommandMetadata): QueuedThreadMessage | null => {
+    (metadata: TurnCommandMetadata, promptOverride?: string): QueuedThreadMessage | null => {
       if (!selectedProject || !selectedProjectDraftKey) {
         return null;
       }
       const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
-      const text = draft.text.trim();
+      const overrideText = promptOverride?.trim();
+      const rawText = overrideText || draft.text.trim();
       const draftModelSelection = draft.modelSelection ?? selectedModel;
-      if (text.length === 0 || !draftModelSelection) {
+      if (rawText.length === 0 || !draftModelSelection) {
         return null;
       }
+      const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawText);
+      if (noSlopFields === "") {
+        return null;
+      }
+      const text = overrideText
+        ? overrideText
+        : noSlopFields !== null
+          ? noSlopRequestMessage(noSlopFields)
+          : rawText;
       const workspaceSelection = draft.workspaceSelection;
       const mode = workspaceSelection?.mode ?? "local";
       // When the selection is the stand-in built from the queued snapshot,

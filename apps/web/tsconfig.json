@@ -29,6 +29,7 @@
     "src",
     "dev",
     "vite.config.ts",
+    "buildPerformance.ts",
     "vercel.ts",
     "test",
     "../../scripts/lib/public-config.ts"

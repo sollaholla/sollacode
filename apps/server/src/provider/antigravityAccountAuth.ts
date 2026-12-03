@@ -1,10 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import headless from "@xterm/headless";
 import { spawnAndCollect } from "./providerSnapshot.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { PtyAdapter } from "../terminal/PtyAdapter.ts";
@@ -29,6 +31,13 @@ export class AntigravityAccountAuthError extends Data.TaggedError("AntigravityAc
 }> {}
 const authError = (message: string) => new AntigravityAccountAuthError({ message });
 
+const DEFAULT_AUTH_STATUS_TIMEOUT: Duration.Input = "20 seconds";
+const AUTH_PROMPT_TIMEOUT = "30 seconds";
+const INELIGIBLE_ACCOUNT =
+  /your current account is not eligible for Antigravity|account ineligible/i;
+const INELIGIBLE_ACCOUNT_MESSAGE =
+  "Google signed in but reported that this account is not eligible for Antigravity. Verify the account with Google or try a different account.";
+
 /** /usage is a native, non-generating command. A model listing alone is not auth proof. */
 export function parseAntigravityAuthStatus(
   stdout: string,
@@ -36,25 +45,54 @@ export function parseAntigravityAuthStatus(
 ): ProviderAccountAuthStatus {
   const loggedIn = parseAntigravityAccountUsage(stdout) !== null;
   const accountLabel = loggedIn
-    ? (diagnostics.match(/OAuth: authenticated successfully as ([^\s<>]+@[^\s<>]+)/)?.[1] ?? null)
+    ? (diagnostics.match(/OAuth: authenticated successfully as ([^\s<>]+@[^\s<>]+)/)?.[1] ??
+      diagnostics.match(/applyAuthResult:\s+email=([^\s,<>]+@[^\s,<>]+)/)?.[1] ??
+      null)
     : null;
   return { loggedIn, accountLabel };
 }
+
+/**
+ * Removes a disposable auth temp directory on best-effort basis. On Windows, a
+ * just-killed PTY child (`agy.exe` / `conhost.exe`) can hold its `cwd` handle
+ * open for a few milliseconds after `kill()`, causing immediate `rmdir` to
+ * fail with `EBUSY`. Retrying briefly and ignoring final cleanup errors keeps
+ * teardown from failing an already-succeeded sign-in.
+ */
+const removeTempDirectoryBestEffort = (
+  fs: FileSystem.FileSystem,
+  directory: string,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const removed = yield* fs.remove(directory, { recursive: true, force: true }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (removed) return;
+      yield* Effect.sleep("100 millis");
+    }
+  }).pipe(Effect.ignore);
 
 /** Keep native diagnostics in a disposable file and expose only verified account identity. */
 export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(function* (config: {
   binaryPath: string;
   environment: NodeJS.ProcessEnv;
+  timeout?: Duration.Input;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const timeout = config.timeout ?? DEFAULT_AUTH_STATUS_TIMEOUT;
+  const timeoutSeconds = Math.floor(Duration.toMillis(Duration.fromInputUnsafe(timeout)) / 1_000);
+  const printTimeoutSeconds = Math.max(1, Math.min(18, timeoutSeconds - 2));
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "solla-agy-status-" });
+      const directory = yield* fs.makeTempDirectory({ prefix: "solla-agy-status-" });
+      yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, directory));
       const logPath = path.join(directory, "native.log");
       const command = yield* resolveSpawnCommand(
         config.binaryPath,
-        ["--print", "/usage", "--print-timeout", "10s", "--log-file", logPath],
+        ["--print", "/usage", "--print-timeout", `${printTimeoutSeconds}s`, "--log-file", logPath],
         { env: config.environment },
       );
       const result = yield* spawnAndCollect(
@@ -66,7 +104,7 @@ export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(
           cwd: directory,
           forceKillAfter: "2 seconds",
         }),
-      ).pipe(Effect.timeout("15 seconds"));
+      ).pipe(Effect.timeout(timeout));
       const diagnostics = yield* fs.readFileString(logPath).pipe(Effect.orElseSucceed(() => ""));
       const stdout = result.code === 0 ? result.stdout : "";
       const status = parseAntigravityAuthStatus(stdout, diagnostics);
@@ -121,9 +159,13 @@ export function antigravityAuthScreen(output: string) {
       ),
     authenticated: /Authentication successful!/i.test(text),
     ready: /\? for shortcuts/.test(text),
-    oauthChoice: /Google OAuth/.test(text) && !url,
+    oauthChoice: /Select login method\s*:/i.test(text) && /Google OAuth/.test(text) && !url,
     apiKeyMode: /Gemini API Key Mode/.test(text),
-    failed: /Authentication failed|Invalid authorization code/i.test(text),
+    ineligible: INELIGIBLE_ACCOUNT.test(text),
+    failed:
+      /Authentication failed|Invalid authorization code|Got an error:\s*token exchange failed|oauth2:\s*"invalid_grant"/i.test(
+        text,
+      ),
     needsSetup: /Terms of Service & Data Use|Here's the change:[\s\S]*\[Next\]/.test(text),
   };
 }
@@ -164,15 +206,18 @@ export function makeAntigravityAccountAuth(config: {
         SSH_CONNECTION: config.environment.SSH_CONNECTION || "solla-account-switch",
         TERM: "xterm-256color",
       };
+      const cols = 2000;
+      const rows = 50;
       const command = yield* resolveSpawnCommand(config.binaryPath, [], { env: environment });
-      const authDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "solla-agy-auth-" });
+      const authDirectory = yield* fs.makeTempDirectory({ prefix: "solla-agy-auth-" });
+      yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, authDirectory));
       const child = yield* pty.spawn({
         shell: command.command,
         args: [...command.args],
         cwd: authDirectory,
         env: environment,
-        cols: 2000,
-        rows: 50,
+        cols,
+        rows,
       });
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -184,6 +229,7 @@ export function makeAntigravityAccountAuth(config: {
         }),
       );
       const done = yield* Deferred.make<void, Error>();
+      const authPrompt = yield* Deferred.make<void, Error>();
       let output = "";
       let sawAuthUrl = false;
       let sawCodePrompt = false;
@@ -192,12 +238,20 @@ export function makeAntigravityAccountAuth(config: {
       let finished = false;
       let trustedAuthDirectory = false;
       let selectedOAuth = false;
+      // The raw PTY has no terminal attached. AGY waits for terminal device
+      // attributes before drawing the sign-in screen.
+      const terminal = new headless.Terminal({ cols, rows, scrollback: 0 });
+      terminal.onData((data) => {
+        if (!finished) child.write(data);
+      });
       const complete = (error?: Error) => {
         if (finished) return;
         finished = true;
+        Deferred.doneUnsafe(authPrompt, error ? Effect.fail(error) : Effect.void);
         Deferred.doneUnsafe(done, error ? Effect.fail(error) : Effect.void);
       };
       const disposeData = child.onData((data) => {
+        terminal.write(data);
         output = (output + data).slice(-32_000);
         const screen = antigravityAuthScreen(output);
         if (finished) return;
@@ -232,12 +286,8 @@ export function makeAntigravityAccountAuth(config: {
           child.write("\r");
           return;
         }
-        if (screen.ready && !sawAuthUrl && !logoutSent) {
-          // Initial -i prompts bypass AGY's local slash-command dispatcher. Type the native
-          // command only after the actual prompt is ready, with no agent/model turn involved.
-          logoutSent = true;
-          output = "";
-          child.write("/logout\r");
+        if (screen.ineligible) {
+          complete(authError(INELIGIBLE_ACCOUNT_MESSAGE));
           return;
         }
         if (screen.failed) {
@@ -246,9 +296,26 @@ export function makeAntigravityAccountAuth(config: {
           );
           return;
         }
+        if (screen.ready && !screen.url && !screen.waitingForCode && !sawAuthUrl && !logoutSent) {
+          if (!input.wasAuthenticated) {
+            complete(
+              authError(
+                "Antigravity is already signed in. Refresh provider status before switching users.",
+              ),
+            );
+            return;
+          }
+          // Initial -i prompts bypass AGY's local slash-command dispatcher. Type the native
+          // command only after the actual prompt is ready, with no agent/model turn involved.
+          logoutSent = true;
+          output = "";
+          child.write("/logout\r");
+          return;
+        }
         if (screen.url && !sawAuthUrl) {
           sawAuthUrl = true;
           input.onProgress({ authUrl: screen.url, waitingForCode: screen.waitingForCode });
+          Deferred.doneUnsafe(authPrompt, Effect.void);
         }
         if (screen.waitingForCode && !sawCodePrompt) {
           sawCodePrompt = true;
@@ -269,6 +336,7 @@ export function makeAntigravityAccountAuth(config: {
         Effect.sync(() => {
           disposeData();
           disposeExit();
+          terminal.dispose();
           output = "";
         }),
       );
@@ -284,6 +352,16 @@ export function makeAntigravityAccountAuth(config: {
           },
           catch: () => authError("Could not send the authentication code to Antigravity."),
         }),
+      );
+      yield* Deferred.await(authPrompt).pipe(
+        Effect.timeout(AUTH_PROMPT_TIMEOUT),
+        Effect.catchTag("TimeoutError", () =>
+          Effect.fail(
+            authError(
+              "Antigravity did not open its sign-in prompt. Retry Switch user or run /logout inside agy on this computer.",
+            ),
+          ),
+        ),
       );
       // Native auth emits a completion receipt. We never infer success from a timer or model listing.
       yield* Deferred.await(done).pipe(

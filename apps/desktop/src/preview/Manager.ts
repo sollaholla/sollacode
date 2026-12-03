@@ -41,7 +41,11 @@ import type {
   PreviewAutomationUploadResult,
   PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
-import { PreviewCredentialKind, DesktopPreviewVideoSourceSchema } from "@t3tools/contracts";
+import {
+  PreviewCredentialKind,
+  DesktopPreviewVideoSourceSchema,
+  PREVIEW_EVALUATE_SAVE_MAX_BYTES,
+} from "@t3tools/contracts";
 import { isPersonOnlySignInOrigin } from "@t3tools/shared/credentialRequest";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -111,6 +115,7 @@ import {
 import type { BrowserAccountTracker } from "./browserAccounts.ts";
 import type { BrowserProfileInventory } from "./browserProfiles.ts";
 import * as BrowserPasskeyVault from "./BrowserPasskeyVault.ts";
+import { desktopPasskeyApprovalGate } from "../app/PasskeyApprovalGate.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import {
   installPasskeyAuthenticator,
@@ -126,15 +131,78 @@ import {
   HUMAN_INPUT_CHANNEL,
   SIGN_IN_ATTEMPT_CHANNEL,
   SIGN_IN_PAGE_CHANNEL,
+  SIGN_IN_RECHECK_CHANNEL,
   SIGN_IN_USERNAME_CHANNEL,
   START_PICK_CHANNEL,
   VIDEO_SOURCE_CHANGED_CHANNEL,
 } from "./GuestProtocol.ts";
+import {
+  composeFrameTransform,
+  FOCUSED_CROSS_ORIGIN_FRAME_EXPRESSION,
+  frameAtPointExpression,
+  type FramePoint,
+  type FrameTransform,
+  IDENTITY_FRAME_TRANSFORM,
+  isFrameHitGeometry,
+  MAX_FRAME_ROUTING_DEPTH,
+  toFramePoint,
+  trackFrameTarget,
+} from "./frameInputRouting.ts";
 import { GUEST_SELECT_MENU_SOURCE } from "./GuestSelectMenu.ts";
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { playwrightInjectedRuntimeInstallExpression } from "./PlaywrightInjectedRuntime.ts";
-import { makePreviewAutomationKeySequence } from "./PreviewKeyboard.ts";
-import { PREVIEW_POPUP_WEB_PREFERENCES } from "./WebviewPreferences.ts";
+import { makePreviewAutomationKeySequence, makePreviewDirectKeyEvents } from "./PreviewKeyboard.ts";
+import { previewPopupWebPreferences } from "./WebviewPreferences.ts";
+
+import {
+  PreviewAutomationSelectorKind,
+  previewAutomationEvaluationDetail,
+  PreviewTabNotFoundError,
+  PreviewWebContentsNotFoundError,
+  PreviewWebviewNotInitializedError,
+  PreviewOperationError,
+  isPreviewOperationError,
+  PreviewArtifactPathOutsideDirectoryError,
+  PreviewArtifactImageLoadError,
+  PreviewAutomationDevToolsOpenError,
+  PreviewAutomationDebuggerAttachedError,
+  PreviewAutomationEvaluationError,
+  PreviewAutomationTargetNotFoundError,
+  PreviewAutomationTargetNotEditableError,
+  PreviewCredentialTargetRejectedError,
+  PreviewAutomationTargetInCrossOriginFrameError,
+  PreviewAutomationCoordinatesOutsideViewportError,
+  PreviewAutomationInvalidSelectorError,
+  PreviewAutomationResultTooLargeError,
+  PreviewAutomationTimeoutError,
+  PreviewAutomationDeferredToUserInputError,
+  PreviewAutomationControlInterruptedError,
+  PreviewManagerError,
+  isPreviewAutomationControlInterruptedError,
+  isPreviewAutomationEvaluationError,
+  isPreviewAutomationInvalidSelectorError,
+} from "./PreviewErrors.ts";
+export * from "./PreviewErrors.ts";
+import { PREVIEW_EDIT_TARGET_JS, PREVIEW_INSERT_TEXT_JS } from "./PreviewInjectedScripts.ts";
+import {
+  describeRendererUserInput,
+  isDeliberateUserInputEvent,
+  resolveUserInputDeferral,
+  shouldReclaimGuestKeyForApp,
+  type UserFocusIntent,
+} from "./userInputDeferral.ts";
+export {
+  PREVIEW_EDIT_TARGET_JS,
+  PREVIEW_INSERT_TEXT_JS,
+  PREVIEW_TYPED_TEXT_LANDED_JS,
+} from "./PreviewInjectedScripts.ts";
+export {
+  describeRendererUserInput,
+  isDeliberateUserInputEvent,
+  resolveUserInputDeferral,
+  shouldReclaimGuestKeyForApp,
+  USER_INPUT_DEFERRAL_MS,
+} from "./userInputDeferral.ts";
 
 const isDesktopPreviewVideoSource = Schema.is(DesktopPreviewVideoSourceSchema);
 
@@ -171,6 +239,12 @@ export interface PreviewTabState {
   accountPrompts: ReadonlyArray<PreviewAccountPrompt>;
   /** Whether the page is making sound right now (Chromium's audible state). */
   audible?: boolean;
+  /** Whether detached DevTools is currently open for this tab. */
+  devToolsOpen?: boolean;
+  /** Bounded live console entries captured for this tab (newest last). */
+  consoleEntries?: ReadonlyArray<PreviewAutomationConsoleEntry>;
+  /** Bounded live network entries captured for this tab (newest last). */
+  networkEntries?: ReadonlyArray<PreviewAutomationNetworkEntry>;
   updatedAt: string;
 }
 
@@ -489,21 +563,10 @@ const PICTURE_IN_PICTURE_MIN_HEIGHT = 160;
 const PICTURE_IN_PICTURE_ASPECT_RATIO_EPSILON = 0.002;
 const DIAGNOSTIC_BUFFER_LIMIT = 200;
 const MAX_ARTIFACT_SITE_SLUG_LENGTH = 80;
-/**
- * How long automation waits after the user's last keystroke in the app before it
- * will take focus for itself.
- *
- * The user always wins. An agent click or keystroke that lands mid-sentence
- * moves their caret out of the composer and into a web page, so their next words
- * go to the site — or the site's text arrives in their chat. Restoring focus
- * afterwards does not help, because the damage happens while focus is held.
- * Automation therefore defers instead of competing.
- */
-export const USER_INPUT_DEFERRAL_MS = 5_000;
-
 /** Caller-side deadline for focus-taking input; the wait for the user must end before it. */
 export interface AutomationInputOptions {
   readonly expiresAt?: number | undefined;
+  readonly remoteUserInput?: true | undefined;
 }
 /** Re-check cadence while deferring. */
 const USER_INPUT_DEFERRAL_POLL_MS = 200;
@@ -536,318 +599,17 @@ const AUTOMATION_FOREGROUND_IDLE_MS = 60_000;
 const AUTOMATION_FOREGROUND_LEASE_ID = "automation:foreground";
 const passkeyLeaseId = (webContentsId: number) => `passkeys:${webContentsId}`;
 
-/**
- * Whether automation should wait before taking keyboard focus.
- *
- * `"wait"` while the user has typed recently, `"proceed"` once they have been
- * idle long enough. There is no give-up: an action waits its turn rather than
- * taking the caret out from under someone mid-sentence.
- */
-export function resolveUserInputDeferral(input: {
-  readonly lastUserInputAtMs: number;
-  readonly nowMs: number;
-  /** A held dictation chord owns the focus until its physical release. */
-  readonly pushToTalkActive?: boolean;
-}): "proceed" | "wait" {
-  if (input.pushToTalkActive) return "wait";
-  if (input.lastUserInputAtMs === 0) return "proceed";
-  if (input.nowMs - input.lastUserInputAtMs >= USER_INPUT_DEFERRAL_MS) return "proceed";
-  return "wait";
-}
-
-/**
- * Whether a raw main-window input event means the user is actively working.
- *
- * Deliberately not "any input event": the pointer merely crossing or resting
- * over the window emits a stream of `mouseMove`/`pointerMove`, and counting
- * those would mark the user permanently active and starve every agent. Only
- * events that carry typing/clicking intent reset the cooldown. Scrolling and
- * pointer movement remain usable while an agent is waiting, but neither means
- * that the user is about to type into the focused control.
- *
- * This is the other half of the keyboard gate. Clicking into the composer and
- * pausing to think used to leave automation free to take the caret, because
- * `before-input-event` never sees a mouse.
- */
-export function isDeliberateUserInputEvent(type: string | undefined): boolean {
-  switch (type) {
-    case "mouseDown":
-    case "contextMenu":
-    case "touchStart":
-    case "pointerDown":
-    case "gestureTap":
-      return true;
-    default:
-      return false;
-  }
-}
-
-/**
- * Names the input the main renderer's preload reported, for the hold's diagnostics.
- *
- * The report is optional: a preload from before 0.1.547 sends nothing, and a
- * malformed one must not throw inside an IPC listener.
- */
-export function describeRendererUserInput(rawReport: unknown): {
-  readonly source: string;
-  readonly repeat: boolean;
-} {
-  if (typeof rawReport !== "object" || rawReport === null) {
-    return { source: "app-typing", repeat: false };
-  }
-  const report = rawReport as Record<string, unknown>;
-  const eventType = typeof report.eventType === "string" ? report.eventType : "input";
-  const repeat = report.repeat === true;
-  const detail =
-    eventType === "keydown"
-      ? typeof report.key === "string"
-        ? report.key
-        : "key"
-      : [
-          typeof report.pointerType === "string" ? report.pointerType : "pointer",
-          typeof report.button === "number" ? String(report.button) : null,
-        ]
-          .filter((part) => part !== null)
-          .join("-");
-  return { source: `app-typing:${eventType}${repeat ? "-repeat" : ""}:${detail}`, repeat };
-}
-
-/**
- * Page-side source for confirming inserted text actually reached the guest.
- *
- * Read back as `(element, inserted) => boolean`, evaluated inside the page so
- * the field's contents never leave the guest — only the verdict comes back.
- *
- * Two normalisations, both load-bearing for rich-text editors:
- *
- * - `innerText`, not `textContent`, for anything that is not an `<input>` or
- *   `<textarea>`. Native keyboard text turns a newline into DOM structure — a
- *   `<br>` or a block split — so `textContent` reports `line oneline two` for
- *   text typed as `line one\nline two` and the match fails on text that did
- *   land. `innerText` renders that structure back as newlines.
- * - `\u00a0` to a space, because contenteditable stores typed spaces as
- *   non-breaking ones, and CRLF to LF.
- * - Runs of whitespace collapse to one space. A rich editor renders one
- *   requested blank line as its own block structure — Gmail's body turns
- *   `a\n\nb` into `<div>a</div><div><br></div><div>b</div>`, whose innerText
- *   is `a\n\n\nb` — so an exact newline count fails text that landed whole
- *   (2026-09-13: "textDidNotReachGuest" while the snapshot
- *   showed the entire email in place). The question here is whether the
- *   words arrived, not how the editor chose to space them.
- */
-export const PREVIEW_TYPED_TEXT_LANDED_JS = `((element, inserted) => {
-  const normalize = (text) =>
-    text.replace(/\\r\\n?/g, "\\n").replace(/\\u00a0/g, " ").replace(/\\s+/g, " ").trim();
-  // tagName as well: a field inside an iframe belongs to that frame's realm,
-  // so this page's HTMLInputElement never matches it.
-  const raw =
-    element instanceof HTMLInputElement ||
-    element instanceof HTMLTextAreaElement ||
-    element.tagName === "INPUT" ||
-    element.tagName === "TEXTAREA"
-      ? element.value
-      : (element.innerText ?? element.textContent);
-  return typeof raw === "string" && normalize(raw).includes(normalize(inserted));
-})`;
-
-/**
- * Controlled editors may cancel native beforeinput, return false from execCommand,
- * and commit their own edit afterwards. Observe that commit without replaying input.
- */
-export const PREVIEW_INSERT_TEXT_JS = `(async (element, text, clear, textControl) => {
-  if (text.length === 0 && !clear) return true;
-  // The field's own document: a field inside an iframe edits that frame's selection.
-  const doc = element.ownerDocument ?? document;
-  if (!textControl) {
-    // DOM selection changes are delivered in a later renderer task. Controlled
-    // editors must import that range before their beforeinput handler edits it.
-    await new Promise((resolve) => {
-      let deadline;
-      const settled = () => {
-        doc.removeEventListener("selectionchange", settled);
-        clearTimeout(deadline);
-        resolve();
-      };
-      doc.addEventListener("selectionchange", settled);
-      // An unchanged selection produces no event.
-      deadline = setTimeout(settled, 100);
-    });
-  }
-  return new Promise((resolve, reject) => {
-    let finished = false;
-    let deadline;
-    const landed = () => text.length > 0
-      ? ${PREVIEW_TYPED_TEXT_LANDED_JS}(element, text)
-      : (textControl ? element.value : element.textContent) === "";
-    const finish = (result) => {
-      if (finished) return;
-      finished = true;
-      observer.disconnect();
-      clearTimeout(deadline);
-      resolve(result);
-    };
-    const check = () => { if (landed()) finish(true); };
-    const observer = new MutationObserver(check);
-    observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true });
-    deadline = setTimeout(() => finish(landed()), 1500);
-    try {
-      let handledEdit = false;
-      if (text.length > 0 && !textControl) {
-        // Controlled editors handle paste through their model. execCommand may
-        // emit only input (not beforeinput), so its DOM breaks can be discarded.
-        const clipboardData = new DataTransfer();
-        clipboardData.setData("text/plain", text);
-        const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
-        element.dispatchEvent(paste);
-        handledEdit = paste.defaultPrevented;
-      } else if (clear && !textControl) {
-        const deletion = new InputEvent("beforeinput", {
-          inputType: "deleteContentBackward", bubbles: true, cancelable: true,
-        });
-        element.dispatchEvent(deletion);
-        handledEdit = deletion.defaultPrevented;
-      }
-      // A cancelled edit belongs to the editor, even while its commit is queued.
-      // Never replay it through a second insertion path.
-      if (!handledEdit) {
-        if (text.length > 0) doc.execCommand("insertText", false, text);
-        else doc.execCommand("delete", false);
-      }
-      queueMicrotask(check);
-    } catch (error) {
-      observer.disconnect();
-      clearTimeout(deadline);
-      reject(error);
-    }
-  });
-})`;
-
-/**
- * Finds the element preview_type or a credential fill edits:
- * `(target, query) => { element } | { notFound } | { crossOriginFrame }`, where
- * `target` is `{ kind: "locator", parts }`, `{ kind: "point", x, y }`, or
- * `{ kind: "focused" }`, and `query(part, root)` resolves one locator part.
- *
- * Fields inside same-origin iframes are reached, because sites embed payment
- * and PIN forms that way (a RealPage rent PIN, 2026-09-24):
- *
- * - Each `>> internal:control=enter-frame >>` step (Playwright's frameLocator
- *   form, split into `parts`) enters the frame matched before it.
- * - A single-part locator the page itself lacks is looked for in its
- *   same-origin frames, since snapshots list frame contents only as text.
- * - A point descends through the frame under it; focus follows the focused frame.
- *
- * A cross-origin frame's document is unreadable, so reaching one is reported
- * instead of editing the `<iframe>` element itself.
- */
-export const PREVIEW_EDIT_TARGET_JS = `((target, query) => {
-  const MAX_FRAMES = 16;
-  const frameDocument = (element) =>
-    element && (element.tagName === "IFRAME" || element.tagName === "FRAME")
-      ? element.contentDocument
-      : undefined;
-  if (target.kind === "locator") {
-    const inFrames = (part) => {
-      const pending = [document];
-      let visited = 0;
-      while (pending.length > 0) {
-        for (const frame of pending.shift().querySelectorAll("iframe,frame")) {
-          const inner = frame.contentDocument;
-          if (!inner) continue;
-          if (++visited > MAX_FRAMES) return null;
-          const match = query(part, inner);
-          if (match) return match;
-          pending.push(inner);
-        }
-      }
-      return null;
-    };
-    let root = document;
-    let element = null;
-    for (let index = 0; index < target.parts.length; index += 1) {
-      element = query(target.parts[index], root);
-      if (!element && target.parts.length === 1) element = inFrames(target.parts[0]);
-      if (!element) return { notFound: true };
-      if (index === target.parts.length - 1) break;
-      const inner = frameDocument(element);
-      if (inner === undefined) return { notFound: true };
-      if (inner === null) return { crossOriginFrame: true };
-      root = inner;
-    }
-    return { element };
-  }
-  let element =
-    target.kind === "point" ? document.elementFromPoint(target.x, target.y) : document.activeElement;
-  let x = target.x;
-  let y = target.y;
-  for (let depth = 0; depth < MAX_FRAMES; depth += 1) {
-    const inner = frameDocument(element);
-    if (inner === undefined) break;
-    if (inner === null) return { crossOriginFrame: true };
-    if (target.kind === "point") {
-      // The frame's viewport starts inside its border and padding.
-      const box = element.getBoundingClientRect();
-      const style = element.ownerDocument.defaultView.getComputedStyle(element);
-      x -= box.left + element.clientLeft + parseFloat(style.paddingLeft);
-      y -= box.top + element.clientTop + parseFloat(style.paddingTop);
-      element = inner.elementFromPoint(x, y);
-    } else {
-      element = inner.activeElement;
-    }
-  }
-  return element ? { element } : { notFound: true };
-})`;
-
 /** Playwright's frameLocator form, `iframe#pay >> internal:control=enter-frame >> #pin`, split per frame. */
 export const splitFrameLocator = (locator: string): string[] =>
   locator.split(/\s*>>\s*(?:internal:)?control=enter-frame\s*>>\s*/);
 
 /** Input types a PIN or code may fill: sites show those in plain view too. */
 export const CODE_CREDENTIAL_INPUT_TYPES = ["password", "text", "tel", "number", "search"] as const;
+/** Where a protected username may go: the boxes sites ask for an account name in. */
+export const USERNAME_CREDENTIAL_INPUT_TYPES = ["text", "email"] as const;
 
 /** What a typing target must be: anything editable, or a field a credential kind may fill. */
 type EditTargetRule = "any" | PreviewCredentialKind;
-
-/** Modifier keys alone say nothing about where someone means to type. */
-const BARE_MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"]);
-
-/**
- * Whether a keystroke that landed in a guest should be handed back to the app.
- *
- * The situation this exists for: an agent click moved the caret into a web
- * page, the user — who last put their focus in the composer — starts typing,
- * and their words go to the site instead. The last *deliberate* click decides
- * who owns the keyboard, so someone who clicked into the page themselves keeps
- * typing there and is never yanked back.
- *
- * Agent input is exempt only when the exact key about to be dispatched is
- * registered. A broad "automation is running" exemption allowed a physical
- * user key pressed during an agent action to leak into the page.
- */
-type UserFocusIntent =
-  | { readonly kind: "app" }
-  | { readonly kind: "guest"; readonly tabId: string };
-
-export function shouldReclaimGuestKeyForApp(input: {
-  readonly focusIntent: UserFocusIntent;
-  readonly currentTabId: string;
-  readonly expectedAgentInput: boolean;
-  readonly inputType: string;
-  readonly key: string;
-  /**
-   * The guest's annotation editor has focus. The user put their caret there
-   * on purpose (the pick flow opens it), so no key is handed back to the app
-   * even when their last click was in the app window (reported 2026-09-03:
-   * typing a follow-up comment on a picked element landed in the composer).
-   */
-  readonly guestEditorFocused?: boolean;
-}): boolean {
-  if (input.expectedAgentInput) return false;
-  if (input.guestEditorFocused) return false;
-  if (input.inputType !== "keyDown") return false;
-  if (BARE_MODIFIER_KEYS.has(input.key)) return false;
-  return input.focusIntent.kind === "app" || input.focusIntent.tabId !== input.currentTabId;
-}
 
 /**
  * Between announcing a click point and clicking it. Clients glide the cursor
@@ -1022,51 +784,6 @@ interface CdpEvaluationResult {
   };
 }
 
-export const PreviewAutomationSelectorKind = Schema.Literals([
-  "focused-element",
-  "selector",
-  "locator",
-]);
-export type PreviewAutomationSelectorKind = typeof PreviewAutomationSelectorKind.Type;
-
-export const PreviewAutomationEvaluationDetailKind = Schema.Literals([
-  "exception-description",
-  "exception-text",
-  "unknown",
-]);
-export type PreviewAutomationEvaluationDetailKind =
-  typeof PreviewAutomationEvaluationDetailKind.Type;
-
-const previewAutomationEvaluationDetail = (exceptionDetails: unknown) => {
-  if (typeof exceptionDetails !== "object" || exceptionDetails === null) {
-    return { detailKind: "unknown" as const };
-  }
-  const details = exceptionDetails as Record<string, unknown>;
-  const exception = details["exception"];
-  const description =
-    typeof exception === "object" &&
-    exception !== null &&
-    typeof (exception as Record<string, unknown>)["description"] === "string"
-      ? (exception as Record<string, unknown>)["description"]
-      : undefined;
-  if (typeof description === "string" && description.length > 0) {
-    return { detailKind: "exception-description" as const, detail: description };
-  }
-  const text = details["text"];
-  if (typeof text === "string" && text.length > 0) {
-    return { detailKind: "exception-text" as const, detail: text };
-  }
-  return { detailKind: "unknown" as const };
-};
-
-const previewAutomationTargetLabel = (
-  selectorKind: PreviewAutomationSelectorKind,
-  selectorLength?: number,
-) =>
-  selectorKind === "focused-element"
-    ? "the focused element"
-    : `${selectorKind} (${selectorLength ?? 0} characters)`;
-
 interface PreviewOperationContext {
   readonly operation: string;
   readonly tabId?: string;
@@ -1239,10 +956,19 @@ interface BrowserControlSession {
   readonly scope: Scope.Closeable;
   debuggerAttachedByManager: boolean;
   detachRequested: boolean;
+  /**
+   * Cross-origin iframes this session has auto-attached to, by frame id
+   * (a frame target's id is its frame id), so mouse input can be sent to the
+   * frame directly. See `frameInputRouting.ts`.
+   */
+  readonly frameSessions: Map<string, string>;
+  /** Sessions ("" for the page itself) that already auto-attach their iframes. */
+  readonly frameAutoAttachSessions: Set<string>;
   readonly onMessage: (
     event: Electron.Event,
     method: string,
     params: Record<string, unknown>,
+    sessionId?: string,
   ) => void;
   readonly onDetach: (event: Electron.Event, reason: string) => void;
 }
@@ -1257,12 +983,39 @@ interface DebuggerEvaluationOptions {
   readonly awaitPromise?: boolean;
   readonly userGesture?: boolean;
   readonly contextId?: number | undefined;
+  /** Evaluate in an auto-attached child session, such as a cross-origin iframe. */
+  readonly sessionId?: string | undefined;
 }
 
 interface BrowserDiagnostics {
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
+  /** Failed or challenged network requests surfaced in `automationSnapshot`. */
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
+  /** Live in-app Network drawer entries (failed/challenged + interactive XHR/Fetch/Document). */
+  readonly liveNetworkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly requests: ReadonlyMap<string, { url: string; method: string }>;
+}
+
+const MAX_DIAGNOSTIC_TEXT_CHARS = 2_048;
+const MAX_DIAGNOSTIC_SOURCE_CHARS = 512;
+const MAX_DIAGNOSTIC_URL_CHARS = 2_048;
+const MAX_DIAGNOSTIC_ERROR_CHARS = 512;
+
+function boundDiagnosticString(value: string, maxChars: number): string {
+  return value.length <= maxChars ? value : `${value.slice(0, maxChars - 1)}…`;
+}
+
+function emptyBrowserDiagnostics(): BrowserDiagnostics {
+  return {
+    consoleEntries: [],
+    networkEntries: [],
+    liveNetworkEntries: [],
+    requests: new Map(),
+  };
+}
+
+function isInteractiveCdpResourceType(resourceType: unknown): boolean {
+  return resourceType === "Document" || resourceType === "XHR" || resourceType === "Fetch";
 }
 
 type PointerEventListener = (event: DesktopPreviewPointerEvent) => Effect.Effect<void>;
@@ -1272,21 +1025,92 @@ interface ExpectedAgentInput {
   readonly expiresAt: number;
 }
 
-const APP_FORWARDED_SHORTCUTS: ReadonlyArray<{
-  key: string;
-  meta: boolean;
-  shift: boolean;
-  control: boolean;
-}> = Object.freeze([
+interface AppForwardedShortcut {
+  readonly key: string;
+  readonly code?: string;
+  readonly mod: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+}
+
+const APP_FORWARDED_SHORTCUTS: ReadonlyArray<AppForwardedShortcut> = Object.freeze([
   // mod+shift+J → preview.toggle
-  { key: "j", meta: true, shift: true, control: false },
+  { key: "j", code: "KeyJ", mod: true, shift: true, alt: false },
+  // mod+shift+C → preview.pickElement
+  { key: "c", code: "KeyC", mod: true, shift: true, alt: false },
+  // mod+shift+E → preview.toggleDeviceToolbar
+  { key: "e", code: "KeyE", mod: true, shift: true, alt: false },
+  // mod+alt+I → preview.toggleDevTools
+  { key: "i", code: "KeyI", mod: true, shift: false, alt: true },
+  // mod+alt+J → preview.toggleConsole
+  { key: "j", code: "KeyJ", mod: true, shift: false, alt: true },
   // mod+K → command palette
-  { key: "k", meta: true, shift: false, control: false },
+  { key: "k", code: "KeyK", mod: true, shift: false, alt: false },
   // mod+, → settings (macOS convention)
-  { key: ",", meta: true, shift: false, control: false },
+  { key: ",", code: "Comma", mod: true, shift: false, alt: false },
   // mod+W → close tab/panel
-  { key: "w", meta: true, shift: false, control: false },
+  { key: "w", code: "KeyW", mod: true, shift: false, alt: false },
 ]);
+
+const LEGACY_CONSOLE_LEVELS = ["debug", "info", "warning", "error"] as const;
+
+export function parseWebContentsConsoleMessage(
+  first: unknown,
+  legacyLevel?: unknown,
+  legacyMessage?: unknown,
+  legacyLine?: unknown,
+  legacySourceId?: unknown,
+): Omit<PreviewAutomationConsoleEntry, "timestamp"> | null {
+  if (typeof first === "object" && first !== null && "message" in first) {
+    const details = first as {
+      readonly level?: unknown;
+      readonly message?: unknown;
+      readonly lineNumber?: unknown;
+      readonly sourceId?: unknown;
+    };
+    const text =
+      typeof details.message === "string" ? details.message : String(details.message ?? "");
+    const level =
+      typeof details.level === "string"
+        ? details.level
+        : typeof details.level === "number"
+          ? (LEGACY_CONSOLE_LEVELS[details.level] ?? "log")
+          : "log";
+    const sourceId = typeof details.sourceId === "string" ? details.sourceId.trim() : "";
+    const lineNumber =
+      typeof details.lineNumber === "number" &&
+      Number.isFinite(details.lineNumber) &&
+      details.lineNumber > 0
+        ? details.lineNumber
+        : null;
+    const source = sourceId ? (lineNumber ? `${sourceId}:${lineNumber}` : sourceId) : "console";
+    return {
+      level: boundDiagnosticString(level, 32),
+      text: boundDiagnosticString(text, MAX_DIAGNOSTIC_TEXT_CHARS),
+      source: boundDiagnosticString(source, MAX_DIAGNOSTIC_SOURCE_CHARS),
+    };
+  }
+  if (typeof legacyMessage === "string") {
+    const level =
+      typeof legacyLevel === "number"
+        ? (LEGACY_CONSOLE_LEVELS[legacyLevel] ?? "log")
+        : typeof legacyLevel === "string"
+          ? legacyLevel
+          : "log";
+    const sourceId = typeof legacySourceId === "string" ? legacySourceId.trim() : "";
+    const lineNumber =
+      typeof legacyLine === "number" && Number.isFinite(legacyLine) && legacyLine > 0
+        ? legacyLine
+        : null;
+    const source = sourceId ? (lineNumber ? `${sourceId}:${lineNumber}` : sourceId) : "console";
+    return {
+      level: boundDiagnosticString(level, 32),
+      text: boundDiagnosticString(legacyMessage, MAX_DIAGNOSTIC_TEXT_CHARS),
+      source: boundDiagnosticString(source, MAX_DIAGNOSTIC_SOURCE_CHARS),
+    };
+  }
+  return null;
+}
 
 const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
   if (typeof value !== "object" || value === null || !("kind" in value)) return false;
@@ -1311,6 +1135,17 @@ const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
     typeof value.code === "string"
   );
 };
+
+/** The page's own session unless a child session is named. */
+const sendDebuggerCommand = (
+  wc: Electron.WebContents,
+  method: string,
+  commandParams: Record<string, unknown> | undefined,
+  sessionId: string | undefined,
+): Promise<unknown> =>
+  sessionId === undefined
+    ? wc.debugger.sendCommand(method, commandParams)
+    : wc.debugger.sendCommand(method, commandParams, sessionId);
 
 const inputSignalsMatch = (left: PreviewInputSignal, right: PreviewInputSignal): boolean => {
   if (left.kind !== right.kind) return false;
@@ -1381,6 +1216,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ReadonlyMap<number, BrowserControlSession>
   >(new Map());
   const diagnosticsRef = yield* Ref.make<ReadonlyMap<number, BrowserDiagnostics>>(new Map());
+  /** WebContents ids currently streaming diagnostics via an attached CDP session. */
+  const cdpDiagnosticsWebContentsIds = new Set<number>();
+  const diagnosticsPublishFibers = new Map<string, Fiber.Fiber<void, never>>();
+  const lastDiagnosticsPublishMs = new Map<string, number>();
+  const DIAGNOSTICS_PUBLISH_INTERVAL_MS = 120;
   /**
    * Where the user last deliberately put their keyboard: the app's own window,
    * or a guest page they clicked into. Only their own clicks move this — an
@@ -1541,6 +1381,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
    * caret to itself for the length of one action.
    */
   const automationInputMutex = yield* Semaphore.make(1);
+  const remotePreviewInputMutex = yield* Semaphore.make(1);
   const automationForegroundMutationMutex = yield* Semaphore.make(1);
   let automationForegroundActive = false;
   // Guests holding a passkey authenticator, by webContents id, and their tab.
@@ -1991,19 +1832,32 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
   };
 
-  const installSignInListeners = (tabId: string, wc: Electron.WebContents): void => {
+  const recheckSignInPage = (wc: Electron.WebContents): void => {
+    if (!wc.isDestroyed() && typeof wc.send === "function") {
+      wc.send(SIGN_IN_RECHECK_CHANNEL);
+    }
+  };
+
+  const installSignInListeners = (tabId: string, wc: Electron.WebContents): (() => void) => {
     const directoryOf = () => (wc.session.storagePath ?? "").split(/[\\/]/).pop() ?? "";
     const forward = (signal: SignInSignal) => {
       if (signInListeners.size === 0) return;
       runFork(
         Effect.gen(function* () {
           const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
-          if (!tab || tab.agentActive) return;
+          // Suppress only while an agent CDP command is actively running on this
+          // tab. `agentActive` stays true once an agent ever opens or touches a
+          // tab, so checking it blocked human sign-in capture and saved-login
+          // prompts on every agent-opened tab even after the person took over.
+          if (!tab || tab.controller === "agent") return;
           for (const listener of signInListeners) listener(signal);
         }),
       );
     };
-    wc.ipc.on(SIGN_IN_USERNAME_CHANNEL, (_event, raw: { origin: string; username: string }) => {
+    const onUsername = (
+      _event: Electron.IpcMainEvent,
+      raw: { origin: string; username: string },
+    ) => {
       forward({
         kind: "username",
         webContentsId: wc.id,
@@ -2012,40 +1866,53 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         origin: raw.origin,
         username: raw.username,
       });
-    });
-    wc.ipc.on(
-      SIGN_IN_ATTEMPT_CHANNEL,
-      (_event, raw: { origin: string; username: string; password: string }) => {
-        forward({
-          kind: "attempt",
-          webContentsId: wc.id,
-          tabId,
-          directory: directoryOf(),
-          origin: raw.origin,
-          username: raw.username,
-          password: raw.password,
-        });
-      },
-    );
-    wc.ipc.on(
-      SIGN_IN_PAGE_CHANNEL,
-      (_event, raw: { origin: string; hasPasswordField: boolean }) => {
-        forward({
-          kind: "page",
-          webContentsId: wc.id,
-          tabId,
-          directory: directoryOf(),
-          origin: raw.origin,
-          hasPasswordField: raw.hasPasswordField,
-        });
-      },
-    );
+    };
+    const onAttempt = (
+      _event: Electron.IpcMainEvent,
+      raw: { origin: string; username: string; password: string },
+    ) => {
+      forward({
+        kind: "attempt",
+        webContentsId: wc.id,
+        tabId,
+        directory: directoryOf(),
+        origin: raw.origin,
+        username: raw.username,
+        password: raw.password,
+      });
+    };
+    const onPage = (
+      _event: Electron.IpcMainEvent,
+      raw: { origin: string; hasPasswordField: boolean },
+    ) => {
+      forward({
+        kind: "page",
+        webContentsId: wc.id,
+        tabId,
+        directory: directoryOf(),
+        origin: raw.origin,
+        hasPasswordField: raw.hasPasswordField,
+      });
+    };
+    wc.ipc.on(SIGN_IN_USERNAME_CHANNEL, onUsername);
+    wc.ipc.on(SIGN_IN_ATTEMPT_CHANNEL, onAttempt);
+    wc.ipc.on(SIGN_IN_PAGE_CHANNEL, onPage);
+    // Re-check once attached in case the guest finished loading before attach.
+    recheckSignInPage(wc);
+    return () => {
+      if (wc.isDestroyed()) return;
+      wc.ipc.off(SIGN_IN_USERNAME_CHANNEL, onUsername);
+      wc.ipc.off(SIGN_IN_ATTEMPT_CHANNEL, onAttempt);
+      wc.ipc.off(SIGN_IN_PAGE_CHANNEL, onPage);
+    };
   };
 
-  /** Types a saved password into the page's own password box, with no debugger involved. */
+  /** Types a saved login into the page's own fields, with no debugger involved. */
   const fillPasswordForPerson = Effect.fn("PreviewManager.fillPasswordForPerson")(function* (
     tabId: string,
+    origin: string,
     secret: string,
+    username?: string,
   ) {
     const wc = yield* requireWebContents(tabId);
     const secrets = filledSecretsByTab.get(tabId) ?? new Set<string>();
@@ -2053,17 +1920,56 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     filledSecretsByTab.set(tabId, secrets);
     yield* Effect.tryPromise({
       try: async () => {
+        const assertCurrentOrigin = () => {
+          if (wc.isDestroyed() || URL.parse(wc.getURL())?.origin !== origin) {
+            throw new Error("The browser left the site for this saved login.");
+          }
+          if (tabControllers.get(tabId) === "agent") {
+            throw new Error("Take over the tab before filling a saved login.");
+          }
+        };
+        assertCurrentOrigin();
+        if (username && username.trim().length > 0) {
+          const focusedUsername = (await wc.executeJavaScript(
+            `(() => {
+              const visible = (el) => el.getClientRects().length > 0 || el.offsetParent !== null;
+              const pass = [...document.querySelectorAll("input[type=password]")].find(visible);
+              const scope = pass?.form ?? document;
+              const types = new Set(["email", "text", "tel", ""]);
+              const hint = /user|email|login|account|identifier|handle|phone/i;
+              const candidates = [...scope.querySelectorAll("input")].filter(
+                (input) => input !== pass && types.has(input.type) && visible(input) && input.value.trim().length === 0,
+              );
+              const field =
+                candidates.find(
+                  (input) =>
+                    input.type === "email" ||
+                    input.autocomplete.toLowerCase().includes("username") ||
+                    hint.test(input.name + " " + input.id + " " + input.placeholder),
+                ) ?? candidates[0];
+              if (!field) return false;
+              field.focus();
+              field.select();
+              return true;
+            })()`,
+          )) as boolean;
+          assertCurrentOrigin();
+          if (focusedUsername) wc.insertText(username);
+        }
         const focused = (await wc.executeJavaScript(
           `(() => {
             const field = [...document.querySelectorAll("input[type=password]")]
-              .find((input) => input.getClientRects().length > 0);
+              .find((input) => !input.disabled && !input.readOnly &&
+                (input.getClientRects().length > 0 || input.offsetParent !== null));
             if (!field) return false;
             field.focus();
             field.select();
-            return true;
+            return document.activeElement === field && field.isConnected && field.type === "password";
           })()`,
         )) as boolean;
-        if (focused) wc.insertText(secret);
+        assertCurrentOrigin();
+        if (!focused) throw new Error("The page no longer has a password field.");
+        wc.insertText(secret);
       },
       catch: (cause) => new PreviewOperationError({ operation: "fillPasswordForPerson", cause }),
     });
@@ -2167,8 +2073,149 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
+  const mainTabIdForWebContents = Effect.fnUntraced(function* (webContentsId: number) {
+    const tabs = yield* SynchronizedRef.get(tabsRef);
+    return (
+      Array.from(tabs.entries()).find(([, tab]) => tab.webContentsId === webContentsId)?.[0] ?? null
+    );
+  });
+
+  const cancelTabDiagnosticsPublish = Effect.fnUntraced(function* (tabId: string) {
+    lastDiagnosticsPublishMs.delete(tabId);
+    const pendingFiber = diagnosticsPublishFibers.get(tabId);
+    if (pendingFiber) {
+      diagnosticsPublishFibers.delete(tabId);
+      yield* Fiber.interrupt(pendingFiber);
+    }
+  });
+
   const pushBounded = <A>(buffer: ReadonlyArray<A>, entry: A): ReadonlyArray<A> =>
     [...buffer, entry].slice(-DIAGNOSTIC_BUFFER_LIMIT);
+
+  const publishTabDiagnosticsNow = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number,
+  ) {
+    const now = yield* currentMillis;
+    const updatedAt = yield* currentIso;
+    const next = yield* SynchronizedRef.modifyEffect(tabsRef, (tabs) =>
+      Effect.gen(function* () {
+        const current = tabs.get(tabId);
+        if (!current || current.webContentsId !== webContentsId) {
+          return [Option.none<PreviewTabState>(), tabs] as const;
+        }
+        const diagnostics = (yield* Ref.get(diagnosticsRef)).get(webContentsId);
+        const secrets = filledSecretsByTab.get(tabId);
+        const consoleEntries = redactFilledSecrets(
+          [...(diagnostics?.consoleEntries ?? [])],
+          secrets,
+        );
+        const networkEntries = redactFilledSecrets(
+          [...(diagnostics?.liveNetworkEntries ?? [])],
+          secrets,
+        );
+        lastDiagnosticsPublishMs.set(tabId, now);
+        const state: PreviewTabState = {
+          ...current,
+          consoleEntries,
+          networkEntries,
+          updatedAt,
+        };
+        return [
+          Option.some(state),
+          replaceMap(tabs, (copy) => {
+            copy.set(tabId, state);
+          }),
+        ] as const;
+      }),
+    );
+    if (Option.isSome(next)) yield* emit(tabId, next.value);
+  });
+
+  const scheduleTabDiagnosticsPublish = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number,
+  ) {
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab || tab.webContentsId !== webContentsId) return;
+    if (diagnosticsPublishFibers.has(tabId)) return;
+    const now = yield* currentMillis;
+    const lastPublished = lastDiagnosticsPublishMs.get(tabId) ?? 0;
+    const elapsed = now - lastPublished;
+    if (elapsed >= DIAGNOSTICS_PUBLISH_INTERVAL_MS) {
+      yield* publishTabDiagnosticsNow(tabId, webContentsId);
+      return;
+    }
+    const delayMs = Math.max(0, DIAGNOSTICS_PUBLISH_INTERVAL_MS - elapsed);
+    let fiber!: Fiber.Fiber<void, never>;
+    fiber = runFork(
+      Effect.sleep(delayMs).pipe(
+        Effect.andThen(publishTabDiagnosticsNow(tabId, webContentsId)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (diagnosticsPublishFibers.get(tabId) === fiber) {
+              diagnosticsPublishFibers.delete(tabId);
+            }
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+    diagnosticsPublishFibers.set(tabId, fiber);
+  });
+
+  const appendLiveConsoleEntry = Effect.fnUntraced(function* (
+    tabId: string,
+    webContentsId: number,
+    entry: Omit<PreviewAutomationConsoleEntry, "timestamp">,
+  ) {
+    if (cdpDiagnosticsWebContentsIds.has(webContentsId)) return;
+    const timestamp = yield* currentIso;
+    yield* Ref.update(diagnosticsRef, (allDiagnostics) => {
+      const current = allDiagnostics.get(webContentsId) ?? emptyBrowserDiagnostics();
+      return replaceMap(allDiagnostics, (copy) => {
+        copy.set(webContentsId, {
+          ...current,
+          consoleEntries: pushBounded(current.consoleEntries, { ...entry, timestamp }),
+        });
+      });
+    });
+    yield* scheduleTabDiagnosticsPublish(tabId, webContentsId);
+  });
+
+  browserSession.onNetworkEvent?.((event) => {
+    if (cdpDiagnosticsWebContentsIds.has(event.webContentsId)) return;
+    runFork(
+      Effect.gen(function* () {
+        const tabId = yield* mainTabIdForWebContents(event.webContentsId);
+        if (!tabId) return;
+        const boundedEntry: PreviewAutomationNetworkEntry = {
+          ...event.entry,
+          url: boundDiagnosticString(event.entry.url, MAX_DIAGNOSTIC_URL_CHARS),
+          method: boundDiagnosticString(event.entry.method, 32),
+          ...(event.entry.errorText !== undefined
+            ? {
+                errorText: boundDiagnosticString(event.entry.errorText, MAX_DIAGNOSTIC_ERROR_CHARS),
+              }
+            : {}),
+        };
+        const recordForSnapshot = boundedEntry.failed || boundedEntry.cfMitigated === true;
+        yield* Ref.update(diagnosticsRef, (allDiagnostics) => {
+          const current = allDiagnostics.get(event.webContentsId) ?? emptyBrowserDiagnostics();
+          return replaceMap(allDiagnostics, (copy) => {
+            copy.set(event.webContentsId, {
+              ...current,
+              networkEntries: recordForSnapshot
+                ? pushBounded(current.networkEntries, boundedEntry)
+                : current.networkEntries,
+              liveNetworkEntries: pushBounded(current.liveNetworkEntries, boundedEntry),
+            });
+          });
+        });
+        yield* scheduleTabDiagnosticsPublish(tabId, event.webContentsId);
+      }).pipe(Effect.ignore),
+    );
+  });
 
   const captureDiagnosticMessage = Effect.fnUntraced(function* (
     webContentsId: number,
@@ -2176,9 +2223,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     params: Record<string, unknown>,
   ) {
     const timestamp = yield* currentIso;
-    yield* Ref.update(diagnosticsRef, (allDiagnostics) => {
+    const updatedVisibleDiagnostics = yield* Ref.modify(diagnosticsRef, (allDiagnostics) => {
       const current = allDiagnostics.get(webContentsId);
-      if (!current) return allDiagnostics;
+      if (!current) return [false, allDiagnostics] as const;
       const requestId = typeof params["requestId"] === "string" ? params["requestId"] : null;
       const next = (() => {
         if (method === "Runtime.consoleAPICalled") {
@@ -2193,8 +2240,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           return {
             ...current,
             consoleEntries: pushBounded(current.consoleEntries, {
-              level: typeof params["type"] === "string" ? params["type"] : "log",
-              text,
+              level: boundDiagnosticString(
+                typeof params["type"] === "string" ? params["type"] : "log",
+                32,
+              ),
+              text: boundDiagnosticString(text, MAX_DIAGNOSTIC_TEXT_CHARS),
               timestamp,
               source: "console",
             }),
@@ -2209,7 +2259,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ...current,
             consoleEntries: pushBounded(current.consoleEntries, {
               level: "error",
-              text: String(details["text"] ?? "Uncaught exception"),
+              text: boundDiagnosticString(
+                String(details["text"] ?? "Uncaught exception"),
+                MAX_DIAGNOSTIC_TEXT_CHARS,
+              ),
               timestamp,
               source: "exception",
             }),
@@ -2223,10 +2276,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           return {
             ...current,
             consoleEntries: pushBounded(current.consoleEntries, {
-              level: typeof entry["level"] === "string" ? entry["level"] : "info",
-              text: String(entry["text"] ?? ""),
+              level: boundDiagnosticString(
+                typeof entry["level"] === "string" ? entry["level"] : "info",
+                32,
+              ),
+              text: boundDiagnosticString(String(entry["text"] ?? ""), MAX_DIAGNOSTIC_TEXT_CHARS),
               timestamp,
-              source: typeof entry["source"] === "string" ? entry["source"] : "log",
+              source: boundDiagnosticString(
+                typeof entry["source"] === "string" ? entry["source"] : "log",
+                MAX_DIAGNOSTIC_SOURCE_CHARS,
+              ),
             }),
           };
         }
@@ -2239,8 +2298,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ...current,
             requests: replaceMap(current.requests, (copy) => {
               copy.set(requestId, {
-                url: String(request["url"] ?? ""),
-                method: String(request["method"] ?? "GET"),
+                url: boundDiagnosticString(String(request["url"] ?? ""), MAX_DIAGNOSTIC_URL_CHARS),
+                method: boundDiagnosticString(String(request["method"] ?? "GET"), 32),
               });
             }),
           };
@@ -2254,35 +2313,53 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           const status = typeof response["status"] === "number" ? response["status"] : null;
           const classification =
             status === null ? null : classifyPreviewNetworkResponse(status, response["headers"]);
-          return request && status !== null && classification?.record
-            ? {
-                ...current,
-                networkEntries: pushBounded(current.networkEntries, {
-                  ...request,
-                  status,
-                  failed: classification.failed,
-                  ...(classification.cfMitigated ? { cfMitigated: true } : {}),
-                  timestamp,
-                }),
-              }
-            : current;
+          const isInteractive =
+            isInteractiveCdpResourceType(params["type"]) &&
+            request !== undefined &&
+            /^https?:/i.test(request.url);
+          if (!request || status === null || (!classification?.record && !isInteractive)) {
+            return current;
+          }
+          const networkEntry: PreviewAutomationNetworkEntry = {
+            ...request,
+            status,
+            failed: classification?.failed ?? false,
+            ...(classification?.cfMitigated ? { cfMitigated: true } : {}),
+            timestamp,
+          };
+          return {
+            ...current,
+            networkEntries: classification?.record
+              ? pushBounded(current.networkEntries, networkEntry)
+              : current.networkEntries,
+            liveNetworkEntries: pushBounded(current.liveNetworkEntries, networkEntry),
+          };
         }
         if (method === "Network.loadingFailed" && requestId) {
           const request = current.requests.get(requestId);
+          const failedEntry: PreviewAutomationNetworkEntry | null = request
+            ? {
+                ...request,
+                status: null,
+                failed: true,
+                errorText: boundDiagnosticString(
+                  String(params["errorText"] ?? "Network request failed"),
+                  MAX_DIAGNOSTIC_ERROR_CHARS,
+                ),
+                timestamp,
+              }
+            : null;
           return {
             ...current,
             requests: replaceMap(current.requests, (copy) => {
               copy.delete(requestId);
             }),
-            networkEntries: request
-              ? pushBounded(current.networkEntries, {
-                  ...request,
-                  status: null,
-                  failed: true,
-                  errorText: String(params["errorText"] ?? "Network request failed"),
-                  timestamp,
-                })
+            networkEntries: failedEntry
+              ? pushBounded(current.networkEntries, failedEntry)
               : current.networkEntries,
+            liveNetworkEntries: failedEntry
+              ? pushBounded(current.liveNetworkEntries, failedEntry)
+              : current.liveNetworkEntries,
           };
         }
         if (method === "Network.loadingFinished" && requestId) {
@@ -2295,10 +2372,20 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }
         return current;
       })();
-      return replaceMap(allDiagnostics, (copy) => {
-        copy.set(webContentsId, next);
-      });
+      const changed =
+        next.consoleEntries !== current.consoleEntries ||
+        next.liveNetworkEntries !== current.liveNetworkEntries;
+      return [
+        changed,
+        replaceMap(allDiagnostics, (copy) => {
+          copy.set(webContentsId, next);
+        }),
+      ] as const;
     });
+    if (updatedVisibleDiagnostics) {
+      const tabId = yield* mainTabIdForWebContents(webContentsId);
+      if (tabId) yield* scheduleTabDiagnosticsPublish(tabId, webContentsId);
+    }
   });
 
   const detachControlSession = Effect.fn("PreviewManager.detachControlSession")(function* (
@@ -2474,7 +2561,19 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             }
             yield* captureDiagnosticMessage(wc.id, method, params);
           });
-          const onMessage: BrowserControlSession["onMessage"] = (_event, method, params) => {
+          const onMessage: BrowserControlSession["onMessage"] = (
+            _event,
+            method,
+            params,
+            sessionId,
+          ) => {
+            if (method === "Target.attachedToTarget" || method === "Target.detachedFromTarget") {
+              trackFrameTarget(control, method, params);
+              return;
+            }
+            // An auto-attached iframe's own events are not the page's: they
+            // must not reach diagnostics or invalidate the page's contexts.
+            if (typeof sessionId === "string" && sessionId.length > 0) return;
             // These carry private keys, so they stop here: past this point
             // messages reach diagnostics.
             if (method.startsWith("WebAuthn.")) {
@@ -2494,7 +2593,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           };
           const onDetach: BrowserControlSession["onDetach"] = (_event, reason) => {
             control.debuggerAttachedByManager = false;
+            cdpDiagnosticsWebContentsIds.delete(wc.id);
             agentFileChooserWebContentsIds.delete(wc.id);
+            // Every flattened child session ends with the debugger.
+            control.frameSessions.clear();
+            control.frameAutoAttachSessions.clear();
             if (control.detachRequested) return;
             const remote = remoteFrameSessions.get(tabId);
             if (remote?.webContentsId === wc.id) {
@@ -2575,6 +2678,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             scope,
             debuggerAttachedByManager: false,
             detachRequested: false,
+            frameSessions: new Map(),
+            frameAutoAttachSessions: new Set(),
             onMessage,
             onDetach,
           };
@@ -2585,6 +2690,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             Effect.try({
               try: () => {
                 control.detachRequested = true;
+                cdpDiagnosticsWebContentsIds.delete(wc.id);
                 agentFileChooserWebContentsIds.delete(wc.id);
                 debuggerApi.off("message", onMessage);
                 debuggerApi.off("detach", onDetach);
@@ -2604,11 +2710,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             yield* Ref.update(diagnosticsRef, (diagnostics) =>
               replaceMap(diagnostics, (copy) => {
                 if (!copy.has(wc.id)) {
-                  copy.set(wc.id, {
-                    consoleEntries: [],
-                    networkEntries: [],
-                    requests: new Map(),
-                  });
+                  copy.set(wc.id, emptyBrowserDiagnostics());
                 }
               }),
             );
@@ -2631,6 +2733,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               }
               return yield* Effect.failCause(attached.cause);
             }
+            // Mark CDP diagnostics ownership BEFORE enabling CDP domains so Chromium's
+            // domain-enablement replay does not race or duplicate live webRequest/console events.
+            cdpDiagnosticsWebContentsIds.add(wc.id);
             const initialized = yield* Effect.exit(
               Effect.all(
                 ["Runtime.enable", "Accessibility.enable", "Network.enable", "Log.enable"].map(
@@ -2644,6 +2749,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               ),
             );
             if (Exit.isFailure(initialized)) {
+              cdpDiagnosticsWebContentsIds.delete(wc.id);
               if (wc.isDevToolsOpened()) {
                 return yield* new PreviewAutomationDevToolsOpenError({ webContentsId: wc.id });
               }
@@ -2658,9 +2764,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             // Do not publish a control that already lost debugger ownership;
             // the queued detach cleanup can run after this synchronized block.
             if (wc.isDevToolsOpened()) {
+              cdpDiagnosticsWebContentsIds.delete(wc.id);
               return yield* new PreviewAutomationDevToolsOpenError({ webContentsId: wc.id });
             }
             if (!control.debuggerAttachedByManager) {
+              cdpDiagnosticsWebContentsIds.delete(wc.id);
               return yield* new PreviewAutomationDebuggerAttachedError({
                 webContentsId: wc.id,
               });
@@ -2712,6 +2820,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   type SendCommand = (
     method: string,
     commandParams?: Record<string, unknown>,
+    /** A child target's flattened session, such as an auto-attached iframe. */
+    sessionId?: string,
   ) => Effect.Effect<unknown, PreviewManagerError>;
 
   const prepareAutomationInput = Effect.fn("PreviewManager.prepareAutomationInput")(function* (
@@ -2727,11 +2837,162 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
+  /**
+   * Where a mouse event at a page point has to be sent: the page's own
+   * session, or the session of the cross-origin iframe under the point with
+   * the transform into that frame's coordinates. See `frameInputRouting.ts`
+   * for why the page's session cannot reach those frames in a parked tab.
+   */
+  interface MouseInputTarget {
+    readonly sessionId: string | undefined;
+    readonly transform: FrameTransform;
+  }
+  const PAGE_MOUSE_INPUT_TARGET: MouseInputTarget = {
+    sessionId: undefined,
+    transform: IDENTITY_FRAME_TRANSFORM,
+  };
+  const FRAME_ROUTING_OBJECT_GROUP = "t3-frame-input-routing";
+
+  const frameSessionFor = Effect.fn("PreviewManager.frameSessionFor")(function* (
+    control: BrowserControlSession,
+    send: SendCommand,
+    parentSessionId: string | undefined,
+    frameId: string,
+  ) {
+    const key = parentSessionId ?? "";
+    if (!control.frameAutoAttachSessions.has(key)) {
+      // Existing iframes are announced before this command answers.
+      yield* send(
+        "Target.setAutoAttach",
+        {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+          filter: [{ type: "iframe", exclude: false }],
+        },
+        parentSessionId,
+      );
+      control.frameAutoAttachSessions.add(key);
+    }
+    return control.frameSessions.get(frameId);
+  });
+
+  /** The frame id of the `<iframe>` an expression returns, in the given session. */
+  const frameIdOfElement = (
+    send: SendCommand,
+    sessionId: string | undefined,
+    expression: string,
+  ): Effect.Effect<string | undefined, PreviewManagerError> =>
+    Effect.gen(function* () {
+      const elementResponse = (yield* send(
+        "Runtime.evaluate",
+        { expression, returnByValue: false, objectGroup: FRAME_ROUTING_OBJECT_GROUP },
+        sessionId,
+      )) as CdpEvaluationResult | undefined;
+      const objectId = elementResponse?.exceptionDetails
+        ? undefined
+        : elementResponse?.result?.objectId;
+      if (!objectId) return undefined;
+      const described = (yield* send("DOM.describeNode", { objectId }, sessionId)) as
+        | { readonly node?: { readonly frameId?: unknown } }
+        | undefined;
+      const frameId = described?.node?.frameId;
+      return typeof frameId === "string" ? frameId : undefined;
+    }).pipe(
+      Effect.ensuring(
+        send(
+          "Runtime.releaseObjectGroup",
+          { objectGroup: FRAME_ROUTING_OBJECT_GROUP },
+          sessionId,
+        ).pipe(Effect.ignore),
+      ),
+    );
+
+  const resolveMouseInputTarget = Effect.fn("PreviewManager.resolveMouseInputTarget")(function* (
+    control: BrowserControlSession,
+    send: SendCommand,
+    point: FramePoint,
+  ) {
+    let target = PAGE_MOUSE_INPUT_TARGET;
+    for (let depth = 0; depth < MAX_FRAME_ROUTING_DEPTH; depth += 1) {
+      const local = toFramePoint(target.transform, point);
+      const geometryResponse = (yield* send(
+        "Runtime.evaluate",
+        { expression: frameAtPointExpression(local, "geometry"), returnByValue: true },
+        target.sessionId,
+      )) as CdpEvaluationResult | undefined;
+      const geometry = geometryResponse?.exceptionDetails ? null : geometryResponse?.result?.value;
+      if (!isFrameHitGeometry(geometry)) break;
+      const parentSessionId = target.sessionId;
+      const frameId = yield* frameIdOfElement(
+        send,
+        parentSessionId,
+        frameAtPointExpression(local, "element"),
+      );
+      if (frameId === undefined) break;
+      const sessionId = yield* frameSessionFor(control, send, parentSessionId, frameId);
+      // A cross-origin frame that shares the page's process has no target of
+      // its own, and the session that holds it already reaches it.
+      if (sessionId === undefined) break;
+      target = { sessionId, transform: composeFrameTransform(target.transform, geometry) };
+    }
+    return target;
+  });
+
+  /**
+   * Routing is best effort: if it cannot work out the frame, the event goes
+   * to the page as it always did. A human interrupt still stops the action.
+   */
+  const mouseInputTargetAt = (
+    control: BrowserControlSession,
+    send: SendCommand,
+    point: FramePoint,
+  ): Effect.Effect<MouseInputTarget, PreviewManagerError> =>
+    resolveMouseInputTarget(control, send, point).pipe(
+      Effect.catch((error: PreviewManagerError) =>
+        isPreviewAutomationControlInterruptedError(error)
+          ? Effect.fail(error)
+          : Effect.succeed(PAGE_MOUSE_INPUT_TARGET),
+      ),
+    );
+
+  /** The session of the cross-origin iframe that holds keyboard focus, if any. */
+  const focusedFrameSession = (
+    control: BrowserControlSession,
+    send: SendCommand,
+  ): Effect.Effect<string | undefined, PreviewManagerError> =>
+    Effect.gen(function* () {
+      let sessionId: string | undefined;
+      for (let depth = 0; depth < MAX_FRAME_ROUTING_DEPTH; depth += 1) {
+        const frameId = yield* frameIdOfElement(
+          send,
+          sessionId,
+          FOCUSED_CROSS_ORIGIN_FRAME_EXPRESSION,
+        );
+        if (frameId === undefined) break;
+        const child = yield* frameSessionFor(control, send, sessionId, frameId);
+        if (child === undefined) break;
+        sessionId = child;
+      }
+      return sessionId;
+    }).pipe(
+      Effect.catch((error: PreviewManagerError) =>
+        isPreviewAutomationControlInterruptedError(error)
+          ? Effect.fail(error)
+          : Effect.succeed(undefined),
+      ),
+    );
+
   const withControlSession = Effect.fn("PreviewManager.withControlSession")(function* <A>(
     tabId: string,
     wc: Electron.WebContents,
     action: string,
-    use: (send: SendCommand, sendCleanup: SendCommand) => Effect.Effect<A, PreviewManagerError>,
+    use: (
+      send: SendCommand,
+      sendCleanup: SendCommand,
+      control: BrowserControlSession,
+    ) => Effect.Effect<A, PreviewManagerError>,
+    remoteUserInput?: true,
   ) {
     const sequence = yield* nextCounter(actionSequenceRef);
     const startedAt = yield* currentIso;
@@ -2742,7 +3003,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       status: "running",
       startedAt,
     };
-    yield* pushAction(tabId, actionEvent);
+    if (!remoteUserInput) yield* pushAction(tabId, actionEvent);
     const epoch = (yield* Ref.get(controlEpochRef)).get(tabId) ?? 0;
     const inputGeneration = userInputGeneration;
     const inputAction = ["type", "press", "click", "drag"].includes(action);
@@ -2751,6 +3012,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const finalize = Effect.fn("PreviewManager.finalizeControlAction")(function* (
       exit: Exit.Exit<A, PreviewManagerError>,
     ) {
+      if (remoteUserInput) return;
       const completedAt = yield* currentIso;
       if (exit._tag === "Success") {
         yield* replaceAction(tabId, {
@@ -2783,16 +3045,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     return yield* Effect.gen(function* () {
       const control = yield* whileWebContentsAvailable(tabId, wc, ensureControlSession(tabId, wc));
       const execute = Effect.fn("PreviewManager.executeControlAction")(function* () {
-        yield* update(tabId, { controller: "agent" });
-        // `controller` drops back to "none" the moment this command finishes,
-        // so on its own it only ever flickers. Keep a sticky mark on the tab an
-        // agent is working in, and take it off whichever tab held it before, so
-        // exactly one tab ever answers "it is in here".
-        yield* markAgentWorkingTab(tabId);
+        if (!remoteUserInput) {
+          yield* update(tabId, { controller: "agent" });
+          yield* markAgentWorkingTab(tabId);
+        }
         const send: SendCommand = Effect.fn("PreviewManager.sendCommand")(
-          function* (method, commandParams) {
+          function* (method, commandParams, sessionId) {
             const before = (yield* Ref.get(controlEpochRef)).get(tabId) ?? 0;
-            if (before !== epoch || (inputAction && inputGeneration !== userInputGeneration)) {
+            if (
+              !remoteUserInput &&
+              (before !== epoch || (inputAction && inputGeneration !== userInputGeneration))
+            ) {
               return yield* new PreviewAutomationControlInterruptedError({
                 operation: action,
                 tabId,
@@ -2802,11 +3065,14 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             yield* ensureCurrentWebContents(tabId, wc);
             const result = yield* attemptPromise(
               { operation: `${action}.${method}`, tabId, webContentsId: wc.id },
-              () => wc.debugger.sendCommand(method, commandParams),
+              () => sendDebuggerCommand(wc, method, commandParams, sessionId),
             );
             yield* ensureCurrentWebContents(tabId, wc);
             const after = (yield* Ref.get(controlEpochRef)).get(tabId) ?? 0;
-            if (after !== epoch || (inputAction && inputGeneration !== userInputGeneration)) {
+            if (
+              !remoteUserInput &&
+              (after !== epoch || (inputAction && inputGeneration !== userInputGeneration))
+            ) {
               return yield* new PreviewAutomationControlInterruptedError({
                 operation: action,
                 tabId,
@@ -2820,7 +3086,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         // control epoch. Otherwise a partially dispatched input can leave Chromium
         // with a held key or focus emulation enabled for subsequent actions.
         const sendCleanup: SendCommand = Effect.fn("PreviewManager.sendCleanupCommand")(
-          function* (method, commandParams) {
+          function* (method, commandParams, sessionId) {
             yield* ensureCurrentWebContents(tabId, wc);
             return yield* attemptPromise(
               {
@@ -2828,13 +3094,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
                 tabId,
                 webContentsId: wc.id,
               },
-              () => wc.debugger.sendCommand(method, commandParams),
+              () => sendDebuggerCommand(wc, method, commandParams, sessionId),
             );
           },
         );
         // Best effort: without it a picker simply opens natively, as before.
         if (inputAction) yield* holdFileChoosersForAgent(tabId, wc, send).pipe(Effect.ignore);
-        return yield* use(send, sendCleanup);
+        return yield* use(send, sendCleanup, control);
       });
       return yield* whileWebContentsAvailable(tabId, wc, control.semaphore.withPermit(execute()));
     }).pipe(
@@ -2860,13 +3126,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     expression: string,
     options: DebuggerEvaluationOptions,
   ): Effect.Effect<A, PreviewManagerError> =>
-    send("Runtime.evaluate", {
-      expression,
-      awaitPromise: options.awaitPromise ?? true,
-      returnByValue: options.returnByValue,
-      userGesture: options.userGesture ?? false,
-      ...(options.contextId === undefined ? {} : { contextId: options.contextId }),
-    }).pipe(
+    send(
+      "Runtime.evaluate",
+      {
+        expression,
+        awaitPromise: options.awaitPromise ?? true,
+        returnByValue: options.returnByValue,
+        userGesture: options.userGesture ?? false,
+        ...(options.contextId === undefined ? {} : { contextId: options.contextId }),
+      },
+      options.sessionId,
+    ).pipe(
       Effect.flatMap((rawResponse) => {
         const response = rawResponse as CdpEvaluationResult;
         if (!response.exceptionDetails) {
@@ -2994,6 +3264,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const currentTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
       if (currentTab?.webContentsId === webContentsId) {
         yield* closePopupWindowsForTab(tabId);
+        yield* cancelTabDiagnosticsPublish(tabId);
       }
       // Wake any action blocked on Chromium before closing its debugger/listener
       // scopes. This prevents teardown from leaving an in-flight Promise holding
@@ -3012,6 +3283,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           webContentsId: null,
           snapshotStageId: null,
           controller: "none",
+          devToolsOpen: false,
+          consoleEntries: [],
+          networkEntries: [],
           updatedAt,
         };
         return [
@@ -3387,15 +3661,38 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  const isAppShortcutPress = (input: Electron.Input): boolean =>
-    input.type === "keyDown" &&
-    APP_FORWARDED_SHORTCUTS.some(
-      (shortcut) =>
-        shortcut.key.toLowerCase() === input.key.toLowerCase() &&
-        shortcut.meta === input.meta &&
-        shortcut.shift === input.shift &&
-        shortcut.control === input.control,
+  const matchAppForwardedShortcut = (input: Electron.Input): AppForwardedShortcut | null => {
+    if (input.type !== "keyDown") return null;
+    const modPressed =
+      hostPlatform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+    const normalizedKey = input.key.toLowerCase();
+    const byKey =
+      APP_FORWARDED_SHORTCUTS.find(
+        (shortcut) =>
+          shortcut.key.toLowerCase() === normalizedKey &&
+          shortcut.mod === modPressed &&
+          shortcut.shift === input.shift &&
+          shortcut.alt === input.alt,
+      ) ?? null;
+    if (byKey) return byKey;
+    // Only fall back to physical `code` when Alt/Option or a dead/non-printable key
+    // mangled `input.key` (e.g. macOS Option+Cmd+I -> "Dead" or Option+Cmd+J -> "∆"),
+    // preserving logical key positions on non-QWERTY layouts like Dvorak/Colemak.
+    if (!input.alt && input.key !== "Dead" && input.key.length === 1) return null;
+    return (
+      APP_FORWARDED_SHORTCUTS.find(
+        (shortcut) =>
+          shortcut.code !== undefined &&
+          shortcut.code === input.code &&
+          shortcut.mod === modPressed &&
+          shortcut.shift === input.shift &&
+          shortcut.alt === input.alt,
+      ) ?? null
     );
+  };
+
+  const isAppShortcutPress = (input: Electron.Input): boolean =>
+    matchAppForwardedShortcut(input) !== null;
 
   const isPushToTalkKey = (input: Electron.Input): boolean =>
     input.code === "KeyD" || input.key.toLowerCase() === "d";
@@ -3672,9 +3969,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       inputSignalsMatch(expected, { kind: "key", key: input.key, code: input.code }),
     );
 
+  /**
+   * Tabs being handed an agent's key with `sendInputEvent` right now. The call
+   * runs `before-input-event` before it returns, so every packet it sends,
+   * whatever key and code Electron derives for it, is the agent's.
+   */
+  const directAgentKeyTabs = new Set<string>();
+
   /** Only the exact key currently being dispatched is agent input. */
   const isAgentOriginatedKey = (tabId: string, input: Electron.Input): boolean =>
-    isSynchronousAgentKey(tabId, input);
+    directAgentKeyTabs.has(tabId) || isSynchronousAgentKey(tabId, input);
 
   /**
    * The person pressed or clicked in this guest, so its next file picker is
@@ -3955,6 +4259,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (attempt?.webContentsId === webContentsId && attempt.mainFrameStarted) {
         navigationAttemptsByTab.set(tabId, { ...attempt, mainFrameCommitted: true });
       }
+      recheckSignInPage(wc);
       runFork(syncState(false));
       videoSourceChanged();
     };
@@ -3969,6 +4274,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (attempt?.webContentsId === webContentsId && attempt.mainFrameStarted) {
         navigationAttemptsByTab.set(tabId, { ...attempt, mainFrameCommitted: true });
       }
+      recheckSignInPage(wc);
       runFork(syncState(false));
     };
     const navigationStarted = (
@@ -4044,6 +4350,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }),
       );
     };
+    let lastPassiveInputStampMs = 0;
     const handleHumanInput = Effect.fn("PreviewManager.handleHumanInput")(function* (
       rawSignal?: unknown,
     ) {
@@ -4100,7 +4407,24 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     });
     const beforeMouse = (_event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
-      if (!listenersActive || (mouse.type !== "mouseDown" && mouse.type !== "contextMenu")) return;
+      if (!listenersActive) return;
+      if (mouse.type === "mouseWheel" || mouse.type === "mouseMove") {
+        // Scrolling or moving over the page is the person using it, which
+        // keeps a takeover's hold alive. It is only an activity stamp, at most
+        // once a second: unlike a click it says nothing about where they mean
+        // to type, so it must not arm the typing hold or interrupt an agent.
+        const now = inputClock.currentTimeMillisUnsafe();
+        if (now - lastPassiveInputStampMs >= 1_000) {
+          lastPassiveInputStampMs = now;
+          runFork(
+            Effect.gen(function* () {
+              yield* updateCurrentWebContents({ lastInteractionAt: yield* currentIso });
+            }),
+          );
+        }
+        return;
+      }
+      if (mouse.type !== "mouseDown" && mouse.type !== "contextMenu") return;
       let zoomFactor: number;
       try {
         zoomFactor = wc.getZoomFactor();
@@ -4160,9 +4484,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (Option.isNone(mainWindow) || mainWindow.value.isDestroyed()) {
         return;
       }
+      const matched = matchAppForwardedShortcut(input);
       mainWindow.value.webContents.sendInputEvent({
         type: input.type === "keyUp" ? "keyUp" : "keyDown",
-        keyCode: input.key,
+        keyCode: matched ? matched.key : input.key,
         modifiers: [
           ...(input.meta ? (["meta"] as const) : []),
           ...(input.shift ? (["shift"] as const) : []),
@@ -4320,6 +4645,32 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       // The page keeps the key-up of a chord it already received the key-down
       // for; only the reclaimed key-down is suppressed above.
     };
+    const consoleMessage = (
+      first: unknown,
+      legacyLevel?: unknown,
+      legacyMessage?: unknown,
+      legacyLine?: unknown,
+      legacySourceId?: unknown,
+    ): void => {
+      if (!listenersActive) return;
+      const parsed = parseWebContentsConsoleMessage(
+        first,
+        legacyLevel,
+        legacyMessage,
+        legacyLine,
+        legacySourceId,
+      );
+      if (!parsed) return;
+      runFork(appendLiveConsoleEntry(tabId, webContentsId, parsed).pipe(Effect.ignore));
+    };
+    const devToolsOpened = (): void => {
+      if (!listenersActive) return;
+      runFork(updateCurrentWebContents({ devToolsOpen: true }).pipe(Effect.ignore));
+    };
+    const devToolsClosed = (): void => {
+      if (!listenersActive) return;
+      runFork(updateCurrentWebContents({ devToolsOpen: false }).pipe(Effect.ignore));
+    };
     const destroyed = (): void => {
       if (listenersActive) runFork(handleWebContentsDestroyed(tabId, webContentsId));
     };
@@ -4341,11 +4692,14 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (!blankHandoff) raisePopupWindow(window);
       if (listenersActive) runFork(attachPopupWindow(tabId, wc.id, window, blankHandoff));
     };
+    let detachSignInListeners: (() => void) | null = null;
     yield* Scope.addFinalizer(scope, Deferred.succeed(unavailable, undefined).pipe(Effect.asVoid));
     yield* Scope.addFinalizer(
       scope,
       attempt({ operation: "detachListeners", tabId, webContentsId }, () => {
         listenersActive = false;
+        detachSignInListeners?.();
+        detachSignInListeners = null;
         if (pendingFileChoosers.get(tabId)?.webContentsId === webContentsId) {
           pendingFileChoosers.delete(tabId);
         }
@@ -4362,6 +4716,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("before-mouse-event", beforeMouse);
         wc.off("context-menu", contextMenu);
         wc.off("did-create-window", didCreateWindow);
+        wc.off("console-message", consoleMessage as never);
+        wc.off("devtools-opened", devToolsOpened);
+        wc.off("devtools-closed", devToolsClosed);
         wc.off("destroyed", destroyed);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.off(VIDEO_SOURCE_CHANGED_CHANNEL, videoSourceChanged);
@@ -4381,10 +4738,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("did-stop-loading", sync);
         wc.on("did-fail-load", failed as never);
         wc.on("destroyed", destroyed);
+        wc.on("console-message", consoleMessage as never);
+        wc.on("devtools-opened", devToolsOpened);
+        wc.on("devtools-closed", devToolsClosed);
         wc.on("did-create-window", didCreateWindow);
         wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.on(VIDEO_SOURCE_CHANGED_CHANNEL, videoSourceChanged);
-        installSignInListeners(tabId, wc);
+        detachSignInListeners = installSignInListeners(tabId, wc);
         installSelectMenus(wc);
         wc.on("zoom-changed", videoZoomChanged);
         wc.setWindowOpenHandler(({ url, disposition, features, frameName, postBody }) => {
@@ -4455,7 +4815,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
                 // goes; `did-create-window` reads this to hand it off.
                 ...(target === "blank-handoff" ? { show: false } : {}),
                 ...(parent ? { parent, modal: false } : {}),
-                webPreferences: PREVIEW_POPUP_WEB_PREFERENCES,
+                webPreferences: previewPopupWebPreferences(url),
               },
             };
           }
@@ -4701,6 +5061,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     activityLeases.clearTab(tabId);
     filledSecretsByTab.delete(tabId);
+    yield* cancelTabDiagnosticsPublish(tabId);
     for (const listener of signInListeners) listener({ kind: "tab-closed", tabId });
     remoteFrameSessions.get(tabId)?.pacer?.dispose();
     remoteFrameSessions.delete(tabId);
@@ -4721,6 +5082,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       downloads: [],
       pendingDownloadApprovals: [],
       accountPrompts: [],
+      devToolsOpen: false,
+      consoleEntries: [],
+      networkEntries: [],
       updatedAt,
     };
     yield* emit(tabId, closed);
@@ -4859,6 +5223,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               canGoBack: wc.navigationHistory.canGoBack(),
               canGoForward: wc.navigationHistory.canGoForward(),
               zoomFactor,
+              devToolsOpen:
+                typeof wc.isDevToolsOpened === "function" ? wc.isDevToolsOpened() : false,
+              ...(replacedWebContentsId !== null ? { consoleEntries: [], networkEntries: [] } : {}),
               updatedAt: registeredAt,
             };
             return [
@@ -4880,6 +5247,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           // fleet renewal cannot re-activate the predecessor between them.
           invalidatePlaywrightExecutionContext(tabId, replacedWebContentsId);
           automationForegroundWebContentsIds.delete(replacedWebContentsId);
+          yield* cancelTabDiagnosticsPublish(tabId);
           yield* markWebContentsUnavailable(replacedWebContentsId);
           yield* Effect.all(
             [
@@ -5224,6 +5592,62 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       });
       wc.openDevTools({ mode: "detach" });
     });
+    yield* update(tabId, { devToolsOpen: true });
+  });
+
+  const toggleDevTools = Effect.fn("PreviewManager.toggleDevTools")(function* (tabId: string) {
+    const wc = yield* requireWebContents(tabId);
+    const currentlyOpen = yield* attempt(
+      { operation: "toggleDevTools.isOpen", tabId, webContentsId: wc.id },
+      () => wc.isDevToolsOpened(),
+    );
+    if (currentlyOpen) {
+      yield* attempt({ operation: "toggleDevTools.close", tabId, webContentsId: wc.id }, () =>
+        wc.closeDevTools(),
+      );
+      yield* update(tabId, { devToolsOpen: false });
+      return;
+    }
+    yield* openDevTools(tabId);
+  });
+
+  const clearDiagnostics = Effect.fn("PreviewManager.clearDiagnostics")(function* (tabId: string) {
+    yield* cancelTabDiagnosticsPublish(tabId);
+    const updatedAt = yield* currentIso;
+    const next = yield* SynchronizedRef.modifyEffect(tabsRef, (tabs) =>
+      Effect.gen(function* () {
+        const current = tabs.get(tabId);
+        if (!current) return [Option.none<PreviewTabState>(), tabs] as const;
+        if (current.webContentsId !== null) {
+          const targetWebContentsId = current.webContentsId;
+          yield* Ref.update(diagnosticsRef, (diagnostics) => {
+            const existing = diagnostics.get(targetWebContentsId);
+            if (!existing) return diagnostics;
+            return replaceMap(diagnostics, (copy) => {
+              copy.set(targetWebContentsId, {
+                ...existing,
+                consoleEntries: [],
+                networkEntries: [],
+                liveNetworkEntries: [],
+              });
+            });
+          });
+        }
+        const state: PreviewTabState = {
+          ...current,
+          consoleEntries: [],
+          networkEntries: [],
+          updatedAt,
+        };
+        return [
+          Option.some(state),
+          replaceMap(tabs, (copy) => {
+            copy.set(tabId, state);
+          }),
+        ] as const;
+      }),
+    );
+    if (Option.isSome(next)) yield* emit(tabId, next.value);
   });
 
   const setAnnotationTheme = Effect.fn("PreviewManager.setAnnotationTheme")(function* (
@@ -5650,7 +6074,26 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       passkeyPickerSessions.add(wc.session);
       wc.session.on("select-webauthn-account", (event, details, callback) => {
         event.preventDefault();
-        callback(pickPasskeyAccount(details.accounts, passkeyVault.createdAt));
+        const chosenId = pickPasskeyAccount(details.accounts, passkeyVault.createdAt);
+        if (!chosenId || !desktopPasskeyApprovalGate.isRequired()) {
+          callback(chosenId);
+          return;
+        }
+        const account =
+          details.accounts.find((entry) => entry.credentialId === chosenId) ?? details.accounts[0];
+        const accountName = account?.name || account?.displayName;
+        void desktopPasskeyApprovalGate
+          .requestApproval({
+            rpId: details.relyingPartyId || "passkey",
+            operation: "get",
+            ...(accountName ? { accountName } : {}),
+          })
+          .then((approved) => {
+            callback(approved ? chosenId : null);
+          })
+          .catch(() => {
+            callback(null);
+          });
       });
     }
     const installed = yield* Effect.exit(
@@ -7482,9 +7925,59 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       }).pipe(Effect.ensuring(cleanup));
     });
 
-  const automationSnapshot = Effect.fn("PreviewManager.automationSnapshot")(function* (
+  const captureTabThumbnail = Effect.fn("PreviewManager.captureTabThumbnail")(function* (
     tabId: string,
   ) {
+    const wc = yield* requireWebContents(tabId);
+    const url = wc.getURL();
+    const generation = playwrightExecutionContextGenerations.get(tabId);
+    const screenshot = yield* attemptPromiseWithin(
+      { operation: "captureTabThumbnail.capturePage", tabId, webContentsId: wc.id },
+      () => wc.capturePage(undefined, { stayHidden: true }),
+      AUTOMATION_SNAPSHOT_COMMAND_TIMEOUT_MS,
+    ).pipe(
+      Effect.flatMap((image) =>
+        attempt({ operation: "captureTabThumbnail.encode", tabId, webContentsId: wc.id }, () => {
+          const size = image.getSize();
+          if (size.width <= 0 || size.height <= 0) throw new Error("The preview frame is empty.");
+          const thumbnail = size.width > 640 ? image.resize({ width: 640 }) : image;
+          return {
+            mimeType: "image/jpeg" as const,
+            data: thumbnail.toJPEG(AUTOMATION_SNAPSHOT_JPEG_QUALITY).toString("base64"),
+            ...thumbnail.getSize(),
+          };
+        }),
+      ),
+    );
+    yield* ensureCurrentWebContents(tabId, wc);
+    if (url !== wc.getURL() || generation !== playwrightExecutionContextGenerations.get(tabId)) {
+      return yield* new PreviewOperationError({
+        operation: "captureTabThumbnail",
+        tabId,
+        webContentsId: wc.id,
+        cause: new Error("The tab navigated while its thumbnail was being captured."),
+      });
+    }
+    return {
+      url,
+      title: wc.getTitle(),
+      loading: wc.isLoading(),
+      visibleText: "",
+      interactiveElements: [],
+      accessibilityTree: null,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      screenshot,
+    } satisfies PreviewAutomationSnapshot;
+  });
+
+  const automationSnapshot = Effect.fn("PreviewManager.automationSnapshot")(function* (
+    tabId: string,
+    thumbnail?: true,
+  ) {
+    // Hovering a mention must never stage a tab or claim browser control.
+    if (thumbnail) return yield* captureTabThumbnail(tabId);
     return yield* Effect.gen(function* () {
       // Navigation can replace a guest or its JavaScript context between the
       // host readiness check and the first CDP command. Snapshot is read-only,
@@ -7593,6 +8086,48 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       { discard: true },
     );
   });
+  /**
+   * When the person last took each tab over, per the server (the renderer
+   * relays it through `setTabController`). An agent action admitted before
+   * that moment may still be queued behind the input turn or held by the
+   * typing deferral; it must not land on a page the person now holds.
+   */
+  const personTakeoverAtByTab = new Map<string, number>();
+  const tabControllers = new Map<string, "agent" | "user">();
+  const setTabController = Effect.fn("PreviewManager.setTabController")(function* (
+    tabId: string,
+    controller: "agent" | "user" | null,
+  ) {
+    const previous = tabControllers.get(tabId);
+    if (controller === null) tabControllers.delete(tabId);
+    else tabControllers.set(tabId, controller);
+    if (controller === "user" && previous !== "user") {
+      personTakeoverAtByTab.set(tabId, yield* currentMillis);
+      // Interrupts a command already running, at its next CDP step.
+      yield* Ref.update(controlEpochRef, (epochs) =>
+        replaceMap(epochs, (copy) => {
+          copy.set(tabId, (epochs.get(tabId) ?? 0) + 1);
+        }),
+      );
+    }
+    if (controller !== "agent" && controller !== previous) {
+      const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+      const wc = tab?.webContentsId != null ? webContents.fromId(tab.webContentsId) : undefined;
+      if (wc) recheckSignInPage(wc);
+    }
+    if (
+      controller === "agent" &&
+      userFocusIntent.kind === "guest" &&
+      userFocusIntent.tabId === tabId
+    ) {
+      // The page is covered while an agent drives it; keys the person types
+      // go back to the app instead of into the page (see
+      // shouldReclaimGuestKeyForApp).
+      userFocusIntent = { kind: "app" };
+    }
+    if (controller === null) personTakeoverAtByTab.delete(tabId);
+  });
+
   /** Drop the "waiting for you" badge once the wait ends, however it ended. */
   const clearWaitingForUser = Effect.fn("PreviewManager.clearWaitingForUser")(function* (
     tabId: string,
@@ -7720,45 +8255,41 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     operation: string,
     tabId: string,
     action: Effect.Effect<A, E, R>,
-    expiresAt?: number,
+    options?: AutomationInputOptions,
   ) =>
-    automationInputMutex.withPermits(1)(
-      Effect.gen(function* () {
-        yield* deferToUserInput(operation, tabId, expiresAt);
-        yield* rememberAppFocusTarget(tabId);
-        // The renderer round trip may overlap the first physical keystroke.
-        yield* deferToUserInput(operation, tabId, expiresAt);
-        return yield* action;
-      }).pipe(
-        // Also runs when the wait is interrupted, so the badge can never
-        // outlive the thing it describes.
-        Effect.ensuring(clearWaitingForUser(tabId, true)),
-      ),
-    );
+    // The agent can hold its queue while waiting on a person. Remote viewer
+    // input uses its own queue and still serializes with other commands in the tab.
+    options?.remoteUserInput
+      ? remotePreviewInputMutex.withPermits(1)(action)
+      : Effect.flatMap(currentMillis, (admittedAt) =>
+          automationInputMutex.withPermits(1)(
+            Effect.gen(function* () {
+              yield* deferToUserInput(operation, tabId, options?.expiresAt);
+              yield* rememberAppFocusTarget(tabId);
+              // The renderer round trip may overlap the first physical keystroke.
+              yield* deferToUserInput(operation, tabId, options?.expiresAt);
+              // Taken over while this waited its turn: the person holds the page now.
+              if ((personTakeoverAtByTab.get(tabId) ?? Number.NEGATIVE_INFINITY) >= admittedAt) {
+                return yield* new PreviewAutomationControlInterruptedError({
+                  operation,
+                  tabId,
+                  webContentsId: -1,
+                });
+              }
+              return yield* action;
+            }).pipe(
+              // Also runs when the wait is interrupted, so the badge can never
+              // outlive the thing it describes.
+              Effect.ensuring(clearWaitingForUser(tabId, true)),
+            ),
+          ),
+        );
 
-  const performAutomationClick = Effect.fn("PreviewManager.performAutomationClick")(function* (
+  const animateAgentPointerPress = Effect.fn("PreviewManager.animateAgentPointerPress")(function* (
     tabId: string,
-    input: PreviewAutomationClickInput,
-    send: SendCommand,
-    sendCleanup: SendCommand,
+    point: FramePoint,
+    viewport: { width: number; height: number },
   ) {
-    yield* prepareAutomationInput(send, true);
-    const point = yield* resolveClickPoint(tabId, send, input);
-    const viewport = yield* evaluateWithDebugger<{ width: number; height: number }>(
-      tabId,
-      send,
-      "({ width: window.innerWidth, height: window.innerHeight })",
-      { returnByValue: true },
-    );
-    if (point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) {
-      return yield* new PreviewAutomationCoordinatesOutsideViewportError({
-        tabId,
-        x: point.x,
-        y: point.y,
-        viewportWidth: viewport.width,
-        viewportHeight: viewport.height,
-      });
-    }
     const moveSequence = yield* nextCounter(pointerSequenceRef);
     const moveCreatedAt = yield* currentIso;
     yield* emitPointerEvent({
@@ -7783,40 +8314,89 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       createdAt: clickCreatedAt,
     });
     yield* Effect.sleep(AGENT_CURSOR_CLICK_LEAD_MS);
+  });
+
+  const performAutomationClick = Effect.fn("PreviewManager.performAutomationClick")(function* (
+    tabId: string,
+    input: PreviewAutomationClickInput,
+    send: SendCommand,
+    sendCleanup: SendCommand,
+    control: BrowserControlSession,
+    remoteUserInput?: true,
+  ) {
+    yield* prepareAutomationInput(send, true);
+    const point = yield* resolveClickPoint(tabId, send, input);
+    const viewport = yield* evaluateWithDebugger<{ width: number; height: number }>(
+      tabId,
+      send,
+      "({ width: window.innerWidth, height: window.innerHeight })",
+      { returnByValue: true },
+    );
+    if (point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) {
+      return yield* new PreviewAutomationCoordinatesOutsideViewportError({
+        tabId,
+        x: point.x,
+        y: point.y,
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+      });
+    }
+    if (!remoteUserInput) yield* animateAgentPointerPress(tabId, point, viewport);
+    const target = yield* mouseInputTargetAt(control, send, point);
+    const framePoint = toFramePoint(target.transform, point);
     // Register before the first dispatch: this leading mouseMoved used to be
     // emitted while no expectation and no window existed, so it was always
-    // attributed to the human.
+    // attributed to the human. An iframe's widget reports its own coordinates.
     yield* expectAgentInput(tabId, { kind: "pointer", ...point, button: 0 });
+    if (target.sessionId !== undefined) {
+      yield* expectAgentInput(tabId, { kind: "pointer", ...framePoint, button: 0 });
+    }
     let mouseDown = false;
     const releaseMouse = Effect.gen(function* () {
       if (!mouseDown) return;
       mouseDown = false;
-      yield* sendCleanup("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        ...point,
-        button: "left",
-        clickCount: 1,
-      }).pipe(Effect.ignore);
+      yield* sendCleanup(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          ...framePoint,
+          button: "left",
+          clickCount: 1,
+        },
+        target.sessionId,
+      ).pipe(Effect.ignore);
     });
     yield* Effect.gen(function* () {
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        ...point,
-        button: "none",
-      });
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        ...point,
-        button: "left",
-        clickCount: 1,
-      });
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseMoved",
+          ...framePoint,
+          button: "none",
+        },
+        target.sessionId,
+      );
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mousePressed",
+          ...framePoint,
+          button: "left",
+          clickCount: 1,
+        },
+        target.sessionId,
+      );
       mouseDown = true;
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        ...point,
-        button: "left",
-        clickCount: 1,
-      });
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          ...framePoint,
+          button: "left",
+          clickCount: 1,
+        },
+        target.sessionId,
+      );
       mouseDown = false;
     }).pipe(Effect.ensuring(releaseMouse));
   });
@@ -7824,6 +8404,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const automationClickUnlocked = Effect.fn("PreviewManager.automationClickUnlocked")(function* (
     tabId: string,
     input: PreviewAutomationClickInput,
+    remoteUserInput?: true,
   ) {
     const wc = yield* requireWebContents(tabId);
     // A synthetic mouse press focuses the guest exactly like a real one, and
@@ -7835,8 +8416,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       { operation: "automationClick.getFocusedWebContents", tabId, webContentsId: wc.id },
       () => webContents.getFocusedWebContents(),
     ).pipe(Effect.catch(() => Effect.succeed(null)));
-    yield* withControlSession(tabId, wc, "click", (send, sendCleanup) =>
-      performAutomationClick(tabId, input, send, sendCleanup),
+    yield* withControlSession(
+      tabId,
+      wc,
+      "click",
+      (send, sendCleanup, control) =>
+        performAutomationClick(tabId, input, send, sendCleanup, control, remoteUserInput),
+      remoteUserInput,
     );
     if (previouslyFocused && previouslyFocused.id !== wc.id && !previouslyFocused.isDestroyed()) {
       // Only if the click is what moved focus. If the user clicked into the
@@ -7870,8 +8456,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* withAutomationInputTurn(
       "click",
       tabId,
-      automationClickUnlocked(tabId, input),
-      options?.expiresAt,
+      automationClickUnlocked(tabId, input, options?.remoteUserInput),
+      options,
     );
   });
 
@@ -7891,6 +8477,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     input: PreviewAutomationDragInput,
     send: SendCommand,
     sendCleanup: SendCommand,
+    control: BrowserControlSession,
+    remoteUserInput?: true,
   ) {
     yield* prepareAutomationInput(send, true);
     const vertices =
@@ -7931,93 +8519,103 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const start = vertices[0]!;
     const moves = interpolateDragMoves(vertices, steps);
 
-    const moveSequence = yield* nextCounter(pointerSequenceRef);
-    const moveCreatedAt = yield* currentIso;
-    yield* emitPointerEvent({
-      tabId,
-      phase: "move",
-      ...start,
-      viewportWidth: viewport.width,
-      viewportHeight: viewport.height,
-      sequence: moveSequence,
-      createdAt: moveCreatedAt,
-    });
-    yield* Effect.sleep(AGENT_CURSOR_MOVE_MS);
-    const pressSequence = yield* nextCounter(pointerSequenceRef);
-    const pressCreatedAt = yield* currentIso;
-    yield* emitPointerEvent({
-      tabId,
-      phase: "click",
-      ...start,
-      viewportWidth: viewport.width,
-      viewportHeight: viewport.height,
-      sequence: pressSequence,
-      createdAt: pressCreatedAt,
-    });
-    yield* Effect.sleep(AGENT_CURSOR_CLICK_LEAD_MS);
+    if (!remoteUserInput) yield* animateAgentPointerPress(tabId, start, viewport);
+    // The whole drag goes where it starts, like a real pointer the pressed
+    // frame has captured.
+    const target = yield* mouseInputTargetAt(control, send, start);
+    const inFrame = (point: FramePoint): FramePoint => toFramePoint(target.transform, point);
     let mouseDown = false;
     let last = start;
     const releaseMouse = Effect.gen(function* () {
       if (!mouseDown) return;
       mouseDown = false;
-      yield* sendCleanup("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        ...last,
-        button,
-        buttons: 0,
-        clickCount: 1,
-      }).pipe(Effect.ignore);
+      yield* sendCleanup(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          ...inFrame(last),
+          button,
+          buttons: 0,
+          clickCount: 1,
+        },
+        target.sessionId,
+      ).pipe(Effect.ignore);
     });
     yield* Effect.gen(function* () {
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        ...start,
-        button: "none",
-      });
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseMoved",
+          ...inFrame(start),
+          button: "none",
+        },
+        target.sessionId,
+      );
       yield* expectAgentInput(tabId, {
         kind: "pointer",
         ...start,
         button: DRAG_BUTTON_CODE[button],
       });
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mousePressed",
-        ...start,
-        button,
-        buttons: buttonMask,
-        clickCount: 1,
-      });
-      mouseDown = true;
-      for (const move of moves) {
-        const dragSequence = yield* nextCounter(pointerSequenceRef);
-        const dragCreatedAt = yield* currentIso;
-        yield* emitPointerEvent({
-          tabId,
-          phase: "move",
-          ...move,
-          viewportWidth: viewport.width,
-          viewportHeight: viewport.height,
-          sequence: dragSequence,
-          createdAt: dragCreatedAt,
+      if (target.sessionId !== undefined) {
+        yield* expectAgentInput(tabId, {
+          kind: "pointer",
+          ...inFrame(start),
+          button: DRAG_BUTTON_CODE[button],
         });
-        yield* send("Input.dispatchMouseEvent", {
-          type: "mouseMoved",
-          ...move,
+      }
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mousePressed",
+          ...inFrame(start),
           button,
           buttons: buttonMask,
-        });
+          clickCount: 1,
+        },
+        target.sessionId,
+      );
+      mouseDown = true;
+      for (const move of moves) {
+        if (!remoteUserInput) {
+          const dragSequence = yield* nextCounter(pointerSequenceRef);
+          const dragCreatedAt = yield* currentIso;
+          yield* emitPointerEvent({
+            tabId,
+            phase: "move",
+            ...move,
+            viewportWidth: viewport.width,
+            viewportHeight: viewport.height,
+            sequence: dragSequence,
+            createdAt: dragCreatedAt,
+          });
+        }
+        yield* send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseMoved",
+            ...inFrame(move),
+            button,
+            buttons: buttonMask,
+          },
+          target.sessionId,
+        );
         last = move;
-        yield* Effect.sleep(AGENT_DRAG_STEP_MS);
+        if (!remoteUserInput) yield* Effect.sleep(AGENT_DRAG_STEP_MS);
       }
       if (input.holdMs !== undefined && input.holdMs > 0) {
         yield* Effect.sleep(input.holdMs);
       }
-      yield* send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        ...last,
-        button,
-        buttons: 0,
-        clickCount: 1,
-      });
+      yield* send(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseReleased",
+          ...inFrame(last),
+          button,
+          buttons: 0,
+          clickCount: 1,
+        },
+        target.sessionId,
+      );
       mouseDown = false;
     }).pipe(Effect.ensuring(releaseMouse));
   });
@@ -8025,6 +8623,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const automationDragUnlocked = Effect.fn("PreviewManager.automationDragUnlocked")(function* (
     tabId: string,
     input: PreviewAutomationDragInput,
+    remoteUserInput?: true,
   ) {
     const wc = yield* requireWebContents(tabId);
     // A synthetic mouse press focuses the guest exactly like a real one, and
@@ -8044,8 +8643,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         ? (): void => undefined
         : undefined;
     if (swallowMenu !== undefined) remoteContextMenuWaiters.set(tabId, swallowMenu);
-    yield* withControlSession(tabId, wc, "drag", (send, sendCleanup) =>
-      performAutomationDrag(tabId, input, send, sendCleanup),
+    yield* withControlSession(
+      tabId,
+      wc,
+      "drag",
+      (send, sendCleanup, control) =>
+        performAutomationDrag(tabId, input, send, sendCleanup, control, remoteUserInput),
+      remoteUserInput,
     ).pipe(
       Effect.ensuring(
         swallowMenu === undefined
@@ -8095,8 +8699,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* withAutomationInputTurn(
       "drag",
       tabId,
-      automationDragUnlocked(tabId, input),
-      options?.expiresAt,
+      automationDragUnlocked(tabId, input, options?.remoteUserInput),
+      options,
     );
   });
 
@@ -8108,7 +8712,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
    * With `command`, runs one of that menu's editing items instead.
    */
   const automationContextMenuUnlocked = Effect.fn("PreviewManager.automationContextMenuUnlocked")(
-    function* (tabId: string, input: PreviewAutomationContextMenuInput) {
+    function* (tabId: string, input: PreviewAutomationContextMenuInput, remoteUserInput?: true) {
       const wc = yield* requireWebContents(tabId);
       const command = input.command;
       if (command !== undefined) {
@@ -8136,7 +8740,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       };
       remoteContextMenuWaiters.set(tabId, waiter);
       const params = yield* Effect.gen(function* () {
-        yield* automationDragUnlocked(tabId, { from: point, to: point, button: "right" });
+        yield* automationDragUnlocked(
+          tabId,
+          { from: point, to: point, button: "right" },
+          remoteUserInput,
+        );
         return yield* Deferred.await(captured).pipe(
           Effect.timeoutOption(REMOTE_CONTEXT_MENU_WAIT_MS),
         );
@@ -8169,8 +8777,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     return yield* withAutomationInputTurn(
       "contextMenu",
       tabId,
-      automationContextMenuUnlocked(tabId, input),
-      options?.expiresAt,
+      automationContextMenuUnlocked(tabId, input, options?.remoteUserInput),
+      options,
     );
   });
 
@@ -8179,15 +8787,30 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     send: SendCommand,
     input: PreviewAutomationTypeInput,
     rule: EditTargetRule = "any",
+    control?: BrowserControlSession,
   ) {
     const locator = automationLocator(input);
     const executionContextId = locator ? yield* ensurePlaywrightInjected(tabId, send) : undefined;
+    let point = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : null;
+    // A field inside a cross-origin iframe (Azure's blades) is edited in that
+    // frame's own session. Saved credentials never are: they are filed under
+    // the tab's site, and another site's frame must not receive them.
+    let sessionId: string | undefined;
+    if (!locator && control !== undefined && rule === "any") {
+      if (point) {
+        const target = yield* mouseInputTargetAt(control, send, point);
+        sessionId = target.sessionId;
+        point = toFramePoint(target.transform, point);
+      } else {
+        sessionId = yield* focusedFrameSession(control, send);
+      }
+    }
     const targetJson = yield* encodeJson(
       { operation: "automationType.encodeTarget", tabId },
       locator
         ? { kind: "locator", parts: splitFrameLocator(locator) }
-        : input.x !== undefined && input.y !== undefined
-          ? { kind: "point", x: input.x, y: input.y }
+        : point
+          ? { kind: "point", x: point.x, y: point.y }
           : { kind: "focused" },
     );
     const textJson = yield* encodeJson(
@@ -8195,7 +8818,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       input.text.replace(/\r\n?/g, "\n"),
     );
     const allowedInputTypes =
-      rule === "password" ? ["password"] : rule === "code" ? CODE_CREDENTIAL_INPUT_TYPES : null;
+      rule === "password"
+        ? ["password"]
+        : rule === "code"
+          ? CODE_CREDENTIAL_INPUT_TYPES
+          : rule === "username"
+            ? USERNAME_CREDENTIAL_INPUT_TYPES
+            : null;
     const allowedInputTypesJson = yield* encodeJson(
       { operation: "automationType.encodeRule", tabId },
       allowedInputTypes,
@@ -8256,7 +8885,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             return { invalidSelector: true, message: String(error) };
           }
         })()`,
-      { returnByValue: true, contextId: executionContextId },
+      { returnByValue: true, contextId: executionContextId, sessionId },
     );
     if ("insertionFailed" in result) {
       return yield* new PreviewOperationError({
@@ -8308,11 +8937,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     input: PreviewAutomationTypeInput,
     send: SendCommand,
     rule: EditTargetRule = "any",
+    control?: BrowserControlSession,
   ) {
     // No native focus, mouse events, or keyboard packets: the renderer owns
     // this edit atomically even if the user is typing in the app at the same time.
     yield* send("Runtime.enable");
-    yield* typeIntoAutomationTarget(tabId, send, input, rule);
+    yield* typeIntoAutomationTarget(tabId, send, input, rule, control);
   });
 
   const automationType = Effect.fn("PreviewManager.automationType")(function* (
@@ -8325,11 +8955,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       tabId,
       Effect.gen(function* () {
         const wc = yield* requireWebContents(tabId);
-        yield* withControlSession(tabId, wc, "type", (send) =>
-          performAutomationType(tabId, input, send),
+        yield* withControlSession(
+          tabId,
+          wc,
+          "type",
+          (send, _sendCleanup, control) =>
+            performAutomationType(tabId, input, send, "any", control),
+          options?.remoteUserInput,
         );
       }),
-      options?.expiresAt,
+      options,
     );
   });
 
@@ -8360,7 +8995,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           performAutomationType(tabId, input, send, kind),
         );
       }),
-      options?.expiresAt,
+      options,
     );
   });
 
@@ -8609,17 +9244,136 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
+  /**
+   * Presses a key on the tab's own page with `sendInputEvent`, which delivers
+   * to that page whatever holds focus in the window, so the person can keep
+   * working in the app while an agent types into a sign-in.
+   */
+  const pressOnGuestPage = Effect.fn("PreviewManager.pressOnGuestPage")(function* (
+    tabId: string,
+    wc: Electron.WebContents,
+    signal: PreviewInputSignal,
+    events: ReturnType<typeof makePreviewDirectKeyEvents> & {},
+    send: SendCommand,
+    sendCleanup: SendCommand,
+  ) {
+    yield* Effect.gen(function* () {
+      // The page behaves as focused, so it takes the key while the window's
+      // focus is elsewhere.
+      yield* send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      yield* expectAgentInput(tabId, signal);
+      yield* attempt(
+        { operation: "automationPress.sendToPage", tabId, webContentsId: wc.id },
+        () => {
+          directAgentKeyTabs.add(tabId);
+          let keyIsDown = false;
+          try {
+            for (const event of events) {
+              wc.sendInputEvent({
+                type: event.type,
+                keyCode: event.keyCode,
+                modifiers: [...event.modifiers],
+              });
+              if (event.type === "keyDown") keyIsDown = true;
+              if (event.type === "keyUp") keyIsDown = false;
+            }
+          } finally {
+            const keyUp = events.at(-1);
+            if (keyIsDown && keyUp !== undefined) {
+              try {
+                wc.sendInputEvent({ ...keyUp, modifiers: [...keyUp.modifiers] });
+              } catch {
+                // The page is gone; nothing is left holding the key.
+              }
+            }
+            directAgentKeyTabs.delete(tabId);
+          }
+        },
+      );
+    }).pipe(
+      Effect.ensuring(
+        sendCleanup("Emulation.setFocusEmulationEnabled", {
+          enabled: automationForegroundActive,
+        }).pipe(Effect.ignore),
+      ),
+    );
+  });
+
+  /**
+   * Presses a key in a focused cross-origin frame on that frame's own session.
+   * Chromium hands a frame's key straight to that frame, never to whatever
+   * holds focus in the window.
+   */
+  const pressInFrame = Effect.fn("PreviewManager.pressInFrame")(function* (
+    tabId: string,
+    keySequence: ReturnType<typeof makePreviewAutomationKeySequence>,
+    sessionId: string,
+    send: SendCommand,
+    sendCleanup: SendCommand,
+  ) {
+    let keyIsDown = false;
+    yield* Effect.gen(function* () {
+      yield* send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      yield* expectAgentInput(tabId, keySequence.signal);
+      yield* Effect.sync(() => registerSynchronousAgentKey(tabId, keySequence.signal));
+      keyIsDown = true;
+      yield* send("Input.dispatchKeyEvent", keySequence.keyDown, sessionId);
+      yield* sendCleanup("Input.dispatchKeyEvent", keySequence.keyUp, sessionId);
+      keyIsDown = false;
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (keyIsDown) {
+            yield* sendCleanup("Input.dispatchKeyEvent", keySequence.keyUp, sessionId).pipe(
+              Effect.ignore,
+            );
+          }
+          yield* Effect.sync(() => unregisterSynchronousAgentKey(tabId, keySequence.signal));
+          yield* sendCleanup("Emulation.setFocusEmulationEnabled", {
+            enabled: automationForegroundActive,
+          }).pipe(Effect.ignore);
+        }),
+      ),
+    );
+  });
+
   const performAutomationPress = Effect.fn("PreviewManager.performAutomationPress")(function* (
     tabId: string,
     wc: Electron.WebContents,
     input: PreviewAutomationPressInput,
     send: SendCommand,
     sendCleanup: SendCommand,
+    control: BrowserControlSession,
   ) {
     yield* prepareAutomationInput(send, false);
     const keySequence = makePreviewAutomationKeySequence(input, {
       isMac: hostPlatform === "darwin",
     });
+    // A CDP key on the tab's main session goes to whichever page holds focus
+    // in the window, which is the composer once the person clicks back into
+    // the app. So a key never takes that route unless the tab holds the
+    // keyboard: a field in a cross-origin frame gets it on that frame's own
+    // session, and while the person is in the app any key without Meta,
+    // Control, or Alt is handed to the tab's page directly.
+    const frameSessionId = yield* focusedFrameSession(control, send);
+    if (frameSessionId !== undefined) {
+      return yield* pressInFrame(tabId, keySequence, frameSessionId, send, sendCleanup);
+    }
+    const tabHoldsKeyboard = yield* attempt(
+      { operation: "automationPress.checkTabKeyboard", tabId, webContentsId: wc.id },
+      () => webContents.getFocusedWebContents()?.id === wc.id,
+    );
+    const directEvents = tabHoldsKeyboard ? null : makePreviewDirectKeyEvents(input);
+    if (directEvents !== null) {
+      return yield* pressOnGuestPage(
+        tabId,
+        wc,
+        keySequence.signal,
+        directEvents,
+        send,
+        sendCleanup,
+      );
+    }
     const previouslyFocused = yield* attempt(
       { operation: "automationPress.getFocusedWebContents", tabId, webContentsId: wc.id },
       () => webContents.getFocusedWebContents(),
@@ -8681,6 +9435,23 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         { operation: "automationPress.focusWebContents", tabId, webContentsId: wc.id },
         () => wc.focus(),
       );
+      // Focusing a tab brings its window forward; it does not move the
+      // window's keyboard into the tab. If the person is in the app, the
+      // shortcut would land there, so it is not sent at all.
+      const focusedGuest = yield* attempt(
+        { operation: "automationPress.checkGuestFocus", tabId, webContentsId: wc.id },
+        () => webContents.getFocusedWebContents(),
+      );
+      if (focusedGuest?.id !== wc.id) {
+        return yield* new PreviewOperationError({
+          operation: "automationPress.shortcutWithoutFocus",
+          tabId,
+          webContentsId: wc.id,
+          cause: new Error(
+            "Nothing was pressed: the page does not have the keyboard right now (the person is using the app), and a shortcut sent now would land in the app instead. To replace a field's text use preview_type with clear: true; otherwise click into the page with preview_click and press again.",
+          ),
+        });
+      }
       yield* send("Page.bringToFront");
       yield* send("Emulation.setFocusEmulationEnabled", { enabled: true });
       yield* expectAgentInput(tabId, keySequence.signal);
@@ -8704,11 +9475,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       tabId,
       Effect.gen(function* () {
         const wc = yield* requireWebContents(tabId);
-        yield* withControlSession(tabId, wc, "press", (send, sendCleanup) =>
-          performAutomationPress(tabId, wc, input, send, sendCleanup),
+        yield* withControlSession(
+          tabId,
+          wc,
+          "press",
+          (send, sendCleanup, control) =>
+            performAutomationPress(tabId, wc, input, send, sendCleanup, control),
+          options?.remoteUserInput,
         );
       }),
-      options?.expiresAt,
+      options,
     );
   });
 
@@ -8720,6 +9496,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     tabId: string,
     input: PreviewAutomationScrollInput & { readonly x: number; readonly y: number },
     send: SendCommand,
+    control: BrowserControlSession,
   ) {
     yield* prepareAutomationInput(send, true);
     const viewport = yield* evaluateWithDebugger<{ width: number; height: number }>(
@@ -8737,13 +9514,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         viewportHeight: viewport.height,
       });
     }
-    yield* send("Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x: input.x,
-      y: input.y,
-      deltaX: input.deltaX ?? 0,
-      deltaY: input.deltaY ?? 0,
-    });
+    const target = yield* mouseInputTargetAt(control, send, input);
+    yield* send(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseWheel",
+        ...toFramePoint(target.transform, input),
+        deltaX: input.deltaX ?? 0,
+        deltaY: input.deltaY ?? 0,
+      },
+      target.sessionId,
+    );
     // The compositor applies the scroll on its next frame; wait for it so the
     // capture that follows shows where the page landed. Capped, because a
     // hidden guest may not produce frames at all.
@@ -8759,9 +9540,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     tabId: string,
     input: PreviewAutomationScrollInput,
     send: SendCommand,
+    control: BrowserControlSession,
   ) {
     if (input.x !== undefined && input.y !== undefined) {
-      return yield* performAutomationWheel(tabId, { ...input, x: input.x, y: input.y }, send);
+      return yield* performAutomationWheel(
+        tabId,
+        { ...input, x: input.x, y: input.y },
+        send,
+        control,
+      );
     }
     yield* send("Runtime.enable");
     const locator = automationLocator(input);
@@ -8809,8 +9596,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     input: PreviewAutomationScrollInput,
   ) {
     const wc = yield* requireWebContents(tabId);
-    yield* withControlSession(tabId, wc, "scroll", (send) =>
-      performAutomationScroll(tabId, input, send),
+    yield* withControlSession(tabId, wc, "scroll", (send, _sendCleanup, control) =>
+      performAutomationScroll(tabId, input, send, control),
     );
   });
 
@@ -8829,11 +9616,18 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         value,
       );
       const actualBytes = Buffer.byteLength(serialized, "utf8");
-      if (actualBytes > MAX_EVALUATION_BYTES) {
+      // A result the server writes to a file never reaches the model, so it
+      // may be a whole render; `saveTo` itself is the server's to act on.
+      const maximumBytes =
+        input.saveTo === undefined
+          ? MAX_EVALUATION_BYTES
+          : // A data: URL's base64 is 4/3 of the bytes the server writes.
+            Math.ceil((PREVIEW_EVALUATE_SAVE_MAX_BYTES * 4) / 3) + 1_024;
+      if (actualBytes > maximumBytes) {
         return yield* new PreviewAutomationResultTooLargeError({
           tabId,
           actualBytes,
-          maximumBytes: MAX_EVALUATION_BYTES,
+          maximumBytes,
         });
       }
       return value;
@@ -9072,6 +9866,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (foregroundExpiry) yield* Fiber.interrupt(foregroundExpiry);
     const tabs = yield* SynchronizedRef.get(tabsRef);
     yield* Effect.forEach(tabs.keys(), closeTab, { discard: true });
+    const remainingDiagnosticsFibers = [...diagnosticsPublishFibers.values()];
+    diagnosticsPublishFibers.clear();
+    lastDiagnosticsPublishMs.clear();
+    cdpDiagnosticsWebContentsIds.clear();
+    yield* Effect.forEach(remainingDiagnosticsFibers, Fiber.interrupt, { discard: true });
     yield* Effect.all(
       [
         Ref.set(listenersRef, new Set()),
@@ -9124,6 +9923,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     navigate,
     openPictureInPicture,
     openDevTools,
+    toggleDevTools,
+    clearDiagnostics,
     pickElement,
     refresh,
     registerWebview,
@@ -9133,6 +9934,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     revealArtifact,
     revealDownload,
     answerDownloadApproval,
+    setTabController,
     saveRecording,
     setAnnotationTheme,
     setColorScheme,
@@ -9160,355 +9962,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
   };
 });
-
-export class PreviewTabNotFoundError extends Schema.TaggedErrorClass<PreviewTabNotFoundError>()(
-  "PreviewTabNotFoundError",
-  { tabId: Schema.String },
-) {
-  override get message(): string {
-    return `Preview tab not found: ${this.tabId}`;
-  }
-}
-
-export class PreviewWebContentsNotFoundError extends Schema.TaggedErrorClass<PreviewWebContentsNotFoundError>()(
-  "PreviewWebContentsNotFoundError",
-  { tabId: Schema.String, webContentsId: Schema.Number },
-) {
-  override get message(): string {
-    return `WebContents ${this.webContentsId} not found for preview tab ${this.tabId}`;
-  }
-}
-
-export class PreviewWebviewNotInitializedError extends Schema.TaggedErrorClass<PreviewWebviewNotInitializedError>()(
-  "PreviewWebviewNotInitializedError",
-  { tabId: Schema.String },
-) {
-  override get message(): string {
-    return `Preview tab "${this.tabId}" has no webview registered`;
-  }
-}
-
-export class PreviewOperationError extends Schema.TaggedErrorClass<PreviewOperationError>()(
-  "PreviewOperationError",
-  {
-    operation: Schema.String,
-    tabId: Schema.optional(Schema.String),
-    webContentsId: Schema.optional(Schema.Number),
-    artifactPath: Schema.optional(Schema.String),
-    cause: Schema.Defect(),
-  },
-) {
-  static toTimelineMessage(error: PreviewOperationError): string {
-    return error.cause instanceof Error ? error.cause.message : String(error.cause);
-  }
-
-  override get message(): string {
-    const context = [
-      this.tabId === undefined ? undefined : `tab ${this.tabId}`,
-      this.webContentsId === undefined ? undefined : `WebContents ${this.webContentsId}`,
-      this.artifactPath === undefined ? undefined : `artifact ${this.artifactPath}`,
-    ].filter((value): value is string => value !== undefined);
-    return `Desktop preview operation failed: ${this.operation}${context.length === 0 ? "" : ` (${context.join(", ")})`}`;
-  }
-}
-
-export const isPreviewOperationError = Schema.is(PreviewOperationError);
-
-export class PreviewArtifactPathOutsideDirectoryError extends Schema.TaggedErrorClass<PreviewArtifactPathOutsideDirectoryError>()(
-  "PreviewArtifactPathOutsideDirectoryError",
-  {
-    artifactPath: Schema.String,
-    artifactDirectory: Schema.String,
-  },
-) {
-  override get message(): string {
-    return `Preview artifact path ${this.artifactPath} is outside ${this.artifactDirectory}`;
-  }
-}
-
-export class PreviewArtifactImageLoadError extends Schema.TaggedErrorClass<PreviewArtifactImageLoadError>()(
-  "PreviewArtifactImageLoadError",
-  { artifactPath: Schema.String },
-) {
-  override get message(): string {
-    return `Preview artifact could not be loaded as an image: ${this.artifactPath}`;
-  }
-}
-
-export class PreviewAutomationDevToolsOpenError extends Schema.TaggedErrorClass<PreviewAutomationDevToolsOpenError>()(
-  "PreviewAutomationDevToolsOpenError",
-  { webContentsId: Schema.Number },
-) {
-  override get message(): string {
-    return `Close preview DevTools before using agent browser control for WebContents ${this.webContentsId}`;
-  }
-}
-
-export class PreviewAutomationDebuggerAttachedError extends Schema.TaggedErrorClass<PreviewAutomationDebuggerAttachedError>()(
-  "PreviewAutomationDebuggerAttachedError",
-  { webContentsId: Schema.Number },
-) {
-  override get message(): string {
-    return `Preview control cannot attach to WebContents ${this.webContentsId} because another debugger owns it`;
-  }
-}
-
-export class PreviewAutomationEvaluationError extends Schema.TaggedErrorClass<PreviewAutomationEvaluationError>()(
-  "PreviewAutomationEvaluationError",
-  {
-    tabId: Schema.String,
-    detailKind: PreviewAutomationEvaluationDetailKind,
-    detailLength: Schema.Number,
-    cause: Schema.Defect(),
-  },
-) {
-  static toTimelineMessage(error: PreviewAutomationEvaluationError): string {
-    return previewAutomationEvaluationDetail(error.cause).detail ?? error.message;
-  }
-
-  override get message(): string {
-    return `Preview JavaScript evaluation failed in tab ${this.tabId}`;
-  }
-}
-
-export class PreviewAutomationTargetNotFoundError extends Schema.TaggedErrorClass<PreviewAutomationTargetNotFoundError>()(
-  "PreviewAutomationTargetNotFoundError",
-  {
-    operation: Schema.String,
-    tabId: Schema.String,
-    selectorKind: PreviewAutomationSelectorKind,
-    selectorLength: Schema.optionalKey(Schema.Number),
-  },
-) {
-  override get message(): string {
-    const target = previewAutomationTargetLabel(this.selectorKind, this.selectorLength);
-    return `Preview automation ${this.operation} could not find ${target} in tab ${this.tabId}`;
-  }
-}
-
-export class PreviewAutomationTargetNotEditableError extends Schema.TaggedErrorClass<PreviewAutomationTargetNotEditableError>()(
-  "PreviewAutomationTargetNotEditableError",
-  {
-    tabId: Schema.String,
-    selectorKind: PreviewAutomationSelectorKind,
-    selectorLength: Schema.optionalKey(Schema.Number),
-    /** The target is a dropdown, which selectOption handles. */
-    nativeMenu: Schema.optionalKey(Schema.Boolean),
-  },
-) {
-  override get message(): string {
-    const target = previewAutomationTargetLabel(this.selectorKind, this.selectorLength);
-    if (this.nativeMenu === true) {
-      return `Preview automation found ${target} in tab ${this.tabId}, but it is a <select>. Use selectOption instead.`;
-    }
-    return `Preview automation type found ${target}, but it is not editable in tab ${this.tabId}`;
-  }
-}
-
-export class PreviewCredentialTargetRejectedError extends Schema.TaggedErrorClass<PreviewCredentialTargetRejectedError>()(
-  "PreviewCredentialTargetRejectedError",
-  {
-    tabId: Schema.String,
-    credentialKind: PreviewCredentialKind,
-    selectorKind: PreviewAutomationSelectorKind,
-    selectorLength: Schema.optionalKey(Schema.Number),
-  },
-) {
-  override get message(): string {
-    const target = previewAutomationTargetLabel(this.selectorKind, this.selectorLength);
-    return this.credentialKind === "code"
-      ? `Preview credential fill puts a saved PIN or code only into a single-line text, tel, number, search, or password input, and ${target} in tab ${this.tabId} is not one`
-      : `Preview credential fill puts a saved password only into a password input (input type=password), and ${target} in tab ${this.tabId} is not one`;
-  }
-}
-
-export class PreviewAutomationTargetInCrossOriginFrameError extends Schema.TaggedErrorClass<PreviewAutomationTargetInCrossOriginFrameError>()(
-  "PreviewAutomationTargetInCrossOriginFrameError",
-  {
-    tabId: Schema.String,
-    credentialFill: Schema.Boolean,
-    selectorKind: PreviewAutomationSelectorKind,
-    selectorLength: Schema.optionalKey(Schema.Number),
-  },
-) {
-  override get message(): string {
-    const target = previewAutomationTargetLabel(this.selectorKind, this.selectorLength);
-    const action = this.credentialFill ? "credential fill" : "type";
-    return `Preview automation ${action} reached ${target} inside a frame from another site in tab ${this.tabId}, whose fields it cannot edit`;
-  }
-}
-
-export class PreviewAutomationCoordinatesOutsideViewportError extends Schema.TaggedErrorClass<PreviewAutomationCoordinatesOutsideViewportError>()(
-  "PreviewAutomationCoordinatesOutsideViewportError",
-  {
-    tabId: Schema.String,
-    x: Schema.Number,
-    y: Schema.Number,
-    viewportWidth: Schema.Number,
-    viewportHeight: Schema.Number,
-  },
-) {
-  override get message(): string {
-    return `Click coordinates (${this.x}, ${this.y}) are outside the ${this.viewportWidth}x${this.viewportHeight} preview viewport for tab ${this.tabId}`;
-  }
-}
-
-export class PreviewAutomationInvalidSelectorError extends Schema.TaggedErrorClass<PreviewAutomationInvalidSelectorError>()(
-  "PreviewAutomationInvalidSelectorError",
-  {
-    operation: Schema.String,
-    tabId: Schema.String,
-    selectorKind: PreviewAutomationSelectorKind,
-    selectorLength: Schema.optionalKey(Schema.Number),
-    reasonLength: Schema.Number,
-    cause: Schema.Defect(),
-  },
-) {
-  static toTimelineMessage(error: PreviewAutomationInvalidSelectorError): string {
-    if (typeof error.cause !== "object" || error.cause === null) return error.message;
-    const reason = (error.cause as Record<string, unknown>)["message"];
-    return typeof reason === "string" && reason.length > 0 ? reason : error.message;
-  }
-
-  get detail(): {
-    readonly selectorKind: PreviewAutomationSelectorKind;
-    readonly selectorLength?: number;
-  } {
-    return {
-      selectorKind: this.selectorKind,
-      ...(this.selectorLength === undefined ? {} : { selectorLength: this.selectorLength }),
-    };
-  }
-
-  override get message(): string {
-    const target = previewAutomationTargetLabel(this.selectorKind, this.selectorLength);
-    return `Preview automation ${this.operation} rejected ${target} in tab ${this.tabId}`;
-  }
-}
-
-export class PreviewAutomationResultTooLargeError extends Schema.TaggedErrorClass<PreviewAutomationResultTooLargeError>()(
-  "PreviewAutomationResultTooLargeError",
-  {
-    tabId: Schema.String,
-    actualBytes: Schema.Number,
-    maximumBytes: Schema.Number,
-  },
-) {
-  get detail(): { readonly maximumBytes: number } {
-    return { maximumBytes: this.maximumBytes };
-  }
-
-  override get message(): string {
-    return `Preview evaluation result in tab ${this.tabId} was ${this.actualBytes} bytes; maximum is ${this.maximumBytes} bytes`;
-  }
-}
-
-export class PreviewAutomationTimeoutError extends Schema.TaggedErrorClass<PreviewAutomationTimeoutError>()(
-  "PreviewAutomationTimeoutError",
-  {
-    tabId: Schema.String,
-    timeoutMs: Schema.Number,
-  },
-) {
-  override get message(): string {
-    return `Preview condition did not match within ${this.timeoutMs}ms in tab ${this.tabId}`;
-  }
-}
-
-/**
- * The action was held for the user and the request ran out before they paused.
- *
- * Automation defers to a person who is typing or clicking (see
- * `deferToUserInput`), and that wait used to be charged against the request's
- * own deadline, so a user composing a message for more than the deadline made
- * every click, drag, type and press "time out" -- reported to the model with
- * the same words as a page that failed to respond. Live 2026-09-03
- * (Suno tab): two clicks died at 14997ms and 14956ms inside the wait, nothing
- * was ever dispatched, and the model concluded the site's menus were broken.
- * This error says what actually happened so the caller retries instead of
- * changing strategy.
- */
-export class PreviewAutomationDeferredToUserInputError extends Schema.TaggedErrorClass<PreviewAutomationDeferredToUserInputError>()(
-  "PreviewAutomationDeferredToUserInputError",
-  {
-    operation: Schema.String,
-    tabId: Schema.String,
-    waitedMs: Schema.Number,
-    /** Which observer armed the hold last (see `noteUserInput`). */
-    source: Schema.optional(Schema.String),
-    /** How many times the hold was re-armed during this wait. */
-    renewals: Schema.optional(Schema.Number),
-    /** Age of the arming input when the wait gave up. */
-    lastInputAgoMs: Schema.optional(Schema.Number),
-    /** A held dictation chord keeps the hold regardless of the timestamp. */
-    pushToTalkActive: Schema.optional(Schema.Boolean),
-  },
-) {
-  /**
-   * What kept the hold on, for whoever reads the error after the fact.
-   *
-   * Lives at the front of the message: the transport truncates long messages,
-   * and a diagnosis that lands after the cut is no diagnosis.
-   */
-  get holdDetail(): string {
-    if (this.source === undefined) return "";
-    const parts = [
-      `held by ${this.source}`,
-      `${this.renewals ?? 0} re-arms`,
-      `last ${Math.round(this.lastInputAgoMs ?? 0)}ms ago`,
-    ];
-    if (this.pushToTalkActive) parts.push("push-to-talk chord held");
-    return `; ${parts.join(", ")}`;
-  }
-
-  override get message(): string {
-    return `Preview automation ${this.operation} paused because the input guard is still receiving activity (waited ${Math.round(this.waitedMs)}ms${this.holdDetail}). Nothing was dispatched to tab ${this.tabId}. These observations do not establish whether the input was physical, forwarded, or injected. Retry after input settles; if the hold persists while the user is idle, report these diagnostics instead of repeating indefinitely.`;
-  }
-}
-
-export class PreviewAutomationControlInterruptedError extends Schema.TaggedErrorClass<PreviewAutomationControlInterruptedError>()(
-  "PreviewAutomationControlInterruptedError",
-  {
-    operation: Schema.String,
-    tabId: Schema.String,
-    webContentsId: Schema.Number,
-  },
-) {
-  override get message(): string {
-    return `Preview automation ${this.operation} was interrupted by human input in tab ${this.tabId}`;
-  }
-}
-
-export const PreviewManagerError = Schema.Union([
-  PreviewTabNotFoundError,
-  PreviewWebContentsNotFoundError,
-  PreviewWebviewNotInitializedError,
-  PreviewOperationError,
-  PreviewArtifactPathOutsideDirectoryError,
-  PreviewArtifactImageLoadError,
-  PreviewAutomationDevToolsOpenError,
-  PreviewAutomationDebuggerAttachedError,
-  PreviewAutomationEvaluationError,
-  PreviewAutomationTargetNotFoundError,
-  PreviewAutomationTargetNotEditableError,
-  PreviewCredentialTargetRejectedError,
-  PreviewAutomationTargetInCrossOriginFrameError,
-  PreviewAutomationCoordinatesOutsideViewportError,
-  PreviewAutomationInvalidSelectorError,
-  PreviewAutomationResultTooLargeError,
-  PreviewAutomationTimeoutError,
-  PreviewAutomationControlInterruptedError,
-  PreviewAutomationDeferredToUserInputError,
-]);
-export type PreviewManagerError = typeof PreviewManagerError.Type;
-
-export const isPreviewAutomationControlInterruptedError = Schema.is(
-  PreviewAutomationControlInterruptedError,
-);
-export const isPreviewAutomationEvaluationError = Schema.is(PreviewAutomationEvaluationError);
-export const isPreviewAutomationInvalidSelectorError = Schema.is(
-  PreviewAutomationInvalidSelectorError,
-);
 
 /** What a guest reports about a person signing in. The password never leaves the desktop. */
 export type SignInSignal =
@@ -9580,6 +10033,8 @@ export class PreviewManager extends Context.Service<
       colorScheme: DesktopPreviewColorScheme,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly openDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly toggleDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly clearDiagnostics: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly clearCookies: () => Effect.Effect<void, PreviewManagerError>;
     readonly clearCache: () => Effect.Effect<void, PreviewManagerError>;
     /** Forget every site remembered by "Allow for this domain". */
@@ -9595,6 +10050,11 @@ export class PreviewManager extends Context.Service<
     readonly answerDownloadApproval: (
       id: string,
       decision: "allow-domain" | "allow-once" | "deny",
+    ) => Effect.Effect<void>;
+    /** The server's controller for a tab, relayed by the renderer (see setTabController in the bridge). */
+    readonly setTabController: (
+      tabId: string,
+      controller: "agent" | "user" | null,
     ) => Effect.Effect<void>;
     readonly setAnnotationTheme: (
       theme: DesktopPreviewAnnotationTheme,
@@ -9634,6 +10094,7 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<DesktopPreviewAutomationStatus, PreviewManagerError>;
     readonly automationSnapshot: (
       tabId: string,
+      thumbnail?: true,
     ) => Effect.Effect<PreviewAutomationSnapshot, PreviewManagerError>;
     readonly automationClick: (
       tabId: string,
@@ -9657,7 +10118,9 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly fillPasswordForPerson: (
       tabId: string,
+      origin: string,
       secret: string,
+      username?: string,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly setAccountPrompts: (
       tabId: string,
@@ -9775,6 +10238,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     hardReload: operations.hardReload,
     setColorScheme: operations.setColorScheme,
     openDevTools: operations.openDevTools,
+    toggleDevTools: operations.toggleDevTools,
+    clearDiagnostics: operations.clearDiagnostics,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* () {
       yield* browserSession
         .clearCookies()
@@ -9811,6 +10276,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     revealArtifact: operations.revealArtifact,
     revealDownload: operations.revealDownload,
     answerDownloadApproval: operations.answerDownloadApproval,
+    setTabController: operations.setTabController,
     copyArtifactToClipboard: operations.copyArtifactToClipboard,
     openPictureInPicture: operations.openPictureInPicture,
     closePictureInPicture: operations.closePictureInPicture,

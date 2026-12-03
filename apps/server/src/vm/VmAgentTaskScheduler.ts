@@ -14,6 +14,7 @@ import {
   type VmAgentId,
   VmAgentTaskRunId,
 } from "@t3tools/contracts";
+import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +28,8 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 
+import { startedChatInteractionModeFrom } from "../agentMode/agentModeSettings.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
 import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "../orchestration/agentModeContinuation.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
@@ -196,6 +199,7 @@ export const make = Effect.gen(function* () {
   const agents = yield* VmAgentStore;
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const serverSettings = yield* ServerSettingsService;
   const store = yield* VmAgentWorkspaceStore;
   const collaboration = yield* VmAgentCollaborationStore;
   const collaborationUpdates = yield* VmAgentCollaboration;
@@ -232,6 +236,7 @@ export const make = Effect.gen(function* () {
     status: "completed" | "failed" | "cancelled",
     detail: string,
   ) {
+    if (task.schedule !== null) return;
     const snapshot = yield* workspace
       .snapshot(task.vmAgentId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -287,7 +292,10 @@ export const make = Effect.gen(function* () {
           ? ("cancelled" as const)
           : ("failed" as const);
     const completedAt = yield* nowIso;
-    const summary = observation.assistantText?.trim().slice(0, 4_000) || null;
+    const rawSummary = observation.assistantText
+      ? stripAgentStopToken(observation.assistantText).slice(0, 4_000)
+      : "";
+    const summary = rawSummary.length > 0 ? rawSummary : null;
     const failureDetail =
       status === "completed"
         ? null
@@ -295,9 +303,8 @@ export const make = Effect.gen(function* () {
             0,
             4_000,
           );
-    // Persist the deduplicated notification before terminalizing the run. If
-    // the process exits between them, startup still observes the active run
-    // and retries; reversing the order would permanently lose the alert.
+    // Persist any manual-task notification before terminalizing the run, so
+    // recovery can retry it if the process exits between the two writes.
     const task = yield* getTask(observation.run);
     if (task) {
       yield* createRunNotification(
@@ -502,6 +509,7 @@ export const make = Effect.gen(function* () {
           yield* failRun(task, run, new Error("The source agent chat is not projected."));
           return;
         }
+        const workerMode = yield* startedChatInteractionModeFrom(serverSettings);
         threadId =
           delegated.value.workerThreadId === null
             ? ThreadId.make(`delegation-worker:${delegated.value.delegationId}`)
@@ -523,7 +531,7 @@ export const make = Effect.gen(function* () {
             }),
             modelSelection: sourceThread.value.modelSelection,
             runtimeMode: sourceThread.value.runtimeMode,
-            interactionMode: "agent",
+            interactionMode: workerMode,
             isSideChat: true,
             sideChatParentThreadId: source.value.threadId,
             createdAt: startedAt,
@@ -537,7 +545,7 @@ export const make = Effect.gen(function* () {
           });
         }
         runtimeMode = sourceThread.value.runtimeMode;
-        interactionMode = "agent";
+        interactionMode = workerMode;
       }
       yield* store.setRunRunning({ runId: run.runId, messageId, startedAt });
       if (Option.isSome(delegated)) {

@@ -793,6 +793,44 @@ describe("applyThreadDetailEvent", () => {
         },
       );
 
+    it("drops a message the person erased", () => {
+      const kept = {
+        id: MessageId.make("kept"),
+        role: "user" as const,
+        text: "keep me",
+        turnId: null,
+        streaming: false,
+        createdAt: baseThread.createdAt,
+        updatedAt: baseThread.createdAt,
+      };
+      const erased = { ...kept, id: MessageId.make("erased"), text: "my secret" };
+      const result = applyThreadDetailEvent(
+        { ...baseThread, messages: [kept, erased] },
+        {
+          ...baseEventFields,
+          sequence: 500,
+          occurredAt: baseThread.updatedAt,
+          aggregateKind: "thread",
+          aggregateId: baseThread.id,
+          type: "thread.activity-appended",
+          payload: {
+            threadId: baseThread.id,
+            activity: {
+              id: EventId.make("message-erased:erased"),
+              tone: "info",
+              kind: "message.erased",
+              summary: "Message deleted",
+              payload: { messageId: "erased" },
+              turnId: null,
+              createdAt: baseThread.createdAt,
+            },
+          },
+        },
+      );
+      expect(result.kind).toBe("updated");
+      if (result.kind === "updated") expect(result.thread.messages).toEqual([kept]);
+    });
+
     it("releases hundreds of superseded output frames when a tool completes", () => {
       const started = toolActivity("start", "tool.started");
       const updates = Array.from({ length: 250 }, (_, i) => ({

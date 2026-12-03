@@ -25,11 +25,15 @@ export function installRootErrorAutoRetry(input: {
   readonly window: RetryWindow;
   readonly document: RetryDocument;
   readonly retry: () => void;
+  readonly intervalMs?: number;
 }): () => void {
   const retryIfVisible = () => {
     if (input.document.visibilityState === "visible") input.retry();
   };
-  const interval = input.window.setInterval(retryIfVisible, ROOT_ERROR_RETRY_INTERVAL_MS);
+  const interval = input.window.setInterval(
+    retryIfVisible,
+    input.intervalMs ?? ROOT_ERROR_RETRY_INTERVAL_MS,
+  );
   input.window.addEventListener("online", retryIfVisible);
   input.document.addEventListener("visibilitychange", retryIfVisible);
   return () => {

@@ -15,7 +15,9 @@ import * as DesktopClientSettings from "./DesktopClientSettings.ts";
 const clientSettings: ClientSettings = {
   agentDesktopNotificationsEnabled: false,
   agentStackEnabled: true,
+  askFewerQuestions: false,
   autoOpenPlanSidebar: false,
+  followUpSuggestionsEnabled: true,
   autoSendVoiceTranscription: false,
   callPhoneLine: true,
   voiceTranscriptionCorrectionEnabled: false,
@@ -42,6 +44,9 @@ const clientSettings: ClientSettings = {
   sidebarV2ConfiguredByUser: false,
   soundCues: true,
   soundCueVolume: 100,
+  taskCompletionSound: true,
+  taskCompletionSoundVolume: 75,
+  taskCompletionSoundWhen: "always",
   timestampFormat: "24-hour",
   wordWrap: true,
 };

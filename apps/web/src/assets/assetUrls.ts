@@ -1,8 +1,12 @@
 import { bytesToBase64 } from "@t3tools/shared/base64";
 import { useAtomValue } from "@effect/atom-react";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import {
+  assetThumbnailUrl,
+  resolveAssetUrl,
+  type AssetThumbnailSize,
+} from "@t3tools/client-runtime/state/assets";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult } from "effect/unstable/reactivity";
+import * as Cause from "effect/Cause";
 import { useMemo } from "react";
 
 import { assetEnvironment } from "~/state/assets";
@@ -87,6 +91,50 @@ export function resolveDisplayArtifactUrl(
   }
 }
 
+const DISPLAYED_IMAGE_MEMORY = 1_000;
+const displayedImages = new Set<string>();
+
+/**
+ * Remembers an image link the page has drawn, so the enlarged viewer can show
+ * that copy at once, from the browser's cache, while a larger one loads.
+ */
+export function markDisplayedImage(url: string): void {
+  displayedImages.delete(url);
+  displayedImages.add(url);
+  if (displayedImages.size > DISPLAYED_IMAGE_MEMORY) {
+    const oldest = displayedImages.values().next();
+    if (!oldest.done) displayedImages.delete(oldest.value);
+  }
+}
+
+export function wasImageDisplayed(url: string): boolean {
+  return displayedImages.has(url);
+}
+
+/**
+ * A display link for a smaller copy of the image (see `assetThumbnailUrl`).
+ * The desktop app loads a host's images through its own proxy, which forwards
+ * only the link inside it, so the size goes on that inner link.
+ */
+export function displayAssetThumbnailUrl(
+  displayUrl: string,
+  size: AssetThumbnailSize = "tile",
+): string {
+  try {
+    const url = new URL(displayUrl);
+    if (DESKTOP_RENDERER_PROTOCOLS.has(url.protocol)) {
+      if (url.pathname !== DESKTOP_REMOTE_ASSET_PROXY_PATH) return displayUrl;
+      const inner = url.searchParams.get("url");
+      if (inner === null) return displayUrl;
+      url.searchParams.set("url", assetThumbnailUrl(inner, size));
+      return url.toString();
+    }
+  } catch {
+    return displayUrl;
+  }
+  return assetThumbnailUrl(displayUrl, size);
+}
+
 export function withAssetRevision(url: string, revision: string): string {
   const normalizedRevision = revision.trim();
   if (normalizedRevision.length === 0) return url;
@@ -101,7 +149,11 @@ export function withAssetRevision(url: string, revision: string): string {
 
 export type AssetUrlState =
   | { readonly _tag: "Loading" }
-  | { readonly _tag: "Failure" }
+  | {
+      readonly _tag: "Failure";
+      /** The host found nothing at the path, rather than refusing or failing to look. */
+      readonly notFound?: boolean;
+    }
   | {
       readonly _tag: "Success";
       readonly url: string;
@@ -122,7 +174,17 @@ export function useAssetUrlState(
     }),
   );
   if (result._tag === "Failure") {
-    return { _tag: "Failure" };
+    if (result.waiting) {
+      return { _tag: "Loading" };
+    }
+    const cause: unknown = Cause.squash(result.cause);
+    const notFound =
+      typeof cause === "object" &&
+      cause !== null &&
+      "_tag" in cause &&
+      (cause._tag === "AssetWorkspaceAssetNotFoundError" ||
+        cause._tag === "AssetAttachmentNotFoundError");
+    return { _tag: "Failure", notFound };
   }
   if (preparedConnection._tag === "None" || result._tag !== "Success") {
     return { _tag: "Loading" };
@@ -149,10 +211,10 @@ export function useAssetUrl(environmentId: EnvironmentId, resource: AssetResourc
   return result.url;
 }
 
-export function useAssetUrls(
+export function useAssetUrlStates(
   environmentId: EnvironmentId,
   resources: ReadonlyArray<AssetResource>,
-): ReadonlyArray<string | null> {
+): ReadonlyArray<AssetUrlState> {
   const preparedConnection = usePreparedConnection(environmentId);
   const results = useAtomValue(
     assetEnvironment.createUrls({
@@ -162,16 +224,47 @@ export function useAssetUrls(
   );
   return useMemo(
     () =>
-      preparedConnection._tag === "None"
-        ? resources.map(() => null)
-        : results.map((result) =>
-            AsyncResult.isSuccess(result)
-              ? resolveDisplayAssetUrl(
-                  preparedConnection.value.httpBaseUrl,
-                  result.value.relativeUrl,
-                )
-              : null,
-          ),
-    [preparedConnection, resources, results],
+      results.map((result): AssetUrlState => {
+        if (result._tag === "Failure") {
+          if (result.waiting) {
+            return { _tag: "Loading" };
+          }
+          const cause: unknown = Cause.squash(result.cause);
+          const notFound =
+            typeof cause === "object" &&
+            cause !== null &&
+            "_tag" in cause &&
+            (cause._tag === "AssetWorkspaceAssetNotFoundError" ||
+              cause._tag === "AssetAttachmentNotFoundError");
+          return { _tag: "Failure", notFound };
+        }
+        if (preparedConnection._tag === "None" || result._tag !== "Success") {
+          return { _tag: "Loading" };
+        }
+        const url = resolveDisplayAssetUrl(
+          preparedConnection.value.httpBaseUrl,
+          result.value.relativeUrl,
+        );
+        return url === null
+          ? { _tag: "Failure" }
+          : {
+              _tag: "Success",
+              url,
+              expiresAt: result.value.expiresAt,
+              baseUrl: preparedConnection.value.httpBaseUrl,
+            };
+      }),
+    [preparedConnection, results],
+  );
+}
+
+export function useAssetUrls(
+  environmentId: EnvironmentId,
+  resources: ReadonlyArray<AssetResource>,
+): ReadonlyArray<string | null> {
+  const states = useAssetUrlStates(environmentId, resources);
+  return useMemo(
+    () => states.map((state) => (state._tag === "Success" ? state.url : null)),
+    [states],
   );
 }

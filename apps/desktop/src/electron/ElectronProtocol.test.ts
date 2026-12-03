@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Exercise the real local socket path on an ephemeral port.
+import * as NodeHttp from "node:http";
 import { beforeEach, vi } from "vite-plus/test";
 
 const { appOnMock, appOffMock, fromPartitionMock, handleMock, netFetchMock, unhandleMock } =
@@ -12,7 +14,20 @@ const { appOnMock, appOffMock, fromPartitionMock, handleMock, netFetchMock, unha
     netFetchMock: vi.fn(),
     unhandleMock: vi.fn(),
   }));
+const httpsRequestMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      url: URL,
+      options: NodeHttp.RequestOptions,
+      onResponse: (response: NodeHttp.IncomingMessage) => void,
+    ) => NodeHttp.ClientRequest
+  >(),
+);
 
+vi.mock("node:https", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:https")>()),
+  request: httpsRequestMock,
+}));
 vi.mock("electron", () => ({
   app: { on: appOnMock, off: appOffMock },
   net: { fetch: netFetchMock },
@@ -28,6 +43,7 @@ describe("ElectronProtocol", () => {
     appOffMock.mockReset();
     fromPartitionMock.mockReset();
     handleMock.mockReset();
+    httpsRequestMock.mockReset();
     netFetchMock.mockReset();
     unhandleMock.mockReset();
   });
@@ -245,6 +261,128 @@ describe("ElectronProtocol", () => {
     }).pipe(Effect.provide(ElectronProtocol.layer)),
   );
 
+  it.effect("streams local and tailnet assets when Electron's network loader is stalled", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = NodeHttp.createServer((request, response) => {
+          assert.isUndefined(request.headers.authorization);
+          assert.isUndefined(request.headers.cookie);
+          if (request.url === "/assets/SimulatorSurface-sample.js") {
+            response.writeHead(200, { "content-type": "text/javascript" });
+            response.end("export default function SimulatorSurface() {}");
+            return;
+          }
+          if (request.url?.endsWith("image.png")) {
+            response.writeHead(206, {
+              "content-type": "image/png",
+              "content-range": "bytes 0-4/10",
+            });
+            response.end(request.headers.range === "bytes=0-4" ? "image" : "missing range");
+            return;
+          }
+          response.writeHead(200, { "content-type": "text/html" });
+          response.end('<img src="image.png">');
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+          ),
+          () => Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+        );
+        const address = server.address();
+        if (address === null || typeof address === "string")
+          throw new Error("No test server port.");
+        const origin = new URL(`http://127.0.0.1:${address.port}`);
+        const signedRoot = new URL("/api/assets/payload.signature/", origin);
+        const tailnetRoot = new URL(signedRoot.pathname, "https://studio.example.ts.net");
+        const encoded = Buffer.from(signedRoot.href).toString("base64url");
+        const tailnetEncoded = Buffer.from(tailnetRoot.href).toString("base64url");
+        const image = new URL("image.png", signedRoot);
+        const tailnetImage = new URL("image.png", tailnetRoot);
+        httpsRequestMock.mockImplementation((url, options, onResponse) =>
+          NodeHttp.request(new URL(url.pathname, origin), { ...options, agent: false }, onResponse),
+        );
+        netFetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+        const observed = yield* Effect.gen(function* () {
+          const protocol = yield* ElectronProtocol.ElectronProtocol;
+          yield* protocol.registerDesktopProtocol({
+            scheme: "sollacode",
+            targetOrigin: origin,
+            backendOrigin: origin,
+          });
+          const handler: (request: Request) => Promise<Response> = handleMock.mock.calls[0]![1];
+          return yield* Effect.promise(async () => {
+            const responses = await Promise.all([
+              handler(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent(image.href)}`,
+                  {
+                    headers: {
+                      range: "bytes=0-4",
+                      authorization: "Bearer not-forwarded",
+                      cookie: "session=not-forwarded",
+                    },
+                  },
+                ),
+              ),
+              handler(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encoded}/index.html`,
+                ),
+              ),
+              handler(new Request("sollacode://app/assets/SimulatorSurface-sample.js")),
+              handler(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent(tailnetImage.href)}`,
+                  { headers: { range: "bytes=0-4", authorization: "Bearer not-forwarded" } },
+                ),
+              ),
+              handler(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${tailnetEncoded}/index.html`,
+                ),
+              ),
+            ]);
+            const [thumbnail, artifact, chunk, remoteThumbnail, remoteArtifact] = responses;
+            return {
+              range: thumbnail.headers.get("content-range"),
+              rangeStatus: thumbnail.status,
+              image: await thumbnail.text(),
+              artifact: await artifact.text(),
+              chunk: await chunk.text(),
+              chunkPolicy: chunk.headers.get("content-security-policy")?.includes("script-src"),
+              remoteRange: remoteThumbnail.headers.get("content-range"),
+              remoteRangeStatus: remoteThumbnail.status,
+              remoteImage: await remoteThumbnail.text(),
+              remoteArtifact: await remoteArtifact.text(),
+              remoteArtifactPolicy: remoteArtifact.headers
+                .get("content-security-policy")
+                ?.includes("connect-src 'none'"),
+            };
+          });
+        });
+        assert.deepEqual(observed, {
+          range: "bytes 0-4/10",
+          rangeStatus: 206,
+          image: "image",
+          artifact: '<img src="image.png">',
+          chunk: "export default function SimulatorSurface() {}",
+          chunkPolicy: true,
+          remoteRange: "bytes 0-4/10",
+          remoteRangeStatus: 206,
+          remoteImage: "image",
+          remoteArtifact: '<img src="image.png">',
+          remoteArtifactPolicy: true,
+        });
+        assert.sameMembers(
+          httpsRequestMock.mock.calls.map(([url]) => url.href),
+          [tailnetImage.href, new URL("index.html", tailnetRoot).href],
+        );
+        assert.equal(netFetchMock.mock.calls.length, 0);
+      }),
+    ).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
+
   it("rejects artifact bundle targets outside one signed asset capability", () => {
     const signedRoot = "https://environment.example/api/assets/payload.signature/";
     const encodedRoot = Buffer.from(signedRoot).toString("base64url");
@@ -356,7 +494,7 @@ describe("ElectronProtocol", () => {
       netFetchMock.mockImplementation(async () => new Response("default session"));
       const freshFetchMock = vi.fn(async () => new Response("fresh session"));
       fromPartitionMock.mockReturnValue({ fetch: freshFetchMock });
-      const asset = encodeURIComponent("http://127.0.0.1:3773/api/assets/signed-token/image.png");
+      const asset = encodeURIComponent("https://host.example/api/assets/signed-token/image.png");
       const assetRequest = () =>
         new Request(
           `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${asset}`,
@@ -486,5 +624,71 @@ describe("ElectronProtocol", () => {
     ]);
     assert.deepEqual(directives["style-src"], ["'self'", "sollacode:", "'unsafe-inline'"]);
     assert.deepEqual(directives["font-src"], ["'self'", "sollacode:", "data:"]);
+  });
+  describe("fetchRemoteWithDeadline", () => {
+    const assetRequest = () =>
+      new Request("sollacode://app/__solla/remote-asset?url=x", {
+        headers: { accept: "image/*", range: "bytes=0-" },
+      });
+
+    it("answers 504 when a stalled loader ignores abort, without retrying", async () => {
+      const stalled = vi.fn(() => new Promise<Response>(() => {}));
+      const response = await ElectronProtocol.fetchRemoteWithDeadline(
+        stalled,
+        "https://host.example/api/assets/t.s/a.png",
+        assetRequest(),
+        20,
+      );
+      assert.equal(response.status, 504);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.include(await response.text(), "took too long to respond");
+      assert.equal(stalled.mock.calls.length, 1);
+    });
+
+    it("passes a response through and forwards only the safe request headers", async () => {
+      let seen: RequestInit | undefined;
+      const response = await ElectronProtocol.fetchRemoteWithDeadline(
+        async (_url, init) => {
+          seen = init;
+          return new Response("image", { status: 206 });
+        },
+        "https://host.example/api/assets/t.s/a.png",
+        assetRequest(),
+        1_000,
+      );
+      assert.equal(response.status, 206);
+      assert.equal(await response.text(), "image");
+      assert.equal(seen?.redirect, "error");
+      assert.equal(new Headers(seen?.headers).get("range"), "bytes=0-");
+      assert.isFalse(seen?.signal?.aborted);
+    });
+
+    it("aborts the upstream fetch when the page lets the request go", async () => {
+      const page = new AbortController();
+      const request = new Request("sollacode://app/__solla/remote-asset?url=x", {
+        signal: page.signal,
+      });
+      let upstream: AbortSignal | undefined;
+      const pending = ElectronProtocol.fetchRemoteWithDeadline(
+        (_url, init) => {
+          upstream = init.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          });
+        },
+        "https://host.example/api/assets/t.s/a.png",
+        request,
+        10_000,
+      );
+      page.abort();
+      const failure = await pending.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      assert.instanceOf(failure, Error);
+      assert.isTrue(upstream?.aborted);
+    });
   });
 });

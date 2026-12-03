@@ -67,6 +67,8 @@ function mapSessionRpcError(error: InitialConfigError | ProbeError): ConnectionA
   }
 }
 
+const REMOTE_PING_MISSES_BEFORE_TIMEOUT = 3;
+
 /** The primary environment on this machine: its socket cannot be half-open. */
 export function isLocalPrimarySocket(
   connection: Pick<PreparedConnection, "socketUrl" | "target">,
@@ -116,7 +118,13 @@ export const make = Effect.gen(function* () {
       // detected — including the primary environment when it is reached over
       // the network (a phone opening the host's Tailscale URL), where a
       // socket that stopped delivering left threads "Catching up" forever.
-      ...(isLocalPrimarySocket(connection) ? { onPingTimeout: Effect.never } : {}),
+      // A network socket is dropped only after three heartbeats (15-20 s)
+      // with no frame at all. One missed pong dropped phones talking to a
+      // host that was busy for a few seconds, and every reconnect made it
+      // busier with the work of a fresh connection.
+      ...(isLocalPrimarySocket(connection)
+        ? { onPingTimeout: Effect.never }
+        : { pingMissesBeforeTimeout: REMOTE_PING_MISSES_BEFORE_TIMEOUT }),
     });
     const socketLayer = Socket.layerWebSocket(connection.socketUrl, {
       openTimeout: SOCKET_OPEN_TIMEOUT,

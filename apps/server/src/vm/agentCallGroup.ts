@@ -18,7 +18,6 @@ import {
 /** Delegated work runs in these threads; they answer only the agent that delegated. */
 const DELEGATION_WORKER_THREAD_PREFIX = "delegation-worker:";
 const ROSTER_MAX_ENTRIES = 30;
-const ROSTER_MAX_CHATS = 12;
 /** Total characters of names the voice's instructions carry. */
 const ROSTER_MAX_NAME_CHARS = 1_500;
 /** A chat title longer than this is cut: nobody says more of it aloud. */
@@ -60,60 +59,40 @@ export function unjoinableThreadReason(threadId: string): string | null {
 
 /**
  * Who a call's voice is told it can transfer the person to or add: the
- * host's other agents that are not stopped, then the person's most recently
- * active chats (not archived, internal, side chats or agents' own chats).
+ * host's other agents that are not stopped. Plain chats never join a call.
  * Bounded in entries and characters; a name that sounds like one already
- * listed, or like the agent called, is dropped, so agents win.
+ * listed, or like the agent called, is dropped.
  */
 export function callRoster(input: {
   readonly agent: Pick<VmAgent, "vmAgentId" | "name">;
   readonly agents: ReadonlyArray<Pick<VmAgent, "vmAgentId" | "name" | "status" | "threadId">>;
-  readonly threads: ReadonlyArray<
-    Pick<OrchestrationThreadShell, "id" | "title" | "archivedAt" | "isSideChat" | "updatedAt">
-  >;
 }): AgentCallRoster {
   const entries: AgentCallRosterEntry[] = [];
   const seen = new Set([spokenKey(input.agent.name)]);
   let chars = 0;
-  const offer = (entry: AgentCallRosterEntry) => {
-    const key = spokenKey(entry.name);
+  for (const other of input.agents) {
+    if (other.vmAgentId === input.agent.vmAgentId || other.status === "stopped" || !other.threadId)
+      continue;
+    const name = cleanName(other.name);
+    const key = spokenKey(name);
     if (
       !key ||
       seen.has(key) ||
       entries.length >= ROSTER_MAX_ENTRIES ||
-      chars + entry.name.length > ROSTER_MAX_NAME_CHARS
+      chars + name.length > ROSTER_MAX_NAME_CHARS
     )
-      return false;
+      continue;
     seen.add(key);
-    entries.push(entry);
-    chars += entry.name.length;
-    return true;
-  };
-  for (const other of input.agents)
-    if (other.vmAgentId !== input.agent.vmAgentId && other.status !== "stopped" && other.threadId)
-      offer({ name: cleanName(other.name), threadId: other.threadId, vmAgentId: other.vmAgentId });
-  const agentThreads = new Set(input.agents.map((other) => other.threadId));
-  const chats = input.threads
-    .filter(
-      (thread) =>
-        thread.archivedAt === null &&
-        thread.isSideChat !== true &&
-        !agentThreads.has(thread.id) &&
-        unjoinableThreadReason(thread.id) === null,
-    )
-    .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  let added = 0;
-  for (const thread of chats) {
-    if (added >= ROSTER_MAX_CHATS) break;
-    if (offer({ name: cleanName(thread.title), threadId: thread.id, vmAgentId: null })) added++;
+    entries.push({ name, threadId: other.threadId, vmAgentId: other.vmAgentId });
+    chars += name.length;
   }
   return { entries };
 }
 
 /**
- * The participant a chat joins a call as, or why it can't: it must exist,
- * not be archived, and not be internal. An agent's main chat joins under the
- * agent's name; any other chat under its title.
+ * The participant a chat joins a call as, or why it can't: it must be an
+ * agent's main chat that exists and is not archived. It joins under the
+ * agent's name. Plain chats are refused: only agents join calls.
  */
 export function callParticipantFor(input: {
   readonly threadId: ThreadId;
@@ -126,13 +105,12 @@ export function callParticipantFor(input: {
   if (input.thread === null) return { refusal: "That chat no longer exists." };
   if (input.thread.archivedAt !== null)
     return { refusal: "That chat is archived. Unarchive it to add it to a call." };
-  return input.agent === null
-    ? { threadId: input.threadId, title: cleanName(input.thread.title), vmAgentId: null }
-    : {
-        threadId: input.threadId,
-        title: cleanName(input.agent.name),
-        vmAgentId: input.agent.vmAgentId,
-      };
+  if (input.agent === null) return { refusal: "Only agents can join a call." };
+  return {
+    threadId: input.threadId,
+    title: cleanName(input.agent.name),
+    vmAgentId: input.agent.vmAgentId,
+  };
 }
 
 const GROUP_WORD = String.raw`(?:everyone|everybody|guys|folks)(?![\p{L}\p{N}'])`;

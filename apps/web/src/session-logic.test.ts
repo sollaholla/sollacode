@@ -411,10 +411,42 @@ describe("derivePendingUserInputs", () => {
     expect(derivePendingUserInputs(activities)).toEqual([]);
   });
 
-  it("drops a request left behind by a follow-up message", () => {
-    // Answering by sending a message instead of filling the form ends the turn
-    // that was waiting. Nothing emits `user-input.resolved` for it, so the form
-    // stayed on screen looking live and took answers that could never land.
+  it("puts the current turn's question ahead of one left by an earlier turn", () => {
+    const question = (id: string, turnId: string, createdAt: string) =>
+      makeActivity({
+        id,
+        kind: "user-input.requested",
+        turnId,
+        createdAt,
+        payload: {
+          requestId: id,
+          questions: [
+            {
+              id: "q",
+              header: "Q",
+              question: "Which?",
+              options: [{ label: "A", description: "a" }],
+            },
+          ],
+        },
+      });
+    const activities = [
+      question("req-old", "turn-1", "2026-01-01T00:00:00.000Z"),
+      question("req-live", "turn-2", "2026-01-01T00:05:00.000Z"),
+    ];
+    expect(derivePendingUserInputs(activities).map((p) => p.requestId)).toEqual([
+      "req-old",
+      "req-live",
+    ]);
+    expect(
+      derivePendingUserInputs(activities, TurnId.make("turn-2")).map((p) => p.requestId),
+    ).toEqual(["req-live", "req-old"]);
+  });
+
+  it("keeps a question answerable after the turn that asked it has ended", () => {
+    // A restart, interrupt or follow-up ends the asking turn and its provider
+    // callback, but the server delivers the answer as the next message, so the
+    // question must stay on screen: the sidebar still shows the thread asking.
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
         id: "user-input-open",
@@ -435,33 +467,59 @@ describe("derivePendingUserInputs", () => {
           ],
         },
       }),
-    ];
-
-    expect(derivePendingUserInputs(activities, TurnId.make("turn-1"))).toHaveLength(1);
-    // The follow-up opened turn-2; the request belongs to a turn that is over.
-    expect(derivePendingUserInputs(activities, TurnId.make("turn-2"))).toEqual([]);
-  });
-
-  it("keeps a request that carries no turn of its own", () => {
-    const activities: OrchestrationThreadActivity[] = [
       makeActivity({
-        id: "user-input-open",
-        kind: "user-input.requested",
-        payload: {
-          requestId: "req-user-input-1",
-          questions: [
-            {
-              id: "mode",
-              header: "Mode",
-              question: "Which mode?",
-              options: [{ label: "Fast", description: "Skim it" }],
-            },
-          ],
-        },
+        id: "later-turn-work",
+        kind: "tool.completed",
+        turnId: "turn-2",
+        payload: {},
       }),
     ];
 
-    expect(derivePendingUserInputs(activities, TurnId.make("turn-9"))).toHaveLength(1);
+    expect(derivePendingUserInputs(activities).map((pending) => pending.requestId)).toEqual([
+      "req-user-input-1",
+    ]);
+  });
+
+  it("parses responseApproval metadata on pending user-input cards and clears it when resolved", () => {
+    const requestId = "response-approval:assistant:msg-42";
+    const prompt = {
+      messageId: "assistant:msg-42",
+      question: "Should I proceed?",
+      context: "The staging deploy is ready.\n\nShould I proceed?",
+    };
+    const requested = makeActivity({
+      id: "response-approval-req",
+      kind: "user-input.requested",
+      tone: "approval",
+      summary: "Waiting for approval",
+      payload: {
+        requestId,
+        responseApproval: prompt,
+        questions: [
+          {
+            id: "t3_response_approval",
+            header: "Waiting for approval",
+            question: prompt.context,
+            options: [
+              { label: "Approve", description: "Approve and proceed." },
+              { label: "Dismiss", description: "Dismiss card." },
+            ],
+          },
+        ],
+      },
+    });
+
+    const open = derivePendingUserInputs([requested]);
+    expect(open).toHaveLength(1);
+    expect(open[0]?.responseApproval).toEqual(prompt);
+
+    const resolved = makeActivity({
+      id: "response-approval-res",
+      kind: "user-input.resolved",
+      createdAt: "2026-02-23T00:01:00.000Z",
+      payload: { requestId, answers: { t3_response_approval: "Dismiss" } },
+    });
+    expect(derivePendingUserInputs([requested, resolved])).toEqual([]);
   });
 });
 describe("deriveTaskListState", () => {
@@ -800,6 +858,47 @@ describe("workEntryIndicatesToolFailure", () => {
 });
 
 describe("deriveWorkLogEntries", () => {
+  it("keeps queued-message hand-offs out of the log; the queue panel shows them", () => {
+    expect(
+      deriveWorkLogEntries([
+        makeActivity({
+          id: "steered",
+          kind: "provider.queue.steered",
+          summary: "Queued message handed to the running turn",
+          payload: { messageIds: ["held-user-message:a"] },
+        }),
+        makeActivity({
+          id: "returned",
+          kind: "provider.queue.steer-returned",
+          summary: "Queued message waiting again",
+          payload: { messageIds: ["held-user-message:a"] },
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("shows Agent mode's actual answer once, in place of the generic resolution", () => {
+    const entries = deriveWorkLogEntries([
+      makeActivity({
+        id: "resolved",
+        kind: "user-input.resolved",
+        summary: "User input submitted",
+        payload: { requestId: "input-1" },
+      }),
+      makeActivity({
+        id: "auto-answer",
+        kind: "user-input.auto-answered",
+        summary: "Answered by Agent mode",
+        payload: { requestId: "input-1", detail: "Keep existing settings" },
+      }),
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      label: "Answered by Agent mode",
+      detail: "Keep existing settings",
+    });
+  });
+
   it("reads saved OpenCode commands and failed exit codes from nested state", () => {
     const [entry] = deriveWorkLogEntries([
       makeActivity({
@@ -855,6 +954,19 @@ describe("deriveWorkLogEntries", () => {
     expect(entries).toEqual([]);
   });
 
+  it("leaves answered approvals out of the log — the tool's own row shows how it ended", () => {
+    const entries = deriveWorkLogEntries([
+      makeActivity({
+        id: "auto-approved",
+        kind: "approval.resolved",
+        tone: "approval",
+        summary: "Approval resolved",
+        payload: { requestId: "request-1", requestType: "mcp_tool_call", decision: "accept" },
+      }),
+    ]);
+    expect(entries).toEqual([]);
+  });
+
   it("keeps the provider retry marker out of the log — the Working row already says it", () => {
     const entries = deriveWorkLogEntries([
       makeActivity({
@@ -885,6 +997,25 @@ describe("deriveWorkLogEntries", () => {
     expect(entry?.tone).toBe("thinking");
     expect(entry?.label).toBe("Thinking");
     expect(workEntryIndicatesToolSuccess(entry!)).toBe(false);
+  });
+
+  it("shows a picture Antigravity read in its row, from a raw or an already-read payload", () => {
+    const path = "/Users/me/site/out/crops.png";
+    const raw = { data: { name: "read_file", arguments: { Path: path } } };
+    const stored = {
+      itemType: "dynamic_tool_call",
+      title: "Read file",
+      data: { name: "read_file", arguments: { Path: path }, kind: "read", path },
+    };
+    for (const [id, payload] of [
+      ["raw", raw],
+      ["stored", stored],
+    ] as const) {
+      const [entry] = deriveWorkLogEntries([
+        makeActivity({ id, kind: "tool.completed", summary: "read_file", tone: "tool", payload }),
+      ]);
+      expect(entry).toMatchObject({ readImagePath: path, itemType: "image_view" });
+    }
   });
 
   it("hides generic Generating reasoning status while keeping useful reasoning/status rows", () => {
@@ -993,6 +1124,57 @@ describe("deriveWorkLogEntries", () => {
 
     const entries = deriveWorkLogEntries(activities);
     expect(entries.map((entry) => entry.id)).toEqual(["tool-complete"]);
+  });
+
+  it("attaches live fileChangeDiff and preserves it when tool.updated merges into tool.completed", () => {
+    const activities: OrchestrationThreadActivity[] = [
+      makeActivity({
+        id: "edit-updated",
+        sequence: 1,
+        createdAt: "2026-02-23T00:00:01.000Z",
+        kind: "tool.updated",
+        summary: "Edit file",
+        payload: {
+          itemType: "file_change",
+          status: "inProgress",
+          title: "Edit file",
+          data: {
+            toolCallId: "call_edit_1",
+            name: "edit_file",
+            arguments: {
+              Path: "src/App.tsx",
+              Target: "const count = 1;\n",
+              Replacement: "const count = 2;\n",
+            },
+          },
+        },
+      }),
+      makeActivity({
+        id: "edit-completed",
+        sequence: 2,
+        createdAt: "2026-02-23T00:00:02.000Z",
+        kind: "tool.completed",
+        summary: "Edit file",
+        payload: {
+          itemType: "file_change",
+          status: "completed",
+          title: "Edit file",
+          detail: "Made 1 replacement",
+          data: {
+            toolCallId: "call_edit_1",
+          },
+        },
+      }),
+    ];
+
+    const entries = deriveWorkLogEntries(activities);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.fileChangeDiff).toMatchObject({
+      additions: 1,
+      deletions: 1,
+      files: [{ path: "src/App.tsx", additions: 1, deletions: 1, kind: "edit" }],
+    });
+    expect(entries[0]?.changedFiles).toEqual(["src/App.tsx"]);
   });
 
   it("omits task.started but shows task.progress and task.completed", () => {
@@ -2288,6 +2470,176 @@ describe("deriveTimelineEntries", () => {
         implementationThreadId: null,
       },
     });
+  });
+});
+
+describe("deriveWorkLogEntries Antigravity commands", () => {
+  const toolCallId = "turn-1:step:3";
+  const started = makeActivity({
+    id: "antigravity:agy:turn-1:step:3:running",
+    kind: "tool.updated",
+    summary: "Run command",
+    sequence: 1,
+    payload: {
+      itemType: "command_execution",
+      title: "Run command",
+      status: "inProgress",
+      data: { toolCallId, name: "run_command", arguments: { CommandLine: "make build" } },
+    },
+  });
+
+  it("carries the live tail on the running row and drops it once the command ends", () => {
+    const live = {
+      ...started,
+      payload: {
+        ...(started.payload as Record<string, unknown>),
+        detail: "linking",
+        data: {
+          toolCallId,
+          name: "run_command",
+          arguments: { CommandLine: "make build" },
+          output: "compiling\nlinking",
+          live: true,
+        },
+      },
+    };
+    const [running] = deriveWorkLogEntries([live]);
+    expect(running).toMatchObject({
+      command: "make build",
+      toolTitle: "Run command",
+      toolLifecycleStatus: "inProgress",
+      liveOutput: "compiling\nlinking",
+    });
+
+    const completed = makeActivity({
+      kind: "tool.completed",
+      summary: "Run command",
+      sequence: 2,
+      payload: {
+        itemType: "command_execution",
+        title: "Run command",
+        detail: "compiling",
+        data: {
+          toolCallId,
+          name: "run_command",
+          arguments: { CommandLine: "make build" },
+          output: "compiling\nlinking\ndone",
+          exitCode: 0,
+        },
+      },
+    });
+    const entries = deriveWorkLogEntries([live, completed]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ command: "make build", detail: "compiling\nlinking\ndone" });
+    expect(entries[0]).not.toHaveProperty("liveOutput");
+  });
+
+  it("cleans a row an older build stored raw", () => {
+    const [entry] = deriveWorkLogEntries([
+      makeActivity({
+        kind: "tool.completed",
+        summary: "run_command",
+        payload: {
+          itemType: "dynamic_tool_call",
+          title: "run_command",
+          detail:
+            "Created At: 2026-01-02T10:00:00-05:00\nCompleted At: 2026-01-02T10:00:03-05:00\nComm...",
+          data: {
+            name: "run_command",
+            arguments: { CommandLine: "pnpm test" },
+            output:
+              "Created At: 2026-01-02T10:00:00-05:00\nCompleted At: 2026-01-02T10:00:03-05:00\nCommand exited with code 0.\n\nCommand output:\n12 passed\n",
+          },
+        },
+      }),
+    ]);
+    expect(entry).toMatchObject({
+      toolTitle: "Run command",
+      itemType: "command_execution",
+      command: "pnpm test",
+      detail: "12 passed",
+    });
+  });
+});
+
+describe("deriveWorkLogEntries tools running side by side", () => {
+  const frame = (kind: "tool.updated" | "tool.completed", call: string, sequence: number) =>
+    makeActivity({
+      kind,
+      summary: "Run command",
+      sequence,
+      payload: {
+        itemType: "command_execution",
+        title: "Run command",
+        ...(kind === "tool.updated" ? { status: "inProgress" } : { detail: `${call} done` }),
+        data: {
+          toolCallId: call,
+          command: `run ${call}`,
+          ...(kind === "tool.updated" ? { output: `${call} working`, live: true } : {}),
+        },
+      },
+    });
+
+  it("joins each call's end to its own start when their frames interleave", () => {
+    const entries = deriveWorkLogEntries([
+      frame("tool.updated", "a", 1),
+      frame("tool.updated", "b", 2),
+      frame("tool.completed", "a", 3),
+      frame("tool.completed", "b", 4),
+    ]);
+    expect(entries.map((entry) => [entry.command, entry.toolLifecycleStatus])).toEqual([
+      ["run a", "completed"],
+      ["run b", "completed"],
+    ]);
+    for (const entry of entries) expect(entry).not.toHaveProperty("liveOutput");
+  });
+
+  it("leaves a call that has not ended open, with its live output", () => {
+    const entries = deriveWorkLogEntries([
+      frame("tool.updated", "a", 1),
+      frame("tool.updated", "b", 2),
+      frame("tool.completed", "a", 3),
+    ]);
+    expect(entries.map((entry) => [entry.command, entry.toolLifecycleStatus])).toEqual([
+      ["run a", "completed"],
+      ["run b", "inProgress"],
+    ]);
+    expect(entries[1]?.liveOutput).toBe("b working");
+  });
+});
+
+describe("deriveWorkLogEntries full tool output", () => {
+  it("keeps output longer than the stored detail for the opened row", () => {
+    const stdout = "line\n".repeat(300);
+    const [entry] = deriveWorkLogEntries([
+      makeActivity({
+        kind: "tool.completed",
+        summary: "Search",
+        payload: {
+          itemType: "dynamic_tool_call",
+          title: "Search",
+          detail: `${stdout.slice(0, 177)}...`,
+          data: { toolCallId: "call-1", rawOutput: { stdout, stderr: "warning: slow" } },
+        },
+      }),
+    ]);
+    expect(entry?.fullOutput).toBe(`${stdout.trimEnd()}\nwarning: slow`);
+  });
+
+  it("adds nothing when the detail already is the whole output", () => {
+    const [entry] = deriveWorkLogEntries([
+      makeActivity({
+        kind: "tool.completed",
+        summary: "Search",
+        payload: {
+          itemType: "dynamic_tool_call",
+          title: "Search",
+          detail: "3 matches",
+          data: { toolCallId: "call-2", rawOutput: { stdout: "3 matches" } },
+        },
+      }),
+    ]);
+    expect(entry).not.toHaveProperty("fullOutput");
   });
 });
 

@@ -127,6 +127,7 @@ function provider(updateStatus?: "succeeded"): ServerProvider {
       canUpdate: true,
       installCommand: null,
       canInstall: false,
+      uninstall: null,
       checkedAt: "2026-06-26T12:00:00.000Z",
       message: updateStatus ? "Up to date." : "Update available.",
     },

@@ -22,9 +22,31 @@ describe("ComposerPendingApprovalPanel", () => {
 
     expect(markup).toContain('data-approval-detail="complete"');
     expect(markup).toContain('aria-label="Command"');
+    expect(markup).toContain("Permission needed");
+    expect(markup).toContain("Run command");
+    expect(markup).toContain("Copy");
+    expect(markup).toContain('data-chat-composer-scroll-container="true"');
     expect(markup).toContain(detail);
     expect(markup).not.toContain("truncate");
     expect(markup).not.toContain("line-clamp");
+  });
+
+  it("shows queue position and clear kind labels for multiple pending approvals", () => {
+    const markup = renderToStaticMarkup(
+      <ComposerPendingApprovalPanel
+        approval={{
+          requestId: ApprovalRequestId.make("approval-2"),
+          requestKind: "file-change",
+          createdAt: "2026-07-18T00:00:00.000Z",
+          detail: "apps/web/src/index.ts",
+        }}
+        pendingCount={3}
+      />,
+    );
+
+    expect(markup).toContain("Edit file");
+    expect(markup).toContain("1 of 3");
+    expect(markup).toContain("File change");
   });
 
   it("scrolls a long command instead of hiding it or pushing the buttons away", () => {

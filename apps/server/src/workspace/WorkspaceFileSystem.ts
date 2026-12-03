@@ -2,16 +2,22 @@
 /**
  * WorkspaceFileSystem - Effect service contract for workspace file mutations.
  *
- * Owns workspace-root-relative file read/write operations and their associated
- * safety checks and cache invalidation hooks.
+ * Owns workspace-root-relative file read/write/CRUD operations and their
+ * associated safety checks and cache invalidation hooks.
  *
  * @module WorkspaceFileSystem
  */
 import * as NodeFSP from "node:fs/promises";
 
 import type {
+  ProjectCreateDirectoryInput,
+  ProjectCreateDirectoryResult,
+  ProjectDeleteEntryInput,
+  ProjectDeleteEntryResult,
   ProjectReadFileInput,
   ProjectReadFileResult,
+  ProjectRenameEntryInput,
+  ProjectRenameEntryResult,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "@t3tools/contracts";
@@ -26,6 +32,7 @@ import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
+const MTIME_CONFLICT_TOLERANCE_MS = 1;
 
 export class WorkspaceFileSystemOperationError extends Schema.TaggedErrorClass<WorkspaceFileSystemOperationError>()(
   "WorkspaceFileSystemOperationError",
@@ -39,10 +46,13 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedErrorClass<W
       "realpath-target",
       "open",
       "stat",
+      "lstat",
       "read",
       "close",
       "make-directory",
       "write-file",
+      "rename",
+      "remove",
     ]),
     cause: Schema.Defect(),
   },
@@ -92,11 +102,82 @@ export class WorkspaceBinaryFileError extends Schema.TaggedErrorClass<WorkspaceB
   }
 }
 
+export class WorkspaceFileConflictError extends Schema.TaggedErrorClass<WorkspaceFileConflictError>()(
+  "WorkspaceFileConflictError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+    expectedMtimeMs: Schema.Number,
+    diskMtimeMs: Schema.optional(Schema.Number),
+  },
+) {
+  override get message(): string {
+    return `Workspace file '${this.relativePath}' in '${this.workspaceRoot}' changed on disk since it was loaded.`;
+  }
+}
+
+export class WorkspaceProtectedPathError extends Schema.TaggedErrorClass<WorkspaceProtectedPathError>()(
+  "WorkspaceProtectedPathError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace path '${this.relativePath}' in '${this.workspaceRoot}' is protected and cannot be modified.`;
+  }
+}
+
+export class WorkspaceTargetExistsError extends Schema.TaggedErrorClass<WorkspaceTargetExistsError>()(
+  "WorkspaceTargetExistsError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace path '${this.relativePath}' in '${this.workspaceRoot}' already exists.`;
+  }
+}
+
+export class WorkspaceEntryNotFoundError extends Schema.TaggedErrorClass<WorkspaceEntryNotFoundError>()(
+  "WorkspaceEntryNotFoundError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace path '${this.relativePath}' in '${this.workspaceRoot}' does not exist.`;
+  }
+}
+
+export class WorkspaceDirectoryNotEmptyError extends Schema.TaggedErrorClass<WorkspaceDirectoryNotEmptyError>()(
+  "WorkspaceDirectoryNotEmptyError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Workspace directory '${this.relativePath}' in '${this.workspaceRoot}' is not empty.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceFileConflictError,
+  WorkspaceProtectedPathError,
+  WorkspaceTargetExistsError,
+  WorkspaceEntryNotFoundError,
+  WorkspaceDirectoryNotEmptyError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -114,8 +195,9 @@ export class WorkspaceFileSystem extends Context.Service<
     /**
      * Write a file relative to the workspace root.
      *
-     * Creates parent directories as needed and rejects paths that escape the
-     * workspace root.
+     * Creates parent directories as needed, rejects paths that escape the
+     * workspace root or touch protected metadata, and enforces optimistic
+     * concurrency when `expectedMtimeMs` is provided.
      */
     readonly writeFile: (
       input: ProjectWriteFileInput,
@@ -123,14 +205,198 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectWriteFileResult,
       WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
     >;
+    /** Create a directory relative to the workspace root. */
+    readonly createDirectory: (
+      input: ProjectCreateDirectoryInput,
+    ) => Effect.Effect<
+      ProjectCreateDirectoryResult,
+      WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
+    >;
+    /** Rename or move an entry within the workspace root. */
+    readonly renameEntry: (
+      input: ProjectRenameEntryInput,
+    ) => Effect.Effect<
+      ProjectRenameEntryResult,
+      WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
+    >;
+    /** Delete a file, symlink, or directory within the workspace root. */
+    readonly deleteEntry: (
+      input: ProjectDeleteEntryInput,
+    ) => Effect.Effect<
+      ProjectDeleteEntryResult,
+      WorkspaceFileSystemError | WorkspacePaths.WorkspacePathOutsideRootError
+    >;
   }
 >()("t3/workspace/WorkspaceFileSystem") {}
+
+function errnoCode(cause: unknown): string | undefined {
+  if (typeof cause === "object" && cause !== null && "code" in cause) {
+    const code = (cause as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function isProtectedRelativePath(relativePath: string): boolean {
+  return relativePath.split("/").some((segment) => segment.toLowerCase() === ".git");
+}
+
+function isWithinRealRoot(path: Path.Path, realWorkspaceRoot: string, candidate: string): boolean {
+  const relativeRealPath = path.relative(realWorkspaceRoot, candidate);
+  return !(
+    relativeRealPath.startsWith(`..${path.sep}`) ||
+    relativeRealPath === ".." ||
+    path.isAbsolute(relativeRealPath)
+  );
+}
 
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+
+  const assertNotProtected = Effect.fn("WorkspaceFileSystem.assertNotProtected")(function* (
+    workspaceRoot: string,
+    relativePath: string,
+  ) {
+    if (isProtectedRelativePath(relativePath)) {
+      return yield* new WorkspaceProtectedPathError({
+        workspaceRoot,
+        relativePath,
+      });
+    }
+  });
+
+  const resolveRealWorkspaceRoot = Effect.fn("WorkspaceFileSystem.resolveRealWorkspaceRoot")(
+    function* (workspaceRoot: string, relativePath: string, resolvedPath: string) {
+      return yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(workspaceRoot),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot,
+            relativePath,
+            resolvedPath,
+            operationPath: workspaceRoot,
+            operation: "realpath-workspace-root",
+            cause,
+          }),
+      });
+    },
+  );
+
+  const assertRealPathWithinRoot = Effect.fn("WorkspaceFileSystem.assertRealPathWithinRoot")(
+    function* (
+      workspaceRoot: string,
+      relativePath: string,
+      realWorkspaceRoot: string,
+      realCandidatePath: string,
+      options?: { readonly allowProtected?: boolean },
+    ) {
+      if (!isWithinRealRoot(path, realWorkspaceRoot, realCandidatePath)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: realCandidatePath,
+        });
+      }
+      if (!options?.allowProtected) {
+        const resolvedRelativePosix = path
+          .relative(realWorkspaceRoot, realCandidatePath)
+          .replaceAll("\\", "/");
+        if (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix)) {
+          return yield* new WorkspaceProtectedPathError({
+            workspaceRoot,
+            relativePath,
+          });
+        }
+      }
+    },
+  );
+
+  const assertNearestExistingAncestorWithinRoot = Effect.fn(
+    "WorkspaceFileSystem.assertNearestExistingAncestorWithinRoot",
+  )(function* (
+    workspaceRoot: string,
+    relativePath: string,
+    realWorkspaceRoot: string,
+    candidatePath: string,
+  ) {
+    let current = path.resolve(candidatePath);
+    while (true) {
+      const resolved = yield* Effect.tryPromise({
+        try: () =>
+          NodeFSP.realpath(current).catch(async (cause: unknown) => {
+            const code = errnoCode(cause);
+            if (code === "ENOENT" || code === "ENOTDIR") {
+              const linkStat = await NodeFSP.lstat(current).catch(() => null);
+              if (linkStat?.isSymbolicLink()) {
+                return { _tag: "dangling-symlink" as const, path: current };
+              }
+              return null;
+            }
+            return Promise.reject(cause);
+          }),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot,
+            relativePath,
+            resolvedPath: candidatePath,
+            operationPath: current,
+            operation: "realpath-target",
+            cause,
+          }),
+      });
+      if (resolved !== null) {
+        if (typeof resolved !== "string") {
+          return yield* new WorkspaceFilePathEscapeError({
+            workspaceRoot,
+            relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: resolved.path,
+          });
+        }
+        yield* assertRealPathWithinRoot(workspaceRoot, relativePath, realWorkspaceRoot, resolved);
+        return resolved;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: current,
+        });
+      }
+      current = parent;
+    }
+  });
+
+  const lstatOrNull = Effect.fn("WorkspaceFileSystem.lstatOrNull")(function* (
+    workspaceRoot: string,
+    relativePath: string,
+    absolutePath: string,
+  ) {
+    return yield* Effect.tryPromise({
+      try: () =>
+        NodeFSP.lstat(absolutePath).catch((cause: unknown) => {
+          if (errnoCode(cause) === "ENOENT") {
+            return null;
+          }
+          return Promise.reject(cause);
+        }),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot,
+          relativePath,
+          resolvedPath: absolutePath,
+          operationPath: absolutePath,
+          operation: "lstat",
+          cause,
+        }),
+    });
+  });
 
   const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
     "WorkspaceFileSystem.readFile",
@@ -140,18 +406,11 @@ export const make = Effect.gen(function* () {
       relativePath: input.relativePath,
     });
 
-    const realWorkspaceRoot = yield* Effect.tryPromise({
-      try: () => NodeFSP.realpath(input.cwd),
-      catch: (cause) =>
-        new WorkspaceFileSystemOperationError({
-          workspaceRoot: input.cwd,
-          relativePath: input.relativePath,
-          resolvedPath: target.absolutePath,
-          operationPath: input.cwd,
-          operation: "realpath-workspace-root",
-          cause,
-        }),
-    });
+    const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
+      input.cwd,
+      input.relativePath,
+      target.absolutePath,
+    );
     const realTargetPath = yield* Effect.tryPromise({
       try: () => NodeFSP.realpath(target.absolutePath),
       catch: (cause) =>
@@ -164,19 +423,13 @@ export const make = Effect.gen(function* () {
           cause,
         }),
     });
-    const relativeRealPath = path.relative(realWorkspaceRoot, realTargetPath);
-    if (
-      relativeRealPath.startsWith(`..${path.sep}`) ||
-      relativeRealPath === ".." ||
-      path.isAbsolute(relativeRealPath)
-    ) {
-      return yield* new WorkspaceFilePathEscapeError({
-        workspaceRoot: input.cwd,
-        relativePath: input.relativePath,
-        resolvedWorkspaceRoot: realWorkspaceRoot,
-        resolvedPath: realTargetPath,
-      });
-    }
+    yield* assertRealPathWithinRoot(
+      input.cwd,
+      input.relativePath,
+      realWorkspaceRoot,
+      realTargetPath,
+      { allowProtected: true },
+    );
 
     return yield* Effect.acquireUseRelease(
       Effect.tryPromise({
@@ -241,6 +494,7 @@ export const make = Effect.gen(function* () {
             contents: new TextDecoder("utf-8").decode(fileBytes),
             byteLength: stat.size,
             truncated: stat.size > PROJECT_READ_FILE_MAX_BYTES,
+            mtimeMs: stat.mtimeMs,
           };
         }),
       (handle) =>
@@ -266,6 +520,106 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    yield* assertNotProtected(input.cwd, target.relativePath);
+
+    const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
+      input.cwd,
+      input.relativePath,
+      target.absolutePath,
+    );
+    yield* assertNearestExistingAncestorWithinRoot(
+      input.cwd,
+      input.relativePath,
+      realWorkspaceRoot,
+      path.dirname(target.absolutePath),
+    );
+
+    const existingStat = yield* lstatOrNull(input.cwd, input.relativePath, target.absolutePath);
+    if (existingStat !== null) {
+      if (input.createOnly) {
+        return yield* new WorkspaceTargetExistsError({
+          workspaceRoot: input.cwd,
+          relativePath: target.relativePath,
+          resolvedPath: target.absolutePath,
+        });
+      }
+      if (existingStat.isDirectory()) {
+        return yield* new WorkspacePathNotFileError({
+          workspaceRoot: input.cwd,
+          relativePath: target.relativePath,
+          resolvedPath: target.absolutePath,
+        });
+      }
+      if (existingStat.isSymbolicLink()) {
+        const realTarget = yield* Effect.tryPromise({
+          try: () => NodeFSP.realpath(target.absolutePath),
+          catch: () =>
+            new WorkspaceFilePathEscapeError({
+              workspaceRoot: input.cwd,
+              relativePath: target.relativePath,
+              resolvedWorkspaceRoot: realWorkspaceRoot,
+              resolvedPath: target.absolutePath,
+            }),
+        });
+        yield* assertRealPathWithinRoot(
+          input.cwd,
+          target.relativePath,
+          realWorkspaceRoot,
+          realTarget,
+        );
+        const resolvedStat = yield* Effect.tryPromise({
+          try: () => NodeFSP.stat(realTarget),
+          catch: (cause) =>
+            new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: realTarget,
+              operationPath: realTarget,
+              operation: "stat",
+              cause,
+            }),
+        });
+        if (resolvedStat.isDirectory()) {
+          return yield* new WorkspacePathNotFileError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedPath: realTarget,
+          });
+        }
+      }
+      if (input.expectedMtimeMs !== undefined) {
+        const diskStat = existingStat.isSymbolicLink()
+          ? yield* Effect.tryPromise({
+              try: () => NodeFSP.stat(target.absolutePath),
+              catch: (cause) =>
+                new WorkspaceFileSystemOperationError({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                  resolvedPath: target.absolutePath,
+                  operationPath: target.absolutePath,
+                  operation: "stat",
+                  cause,
+                }),
+            })
+          : existingStat;
+        if (Math.abs(diskStat.mtimeMs - input.expectedMtimeMs) > MTIME_CONFLICT_TOLERANCE_MS) {
+          return yield* new WorkspaceFileConflictError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedPath: target.absolutePath,
+            expectedMtimeMs: input.expectedMtimeMs,
+            diskMtimeMs: diskStat.mtimeMs,
+          });
+        }
+      }
+    } else if (input.expectedMtimeMs !== undefined) {
+      return yield* new WorkspaceFileConflictError({
+        workspaceRoot: input.cwd,
+        relativePath: target.relativePath,
+        resolvedPath: target.absolutePath,
+        expectedMtimeMs: input.expectedMtimeMs,
+      });
+    }
 
     yield* fileSystem.makeDirectory(path.dirname(target.absolutePath), { recursive: true }).pipe(
       Effect.mapError(
@@ -280,7 +634,91 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    yield* fileSystem.writeFileString(target.absolutePath, input.contents).pipe(
+    if (input.createOnly) {
+      yield* Effect.tryPromise({
+        try: () =>
+          NodeFSP.writeFile(target.absolutePath, input.contents, {
+            encoding: "utf8",
+            flag: "wx",
+          }),
+        catch: (cause) =>
+          errnoCode(cause) === "EEXIST"
+            ? new WorkspaceTargetExistsError({
+                workspaceRoot: input.cwd,
+                relativePath: target.relativePath,
+                resolvedPath: target.absolutePath,
+              })
+            : new WorkspaceFileSystemOperationError({
+                workspaceRoot: input.cwd,
+                relativePath: input.relativePath,
+                resolvedPath: target.absolutePath,
+                operationPath: target.absolutePath,
+                operation: "write-file",
+                cause,
+              }),
+      });
+    } else {
+      yield* fileSystem.writeFileString(target.absolutePath, input.contents).pipe(
+        Effect.mapError(
+          (cause) =>
+            new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: input.relativePath,
+              resolvedPath: target.absolutePath,
+              operationPath: target.absolutePath,
+              operation: "write-file",
+              cause,
+            }),
+        ),
+      );
+    }
+    const writtenStat = yield* Effect.tryPromise({
+      try: () => NodeFSP.stat(target.absolutePath),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: target.absolutePath,
+          operationPath: target.absolutePath,
+          operation: "stat",
+          cause,
+        }),
+    });
+    yield* workspaceEntries.refresh(input.cwd);
+    return { relativePath: target.relativePath, mtimeMs: writtenStat.mtimeMs };
+  });
+
+  const createDirectory: WorkspaceFileSystem["Service"]["createDirectory"] = Effect.fn(
+    "WorkspaceFileSystem.createDirectory",
+  )(function* (input) {
+    const target = yield* workspacePaths.resolveRelativePathWithinRoot({
+      workspaceRoot: input.cwd,
+      relativePath: input.relativePath,
+    });
+    yield* assertNotProtected(input.cwd, target.relativePath);
+
+    const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
+      input.cwd,
+      input.relativePath,
+      target.absolutePath,
+    );
+    yield* assertNearestExistingAncestorWithinRoot(
+      input.cwd,
+      input.relativePath,
+      realWorkspaceRoot,
+      path.dirname(target.absolutePath),
+    );
+
+    const existing = yield* lstatOrNull(input.cwd, target.relativePath, target.absolutePath);
+    if (existing !== null) {
+      return yield* new WorkspaceTargetExistsError({
+        workspaceRoot: input.cwd,
+        relativePath: target.relativePath,
+        resolvedPath: target.absolutePath,
+      });
+    }
+
+    yield* fileSystem.makeDirectory(target.absolutePath, { recursive: true }).pipe(
       Effect.mapError(
         (cause) =>
           new WorkspaceFileSystemOperationError({
@@ -288,16 +726,246 @@ export const make = Effect.gen(function* () {
             relativePath: input.relativePath,
             resolvedPath: target.absolutePath,
             operationPath: target.absolutePath,
-            operation: "write-file",
+            operation: "make-directory",
             cause,
           }),
       ),
     );
+    yield* workspaceEntries.rememberDirectory(input.cwd, target.relativePath);
     yield* workspaceEntries.refresh(input.cwd);
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ readFile, writeFile });
+  const renameEntry: WorkspaceFileSystem["Service"]["renameEntry"] = Effect.fn(
+    "WorkspaceFileSystem.renameEntry",
+  )(function* (input) {
+    const fromTarget = yield* workspacePaths.resolveRelativePathWithinRoot({
+      workspaceRoot: input.cwd,
+      relativePath: input.fromRelativePath,
+    });
+    const toTarget = yield* workspacePaths.resolveRelativePathWithinRoot({
+      workspaceRoot: input.cwd,
+      relativePath: input.toRelativePath,
+    });
+    yield* assertNotProtected(input.cwd, fromTarget.relativePath);
+    yield* assertNotProtected(input.cwd, toTarget.relativePath);
+
+    const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
+      input.cwd,
+      fromTarget.relativePath,
+      fromTarget.absolutePath,
+    );
+    yield* assertNearestExistingAncestorWithinRoot(
+      input.cwd,
+      fromTarget.relativePath,
+      realWorkspaceRoot,
+      path.dirname(fromTarget.absolutePath),
+    );
+    yield* assertNearestExistingAncestorWithinRoot(
+      input.cwd,
+      toTarget.relativePath,
+      realWorkspaceRoot,
+      path.dirname(toTarget.absolutePath),
+    );
+
+    const fromStat = yield* lstatOrNull(
+      input.cwd,
+      fromTarget.relativePath,
+      fromTarget.absolutePath,
+    );
+    if (fromStat === null) {
+      return yield* new WorkspaceEntryNotFoundError({
+        workspaceRoot: input.cwd,
+        relativePath: fromTarget.relativePath,
+        resolvedPath: fromTarget.absolutePath,
+      });
+    }
+
+    if (fromTarget.relativePath === toTarget.relativePath) {
+      return {
+        fromRelativePath: fromTarget.relativePath,
+        toRelativePath: toTarget.relativePath,
+      };
+    }
+
+    if (toTarget.relativePath.startsWith(`${fromTarget.relativePath}/`)) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: toTarget.relativePath,
+        resolvedPath: toTarget.absolutePath,
+        operationPath: toTarget.absolutePath,
+        operation: "rename",
+        cause: new Error("Cannot move a directory into itself."),
+      });
+    }
+
+    const destStat = yield* lstatOrNull(input.cwd, toTarget.relativePath, toTarget.absolutePath);
+    if (destStat !== null) {
+      const isCaseOnlySameEntry =
+        fromStat.dev === destStat.dev &&
+        fromStat.ino === destStat.ino &&
+        fromTarget.relativePath.toLowerCase() === toTarget.relativePath.toLowerCase();
+      if (!isCaseOnlySameEntry) {
+        return yield* new WorkspaceTargetExistsError({
+          workspaceRoot: input.cwd,
+          relativePath: toTarget.relativePath,
+          resolvedPath: toTarget.absolutePath,
+        });
+      }
+    }
+
+    yield* fileSystem.makeDirectory(path.dirname(toTarget.absolutePath), { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: toTarget.relativePath,
+            resolvedPath: toTarget.absolutePath,
+            operationPath: path.dirname(toTarget.absolutePath),
+            operation: "make-directory",
+            cause,
+          }),
+      ),
+    );
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.rename(fromTarget.absolutePath, toTarget.absolutePath),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: fromTarget.relativePath,
+          resolvedPath: toTarget.absolutePath,
+          operationPath: fromTarget.absolutePath,
+          operation: "rename",
+          cause,
+        }),
+    });
+    if (fromStat.isDirectory()) {
+      yield* workspaceEntries.remapDirectory(
+        input.cwd,
+        fromTarget.relativePath,
+        toTarget.relativePath,
+      );
+    } else {
+      yield* workspaceEntries.forgetPath(input.cwd, fromTarget.relativePath);
+    }
+    yield* workspaceEntries.refresh(input.cwd);
+    return {
+      fromRelativePath: fromTarget.relativePath,
+      toRelativePath: toTarget.relativePath,
+    };
+  });
+
+  const deleteEntry: WorkspaceFileSystem["Service"]["deleteEntry"] = Effect.fn(
+    "WorkspaceFileSystem.deleteEntry",
+  )(function* (input) {
+    const target = yield* workspacePaths.resolveRelativePathWithinRoot({
+      workspaceRoot: input.cwd,
+      relativePath: input.relativePath,
+    });
+    yield* assertNotProtected(input.cwd, target.relativePath);
+
+    const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
+      input.cwd,
+      target.relativePath,
+      target.absolutePath,
+    );
+    const parentRealPath = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(path.dirname(target.absolutePath)),
+      catch: (cause) =>
+        errnoCode(cause) === "ENOENT"
+          ? new WorkspaceEntryNotFoundError({
+              workspaceRoot: input.cwd,
+              relativePath: target.relativePath,
+              resolvedPath: target.absolutePath,
+            })
+          : new WorkspaceFileSystemOperationError({
+              workspaceRoot: input.cwd,
+              relativePath: target.relativePath,
+              resolvedPath: target.absolutePath,
+              operationPath: path.dirname(target.absolutePath),
+              operation: "realpath-target",
+              cause,
+            }),
+    });
+    yield* assertRealPathWithinRoot(
+      input.cwd,
+      target.relativePath,
+      realWorkspaceRoot,
+      parentRealPath,
+    );
+
+    const stat = yield* lstatOrNull(input.cwd, target.relativePath, target.absolutePath);
+    if (stat === null) {
+      return yield* new WorkspaceEntryNotFoundError({
+        workspaceRoot: input.cwd,
+        relativePath: target.relativePath,
+        resolvedPath: target.absolutePath,
+      });
+    }
+
+    // Never follow symlinks when deleting: remove only the symlink entry itself.
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.unlink(target.absolutePath),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedPath: target.absolutePath,
+            operationPath: target.absolutePath,
+            operation: "remove",
+            cause,
+          }),
+      });
+    } else if (input.recursive) {
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.rm(target.absolutePath, { recursive: true, force: false }),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedPath: target.absolutePath,
+            operationPath: target.absolutePath,
+            operation: "remove",
+            cause,
+          }),
+      });
+    } else {
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.rmdir(target.absolutePath),
+        catch: (cause) => {
+          const code = errnoCode(cause);
+          if (code === "ENOTEMPTY" || code === "EEXIST") {
+            return new WorkspaceDirectoryNotEmptyError({
+              workspaceRoot: input.cwd,
+              relativePath: target.relativePath,
+              resolvedPath: target.absolutePath,
+            });
+          }
+          return new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedPath: target.absolutePath,
+            operationPath: target.absolutePath,
+            operation: "remove",
+            cause,
+          });
+        },
+      });
+    }
+
+    yield* workspaceEntries.forgetPath(input.cwd, target.relativePath);
+    yield* workspaceEntries.refresh(input.cwd);
+    return { relativePath: target.relativePath };
+  });
+
+  return WorkspaceFileSystem.of({
+    readFile,
+    writeFile,
+    createDirectory,
+    renameEntry,
+    deleteEntry,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

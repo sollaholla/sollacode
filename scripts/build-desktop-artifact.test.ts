@@ -18,8 +18,10 @@ import {
   MAC_ENTITLEMENTS,
   DESKTOP_ELECTRON_LANGUAGES,
   DESKTOP_FILE_EXCLUSIONS,
+  resolveDesktopFileExclusions,
   DESKTOP_EXTRA_RESOURCES,
   MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE,
+  WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE,
   UnsupportedDesktopBuildArchitectureError,
   LinuxIconResizeError,
   localVpCommand,
@@ -280,18 +282,45 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.deepStrictEqual(DESKTOP_FILE_EXCLUSIONS, [
       "!**/*.map",
       "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
+      "!**/node_modules/onnxruntime-web/**/*",
+      "!**/node_modules/gpt-tokenizer/{dist,src,data}/**/*",
     ]);
+  });
+
+  it("packages only the native builds the platform can load", () => {
+    const mac = resolveDesktopFileExclusions("mac", "arm64");
+    assert.include(mac, "!**/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**/*");
+    assert.include(mac, "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/**/*");
+    assert.include(mac, "!**/node_modules/@img/sharp-libvips-win32-x64/**/*");
+    assert.notInclude(mac, "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*");
+    assert.notInclude(mac, "!**/node_modules/@img/sharp-libvips-darwin-arm64/**/*");
+
+    // Windows keeps Linux for its WSL backend.
+    const win = resolveDesktopFileExclusions("win", "x64");
+    assert.notInclude(win, "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/**/*");
+    assert.notInclude(win, "!**/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/**/*");
+    assert.include(win, "!**/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*");
+    assert.include(win, "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*");
+
+    // The binding loads libonnxruntime.1.dylib; only the versioned copy goes.
+    assert.include(
+      mac,
+      "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/*/libonnxruntime.*.*.*.dylib",
+    );
+
+    const universal = resolveDesktopFileExclusions("mac", "universal");
+    assert.notInclude(universal, "!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/**/*");
   });
 
   it.effect("applies platform-specific packaging to the build config", () =>
     Effect.gen(function* () {
-      const mac = yield* createBuildConfig("mac", "dmg", "1.2.3", false, undefined);
-      const stableMac = yield* createBuildConfig("mac", "dmg", "1.2.3", false, {
+      const mac = yield* createBuildConfig("mac", "arm64", "dmg", "1.2.3", false, undefined);
+      const stableMac = yield* createBuildConfig("mac", "arm64", "dmg", "1.2.3", false, {
         entitlementsPath: "/tmp/entitlements.mac.plist",
         identity: "Apple Development: Local Developer (ABC1234567)",
       });
-      const linux = yield* createBuildConfig("linux", "AppImage", "1.2.3", false, undefined);
-      const win = yield* createBuildConfig("win", "nsis", "1.2.3", false, undefined);
+      const linux = yield* createBuildConfig("linux", "x64", "AppImage", "1.2.3", false, undefined);
+      const win = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined);
 
       assert.notProperty(mac, "asarUnpack");
       assert.notProperty(linux, "asarUnpack");
@@ -305,7 +334,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(macConfig.gatekeeperAssess, false);
       for (const config of [mac, linux, win]) {
         assert.deepStrictEqual(config.electronLanguages, DESKTOP_ELECTRON_LANGUAGES);
-        assert.deepStrictEqual(config.files, DESKTOP_FILE_EXCLUSIONS);
+        assert.includeMembers(config.files as Array<string>, [...DESKTOP_FILE_EXCLUSIONS]);
       }
     }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
   );
@@ -366,7 +395,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it.effect("signs macOS builds with Electron entitlements and no removed Clerk provisioning", () =>
     Effect.gen(function* () {
-      const config = yield* createBuildConfig("mac", "dmg", "1.2.3", true, {
+      const config = yield* createBuildConfig("mac", "arm64", "dmg", "1.2.3", true, {
         entitlementsPath: "/tmp/entitlements.mac.plist",
       });
 
@@ -392,7 +421,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it.effect("keeps executable resource editing enabled for unsigned Windows builds", () =>
     Effect.gen(function* () {
-      const config = yield* createBuildConfig("win", "nsis", "1.2.3", false, undefined);
+      const config = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined);
 
       const win = config.win as Record<string, unknown>;
       assert.deepStrictEqual(config.nsis, { differentialPackage: false });
@@ -417,7 +446,14 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       ...DESKTOP_EXTRA_RESOURCES,
       MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE,
     ]);
-    assert.deepStrictEqual(resolveDesktopExtraResources("win"), [...DESKTOP_EXTRA_RESOURCES]);
+    assert.deepStrictEqual(WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE, {
+      from: "apps/desktop/prod-resources/windows-elevation-service",
+      to: "windows-elevation-service",
+    });
+    assert.deepStrictEqual(resolveDesktopExtraResources("win"), [
+      ...DESKTOP_EXTRA_RESOURCES,
+      WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE,
+    ]);
     assert.deepStrictEqual(resolveMacSpeechTranscriberTargets("arm64"), ["arm64-apple-macosx26.0"]);
     assert.deepStrictEqual(resolveMacSpeechTranscriberTargets("universal"), [
       "arm64-apple-macosx26.0",

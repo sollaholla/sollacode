@@ -11,6 +11,7 @@ import {
   menuBarTitle,
   openThreadMenuAction,
 } from "./DesktopMenuBar.logic.ts";
+import { drawNotificationBadge, NOTIFICATION_BADGE_ICON_SIZE } from "./DesktopNotificationBadge.ts";
 
 function chat(title: string, status: DesktopMenuBarChat["status"] = "working") {
   return { environmentId: "env", threadId: title, title, status } satisfies DesktopMenuBarChat;
@@ -24,9 +25,29 @@ describe("menu bar stats", () => {
     );
   });
 
-  it("only counts work in motion beside the icon", () => {
+  it("keeps the working count for renderers without a notification count", () => {
     expect(menuBarTitle({ ...EMPTY_MENU_BAR_STATS, paused: 2 })).toBe("");
     expect(menuBarTitle({ ...EMPTY_MENU_BAR_STATS, working: 2 })).toBe("2");
+  });
+
+  it("shows the inbox count beside the icon and clears it at zero", () => {
+    const stats = { ...EMPTY_MENU_BAR_STATS, working: 2, notificationCount: 6 };
+    expect(menuBarTitle(stats)).toBe("6");
+    expect(menuBarSummary(stats)).toBe("6 notifications · 2 working");
+    expect(menuBarTitle({ ...stats, notificationCount: 0 })).toBe("");
+  });
+
+  it("renders a Windows badge on a copy of the tray icon or on a transparent overlay", () => {
+    const icon = Buffer.alloc(NOTIFICATION_BADGE_ICON_SIZE ** 2 * 4, 0x55);
+    const cleared = drawNotificationBadge(0, icon);
+    const marked = drawNotificationBadge(123, icon);
+    expect(cleared).toEqual(icon);
+    expect(marked).not.toEqual(icon);
+    expect(icon.every((byte) => byte === 0x55)).toBe(true);
+    expect(marked.readUInt32LE(0)).toBe(0x55555555);
+    const overlay = drawNotificationBadge(1);
+    expect(overlay.readUInt32LE(0)).toBe(0);
+    expect(overlay.some((byte) => byte === 0xff)).toBe(true);
   });
 
   it("names a bounded number of chats and shortens long titles", () => {

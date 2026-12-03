@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 
-import { EnvironmentId, MessageId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import type { LegendListRef } from "@legendapp/list/react";
+import { CHAT_LOAD_SETTLE_QUIET_MS } from "@t3tools/shared/chatLoadOverlay";
 import {
   act,
   createRef,
@@ -27,6 +28,8 @@ const listHarness = vi.hoisted(() => ({
     scroll: 1_000,
     scrollLength: 600,
     isAtEnd: true,
+    isProgrammaticScrollActive: false,
+    positionByKey: vi.fn<(key: string) => number | undefined>(),
     isNearEnd: true,
     positionAtIndex: (index: number) => index * 100,
     startBuffered: 0,
@@ -92,13 +95,20 @@ vi.mock("@legendapp/list/react", async () => {
 });
 
 vi.mock("@pierre/diffs/react", () => ({ FileDiff: () => null }));
-vi.mock("../../assets/assetUrls", () => ({
+vi.mock("../../assets/assetUrls", async () => ({
+  displayAssetThumbnailUrl: (await import("@t3tools/client-runtime/state/assets"))
+    .assetThumbnailUrl,
+  markDisplayedImage: () => {},
+  wasImageDisplayed: () => false,
   withAssetRevision: (url: string, revision: string) => `${url}?solla_revision=${revision}`,
   useAssetUrlState: () => ({ _tag: "Success", url: "https://example.test/image.png" }),
 }));
 
 import { MessagesTimeline } from "./MessagesTimeline";
-import { TIMELINE_MOMENTUM_SETTLE_MS } from "./timelineScrollAnchoring";
+import {
+  TIMELINE_MOMENTUM_SETTLE_MS,
+  TIMELINE_NATIVE_SCROLL_END_FALLBACK_MS,
+} from "./timelineScrollAnchoring";
 
 const createdAt = "2026-08-24T15:00:00.000Z";
 const timelineEntries = [
@@ -159,6 +169,7 @@ type CapturedListProps = {
   readonly maintainScrollAtEnd?: boolean | object;
   readonly maintainVisibleContentPosition?: boolean | object;
   readonly onScroll?: () => void;
+  readonly onLoad?: () => void;
   readonly onItemSizeChanged?: () => void;
   readonly onWheel?: (event: { readonly deltaY: number }) => void;
   readonly onTouchStart?: (event: {
@@ -167,13 +178,21 @@ type CapturedListProps = {
   readonly onTouchMove?: (event: {
     readonly touches: readonly [{ readonly clientY: number }];
   }) => void;
-  readonly onTouchEnd?: () => void;
+  readonly onTouchEnd?: (event?: {
+    readonly changedTouches: readonly [{ readonly clientY: number }];
+  }) => void;
   readonly onPointerDown?: (event: {
     readonly pointerType: string;
     readonly button: number;
     readonly target: EventTarget;
     readonly currentTarget: EventTarget;
   }) => void;
+  readonly onMouseDown?: (event: {
+    readonly button: number;
+    readonly target: EventTarget;
+    readonly currentTarget: EventTarget;
+  }) => void;
+  readonly onMouseUp?: () => void;
 };
 
 function listProps(): CapturedListProps {
@@ -214,12 +233,12 @@ async function renderTimelineWithParent(props = buildProps()) {
   await act(async () => root.render(<TimelineWithParentFollow props={props} />));
 }
 
-async function flushAnimationFrames(rounds = 1) {
+async function flushAnimationFrames(rounds = 1, timestamp?: number) {
   for (let round = 0; round < rounds; round += 1) {
     const callbacks = rafCallbacks;
     rafCallbacks = [];
     await act(async () => {
-      for (const { callback } of callbacks) callback(performance.now());
+      for (const { callback } of callbacks) callback(timestamp ?? performance.now());
       await Promise.resolve();
     });
   }
@@ -261,6 +280,8 @@ beforeEach(() => {
   listHarness.scroller = null;
   listHarness.state.scroll = 1_000;
   listHarness.state.isAtEnd = true;
+  listHarness.state.isProgrammaticScrollActive = false;
+  listHarness.state.positionByKey.mockReset();
   listHarness.state.isNearEnd = true;
   listHarness.scrollToEnd.mockClear();
   listHarness.scrollToOffset.mockClear();
@@ -377,6 +398,8 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     const open = async (label: string) => {
       const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
       expect(button).not.toBeNull();
+      await act(async () => button?.querySelector("img")?.dispatchEvent(new Event("load")));
+      expect(button?.disabled).toBe(false);
       await act(async () => button!.click());
       return onImageExpand.mock.lastCall?.[0];
     };
@@ -504,6 +527,113 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     expect(container.textContent).not.toContain("Switched from Claude to Codex");
   });
 
+  it("keeps one work card around an in-flight provider switch and its new work log", async () => {
+    const work = (id: string) => ({
+      kind: "work" as const,
+      id,
+      createdAt,
+      entry: { id, createdAt, label: id, tone: "tool" as const },
+    });
+    const change = {
+      kind: "message" as const,
+      id: "change-provider",
+      createdAt,
+      message: {
+        id: MessageId.make("change-provider"),
+        role: "user" as const,
+        text: "Settings updated: Example model · Agent mode. Apply these settings immediately and continue the current task without waiting for another message.",
+        createdAt,
+        updatedAt: createdAt,
+        streaming: false,
+      },
+    };
+    const before = work("before-switch");
+    await renderTimeline(buildProps({ isWorking: false, timelineEntries: [before, change] }));
+    expect(
+      container
+        .querySelector('[data-timeline-row-id="before-switch"]')
+        ?.getAttribute("data-work-card-edge"),
+    ).toBe("solo");
+    expect(
+      container
+        .querySelector('[data-timeline-row-id="change-provider"]')
+        ?.hasAttribute("data-work-card-edge"),
+    ).toBe(false);
+
+    await renderTimeline(buildProps({ isWorking: true, timelineEntries: [before, change] }));
+    const separator = container.querySelector('[role="separator"]');
+    expect(separator?.getAttribute("aria-label")).toContain("Applying settings");
+    expect(separator?.closest("[data-timeline-row-id]")?.getAttribute("data-work-card-edge")).toBe(
+      "middle",
+    );
+
+    const receipt = work("switch-receipt");
+    await renderTimeline(
+      buildProps({
+        isWorking: true,
+        timelineEntries: [
+          before,
+          change,
+          {
+            ...receipt,
+            entry: { ...receipt.entry, sourceActivityKind: "provider.handoff.completed" },
+          },
+          work("first-new-log"),
+          work("second-new-log"),
+          work("latest-new-log"),
+        ],
+      }),
+    );
+    expect(container.querySelectorAll('[role="separator"]')).toHaveLength(1);
+    expect(separator?.querySelector('[aria-label="Switch complete"]')).not.toBeNull();
+    expect(
+      Array.from(container.querySelectorAll("[data-work-card-edge]"), (row) => [
+        row.getAttribute("data-timeline-row-kind"),
+        row.getAttribute("data-work-card-edge"),
+      ]),
+    ).toEqual([
+      ["work", "start"],
+      ["message", "middle"],
+      ["work", "middle"],
+      ["work-toggle", "middle"],
+      ["working", "end"],
+    ]);
+
+    const incoming = {
+      kind: "message" as const,
+      id: "incoming-chat-message",
+      createdAt,
+      message: {
+        id: MessageId.make("incoming-chat-message"),
+        role: "user" as const,
+        text: "The review is ready.",
+        senderThreadId: ThreadId.make("another-thread"),
+        senderThreadTitle: "Reviewer",
+        createdAt,
+        updatedAt: createdAt,
+        streaming: false,
+      },
+    };
+    await renderTimeline(
+      buildProps({ isWorking: true, timelineEntries: [before, change, incoming] }),
+    );
+    const closedWork = container.querySelector('[data-timeline-row-id="before-switch"]');
+    expect(closedWork?.getAttribute("data-work-card-edge")).toBe("solo");
+    expect(closedWork?.closest("[data-timeline-root]")?.classList.contains("pb-4")).toBe(true);
+    expect(
+      container
+        .querySelector('[role="separator"]')
+        ?.closest("[data-timeline-row-id]")
+        ?.hasAttribute("data-work-card-edge"),
+    ).toBe(false);
+    expect(
+      container
+        .querySelector('[data-timeline-row-id="incoming-chat-message"]')
+        ?.hasAttribute("data-work-card-edge"),
+    ).toBe(false);
+    expect(container.querySelector('[data-timeline-row-kind="working"]')).not.toBeNull();
+  });
+
   it("coalesces streaming measurements into one frame and follows the latest extent", async () => {
     await renderTimeline();
     await flushAnimationFrames();
@@ -583,6 +713,48 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     act(() => listProps().onItemSizeChanged?.());
     await flushAnimationFrames();
     expect(listHarness.scroller?.scrollTop).toBe(2_300);
+  });
+
+  it("holds the tool disclosure after a near-bottom expansion settles", async () => {
+    const gap = 80;
+    const props = buildProps({
+      isWorking: true,
+      timelineEntries: [
+        ...timelineEntries,
+        {
+          id: "tool-details",
+          kind: "work",
+          createdAt,
+          entry: {
+            id: "tool-details",
+            createdAt,
+            tone: "tool",
+            label: "Read file",
+            detail: "Stored output",
+            sourceActivityKind: "tool.completed",
+          },
+        },
+      ],
+    });
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const disclosure = container.querySelector<HTMLElement>('[role="button"][aria-expanded]')!;
+    const scroller = listHarness.scroller!;
+    act(() => disclosure.click());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    listHarness.contentHeight += gap;
+    listHarness.rowHeight += gap;
+    listHarness.state.isAtEnd = false;
+    props.onIsAtEndChange.mockClear();
+    await flushAnimationFrames();
+
+    listHarness.measuredRowHeight += gap;
+    act(() => listProps().onItemSizeChanged?.());
+    await act(async () => vi.advanceTimersByTimeAsync(6_000));
+    await flushAnimationFrames();
+
+    expect(scroller.scrollTop).toBe(1400);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
   });
 
   it("keeps following after expanding and collapsing earlier tools at the bottom", async () => {
@@ -746,6 +918,76 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     expect(listProps().maintainVisibleContentPosition).toBe(false);
   });
 
+  it("stays where a short wheel scroll up stopped when the trackpad lifts off with reverse travel", async () => {
+    // Desktop report: a gentle scroll up near the bottom of a streaming chat
+    // bounced straight back down. The fingers leaving the trackpad sent one
+    // 2px wheel event toward the end, which used to count as a return.
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    act(() => listProps().onWheel?.({ deltaY: -30 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1370;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onWheel?.({ deltaY: 2 }));
+    listHarness.state.scroll = scroller.scrollTop = 1372;
+    act(() => listProps().onScroll?.());
+    props.onIsAtEndChange.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(scroller.scrollTop).toBe(1372);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+
+    // Scrolling back down on purpose still returns to the live edge.
+    act(() => listProps().onWheel?.({ deltaY: 20 }));
+    listHarness.state.scroll = scroller.scrollTop = 1392;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
+    expect(scroller.scrollTop).toBe(1400);
+  });
+
+  it("keeps a wheel gesture open through the scrollend of a list correction", async () => {
+    // Chromium reports scrollend for an offset write too, such as the list
+    // correcting a row measured above the viewport. It must not end a wheel
+    // gesture whose input is still arriving.
+    listHarness.nativeScrollEnd = true;
+    const props = buildProps({ followEnd: false });
+    await renderTimeline(props);
+    await flushAnimationFrames();
+    const sizeOwnership = () =>
+      (listProps().maintainVisibleContentPosition as { readonly size?: boolean } | false)
+        ? (listProps().maintainVisibleContentPosition as { readonly size?: boolean }).size
+        : undefined;
+    const scroller = listHarness.scroller!;
+    act(() => listProps().onWheel?.({ deltaY: -40 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+      listProps().onScroll?.();
+    });
+    act(() => scroller.dispatchEvent(new Event("scrollend")));
+    await flushAnimationFrames();
+    expect(sizeOwnership()).toBe(true);
+
+    act(() => listProps().onWheel?.({ deltaY: -40 }));
+    listHarness.state.scroll = scroller.scrollTop = 860;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+      listProps().onScroll?.();
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    expect(sizeOwnership()).toBe(true);
+    act(() => scroller.dispatchEvent(new Event("scrollend")));
+    await flushAnimationFrames();
+    expect(sizeOwnership()).toBe(false);
+    expect(scroller.scrollTop).toBe(860);
+  });
+
   it("does not rejoin after upward input even if shrinking content reports the exact end", async () => {
     const onManualNavigation = vi.fn();
     await renderTimeline(buildProps({ onManualNavigation }));
@@ -848,6 +1090,44 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
     expect(scroller.scrollTop).toBe(1800);
     expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("lets the list correct row sizes only while a finger is scrolling", async () => {
+    // Exactly one owner: the list (touch-safe row shifts) while a person
+    // scrolls, the reading anchor at rest. With neither during a drag, every
+    // row measured above the viewport jolted the page on iPhone Safari.
+    const props = buildProps({ followEnd: false });
+    await renderTimeline(props);
+    await flushAnimationFrames();
+    const sizeOwnership = () =>
+      (listProps().maintainVisibleContentPosition as { readonly size?: boolean } | false)
+        ? (listProps().maintainVisibleContentPosition as { readonly size?: boolean }).size
+        : undefined;
+    expect(sizeOwnership()).toBe(false);
+    // The same flag tells overlays such as "Scroll to end" to let touches through.
+    const scrollingMarker = () =>
+      container
+        .querySelector("[data-chat-timeline-bottom-inset]")
+        ?.getAttribute("data-timeline-scrolling");
+    expect(scrollingMarker()).toBeNull();
+
+    const scroller = listHarness.scroller!;
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 240 }] }));
+    listHarness.state.scroll = scroller.scrollTop = 300;
+    act(() => listProps().onScroll?.());
+    expect(sizeOwnership()).toBe(true);
+    expect(scrollingMarker()).toBe("true");
+
+    act(() => listProps().onTouchEnd?.());
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(
+        Math.max(TIMELINE_MOMENTUM_SETTLE_MS, TIMELINE_NATIVE_SCROLL_END_FALLBACK_MS) + 1,
+      ),
+    );
+    await flushAnimationFrames();
+    expect(sizeOwnership()).toBe(false);
+    expect(scrollingMarker()).toBeNull();
   });
 
   it("keeps downward momentum intent through a quiet gap until native scrollend", async () => {
@@ -1240,5 +1520,846 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
     await flushAnimationFrames(2);
     expect(listHarness.scroller?.scrollTop).toBe(2_000);
+  });
+
+  it("reattaches to the bottom even when a scrollend-capable browser omits scrollend", async () => {
+    listHarness.nativeScrollEnd = true;
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 260 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+      listProps().onScroll?.();
+    });
+    // Drag down to the bottom and release without a subsequent native scrollend.
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 160 }] }));
+    listHarness.state.isAtEnd = true;
+    listHarness.state.scroll = scroller.scrollTop = 1400;
+    props.onIsAtEndChange.mockClear();
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+      listProps().onScroll?.();
+      listProps().onTouchEnd?.();
+    });
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 70));
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_NATIVE_SCROLL_END_FALLBACK_MS));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+
+    // Subsequent streaming growth follows the bottom again.
+    listHarness.contentHeight = 2300;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1700);
+  });
+
+  it("reattaches on Retina subpixel bottom rounding with 1px finger recoil without scrollend", async () => {
+    listHarness.nativeScrollEnd = false;
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 240 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1000;
+    act(() => listProps().onScroll?.());
+
+    // Drag down to 3x Retina fractional bottom (distanceFromEnd = 0.67px),
+    // then lift with 1px capacitive recoil without moving scrollTop off bottom.
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 160 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1399.33;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 161 }] }));
+    props.onIsAtEndChange.mockClear();
+    act(() => listProps().onTouchEnd?.());
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
+    expect(scroller.scrollTop).toBe(1400);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("reattaches when native touch scroll moves to the bottom without touchmove", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    act(() => listProps().onWheel?.({ deltaY: -120 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1000;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    props.onIsAtEndChange.mockClear();
+
+    // Native touch takeover: touchstart + scroll directly to bottom + touchend (no touchmove).
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 300 }] }));
+    listHarness.state.isAtEnd = true;
+    listHarness.state.scroll = scroller.scrollTop = 1400;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 210 }] }));
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("reattaches when streaming grows during settle wait after reaching bottom with 1px recoil", async () => {
+    listHarness.nativeScrollEnd = false;
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 250 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    act(() => listProps().onScroll?.());
+
+    // Reach physical bottom, lift with 1px capacitive recoil, then streaming
+    // appends 120px before the momentum settle timer completes.
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 150 }] }));
+    listHarness.state.isAtEnd = true;
+    listHarness.state.scroll = scroller.scrollTop = 1400;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 151 }] }));
+    props.onIsAtEndChange.mockClear();
+    act(() => listProps().onTouchEnd?.());
+
+    listHarness.contentHeight = 2120;
+    listHarness.state.isAtEnd = false;
+    act(() => listProps().onItemSizeChanged?.());
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenCalledWith(true);
+    expect(scroller.scrollTop).toBe(1520);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("does not reattach if the user drags meaningfully upward after touching the bottom", async () => {
+    listHarness.nativeScrollEnd = false;
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 250 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    act(() => listProps().onScroll?.());
+
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 150 }] }));
+    listHarness.state.isAtEnd = true;
+    listHarness.state.scroll = scroller.scrollTop = 1400;
+    act(() => listProps().onScroll?.());
+
+    // Real upward drag (> 4px) before release without a scroll event yet.
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 162 }] }));
+    props.onIsAtEndChange.mockClear();
+    act(() => listProps().onTouchEnd?.());
+    listHarness.contentHeight = 2120;
+    listHarness.state.isAtEnd = false;
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+  });
+
+  it("recovers the same message from an unsolicited frame at the bottom", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const message = scroller.querySelector<HTMLElement>('[data-timeline-row-kind="message"]')!;
+    let messageTop = 1050;
+    message.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: messageTop - scroller.scrollTop, height: 200 });
+    listHarness.state.positionByKey.mockImplementation(() => messageTop);
+
+    act(() => listProps().onWheel?.({ deltaY: -400 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_000;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    props.onIsAtEndChange.mockClear();
+
+    messageTop += 123;
+    listHarness.contentHeight += 123;
+    listHarness.state.isAtEnd = true;
+    listHarness.state.scroll = scroller.scrollTop = listHarness.contentHeight - 600;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+
+    expect(scroller.scrollTop).toBe(1_123);
+    expect(message.getBoundingClientRect().top).toBe(50);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+
+    // A resting finger is not a navigation gesture, even if a native scroll
+    // event fires while the offset jumps.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    listHarness.state.scroll = scroller.scrollTop = listHarness.contentHeight - 600;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 200 }] }));
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_123);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+
+    // A subsequent thumb gesture is allowed to establish a new reading offset.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 230 }] }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_018;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchEnd?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+
+    messageTop += 60;
+    listHarness.contentHeight += 60;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_078);
+    expect(message.getBoundingClientRect().top).toBe(155);
+  });
+
+  it("stays detached when tabbing back temporarily clamps the restored offset to the bottom", async () => {
+    const props = buildProps({
+      followEnd: false,
+      initialScrollAtEnd: false,
+      // Deeper than current maxScroll (2000 - 600 = 1400), simulating tabbing back
+      // before offscreen rows above have expanded past their initial estimates.
+      initialScrollOffset: 3200,
+    });
+    await renderTimelineWithParent(props);
+    const scroller = listHarness.scroller!;
+    // Model browser scrollTop clamping to maxScroll (scrollHeight - clientHeight).
+    let clampedScrollTop = 0;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => clampedScrollTop,
+      set: (value: number) => {
+        clampedScrollTop = Math.max(0, Math.min(value, listHarness.contentHeight - 600));
+      },
+    });
+    props.onManualNavigation.mockClear();
+    props.onIsAtEndChange.mockClear();
+
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+
+    expect(scroller.scrollTop).toBe(1400);
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(true);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+  });
+
+  it("opens a following chat at the footer even if startup padding extends the scroll range", async () => {
+    const onInitialSettle = vi.fn();
+    const props = buildProps({ canSettleInitialLoad: true, onInitialSettle });
+    await renderTimeline(props);
+    const scroller = listHarness.scroller!;
+    const footer = scroller.querySelector<HTMLElement>("[data-timeline-footer]")!;
+    const footerBottom = 2_000;
+    footer.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: footerBottom - 16 - scroller.scrollTop, height: 16 });
+    listHarness.contentHeight = 2_500;
+    listHarness.state.scroll = scroller.scrollTop = 1_900;
+
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_400);
+    expect(footer.getBoundingClientRect().bottom).toBe(scroller.clientHeight);
+    expect(props.onManualNavigation).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(CHAT_LOAD_SETTLE_QUIET_MS));
+    expect(onInitialSettle).toHaveBeenCalledTimes(1);
+
+    listHarness.contentHeight = footerBottom;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_400);
+  });
+
+  it("does not page in older history from its own layout passes while a chat loads", async () => {
+    const onLoadOlderHistory = vi.fn();
+    const props = buildProps({
+      canSettleInitialLoad: true,
+      hasOlderHistory: true,
+      olderHistoryLoading: false,
+      onLoadOlderHistory,
+    });
+    await renderTimeline(props);
+    const scroller = listHarness.scroller!;
+    // The list starts at the top before its first measurement lands. Its own
+    // reconcile passes used to read that as "near the top" and fetch a page,
+    // which pushed rows in above the reader and made the chat jump while it
+    // loaded, sometimes page after page.
+    listHarness.contentHeight = 2_500;
+    listHarness.state.scroll = scroller.scrollTop = 0;
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames(3);
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(3);
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames(3);
+
+    expect(onLoadOlderHistory).not.toHaveBeenCalled();
+  });
+
+  it("applies the saved offset before capturing a visible message on reopen", async () => {
+    const props = buildProps({
+      followEnd: false,
+      initialScrollAtEnd: false,
+      initialScrollOffset: 600,
+    });
+    await renderTimeline(props);
+    const scroller = listHarness.scroller!;
+    const message = scroller.querySelector<HTMLElement>('[data-timeline-row-kind="message"]')!;
+    let messageTop = 650;
+    message.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: messageTop - scroller.scrollTop, height: 200 });
+    listHarness.state.positionByKey.mockImplementation(() => messageTop);
+    listHarness.state.scroll = scroller.scrollTop = 800;
+    await flushAnimationFrames();
+
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(600);
+    expect(message.getBoundingClientRect().top).toBe(50);
+
+    messageTop += 240;
+    listHarness.contentHeight += 240;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(840);
+    expect(message.getBoundingClientRect().top).toBe(50);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it("keeps reading mode detached when tabbing back restores an offset genuinely above the bottom", async () => {
+    const props = buildProps({
+      followEnd: false,
+      initialScrollAtEnd: false,
+      initialScrollOffset: 600,
+    });
+    await renderTimelineWithParent(props);
+    const scroller = listHarness.scroller!;
+    props.onManualNavigation.mockClear();
+    props.onIsAtEndChange.mockClear();
+
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+
+    expect(scroller.scrollTop).toBe(600);
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(true);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+
+    // Settling the load leaves a real reading position alone.
+    await act(async () => vi.advanceTimersByTimeAsync(CHAT_LOAD_SETTLE_QUIET_MS));
+    await flushAnimationFrames(2);
+    expect(scroller.scrollTop).toBe(600);
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(true);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toEqual(expect.any(Object));
+  });
+
+  it("follows the end again when a reopened chat settles at the bottom", async () => {
+    const props = buildProps({
+      followEnd: false,
+      initialScrollAtEnd: false,
+      // The saved offset no longer fits (2000 - 600 = 1400), so the restore
+      // clamps to the bottom. Nothing is below the reader once the load settles,
+      // so "Scroll to end" over the last message would be a lie.
+      initialScrollOffset: 3200,
+    });
+    await renderTimelineWithParent(props);
+    const scroller = listHarness.scroller!;
+    let clampedScrollTop = 0;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => clampedScrollTop,
+      set: (value: number) => {
+        clampedScrollTop = Math.max(0, Math.min(value, listHarness.contentHeight - 600));
+      },
+    });
+    const calls: string[] = [];
+    props.onManualNavigation.mockImplementation((towardEnd: boolean) => {
+      calls.push(`navigate:${towardEnd}`);
+    });
+    props.onIsAtEndChange.mockImplementation((isAtEnd: boolean) => {
+      calls.push(`atEnd:${isAtEnd}`);
+    });
+
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1400);
+    expect(calls).not.toContain("atEnd:true");
+
+    await act(async () => vi.advanceTimersByTimeAsync(CHAT_LOAD_SETTLE_QUIET_MS));
+    await flushAnimationFrames(2);
+
+    // The parent only resumes follow for an at-end report that follows a
+    // navigation toward the end, the same pair a scroll back down sends.
+    const rejoin = calls.indexOf("navigate:true");
+    expect(rejoin).toBeGreaterThanOrEqual(0);
+    expect(calls[rejoin + 1]).toBe("atEnd:true");
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("leaves a reopened chat detached if the person scrolls before it settles", async () => {
+    const props = buildProps({
+      followEnd: false,
+      initialScrollAtEnd: false,
+      initialScrollOffset: 3200,
+    });
+    await renderTimelineWithParent(props);
+    const scroller = listHarness.scroller!;
+    let clampedScrollTop = 0;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => clampedScrollTop,
+      set: (value: number) => {
+        clampedScrollTop = Math.max(0, Math.min(value, listHarness.contentHeight - 600));
+      },
+    });
+    act(() => listProps().onLoad?.());
+    await flushAnimationFrames();
+    props.onManualNavigation.mockClear();
+    props.onIsAtEndChange.mockClear();
+
+    // An upward wheel at the clamped bottom that shrinking content cancels out:
+    // the position is now the person's, not the restore's.
+    act(() => listProps().onWheel?.({ deltaY: -8 }));
+    await act(async () => vi.advanceTimersByTimeAsync(CHAT_LOAD_SETTLE_QUIET_MS));
+    await flushAnimationFrames(2);
+
+    expect(scroller.scrollTop).toBe(1400);
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(true);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it("keeps following when a tap at the bottom wobbles a pixel downward", async () => {
+    const props = buildProps();
+    await renderTimeline(props);
+    await flushAnimationFrames();
+    expect(listHarness.scroller!.scrollTop).toBe(1400);
+
+    // A tap or a resting thumb drifts a pixel or two. iOS doesn't scroll until
+    // the finger passes its touch slop, so nothing moved and nothing was left.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 300 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 301 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 302 }] }));
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 302 }] }));
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(false);
+    expect(listHarness.scroller!.scrollTop).toBe(1400);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+
+    // A real drag toward older content still lets go of the end at once.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 300 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 303 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 306 }] }));
+    expect(props.onManualNavigation).toHaveBeenLastCalledWith(false);
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 306 }] }));
+  });
+
+  it("holds near the bottom during streaming until an explicit animated return finishes", async () => {
+    const props = buildProps({ isWorking: true });
+    await renderTimeline(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    act(() => listProps().onWheel?.({ deltaY: -15 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_385;
+    act(() => listProps().onScroll?.());
+    await renderTimeline({ ...props, followEnd: false });
+    await act(async () => vi.advanceTimersByTimeAsync(6_000));
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_385);
+
+    listHarness.state.isProgrammaticScrollActive = true;
+    await renderTimeline({ ...props, followEnd: true });
+    listHarness.contentHeight += 80;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_385);
+
+    listHarness.state.isProgrammaticScrollActive = false;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_480);
+  });
+
+  it("tracks a downward scrollbar drag started via mousedown without snapping back to the reading anchor", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const message = scroller.querySelector<HTMLElement>('[data-timeline-row-kind="message"]')!;
+    const messageTop = 1_050;
+    message.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: messageTop - scroller.scrollTop, height: 200 });
+    listHarness.state.positionByKey.mockImplementation(() => messageTop);
+
+    // Detach and settle so a reading anchor is active at 1000.
+    act(() => listProps().onWheel?.({ deltaY: -400 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_000;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: false });
+
+    // Chromium can suppress pointerdown on native scrollbars and only send mousedown.
+    act(() =>
+      listProps().onMouseDown?.({
+        button: 0,
+        target: scroller,
+        currentTarget: scroller,
+      }),
+    );
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: true });
+
+    listHarness.state.scroll = scroller.scrollTop = 1_180;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_180);
+
+    act(() => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_180);
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: false });
+  });
+
+  it("tracks an overlay scrollbar drag when both pointerdown and mousedown are suppressed", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const timeline = container.querySelector<HTMLElement>("[data-chat-timeline-bottom-inset]")!;
+    scroller.getBoundingClientRect = () =>
+      DOMRect.fromRect({ x: 0, y: 0, width: 800, height: 600 });
+    Object.defineProperty(scroller, "offsetWidth", { configurable: true, value: 800 });
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 800 });
+    const message = scroller.querySelector<HTMLElement>('[data-timeline-row-kind="message"]')!;
+    let messageTop = 1_050;
+    message.getBoundingClientRect = () =>
+      DOMRect.fromRect({ y: messageTop - scroller.scrollTop, height: 200 });
+    listHarness.state.positionByKey.mockImplementation(() => messageTop);
+
+    // Park mouse over the right-edge overlay scrollbar strip while following the end.
+    act(() => {
+      timeline.dispatchEvent(
+        new PointerEvent("pointermove", { pointerType: "mouse", clientX: 794, bubbles: true }),
+      );
+    });
+
+    // Streamed content growth followed by followTimelineEnd must not detach follow mode.
+    listHarness.contentHeight = 2_200;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_600);
+    listHarness.state.scroll = 1_600;
+    listHarness.state.isAtEnd = true;
+    act(() => listProps().onScroll?.());
+    expect(props.onManualNavigation).not.toHaveBeenCalledWith(false);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+
+    // Detach and settle with a reading anchor at 1000.
+    act(() => listProps().onWheel?.({ deltaY: -400 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_000;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+
+    // Move mouse over the scrollbar strip and drag downward without pointerdown/mousedown.
+    act(() => {
+      timeline.dispatchEvent(
+        new PointerEvent("pointermove", { pointerType: "mouse", clientX: 794, bubbles: true }),
+      );
+    });
+    listHarness.state.scroll = scroller.scrollTop = 1_220;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_220);
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: true });
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_220);
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: false });
+
+    // A layout shift above the reading anchor while hovering the scrollbar still restores it.
+    messageTop += 120;
+    listHarness.contentHeight += 120;
+    listHarness.state.scroll = scroller.scrollTop = listHarness.contentHeight - 600;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(1_340);
+  });
+
+  it("enables MVCP size ownership during downward keyboard scrolling", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const timeline = container.querySelector<HTMLElement>("[data-chat-timeline-bottom-inset]")!;
+
+    act(() => listProps().onWheel?.({ deltaY: -400 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: false });
+
+    act(() => {
+      timeline.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    });
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: true });
+
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(listProps().maintainVisibleContentPosition).toMatchObject({ size: false });
+  });
+
+  it("resumes live follow when a command card collapses to the physical bottom after scrolling its output", async () => {
+    const props = buildProps({
+      isWorking: true,
+      timelineEntries: [
+        ...timelineEntries,
+        {
+          id: "cmd-card",
+          kind: "work",
+          createdAt,
+          entry: {
+            id: "cmd-card",
+            createdAt,
+            tone: "tool",
+            label: "Run command",
+            command: "echo hello",
+            detail: "line 1\nline 2\nline 3",
+            sourceActivityKind: "tool.completed",
+          },
+        },
+      ],
+    });
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const disclosure = container.querySelector<HTMLElement>('[role="button"][aria-expanded]')!;
+
+    // Expand from the bottom; card grows below viewport.
+    act(() => disclosure.click());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    listHarness.contentHeight = 2_340;
+    listHarness.rowHeight = listHarness.measuredRowHeight = 440;
+    listHarness.state.isAtEnd = false;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+
+    // Scroll down into the expanded command output, clearing disclosureMayResumeFollow.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 300 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 180 }] }));
+    listHarness.state.scroll = scroller.scrollTop = 1_530;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 180 }] }));
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    props.onIsAtEndChange.mockClear();
+
+    // Tap to collapse: browser clamps scrollTop back to the physical end (1400).
+    // Even if LegendList defers its web shrink measurement by one frame,
+    // collapsing to the physical bottom must hide "Scroll to end" and resume follow.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 280 }] }));
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 280 }] }));
+    act(() => disclosure.click());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      container
+        .querySelector("[data-chat-timeline-bottom-inset]")
+        ?.getAttribute("data-timeline-scrolling"),
+    ).toBeNull();
+
+    // Frame 1: DOM already shrank, browser clamped scrollTop to 1400, LegendList
+    // still holds the pre-shrink measuredRowHeight (440) for one frame.
+    listHarness.rowHeight = 100;
+    listHarness.contentHeight = 2_000;
+    listHarness.state.scroll = scroller.scrollTop = 1_400;
+    listHarness.state.isAtEnd = true;
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+
+    // Frame 2: deferred web shrink measurement commits (retry frame picks it up).
+    listHarness.measuredRowHeight = 100;
+    await flushAnimationFrames();
+    expect(props.onIsAtEndChange).toHaveBeenLastCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("stays detached when collapsing a command card leaves content below the viewport", async () => {
+    const props = buildProps({
+      timelineEntries: [
+        ...timelineEntries,
+        {
+          id: "cmd-card",
+          kind: "work",
+          createdAt,
+          entry: {
+            id: "cmd-card",
+            createdAt,
+            tone: "tool",
+            label: "Run command",
+            command: "echo hello",
+            detail: "line 1\nline 2",
+            sourceActivityKind: "tool.completed",
+          },
+        },
+      ],
+    });
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const disclosure = container.querySelector<HTMLElement>('[role="button"][aria-expanded]')!;
+
+    // Deliberately scroll up 8px away from the bottom.
+    act(() => listProps().onWheel?.({ deltaY: -8 }));
+    listHarness.state.isAtEnd = false;
+    listHarness.state.scroll = scroller.scrollTop = 1_392;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+
+    act(() => disclosure.click());
+    listHarness.contentHeight = 2_300;
+    listHarness.rowHeight = listHarness.measuredRowHeight = 400;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+    props.onIsAtEndChange.mockClear();
+
+    // Collapsing back leaves distanceFromEnd = 8px (> physical bottom epsilon).
+    act(() => disclosure.click());
+    listHarness.contentHeight = 2_000;
+    listHarness.rowHeight = listHarness.measuredRowHeight = 100;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+    expect(scroller.scrollTop).toBe(1_392);
+    expect(props.onIsAtEndChange).not.toHaveBeenCalledWith(true);
+
+    // Subsequent streamed growth must not snap back to the live edge.
+    listHarness.contentHeight = 2_200;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+    expect(scroller.scrollTop).toBe(1_392);
+  });
+
+  it("resumes live follow when tapping an expanded thought body collapses to the bottom", async () => {
+    const props = buildProps({
+      timelineEntries: [
+        ...timelineEntries,
+        {
+          id: "thought-entry",
+          kind: "work",
+          createdAt,
+          entry: {
+            id: "thought-entry",
+            createdAt,
+            tone: "thinking",
+            label: "Thinking",
+            folded: true,
+            detail: "Checking layout details\nSecond line of reasoning\nThird line of reasoning",
+            sourceActivityKind: "reasoning.updated",
+          },
+        },
+      ],
+    });
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    const thoughtTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-timeline-thought] button[aria-expanded="false"]',
+    )!;
+
+    act(() => thoughtTrigger.click());
+    listHarness.contentHeight = 2_300;
+    listHarness.rowHeight = listHarness.measuredRowHeight = 400;
+    listHarness.state.isAtEnd = false;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+
+    // Scroll down into the expanded thought, then settle with a reading anchor.
+    act(() => listProps().onWheel?.({ deltaY: 120 }));
+    listHarness.state.scroll = scroller.scrollTop = 1_520;
+    act(() => listProps().onScroll?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    props.onIsAtEndChange.mockClear();
+
+    // Tap the expanded thought body (not the left button) to collapse back to the bottom.
+    const thoughtBody = container.querySelector<HTMLElement>(
+      '[data-thought-expanded="true"] .chat-markdown',
+    )!;
+    act(() => thoughtBody.click());
+    listHarness.contentHeight = 2_000;
+    listHarness.rowHeight = listHarness.measuredRowHeight = 100;
+    listHarness.state.scroll = scroller.scrollTop = 1_400;
+    listHarness.state.isAtEnd = true;
+    act(() => listProps().onItemSizeChanged?.());
+    await flushAnimationFrames(2);
+
+    expect(props.onIsAtEndChange).toHaveBeenLastCalledWith(true);
+    expect(listProps().maintainVisibleContentPosition).toBe(false);
+  });
+
+  it("adopts a native scroll without layout shift instead of snapping back to a stale reading anchor", async () => {
+    const props = buildProps();
+    await renderTimelineWithParent(props);
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+
+    // Leave the bottom via touch and settle so a reading anchor is captured at scrollTop=900.
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 200 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 280 }] }));
+    listHarness.state.scroll = scroller.scrollTop = 900;
+    listHarness.state.isAtEnd = false;
+    act(() => listProps().onScroll?.());
+    act(() => listProps().onTouchEnd?.({ changedTouches: [{ clientY: 280 }] }));
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    await flushAnimationFrames();
+    expect(scroller.scrollTop).toBe(900);
+
+    // Simulate iOS Safari natively scrolling (swallowed touchstart) with no layout shift above.
+    listHarness.state.scroll = scroller.scrollTop = 620;
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+
+    expect(scroller.scrollTop).toBe(620);
   });
 });

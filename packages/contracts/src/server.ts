@@ -155,6 +155,23 @@ export const ServerProviderVersionAdvisoryStatus = Schema.Literals([
 ]);
 export type ServerProviderVersionAdvisoryStatus = typeof ServerProviderVersionAdvisoryStatus.Type;
 
+/**
+ * How a provider's CLI would be taken off its host, worked out from where the
+ * CLI actually is. The client shows it before asking the person to confirm;
+ * the server works it out again when it runs.
+ *
+ * - `command`: the package manager that owns the install removes it.
+ * - `files`: the vendor's own installer put these there, and they are removed.
+ * - `manual`: Solla cannot tell how it was installed, so it will not guess.
+ *   `paths` says where the CLI is.
+ */
+export const ServerProviderUninstallPlan = Schema.Struct({
+  kind: Schema.Literals(["command", "files", "manual"]),
+  command: Schema.NullOr(TrimmedNonEmptyString),
+  paths: Schema.Array(TrimmedNonEmptyString),
+});
+export type ServerProviderUninstallPlan = typeof ServerProviderUninstallPlan.Type;
+
 export const ServerProviderVersionAdvisory = Schema.Struct({
   status: ServerProviderVersionAdvisoryStatus,
   currentVersion: Schema.NullOr(TrimmedNonEmptyString),
@@ -166,6 +183,10 @@ export const ServerProviderVersionAdvisory = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   canInstall: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Null when the CLI was not found, or the host is too old to say. */
+  uninstall: Schema.NullOr(ServerProviderUninstallPlan).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   checkedAt: Schema.NullOr(IsoDateTime),
   message: Schema.NullOr(TrimmedNonEmptyString),
 });
@@ -182,7 +203,7 @@ export const ServerProviderUpdateStatus = Schema.Literals([
 export type ServerProviderUpdateStatus = typeof ServerProviderUpdateStatus.Type;
 
 /** Which one-click maintenance command a client is asking the server to run. */
-export const ServerProviderMaintenanceAction = Schema.Literals(["update", "install"]);
+export const ServerProviderMaintenanceAction = Schema.Literals(["update", "install", "uninstall"]);
 export type ServerProviderMaintenanceAction = typeof ServerProviderMaintenanceAction.Type;
 
 export const ServerProviderUpdateState = Schema.Struct({
@@ -216,6 +237,7 @@ export const ServerProvider = Schema.Struct({
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),
+  supportsLiveSteering: Schema.optionalKey(Schema.Boolean),
   requiresNewThreadForModelChange: Schema.optional(Schema.Boolean),
   enabled: Schema.Boolean,
   installed: Schema.Boolean,
@@ -265,6 +287,8 @@ export const ServerProvider = Schema.Struct({
   updateState: Schema.optionalKey(ServerProviderUpdateState),
   /** Progress of the last one-click install, shaped like `updateState`. */
   installState: Schema.optionalKey(ServerProviderUpdateState),
+  /** Progress of the last uninstall, shaped like `updateState`. */
+  uninstallState: Schema.optionalKey(ServerProviderUpdateState),
   /** Present when a provider exposes an explicit runtime capability contract. */
   runtimeCapabilities: Schema.optionalKey(ServerProviderRuntimeCapabilities),
 });
@@ -528,6 +552,16 @@ export const StorageCleanupStartResult = Schema.Struct({
   threadId: ThreadId,
 });
 
+export const StorageCleanupAskChatsInput = Schema.Struct({ commandId: CommandId });
+export type StorageCleanupAskChatsInput = typeof StorageCleanupAskChatsInput.Type;
+
+export const StorageCleanupAskChatsResult = Schema.Struct({
+  requested: NonNegativeInt,
+  skipped: NonNegativeInt,
+  failed: NonNegativeInt,
+});
+export type StorageCleanupAskChatsResult = typeof StorageCleanupAskChatsResult.Type;
+
 export class StorageCleanupStartError extends Schema.TaggedErrorClass<StorageCleanupStartError>()(
   "StorageCleanupStartError",
   { detail: TrimmedNonEmptyString },
@@ -597,6 +631,31 @@ export const DatabaseStorageStatus = Schema.Struct({
 });
 export type DatabaseStorageStatus = typeof DatabaseStorageStatus.Type;
 
+export const CHAT_HISTORY_MAX_DAYS = 3_650;
+export const ChatHistoryCleanupPreviewInput = Schema.Struct({
+  days: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: CHAT_HISTORY_MAX_DAYS })),
+});
+export const ChatHistoryCleanupInput = Schema.Struct({
+  previewId: TrimmedNonEmptyString.check(Schema.isMaxLength(36)),
+});
+export const ChatHistoryCleanupPreview = Schema.Struct({
+  previewId: ChatHistoryCleanupInput.fields.previewId,
+  chatCount: NonNegativeInt,
+  estimatedDatabaseBytes: NonNegativeInt,
+  estimatedAttachmentBytes: NonNegativeInt,
+});
+export type ChatHistoryCleanupPreview = typeof ChatHistoryCleanupPreview.Type;
+export const ChatHistoryCleanupResult = Schema.Struct({
+  deletedCount: NonNegativeInt,
+  skippedCount: NonNegativeInt,
+});
+export type ChatHistoryCleanupResult = typeof ChatHistoryCleanupResult.Type;
+
+export class ChatHistoryCleanupError extends Schema.TaggedErrorClass<ChatHistoryCleanupError>()(
+  "ChatHistoryCleanupError",
+  { message: TrimmedNonEmptyString },
+) {}
+
 export class DatabaseStorageError extends Schema.TaggedErrorClass<DatabaseStorageError>()(
   "DatabaseStorageError",
   { detail: TrimmedNonEmptyString },
@@ -628,9 +687,19 @@ export class HostRepairStartError extends Schema.TaggedErrorClass<HostRepairStar
   }
 }
 
+export const SollaToolMentionEntry = Schema.Struct({
+  category: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  summary: Schema.String,
+});
+export type SollaToolMentionEntry = typeof SollaToolMentionEntry.Type;
+
 export const ServerConfig = Schema.Struct({
+  /** Catalog for composer autocomplete. Invocation remains scoped to the current chat. */
+  sollaToolMentions: Schema.optionalKey(Schema.Array(SollaToolMentionEntry)),
   /** Host can create cleanup threads in its own maintenance workspace. */
   storageCleanupThreads: Schema.optionalKey(Schema.Boolean),
+  storageCleanupAskChats: Schema.optionalKey(Schema.Boolean),
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: TrimmedNonEmptyString,
@@ -898,7 +967,10 @@ export class ProviderAccountSwitchError extends Schema.TaggedErrorClass<Provider
 export const ServerProviderUpdateInput = Schema.Struct({
   provider: ProviderDriverKind,
   instanceId: Schema.optionalKey(ProviderInstanceId),
-  /** Defaults to `update`; `install` runs the from-scratch install command. */
+  /**
+   * Defaults to `update`; `install` runs the from-scratch install command and
+   * `uninstall` carries out the provider's `versionAdvisory.uninstall` plan.
+   */
   action: Schema.optionalKey(ServerProviderMaintenanceAction),
 });
 export type ServerProviderUpdateInput = typeof ServerProviderUpdateInput.Type;

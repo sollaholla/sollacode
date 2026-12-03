@@ -377,11 +377,24 @@ process.stdin.on('data', (chunk) => {
   };
 }
 
+/**
+ * A failure deadline no healthy run comes near: the success path ends as soon
+ * as the final page is read, so this only bounds a genuinely stuck turn.
+ */
+const PATIENT_DEADLINE_MS = 10_000;
+
 const setup = Effect.fn("MuseTest.setup")(function* (options?: {
   readonly providerId?: string;
   readonly noSessionMcp?: boolean;
   readonly rejectApproval?: boolean;
   readonly fastHealth?: boolean;
+  /**
+   * With fastHealth: keep the quick reconcile trigger, but make every failure
+   * deadline generous. A test of a success path must not lose to the OS
+   * scheduler: with a 40 ms final-delivery budget, a busy machine stopped
+   * "terminal during page" before its second page read (2026-11-19).
+   */
+  readonly patientDeadlines?: boolean;
   readonly immediateHealthStop?: boolean;
   readonly replayPage?: boolean;
   readonly durableTurnId?: string;
@@ -413,12 +426,16 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
       ? {
           turnHealth: {
             checkIntervalMs: 5,
-            finalDeliveryTimeoutMs: 40,
+            finalDeliveryTimeoutMs: options?.patientDeadlines ? PATIENT_DEADLINE_MS : 40,
             thresholds: {
               reconcileMs: options?.slowReconcile ? 60_000 : 15,
-              modelSilenceMs: options?.immediateHealthStop ? 0 : 80,
-              toolSilenceMs: 1000,
-              retryBudgetMs: 80,
+              modelSilenceMs: options?.immediateHealthStop
+                ? 0
+                : options?.patientDeadlines
+                  ? PATIENT_DEADLINE_MS
+                  : 80,
+              toolSilenceMs: options?.patientDeadlines ? PATIENT_DEADLINE_MS : 1000,
+              retryBudgetMs: options?.patientDeadlines ? PATIENT_DEADLINE_MS : 80,
             },
           },
         }
@@ -489,7 +506,11 @@ describe("MuseAdapter", () => {
   ])
     it.live(`delivers the authoritative final before ${race} overtakes page-only output`, () =>
       Effect.gen(function* () {
-        const f = yield* setup({ subscribeError: "sidecar", fastHealth: true });
+        const f = yield* setup({
+          subscribeError: "sidecar",
+          fastHealth: true,
+          patientDeadlines: true,
+        });
         const { events, completed } = yield* observe(f.adapter);
         yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
         yield* f.adapter.sendTurn({ threadId, input: race });
@@ -518,6 +539,7 @@ describe("MuseAdapter", () => {
           fastHealth: true,
           slowReconcile: true,
           subscribeError: "sidecar",
+          patientDeadlines: true,
         });
         const { events, completed } = yield* observe(f.adapter);
         yield* f.adapter.startSession({
@@ -637,7 +659,11 @@ describe("MuseAdapter", () => {
 
   it.live("keeps the anchor before mutable incomplete item tails and preserves real failures", () =>
     Effect.gen(function* () {
-      const f = yield* setup({ subscribeError: "sidecar", fastHealth: true });
+      const f = yield* setup({
+        subscribeError: "sidecar",
+        fastHealth: true,
+        patientDeadlines: true,
+      });
       const { events, completed } = yield* observe(f.adapter);
       yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
       yield* f.adapter.sendTurn({ threadId, input: "mutable item tail" });
@@ -666,7 +692,12 @@ describe("MuseAdapter", () => {
     "reads page-only output from a host that never owns the session when the owner view is frozen",
     () =>
       Effect.gen(function* () {
-        const f = yield* setup({ subscribeError: "sidecar", frozenOwner: true, fastHealth: true });
+        const f = yield* setup({
+          subscribeError: "sidecar",
+          frozenOwner: true,
+          fastHealth: true,
+          patientDeadlines: true,
+        });
         const { events, completed } = yield* observe(f.adapter);
         yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
         yield* f.adapter.sendTurn({ threadId, input: "terminal before final page" });
@@ -721,7 +752,11 @@ describe("MuseAdapter", () => {
 
   it.live("recovers a stale live anchor through pages without warning spam", () =>
     Effect.gen(function* () {
-      const f = yield* setup({ subscribeError: "anchor", fastHealth: true });
+      const f = yield* setup({
+        subscribeError: "anchor",
+        fastHealth: true,
+        patientDeadlines: true,
+      });
       const { events, completed } = yield* observe(f.adapter);
       yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
       yield* f.adapter.sendTurn({ threadId, input: "terminal before final page" });
@@ -859,7 +894,7 @@ describe("MuseAdapter", () => {
 
   it.live("repairs silently lost push delivery and deduplicates replayed spend", () =>
     Effect.gen(function* () {
-      const f = yield* setup({ fastHealth: true, replayPage: true });
+      const f = yield* setup({ fastHealth: true, replayPage: true, patientDeadlines: true });
       const { events, completed } = yield* observe(f.adapter);
       yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
       yield* f.adapter.sendTurn({ threadId, input: "silent completed" });
@@ -1556,8 +1591,10 @@ describe("MuseAdapter", () => {
       const terminal = events.find(
         (event) => event.type === "turn.completed" && event.turnId === turn.turnId,
       );
-      expect(terminal?.payload).toMatchObject({ state: "failed" });
-      expect((terminal?.payload as { errorMessage?: string }).errorMessage).toContain("reclaimed");
+      expect(terminal?.payload).toMatchObject({
+        state: "failed",
+        errorMessage: expect.stringContaining("reclaimed"),
+      });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1591,12 +1628,12 @@ describe("MuseAdapter", () => {
       yield* f.adapter.sendTurn({ threadId, input: "retry please" });
       yield* Deferred.await(completed);
       const retry = events.find((event) => event.type === "session.state.changed");
-      expect(retry?.payload).toMatchObject({ state: "running" });
       // The same reason string every other provider uses, so the orchestrator
       // shows its retrying phase rather than a silent running one.
-      expect((retry?.payload as { reason?: string }).reason).toBe(
-        "provider_overloaded:retrying;attempt=1;max=3;delay_ms=1500",
-      );
+      expect(retry?.payload).toMatchObject({
+        state: "running",
+        reason: "provider_overloaded:retrying;attempt=1;max=3;delay_ms=1500",
+      });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -42,13 +42,33 @@ each request with its own connection to Windows.
 - These computers appear under **Settings → Connections** marked **Through** the host, with a
   **Shared** label instead of **Remove**. Add or remove them in Solla Code on the host.
 - A computer you have also added directly on the device uses that direct connection instead.
+- Browser tabs on those computers stream as video through the host, the same as the host's own
+  tabs. Before 0.1.852 they fell back to lower-resolution still pictures.
 - Only devices with standard access to the host can use them. Read-only connections cannot.
 - To stop sharing, turn off **Share with connected devices and agents** under **Settings → Connections** on
   the host. Devices then stop seeing those computers at once.
 - The host's desktop app shares its connections while it runs. After the host restarts, they come
   back once its desktop app is open again.
 
-## Push notifications
+## Slow connections
+
+The web app is built to open on a phone's 3G link. Measured on a throttled
+link (1.6 Mbit/s, 150 ms round trips), a first load paints in under a second
+and has the app's code in about eight; once that code is cached, reopening a
+chat sends about 20 KB. On slow 3G (400 kbit/s) the first load takes about
+half a minute, and the loading screen waits as long as downloads keep
+arriving: it reloads only when nothing has finished downloading for eight
+seconds.
+
+What makes this work:
+
+- The app's code is sent Brotli-compressed when the browser accepts it, which
+  browsers do over HTTPS (Tailscale), so a remote phone gets it.
+- Libraries the app always loads (React, Effect, the UI kit, the router) are
+  kept in their own files, so after an update a phone downloads only the
+  app's changed code.
+- Project icons are sent as small copies and cached; the app's own icons are
+  checked rather than downloaded again.
 
 For alerts while the page is closed, enable [push notifications](push-notifications.md) from
 **Settings → Agents**. Use the HTTPS Tailscale address; on iPhone/iPad, first add Solla Code to the
@@ -400,6 +420,20 @@ status. A working thread keeps its local elapsed-time counter running from the s
 The Wi-Fi indicator carries connection details and reconnect controls. These retained states update
 when the host reconnects; the counter measures elapsed time, not newly confirmed progress. A thread
 that has never been loaded still needs a connection before its conversation can be displayed.
+
+A connection over the network is dropped only after about 15–20 seconds with nothing at all
+arriving from the host, so a computer that is busy for a few seconds (a game, a large build) no
+longer bounces phones and relayed connections. Reconnecting re-checks only the providers whose
+status is more than a minute old, so it no longer adds work to a busy host.
+
+A phone on cellular drops its connection now and then. Sidebar rows, agent rows, and the
+conversation keep showing the host as reachable for the first three seconds after a working
+connection drops, so a brief blip no longer flashes them as unreachable; a connection that is
+still down after that, offline, or failed shows at once. A connection that had stayed up for at
+least ten seconds retries after one second when it drops, rather than waiting longer after each
+drop.
+Answers from a computer reached through another one (a relayed Windows PC) are compressed on the
+way to the phone, as the host's own answers already were.
 
 Settings and provider changes appear as one separator at the original settings message. When the
 host confirms the change, that separator gains a checkmark instead of adding a second separator.

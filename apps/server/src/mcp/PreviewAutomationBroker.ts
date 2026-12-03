@@ -1,8 +1,10 @@
 import {
+  PREVIEW_AGENT_CONTROL_OPERATIONS,
   PREVIEW_AUTOMATION_V1_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
   PreviewAutomationControlInterruptedError,
   PREVIEW_AUTOMATION_REASON_MAX_LENGTH,
+  PREVIEW_USER_CONTROL_WAIT_MS,
   PreviewAutomationExecutionError,
   PreviewAutomationForeignAgentTabError,
   PreviewAutomationHumanVerificationRequiredError,
@@ -15,7 +17,9 @@ import {
   PreviewAutomationTabNotFoundError,
   PreviewAutomationTargetNotEditableError,
   PreviewAutomationTimeoutError,
+  PreviewAutomationUnavailableError,
   PreviewAutomationUnsupportedClientError,
+  PreviewAutomationUserInControlError,
   PreviewCredentialVaultError,
   PreviewHumanVerification,
   PreviewTabId,
@@ -28,13 +32,17 @@ import {
   type PreviewAutomationHostFocus,
   type PreviewAutomationResponse,
   type PreviewAutomationStreamEvent,
+  type PreviewSessionSnapshot,
+  type ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -42,6 +50,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { PreviewManager } from "../preview/Manager.ts";
+import { isHeldByUser } from "../preview/previewControl.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveOwningThreadIdWith } from "./owningThread.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -373,6 +382,46 @@ function stampTabHolders(
   };
 }
 
+/**
+ * Stamp a status result with who controls each tab, from the server's own
+ * record (the renderer that built the summaries only knows its desktop). The
+ * selected tab's control is repeated at the top level, next to `available`.
+ */
+function stampTabControllers(
+  result: unknown,
+  sessions: ReadonlyArray<PreviewSessionSnapshot>,
+): unknown {
+  if (typeof result !== "object" || result === null) return result;
+  const byTabId = new Map(sessions.map((session) => [String(session.tabId), session]));
+  const controlOf = (tabId: unknown) => {
+    const session = typeof tabId === "string" ? byTabId.get(tabId) : undefined;
+    if (session?.controller === undefined) return {};
+    return {
+      controller: session.controller,
+      ...(session.controller === "user" && session.userControlUntil !== undefined
+        ? { userControlUntil: session.userControlUntil }
+        : {}),
+    };
+  };
+  const record = result as { tabId?: unknown; tabs?: unknown };
+  return {
+    ...result,
+    ...controlOf(record.tabId),
+    ...(Array.isArray(record.tabs)
+      ? {
+          tabs: record.tabs.map((tab) =>
+            typeof tab === "object" && tab !== null && "tabId" in tab
+              ? { ...tab, ...controlOf((tab as { tabId: unknown }).tabId) }
+              : tab,
+          ),
+        }
+      : {}),
+  };
+}
+
+/** Remote viewers' input arrives through the broker under this provider id; it is the person. */
+const PERSON_PROVIDER_INSTANCE_ID = "mobileBrowser";
+
 const readResultTabId = (result: unknown): PreviewTabId | null | undefined => {
   if (typeof result !== "object" || result === null || !("tabId" in result)) return undefined;
   const tabId = result.tabId;
@@ -535,6 +584,27 @@ const classifyResponseError = (
         ...context,
         ...remoteDiagnostics,
         ...(maximumBytes === undefined ? {} : { maximumBytes }),
+      });
+    }
+    case "PreviewAutomationUserInControlError": {
+      // The host refused an implicitly targeted page action on a tab the
+      // person holds; nothing was dispatched.
+      const detail =
+        typeof error.detail === "object" && error.detail !== null ? error.detail : undefined;
+      const userControlUntil =
+        detail && "userControlUntil" in detail && typeof detail.userControlUntil === "string"
+          ? detail.userControlUntil.slice(0, 64)
+          : undefined;
+      const tabId =
+        detail && "tabId" in detail && isPreviewTabId(detail.tabId) ? detail.tabId : context.tabId;
+      return new PreviewAutomationUserInControlError({
+        operation: context.operation,
+        environmentId: context.environmentId,
+        threadId: context.threadId,
+        providerSessionId: context.providerSessionId,
+        providerInstanceId: context.providerInstanceId,
+        ...(tabId === undefined ? {} : { tabId }),
+        ...(userControlUntil === undefined ? {} : { userControlUntil }),
       });
     }
     case "PreviewAutomationUnavailableError":
@@ -766,7 +836,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     }
   });
 
-  const invoke = Effect.fn("PreviewAutomationBroker.invoke")(function* <A = unknown>(
+  const invokeOnce = Effect.fn("PreviewAutomationBroker.invokeOnce")(function* <A = unknown>(
     rawInput: Parameters<PreviewAutomationBroker["Service"]["invoke"]>[0],
   ): Effect.fn.Return<A, PreviewAutomationError> {
     // A side chat browses in its PARENT's tab strip, not a private one. The
@@ -786,8 +856,23 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       owningThreadId === rawInput.scope.threadId
         ? rawInput
         : { ...rawInput, scope: { ...rawInput.scope, threadId: owningThreadId } };
+    const isPerson = input.scope.providerInstanceId === PERSON_PROVIDER_INSTANCE_ID;
+    const fillsSavedLogin = input.operation === "fillSavedLogin";
+    if (fillsSavedLogin && !isPerson) {
+      return yield* new PreviewAutomationUnavailableError({
+        capability: "preview",
+        environmentId: input.scope.environmentId,
+        threadId: input.scope.threadId,
+        providerSessionId: input.scope.providerSessionId,
+        providerInstanceId: input.scope.providerInstanceId,
+      });
+    }
     const timeoutMs = input.timeoutMs ?? 15_000;
-    const deadlineMs = previewRequestDeadlineMs(input.operation, timeoutMs);
+    const remoteUserInput =
+      isPerson && (USER_INPUT_OPERATIONS.has(input.operation) || input.operation === "contextMenu");
+    const deadlineMs = remoteUserInput
+      ? timeoutMs
+      : previewRequestDeadlineMs(input.operation, timeoutMs);
     const deferred = yield* Deferred.make<unknown, PreviewAutomationError>();
     const route = yield* SynchronizedRef.modify(state, (current) => {
       const assignments = new Map(
@@ -855,13 +940,17 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
 
       const requestSequence = current.requestSequence;
       const requestId = `preview-${requestSequence}`;
+      const isPersonRequest = input.scope.providerInstanceId === PERSON_PROVIDER_INSTANCE_ID;
       // The implicit target is the tab THIS caller last drove, and nothing
       // else. It used to fall through to one tab shared by the whole group,
       // which is what handed a side chat its parent's tab and then handed it
       // back on the next call. A caller with no tab of its own sends none and
       // gets a fresh one, rather than silently adopting a peer's.
       const tabId =
-        input.tabId ?? (canReuseAssignedTab ? assigned.tabByCaller?.get(callerKey) : undefined);
+        input.tabId ??
+        (!isPersonRequest && canReuseAssignedTab
+          ? assigned.tabByCaller?.get(callerKey)
+          : undefined);
       const selectorDiagnostics = selectorDiagnosticsFromInput(input.input);
       const context: PreviewAutomationRequestErrorContext = {
         operation: input.operation,
@@ -900,13 +989,96 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       input.operation !== "status" &&
       input.operation !== "close" &&
       !(input.scope.providerInstanceId === "mobileBrowser" && input.operation === "snapshot");
-    const noteActivity = (tabId: string | null | undefined) =>
-      tabId && countsAsActivity
-        ? previewManager
-            .reportActivity({ threadId: input.scope.threadId, tabId, interacted: true })
-            .pipe(Effect.catch(() => Effect.void))
-        : Effect.void;
-    yield* noteActivity(requestContext.tabId);
+    // Explicit tab control (previewControl.ts). A remote viewer's input is the
+    // person's: on a tab an agent drives it is their takeover, and on one they
+    // hold it extends the hold. An agent's page action takes the tab, or is
+    // refused while the person holds it; its other calls only mark it active.
+    const actsOnPage = fillsSavedLogin || PREVIEW_AGENT_CONTROL_OPERATIONS.has(input.operation);
+    // Scrolling is looking, not driving: a person's scroll keeps a hold they
+    // already have alive but never takes the tab from an agent.
+    const takesTabForPerson = actsOnPage && input.operation !== "scroll";
+    type Admission =
+      | { readonly refused: false }
+      | { readonly refused: true; readonly userControlUntil?: string };
+    const admitted: Admission = { refused: false };
+    const isSimulatorTab = (tabId: string): Effect.Effect<boolean> =>
+      previewManager.list({ threadId: input.scope.threadId }).pipe(
+        Effect.map((listed) =>
+          listed.sessions.some(
+            (session) => session.tabId === tabId && session.simulator !== undefined,
+          ),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    const noteActivity = (
+      tabId: string | null | undefined,
+      take: boolean,
+    ): Effect.Effect<Admission> => {
+      if (!tabId) return Effect.succeed(admitted);
+      if (isPerson) {
+        return countsAsActivity
+          ? previewManager
+              .reportActivity({
+                threadId: input.scope.threadId,
+                tabId,
+                interacted: true,
+                ...(actsOnPage ? { pageInput: true } : {}),
+                ...(takesTabForPerson ? { requestControl: "user" as const } : {}),
+              })
+              .pipe(
+                Effect.as(admitted),
+                Effect.orElseSucceed(() => admitted),
+              )
+          : Effect.succeed(admitted);
+      }
+      // A tab the server does not know (yet) is the host's to resolve.
+      // Never claim agent control on a Simulator stream session.
+      return countsAsActivity || actsOnPage
+        ? isSimulatorTab(tabId).pipe(
+            Effect.flatMap((simulator) =>
+              simulator
+                ? Effect.succeed(admitted)
+                : previewManager
+                    .noteAgentActivity({
+                      threadId: input.scope.threadId,
+                      tabId,
+                      take,
+                      agentThreadId: callerKey,
+                    })
+                    .pipe(Effect.orElseSucceed(() => admitted)),
+            ),
+          )
+        : Effect.succeed(admitted);
+    };
+    const userInControlError = (userControlUntil: string | undefined, interrupted = false) =>
+      new PreviewAutomationUserInControlError({
+        operation: input.operation,
+        environmentId: input.scope.environmentId,
+        threadId: input.scope.threadId,
+        providerSessionId: input.scope.providerSessionId,
+        providerInstanceId: input.scope.providerInstanceId,
+        ...(requestContext.tabId === undefined ? {} : { tabId: requestContext.tabId }),
+        ...(userControlUntil === undefined ? {} : { userControlUntil }),
+        ...(interrupted ? { interrupted } : {}),
+      });
+    // `open` without a tabId names no page: the broker's fallback to the
+    // caller's last tab is only a reuse hint, so it must not refuse opening a
+    // new tab. The host skips a held tab for reuse, and the tab it lands on is
+    // claimed after.
+    const actsOnTargetPage =
+      actsOnPage && !(input.operation === "open" && input.tabId === undefined);
+    const admission = yield* noteActivity(requestContext.tabId, actsOnTargetPage);
+    if (admission.refused) {
+      // Refused before anything reached the desktop: drop the pending entry
+      // the route reserved, so the request leaves no trace on the host.
+      yield* SynchronizedRef.update(state, (next) => {
+        if (!next.pending.has(requestId)) return next;
+        const pending = new Map(next.pending);
+        pending.delete(requestId);
+        return { ...next, pending };
+      });
+      return yield* userInControlError(admission.userControlUntil);
+    }
     const expiresAt = (yield* Effect.clockWith((clock) => clock.currentTimeMillis)) + deadlineMs;
     const removePending = SynchronizedRef.update(state, (next) => {
       if (!next.pending.has(requestId)) return next;
@@ -924,6 +1096,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             threadId: input.scope.threadId,
             tabId: requestContext.tabId,
             tabIdExplicit: input.tabId !== undefined,
+            ...(remoteUserInput ? { remoteUserInput: true } : {}),
             operation: input.operation,
             input: input.input,
             timeoutMs,
@@ -945,18 +1118,51 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       });
     });
     const withTabHolders = (value: A, key: string, caller: string) =>
-      SynchronizedRef.get(state).pipe(
-        Effect.map(
-          (current) =>
-            stampTabHolders(value, current.assignments.get(key)?.tabByCaller, caller) as A,
-        ),
-      );
-    const result = yield* awaitResponse().pipe(Effect.ensuring(removePending));
+      Effect.gen(function* () {
+        const current = yield* SynchronizedRef.get(state);
+        const held = stampTabHolders(value, current.assignments.get(key)?.tabByCaller, caller);
+        if (input.operation !== "status") return held as A;
+        const { sessions } = yield* previewManager.list({ threadId: input.scope.threadId });
+        return stampTabControllers(held, sessions) as A;
+      });
+    // Only page actions can be stopped by a takeover; an observation that
+    // failed while the person holds the tab failed for its own reasons.
+    const explainTakeover = (error: PreviewAutomationError) =>
+      Effect.gen(function* () {
+        if (isPerson || !actsOnTargetPage || requestContext.tabId === undefined) {
+          return yield* error;
+        }
+        const { sessions } = yield* previewManager.list({ threadId: input.scope.threadId });
+        const session = sessions.find((entry) => entry.tabId === requestContext.tabId);
+        return yield* session?.controller === "user"
+          ? userInControlError(session.userControlUntil, true)
+          : error;
+      });
+    const result = yield* awaitResponse().pipe(
+      Effect.ensuring(removePending),
+      // A takeover cancels agent actions already queued or running on the tab
+      // (the desktop reports them as interrupted, which may arrive as an
+      // execution failure). Say why, in the words the model can act on.
+      Effect.catchTags({
+        PreviewAutomationControlInterruptedError: (error) => explainTakeover(error),
+        PreviewAutomationExecutionError: (error) => explainTakeover(error),
+      }),
+    );
     const responseTabId = readResultTabId(result);
     const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
-    yield* noteActivity(responseTabId === undefined ? requestContext.tabId : responseTabId);
+    yield* noteActivity(
+      responseTabId === undefined ? requestContext.tabId : responseTabId,
+      actsOnPage,
+    );
     const assignmentKey = hostAssignmentKey(input.scope);
-    if (resultTabId === undefined) {
+    // Remote viewer requests (mobile/web framing and taps) belong to the person,
+    // not to the thread's coding agent, so they must never overwrite the agent's
+    // pinned browser tab — especially when the person is interacting with a
+    // Simulator stream. Likewise, never pin a Simulator session as an agent tab.
+    if (resultTabId === undefined || isPerson) {
+      return yield* withTabHolders(result, assignmentKey, callerKey);
+    }
+    if (resultTabId !== null && (yield* isSimulatorTab(resultTabId))) {
       return yield* withTabHolders(result, assignmentKey, callerKey);
     }
     yield* SynchronizedRef.update(state, (current) => {
@@ -1010,6 +1216,85 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     });
     return yield* withTabHolders(result, assignmentKey, callerKey);
   });
+
+  /**
+   * Waits up to `budgetMs` for the person to hand a tab back, and says whether
+   * they did. A closed tab counts as handed back: it is not theirs any more.
+   */
+  const awaitTabHandedBack = Effect.fn("PreviewAutomationBroker.awaitTabHandedBack")(function* (
+    threadId: ThreadId,
+    tabId: string,
+    budgetMs: number,
+  ) {
+    if (budgetMs <= 0) return false;
+    const handedBack = Effect.gen(function* () {
+      const { sessions } = yield* previewManager.list({ threadId });
+      const session = sessions.find((entry) => entry.tabId === tabId);
+      return session === undefined || !isHeldByUser(session, yield* Clock.currentTimeMillis);
+    });
+    const returned = yield* Effect.scoped(
+      Effect.gen(function* () {
+        // Subscribed before the first look, so a hand-back in between is seen.
+        const events = yield* previewManager.subscribeEvents;
+        while (!(yield* handedBack)) {
+          // Every control change is published as an event on the tab (a lapsed
+          // hold within a second, by the expiry loop); more input is not one.
+          let event = yield* PubSub.take(events);
+          while (event.threadId !== threadId || event.tabId !== tabId) {
+            event = yield* PubSub.take(events);
+          }
+        }
+      }),
+    ).pipe(Effect.timeoutOption(budgetMs));
+    return Option.isSome(returned);
+  });
+
+  /**
+   * An agent's page action on a tab the person holds does not answer at once:
+   * it waits for them to hand the tab back (up to PREVIEW_USER_CONTROL_WAIT_MS,
+   * and inside the request budget), then answers with what it found. An instant
+   * refusal read as a dead end, and agents opened a new tab for the same work
+   * or stopped. Nothing is retried for them: the page may have changed.
+   */
+  const invoke = <A = unknown>(
+    input: PreviewAutomationInvokeInput,
+  ): Effect.Effect<A, PreviewAutomationError> =>
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis;
+      return yield* invokeOnce<A>(input).pipe(
+        Effect.catchTag("PreviewAutomationUserInControlError", (error) =>
+          Effect.gen(function* () {
+            const { tabId } = error;
+            if (
+              tabId === undefined ||
+              error.controlReturned !== undefined ||
+              input.scope.providerInstanceId === PERSON_PROVIDER_INSTANCE_ID
+            ) {
+              return yield* error;
+            }
+            const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
+            const controlReturned = yield* awaitTabHandedBack(
+              error.threadId,
+              tabId,
+              Math.min(PREVIEW_USER_CONTROL_WAIT_MS, PREVIEW_REQUEST_BUDGET_MS - elapsedMs),
+            );
+            return yield* new PreviewAutomationUserInControlError({
+              operation: error.operation,
+              environmentId: error.environmentId,
+              threadId: error.threadId,
+              providerSessionId: error.providerSessionId,
+              providerInstanceId: error.providerInstanceId,
+              tabId,
+              ...(error.userControlUntil === undefined
+                ? {}
+                : { userControlUntil: error.userControlUntil }),
+              ...(error.interrupted === undefined ? {} : { interrupted: error.interrupted }),
+              controlReturned,
+            });
+          }),
+        ),
+      );
+    });
 
   const manageCredentials: PreviewAutomationBroker["Service"]["manageCredentials"] = Effect.fn(
     "PreviewAutomationBroker.manageCredentials",

@@ -1,4 +1,4 @@
-import { ClockIcon, TriangleAlertIcon } from "lucide-react";
+import { ClockIcon, LoaderCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -8,7 +8,6 @@ import {
   COMPOSER_RAIL_POPUP_WIDE_CLASS_NAME,
   COMPOSER_STATUS_COUNT_CHIP_CLASS_NAME,
   COMPOSER_WAITING_CHIP_CLASS_NAME,
-  useComposerRailAnchor,
 } from "./composerStatusIconChip";
 
 function queuedMessagesSummary(count: number, failedCount: number): string {
@@ -27,6 +26,8 @@ function queuedMessagesSummary(count: number, failedCount: number): string {
 export function QueuedMessagesChip(props: {
   readonly count: number;
   readonly failedCount: number;
+  /** Number of queued messages currently being force-sent via Send now. */
+  readonly sendingCount?: number;
   /** Why the queue is waiting, such as "Sends when the current work finishes". */
   readonly status: string;
   /**
@@ -54,8 +55,8 @@ export function QueuedMessagesChip(props: {
     setOpen(true);
   }, [revealSeq]);
   const failed = props.failedCount > 0;
+  const sending = !failed && (props.sendingCount ?? 0) > 0;
   const summary = queuedMessagesSummary(props.count, props.failedCount);
-  const rail = useComposerRailAnchor();
   return (
     <Popover
       open={open}
@@ -65,8 +66,8 @@ export function QueuedMessagesChip(props: {
       }}
     >
       <PopoverTrigger
-        ref={rail.triggerRef}
         aria-label={`${summary}. Show queued messages.`}
+        aria-busy={sending || undefined}
         title={`${summary} · ${props.status}`}
         className={cn(
           COMPOSER_STATUS_COUNT_CHIP_CLASS_NAME,
@@ -76,6 +77,11 @@ export function QueuedMessagesChip(props: {
       >
         {failed ? (
           <TriangleAlertIcon aria-hidden className="size-3 shrink-0" />
+        ) : sending ? (
+          <LoaderCircleIcon
+            aria-hidden
+            className="size-3 shrink-0 animate-spin motion-reduce:animate-none"
+          />
         ) : (
           <ClockIcon aria-hidden className="size-3 shrink-0" />
         )}
@@ -85,8 +91,7 @@ export function QueuedMessagesChip(props: {
       </PopoverTrigger>
       <PopoverPopup
         side="top"
-        align="end"
-        anchor={rail.anchor}
+        align="center"
         className={COMPOSER_RAIL_POPUP_WIDE_CLASS_NAME}
         viewportClassName="py-3 [--viewport-inline-padding:--spacing(3)]"
         initialFocus={!revealed}

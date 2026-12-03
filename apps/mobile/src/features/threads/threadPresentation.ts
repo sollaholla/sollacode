@@ -1,5 +1,6 @@
 import {
   isSideChatSessionPreparing,
+  isThreadUsageLocked,
   liveBackgroundTasks,
 } from "@t3tools/client-runtime/state/thread-activity";
 import type { StatusTone } from "../../components/StatusPill";
@@ -102,7 +103,11 @@ export function resolveThreadStatus(
     };
   }
 
-  if (thread.session?.status === "error" || thread.latestTurn?.state === "error") {
+  if (
+    thread.session?.status === "error" ||
+    thread.latestTurn?.state === "error" ||
+    isThreadUsageLocked(thread)
+  ) {
     return {
       kind: "error",
       label: "Paused",

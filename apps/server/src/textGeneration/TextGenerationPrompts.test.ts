@@ -3,12 +3,19 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildFollowUpSuggestionPrompt,
   buildPrContentPrompt,
+  buildProviderHandoffPrompt,
   buildThreadTitlePrompt,
   buildVoiceTranscriptCorrectionPrompt,
   buildVmAgentTaskPrompt,
 } from "./TextGenerationPrompts.ts";
-import { normalizeCliError, sanitizeThreadTitle } from "./TextGenerationUtils.ts";
+import {
+  normalizeCliError,
+  PROVIDER_HANDOFF_PROMPT_MAX_CHARS,
+  sanitizeProviderHandoffPrompt,
+  sanitizeThreadTitle,
+} from "./TextGenerationUtils.ts";
 import { TextGenerationError } from "@t3tools/contracts";
 
 describe("buildCommitMessagePrompt", () => {
@@ -325,5 +332,119 @@ describe("normalizeCliError", () => {
 
     expect(result.detail).toBe("Failed to generate a commit message");
     expect(result.message).not.toContain("secret-token");
+  });
+});
+
+describe("buildFollowUpSuggestionPrompt", () => {
+  it("frames the person's messages as style and the conversation as data", () => {
+    const { prompt } = buildFollowUpSuggestionPrompt({
+      conversation: "Person: fix it\nAgent: Fixed. Ship it?",
+      voiceSamples: ["pls fix", "ship it"],
+    });
+    expect(prompt).toContain("- pls fix\n- ship it");
+    expect(prompt).toContain("Agent: Fixed. Ship it?");
+    expect(prompt).toContain("return an empty suggestion when no follow-up is clearly likely");
+  });
+
+  it("says when there are no samples of the person's voice yet", () => {
+    const { prompt } = buildFollowUpSuggestionPrompt({
+      conversation: "Agent: Hi",
+      voiceSamples: [],
+    });
+    expect(prompt).toContain("(none yet)");
+  });
+});
+
+describe("buildProviderHandoffPrompt & sanitizeProviderHandoffPrompt", () => {
+  it("builds a rich read-only structured handoff briefing prompt with session context", () => {
+    const { prompt } = buildProviderHandoffPrompt({
+      threadTitle: "Refactor auth retries",
+      cwd: "/Users/me/acme",
+      branch: "fix/auth-retry",
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      fromProvider: "codex",
+      fromModel: "gpt-5.4",
+      toProvider: "claudeAgent",
+      toModel: "claude-sonnet-4-6",
+      reason: "manual_provider_switch",
+      threadHistoryToolAvailable: true,
+      earlierRequests: "1. Add exponential backoff for 401 responses.",
+      recentTranscript: "User: Continue.\nAssistant: Edited src/auth.ts and ran vitest.",
+      currentPlanSteps: [
+        { step: "Add retry helper", status: "completed" },
+        { step: "Add integration test", status: "inProgress" },
+      ],
+      proposedPlanMarkdown: "# Plan\n- Step 1\n- Step 2",
+      workEvidence: "Edited src/auth.ts (+40/-5); tests green.",
+      incomingRequest: "Finish the integration test and commit.",
+    });
+
+    expect(prompt).toContain("Do NOT edit files, run shell commands, or invoke tools");
+    expect(prompt).toContain("Mission & Requirements Checklist");
+    expect(prompt).toContain("Active Work & Exact Stopping Point");
+    expect(prompt).toContain("Remaining Plan & Immediate Next Action");
+    expect(prompt).toContain("mcp__t3-code__thread_history_query");
+    expect(prompt).toContain("- [completed] Add retry helper");
+    expect(prompt).toContain("- [inProgress] Add integration test");
+    expect(prompt).toContain("Edited src/auth.ts (+40/-5); tests green.");
+    expect(prompt).toContain("Finish the integration test and commit.");
+  });
+
+  it("omits the thread-history MCP tool promise when target driver lacks it", () => {
+    const { prompt } = buildProviderHandoffPrompt({
+      threadTitle: "Mobile fix",
+      cwd: "/Users/me/acme",
+      branch: null,
+      interactionMode: "default",
+      runtimeMode: "approval-required",
+      fromProvider: "claudeAgent",
+      fromModel: "claude-sonnet-4-6",
+      toProvider: "deepcode",
+      toModel: "deepseek-reasoner",
+      reason: "manual_provider_switch",
+      threadHistoryToolAvailable: false,
+      earlierRequests: "",
+      recentTranscript: "User: Fix scroll.",
+      currentPlanSteps: [],
+      workEvidence: "",
+      incomingRequest: "Continue.",
+    });
+
+    expect(prompt).not.toContain("HAS access to `mcp__t3-code__thread_history_query`");
+    expect(prompt).toContain("does NOT have a native thread-history MCP tool");
+  });
+
+  it("sanitizes generated handoff prompts and rejects refusals, auth failures, or tiny fragments", () => {
+    expect(sanitizeProviderHandoffPrompt("")).toBe("");
+    expect(sanitizeProviderHandoffPrompt("Too short")).toBe("");
+    expect(
+      sanitizeProviderHandoffPrompt(
+        "You've reached your usage limit for this plan. Please try again later when quota resets.",
+      ),
+    ).toBe("");
+    expect(
+      sanitizeProviderHandoffPrompt(
+        "UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Please sign in again.",
+      ),
+    ).toBe("");
+    expect(
+      sanitizeProviderHandoffPrompt(
+        "## Next Step\nUpdated the 429 retry backoff and quota window parser for rate limit handling; run vitest next.",
+      ),
+    ).toContain("429 retry backoff");
+
+    const wrapped = JSON.stringify({
+      handoffPrompt:
+        "## Mission\r\n- [DONE] Fixed retry helper in src/auth.ts\r\n- [REMAINING] Run tests.",
+    });
+    expect(sanitizeProviderHandoffPrompt(wrapped)).toBe(
+      "## Mission\n- [DONE] Fixed retry helper in src/auth.ts\n- [REMAINING] Run tests.",
+    );
+
+    const oversized = "a".repeat(PROVIDER_HANDOFF_PROMPT_MAX_CHARS + 500);
+    const bounded = sanitizeProviderHandoffPrompt(oversized);
+    expect(bounded.length).toBeLessThanOrEqual(PROVIDER_HANDOFF_PROMPT_MAX_CHARS);
+    expect(bounded.endsWith("…")).toBe(true);
   });
 });

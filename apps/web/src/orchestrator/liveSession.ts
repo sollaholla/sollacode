@@ -7,6 +7,7 @@ import {
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { startHeartbeatWatch, type HeartbeatWatch } from "./heartbeatWatch";
+import { newCallStartAttemptId, sendCallStart } from "./callStart";
 import type {
   LiveSessionRoutes,
   VoiceSession,
@@ -850,22 +851,29 @@ export function createLiveVoiceSession(
       const awaitedBody: Readonly<Record<string, unknown>> = extraBody ? await extraBody : {};
       const { history: extraHistory, ...extra } = awaitedBody;
       if (stopped) return;
-      const response = await fetch(url(routes.sessionPath), {
-        method: "POST",
-        headers,
-        credentials,
-        signal: opening.signal,
-        body: JSON.stringify({
-          sdp: connection.localDescription?.sdp,
-          ...extra,
-          // Every caller's history is held to the start request's limits.
-          history: trimLiveHistory(
-            Array.isArray(extraHistory)
-              ? (extraHistory as ReadonlyArray<RecentConversationEntry>)
-              : (options.recentHistory ?? []),
-          ),
-        }),
+      // A leased call's start claims it on the host, so a try whose answer
+      // was lost is retried as the same attempt (see sendCallStart).
+      const attemptId = routes.heartbeat ? newCallStartAttemptId() : null;
+      const startRequest = JSON.stringify({
+        sdp: connection.localDescription?.sdp,
+        ...extra,
+        // Every caller's history is held to the start request's limits.
+        history: trimLiveHistory(
+          Array.isArray(extraHistory)
+            ? (extraHistory as ReadonlyArray<RecentConversationEntry>)
+            : (options.recentHistory ?? []),
+        ),
+        ...(attemptId ? { attemptId } : {}),
       });
+      const post = () =>
+        fetch(url(routes.sessionPath), {
+          method: "POST",
+          headers,
+          credentials,
+          signal: opening.signal,
+          body: startRequest,
+        });
+      const response = attemptId ? await sendCallStart(post, () => stopped) : await post();
       if (!response.ok) {
         const detail = (await response.text()).slice(0, 500) || "GPT-Live could not start.";
         // A leased session's 409 is the host refusing the claim, not a fault.

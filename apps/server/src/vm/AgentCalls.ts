@@ -2,14 +2,17 @@ import * as NodeCrypto from "node:crypto";
 import { makeCallAgentLookup } from "./callAgent.ts";
 import { isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
 import {
+  AGENT_CALL_CONTEXT_MAX_CHARS,
   AGENT_CALL_LEASE_SECONDS,
   AGENT_CALL_MAX_PARTICIPANTS,
   AGENT_CALL_RING_SECONDS,
   type AgentCall,
+  type ApprovalRequestId,
   AgentCallError,
   AgentCallId,
   type AgentCallParticipant,
   type AgentCallReason,
+  type AgentCallRequestTarget,
   type AgentCallsSnapshot,
   type AuthClientMetadata,
   type AuthSessionId,
@@ -30,6 +33,7 @@ import { agentCallEngineFor, type AgentCallEngine } from "@t3tools/shared/agentC
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import type * as SessionStore from "../auth/SessionStore.ts";
+import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import { resolveOrchestratorApiKey } from "../orchestrator/OrchestratorCredentials.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -68,6 +72,7 @@ export type AgentCallRingOutcome =
   | {
       readonly status:
         | "disabled"
+        | "in-chat"
         | "busy"
         | "already-ringing"
         | "duplicate"
@@ -81,6 +86,11 @@ export interface AgentCallTransition {
   readonly call: AgentCall;
 }
 
+export interface AgentCallInputTarget {
+  readonly threadId: ThreadId;
+  readonly requestId: ApprovalRequestId;
+}
+
 export interface AgentCallsShape {
   readonly snapshot: Effect.Effect<AgentCallsSnapshot>;
   /** The current snapshot first, then one per change. */
@@ -88,6 +98,13 @@ export interface AgentCallsShape {
   /** Every state change, for the reactor that pushes and records missed calls. */
   readonly transitions: Stream.Stream<AgentCallTransition>;
   readonly get: (callId: AgentCallId) => Effect.Effect<Option.Option<AgentCall>>;
+  readonly getForReply: (callId: AgentCallId) => Effect.Effect<
+    Option.Option<{
+      readonly call: AgentCall;
+      readonly inputTarget: AgentCallInputTarget | null;
+      readonly key?: string | null;
+    }>
+  >;
   /** The person calls an agent from `deviceLabel`. */
   readonly place: (input: {
     readonly vmAgentId: VmAgentId;
@@ -101,8 +118,13 @@ export interface AgentCallsShape {
   readonly ring: (input: {
     readonly vmAgentId: VmAgentId;
     readonly reason: AgentCallRingReason;
+    readonly threadId?: ThreadId;
     readonly topic: string | null;
+    /** The whole reason, when the topic had to be cut short. */
+    readonly context?: string | null;
     readonly key: string;
+    readonly inputTarget?: AgentCallInputTarget;
+    readonly requestTarget?: AgentCallRequestTarget;
   }) => Effect.Effect<AgentCallRingOutcome>;
   /**
    * Compare-and-set ringing → active. A second claimant learns who answered.
@@ -187,17 +209,33 @@ export const sessionDeviceLabel = (
 const isOpen = (call: AgentCall) => call.status === "ringing" || call.status === "active";
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
+/** The full reason, carried only when the topic does not already say all of it. */
+function callContext(
+  topic: string | null,
+  context: string | null | undefined,
+): { readonly context?: string } {
+  const full = context?.trim().slice(0, AGENT_CALL_CONTEXT_MAX_CHARS);
+  if (!full || full === topic?.trim()) return {};
+  return { context: full };
+}
+
 export const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettingsService;
   const secrets = yield* ServerSecretStore;
   const agents = yield* VmAgentStore;
+  const background = yield* BackgroundPolicy;
   const agentById = makeCallAgentLookup(agents, settingsService);
   const scope = yield* Effect.scope;
   const lock = yield* Semaphore.make(1);
   /** `leaseUntil`: epoch ms an active call ends at unless its device renews it. */
   const records = new Map<
     string,
-    { call: AgentCall; key: string | null; leaseUntil: number | null }
+    {
+      call: AgentCall;
+      key: string | null;
+      leaseUntil: number | null;
+      inputTarget: AgentCallInputTarget | null;
+    }
   >();
   const rungKeys = new Map<string, number>();
   const lastRingAt = new Map<string, number>();
@@ -227,23 +265,29 @@ export const make = Effect.gen(function* () {
       : Effect.succeed({});
   const callKeyConfigured = (vmAgentId: VmAgentId) =>
     agentById(vmAgentId).pipe(
-      Effect.map((agent) =>
-        Option.isSome(agent) ? agentCallEngineFor(agent.value) : ("gpt-live" as const),
-      ),
-      Effect.orElseSucceed(() => "gpt-live" as const),
-      Effect.flatMap((engine) =>
-        resolveOrchestratorApiKey(engine === "grok" ? "xai" : "openai").pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((agent) => {
+        const engine = Option.isSome(agent)
+          ? agentCallEngineFor(agent.value)
+          : ("gpt-live" as const);
+        return resolveOrchestratorApiKey(engine === "grok" ? "xai" : "openai").pipe(
           Effect.provideService(ServerSecretStore, secrets),
-          Effect.map((key) => ({ engine, configured: Option.isSome(key) })),
-        ),
-      ),
+          Effect.map((key) => ({
+            engine,
+            configured: Option.isSome(key),
+            threadId: Option.getOrUndefined(agent)?.threadId,
+          })),
+        );
+      }),
     );
   // Fails closed: unreadable settings ring nobody.
   const ringingAllowed = (vmAgentId: VmAgentId) =>
     Effect.gen(function* () {
       const settings = yield* settingsService.getSettings;
-      return settings.orchestrator.agentCalls && (yield* callKeyConfigured(vmAgentId)).configured;
-    }).pipe(Effect.orElseSucceed(() => false));
+      if (!settings.orchestrator.agentCalls) return null;
+      const configuration = yield* callKeyConfigured(vmAgentId);
+      return configuration.configured ? configuration : null;
+    }).pipe(Effect.orElseSucceed(() => null));
 
   const after = (delayMs: number, effect: Effect.Effect<void>) =>
     Effect.sleep(Duration.millis(Math.max(0, delayMs))).pipe(
@@ -268,8 +312,9 @@ export const make = Effect.gen(function* () {
     call: AgentCall,
     key: string | null,
     leaseUntil: number | null = null,
+    inputTarget: AgentCallInputTarget | null = records.get(call.callId)?.inputTarget ?? null,
   ) {
-    records.set(call.callId, { call, key, leaseUntil });
+    records.set(call.callId, { call, key, leaseUntil, inputTarget });
     if (!isOpen(call)) {
       const ended = [...records.values()].filter((record) => !isOpen(record.call));
       for (const record of ended.slice(0, Math.max(0, ended.length - MAX_ENDED_CALLS)))
@@ -393,10 +438,18 @@ export const make = Effect.gen(function* () {
   });
 
   const ring: AgentCallsShape["ring"] = Effect.fn("AgentCalls.ring")(function* (input) {
-    if (!(yield* ringingAllowed(input.vmAgentId))) return { status: "disabled" } as const;
+    const configuration = yield* ringingAllowed(input.vmAgentId);
+    if (configuration === null) return { status: "disabled" } as const;
     const callerVoice = yield* callerVoiceFor(input.vmAgentId);
     return yield* lock.withPermits(1)(
       Effect.gen(function* (): Effect.fn.Return<AgentCallRingOutcome> {
+        const composerThreadId = yield* background.focusedThread([
+          input.threadId ?? input.requestTarget?.threadId ?? input.inputTarget?.threadId,
+          configuration.threadId ?? undefined,
+        ]);
+        if (composerThreadId !== undefined && input.reason !== "request") {
+          return { status: "in-chat" };
+        }
         const now = yield* nowMs;
         for (const [key, at] of rungKeys)
           if (now - at > RUNG_KEY_RETENTION_MS) rungKeys.delete(key);
@@ -422,6 +475,9 @@ export const make = Effect.gen(function* () {
           direction: "incoming",
           reason: input.reason,
           topic: input.topic?.trim().slice(0, 500) || null,
+          ...callContext(input.topic, input.context),
+          ...(input.requestTarget ? { requestTarget: input.requestTarget } : {}),
+          ...(composerThreadId === undefined ? {} : { composerThreadId }),
           status: "ringing",
           answeredBy: null,
           createdAt: isoAt(now),
@@ -431,7 +487,7 @@ export const make = Effect.gen(function* () {
           participants: [],
           ...callerVoice,
         };
-        yield* commit(null, call, input.key);
+        yield* commit(null, call, input.key, null, input.inputTarget);
         yield* after(
           AGENT_CALL_RING_SECONDS * 1_000,
           settleLocked(call.callId, ["ringing"], "missed"),
@@ -549,6 +605,7 @@ export const make = Effect.gen(function* () {
     changes: SubscriptionRef.changes(snapshotRef),
     transitions: Stream.fromPubSub(transitions),
     get: (callId) => Effect.sync(() => Option.fromUndefinedOr(records.get(callId)?.call)),
+    getForReply: (callId) => Effect.sync(() => Option.fromUndefinedOr(records.get(callId))),
     place,
     ring,
     claim,

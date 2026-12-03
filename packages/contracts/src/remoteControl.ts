@@ -24,6 +24,11 @@ export type RemoteControlCapability = typeof RemoteControlCapability.Type;
 
 export const REMOTE_CONTROL_FRAME_MAX_BASE64_LENGTH = 1_500_000;
 export const REMOTE_CONTROL_KEY_VALUE_MAX_LENGTH = 64;
+/** Longest text a remote Copy brings back from the host's clipboard. */
+export const REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS = 20_000;
+const RemoteControlClipboardText = Schema.String.check(
+  Schema.isMaxLength(REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS),
+);
 
 export const RemoteControlSessionStatus = Schema.Literals([
   "waiting-for-host-approval",
@@ -277,6 +282,8 @@ export const RemoteControlHostAcknowledgeInputInput = Schema.Struct({
   sessionId: RemoteControlSessionId,
   sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   applied: Schema.Boolean,
+  /** A `copy-selection` receipt: the text the copy put on the host's clipboard. */
+  clipboardText: Schema.optional(RemoteControlClipboardText),
 });
 export type RemoteControlHostAcknowledgeInputInput =
   typeof RemoteControlHostAcknowledgeInputInput.Type;
@@ -415,6 +422,12 @@ export const RemoteControlInput = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("show-window-switcher"),
   }),
+  // The viewer's Copy button. The host presses its own copy shortcut (which
+  // differs per operating system) and answers on the input's receipt with what
+  // landed on its clipboard. Never handed to the OS input controller.
+  Schema.Struct({
+    type: Schema.Literal("copy-selection"),
+  }),
 ]);
 export type RemoteControlInput = typeof RemoteControlInput.Type;
 
@@ -481,6 +494,7 @@ export const RemoteControlControllerStreamEvent = Schema.Union([
     sessionId: RemoteControlSessionId,
     sequence: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     applied: Schema.Boolean,
+    clipboardText: Schema.optional(RemoteControlClipboardText),
   }),
   Schema.Struct({
     type: Schema.Literal("session-updated"),

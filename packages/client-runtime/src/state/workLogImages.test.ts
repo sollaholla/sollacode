@@ -24,6 +24,16 @@ describe("work log image index", () => {
     expect(images[2]).toMatchObject({ kind: "attachment", attachmentId: "page-1" });
   });
 
+  it("keeps the host's stored copy of a read image alongside its file", () => {
+    expect(
+      collectWorkLogImages([
+        { id: "a", readImagePath: "D:\\shots\\end.jpg", readImageAttachmentId: "thread-1-abc" },
+      ]),
+    ).toEqual([
+      expect.objectContaining({ kind: "file", name: "end.jpg", attachmentId: "thread-1-abc" }),
+    ]);
+  });
+
   it("shows the page a browser snapshot captured, from the bytes the tool kept", () => {
     expect(
       collectWorkLogImages([

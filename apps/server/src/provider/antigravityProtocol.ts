@@ -85,6 +85,12 @@ export interface AntigravityStepUpdateEvent {
   readonly stepType: string | null;
   readonly toolName: string | null;
   readonly textDelta: string | null;
+  /**
+   * The model's thinking on a response step (agy 1.5). Whether a frame
+   * carries the whole thought so far or only what is new is not documented;
+   * `AntigravityThinking` reads either.
+   */
+  readonly thinking: string | null;
   readonly durationSeconds: number | null;
   readonly usage: AntigravityUsage | null;
   readonly toolInfo: AntigravityToolInfo | null;
@@ -243,6 +249,7 @@ export function parseAntigravityEventLine(line: string): AntigravityEvent | null
       stepType: asString(payload["step_type"]),
       toolName: asString(payload["tool_name"]),
       textDelta: asString(payload["text_delta"]),
+      thinking: asString(payload["thinking"]) ?? asString(asRecord(payload["thinking"])?.["text"]),
       durationSeconds: asNumber(payload["duration_seconds"]),
       usage: parseUsage(payload["usage"]),
       toolInfo: parseToolInfo(payload["tool_info"]),
@@ -400,6 +407,9 @@ export function buildAntigravityStreamArgs(input: {
   readonly agent?: string | undefined;
   readonly conversationId?: string | undefined;
   readonly skipPermissions?: boolean | undefined;
+  readonly disableSlashCommands?: boolean | undefined;
+  readonly jsonSchema?: string | undefined;
+  readonly logFile?: string | undefined;
   readonly addDirs?: ReadonlyArray<string> | undefined;
 }): ReadonlyArray<string> {
   const args: Array<string> = ["--input-format", "stream-json", "--output-format", "stream-json"];
@@ -410,6 +420,13 @@ export function buildAntigravityStreamArgs(input: {
     args.push("--conversation", input.conversationId);
   }
   if (input.skipPermissions === true) args.push("--dangerously-skip-permissions");
+  if (input.disableSlashCommands === true) args.push("--disable-slash-commands");
+  if (input.jsonSchema !== undefined && input.jsonSchema.length > 0) {
+    args.push("--json-schema", input.jsonSchema);
+  }
+  if (input.logFile !== undefined && input.logFile.length > 0) {
+    args.push("--log-file", input.logFile);
+  }
   for (const dir of input.addDirs ?? []) args.push("--add-dir", dir);
   // Must come last, and the value must be an empty string, not quoted.
   args.push("-p=");

@@ -107,7 +107,13 @@ if [[ -z "$source_app" || ! -d "$source_app" ]]; then
   exit 65
 fi
 
-/usr/bin/ditto "$source_app" "$verified_app"
+# An extracted zip is already this script's own copy: rename it instead of
+# copying 700MB again. A .app or a mounted .dmg is someone else's, so copy it.
+if [[ "$artifact_kind" == "zip" ]]; then
+  /bin/mv "$source_app" "$verified_app"
+else
+  /usr/bin/ditto "$source_app" "$verified_app"
+fi
 info_plist="$verified_app/Contents/Info.plist"
 app_executable="$verified_app/Contents/MacOS/Solla Code"
 if [[ ! -f "$info_plist" || ! -x "$app_executable" ]]; then
@@ -182,7 +188,9 @@ if [[ -e "$staged_app" || -e "$backup_app" ]]; then
   exit 73
 fi
 
-/usr/bin/ditto "$verified_app" "$staged_app"
+# The verified copy is ours and /tmp shares the volume with /Applications on
+# APFS, so this is a rename; across volumes mv copies.
+/bin/mv "$verified_app" "$staged_app"
 
 # Give the MCP response time to flush before closing the process that served it.
 /bin/sleep 3

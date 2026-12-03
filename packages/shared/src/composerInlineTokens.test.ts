@@ -89,6 +89,10 @@ describe("collectComposerInlineTokens", () => {
     },
   );
 
+  it("keeps Solla tool mentions as literal text instead of making file chips", () => {
+    expect(collectComposerInlineTokens("Use @t3-preview and @t3-preview/status next")).toEqual([]);
+  });
+
   it("keeps scoped package references plain across incomplete input and IME whitespace", () => {
     expect(collectComposerInlineTokens("Install @expo/ui")).toEqual([]);
     expect(collectComposerInlineTokens("入力 @expo/ui　を追加")).toEqual([]);

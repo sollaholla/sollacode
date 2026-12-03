@@ -199,6 +199,14 @@ try {
   if (await returnToChat.isVisible()) await returnToChat.click();
   await page.getByTestId("composer-editor").waitFor();
   await page.getByRole("status", { name: "Received by Codex", exact: true }).waitFor();
+  // Host notices such as "provider updates available" describe the capture
+  // machine, not the demonstration workspace; keep them out of the shots.
+  await page.waitForTimeout(1500);
+  for (const dismiss of await page
+    .getByRole("button", { name: "Dismiss notification", exact: true })
+    .all()) {
+    if (await dismiss.isVisible()) await dismiss.click();
+  }
   if (!selected || selected === "workspace")
     await record("workspace", async () => {
       await hold(8000);
@@ -265,7 +273,9 @@ try {
     await page.goto(route(dashboardId));
     await page.getByTestId("composer-editor").waitFor();
     await page.getByRole("button", { name: "Toggle right panel", exact: true }).click();
-    await page.getByRole("button", { name: /Lumen dashboard.*revision 2/ }).click();
+    // An empty right panel offers its surfaces; Artifacts lists what this thread published.
+    await page.getByRole("button", { name: /^Artifacts/ }).click();
+    await page.getByRole("menuitem", { name: /Lumen dashboard.*revision 2/ }).click();
     await page
       .frameLocator("iframe")
       .getByRole("heading", { name: /A little clarity/ })
@@ -299,6 +309,9 @@ try {
       await page.keyboard.type("export PS1='$ ' RPROMPT='' ; clear");
       await page.keyboard.press("Enter");
     }
+    // Let both shells run the setup line and clear before the shot starts,
+    // or the opening frame shows the prompt being reconfigured.
+    await hold(1500);
     const logFile = NodePath.join(
       baseDir,
       "userdata/logs/terminals",

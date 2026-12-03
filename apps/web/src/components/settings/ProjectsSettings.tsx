@@ -74,6 +74,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { ProjectAnalyticsBreakdown, UsageAnalyticsSection } from "./UsageAnalyticsSection";
 
 const STORAGE_SEGMENT_CLASS: Record<StorageSegmentKey, string> = {
   folder: "bg-gold-700",
@@ -244,9 +245,7 @@ function StatTile({
 }) {
   return (
     <div id={id} className="min-w-0 rounded-xl border border-[var(--line)] bg-card px-4 py-3">
-      <div className="truncate text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-        {label}
-      </div>
+      <div className="truncate text-xs font-medium text-muted-foreground">{label}</div>
       <div className="mt-1 truncate text-xl font-semibold tracking-[-0.02em] text-foreground tabular-nums">
         {value}
       </div>
@@ -269,8 +268,15 @@ function TrackingNote({ since }: { since: string | null }) {
 
 export function ProjectsSettingsPanel() {
   const navigate = useNavigate();
-  const { overviews, agents, isLoading, error, tokenTrackingSince, refresh } =
-    useProjectOverviews();
+  const {
+    overviews,
+    agents,
+    environments: statisticsEnvironments,
+    isLoading,
+    error,
+    tokenTrackingSince,
+    refresh,
+  } = useProjectOverviews();
   const environments = useEnvironmentLabels();
   const { rename } = useProjectActions();
   const [query, setQuery] = useState("");
@@ -311,7 +317,7 @@ export function ProjectsSettingsPanel() {
         icon={<FoldersIcon className="size-5" />}
         headerAction={<RefreshButton isLoading={isLoading} onRefresh={() => refresh()} />}
       >
-        <p className="mb-4 max-w-2xl px-3 text-sm leading-relaxed text-muted-foreground sm:px-4">
+        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
           Rename or remove projects, and see what each one keeps on disk and how many tokens its
           chats have used. Removing a project deletes its chats; its folder stays unless you choose
           to move it to the Trash.
@@ -336,6 +342,19 @@ export function ProjectsSettingsPanel() {
             detail="At API rates"
           />
         </div>
+
+        {hasStatistics ? (
+          <UsageAnalyticsSection
+            environments={statisticsEnvironments}
+            overviews={overviews}
+            onOpenProject={({ environmentId, projectId }) =>
+              void navigate({
+                to: "/settings/projects/$environmentId/$projectId",
+                params: { environmentId, projectId },
+              })
+            }
+          />
+        ) : null}
 
         {error && !hasStatistics ? (
           <div className="mb-3 rounded-xl border border-[var(--line)] bg-card px-4 py-3 text-sm text-muted-foreground">
@@ -471,6 +490,33 @@ export function ProjectsSettingsPanel() {
   );
 }
 
+/**
+ * Which computer a row lives on. The row's name keeps priority (see `rowTitleClass`): the badge
+ * takes what is left, down to 4rem. Computer names tend to share a prefix ("Sam's MacBook Pro",
+ * "SamsComputer"), so it cuts from the start and keeps the part that tells them apart.
+ */
+function ComputerLabel({ label }: { label: string }) {
+  return (
+    <Badge
+      variant="outline"
+      title={label}
+      className="h-5 min-w-16 max-w-40 shrink justify-start text-xs sm:h-4.5 sm:min-w-16"
+    >
+      <span dir="rtl" className="min-w-0 truncate">
+        <bdi dir="ltr">{label}</bdi>
+      </span>
+    </Badge>
+  );
+}
+
+/** A row name beside a computer label never shrinks below its text unless the line is full. */
+function rowTitleClass(hasComputerLabel: boolean) {
+  return cn(
+    "truncate text-sm font-medium text-foreground",
+    hasComputerLabel && "max-w-[calc(100%-4.5rem)] shrink-0",
+  );
+}
+
 /** One agent's chats and folder. Agents are managed from their own screens, so it only reports. */
 function AgentListRow({
   entry,
@@ -494,12 +540,8 @@ function AgentListRow({
     <li className="flex items-center gap-3 rounded-xl border border-[var(--line)] bg-card px-4 py-3">
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-medium text-foreground">{statistics.name}</span>
-          {environmentLabel ? (
-            <Badge variant="outline" className="max-w-40 truncate">
-              {environmentLabel}
-            </Badge>
-          ) : null}
+          <span className={rowTitleClass(Boolean(environmentLabel))}>{statistics.name}</span>
+          {environmentLabel ? <ComputerLabel label={environmentLabel} /> : null}
         </div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">
           {[
@@ -593,12 +635,8 @@ function ProjectListRow({
         <ProjectFavicon environmentId={project.environmentId} cwd={project.workspaceRoot} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-medium text-foreground">{project.title}</span>
-            {environmentLabel ? (
-              <Badge variant="outline" className="max-w-40 truncate">
-                {environmentLabel}
-              </Badge>
-            ) : null}
+            <span className={rowTitleClass(Boolean(environmentLabel))}>{project.title}</span>
+            {environmentLabel ? <ComputerLabel label={environmentLabel} /> : null}
           </div>
           <div className="truncate font-mono text-[11px] text-muted-foreground/80">
             {project.workspaceRoot}
@@ -1219,29 +1257,33 @@ function TokenUsageSection({
 
         {totalTokens(allTime) > 0 ? (
           <>
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-muted-foreground">What the tokens were</div>
-              <ShareBar
-                segments={mix.map((segment) => ({
-                  key: segment.key,
-                  fraction: segment.fraction,
-                  className: TOKEN_SEGMENT_CLASS[segment.key],
-                }))}
-              />
-              <Legend
-                items={mix.map((segment) => ({
-                  key: segment.key,
-                  label: segment.label,
-                  value: formatTokenCount(segment.value),
-                  className: TOKEN_SEGMENT_CLASS[segment.key],
-                }))}
-              />
-              {allTime.reasoningTokens > 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  Output includes {formatTokenCount(allTime.reasoningTokens)} reasoning tokens.
-                </p>
-              ) : null}
-            </div>
+            {statistics.analytics === undefined ? (
+              <div className="space-y-3">
+                <div className="text-xs font-medium text-muted-foreground">
+                  What the tokens were
+                </div>
+                <ShareBar
+                  segments={mix.map((segment) => ({
+                    key: segment.key,
+                    fraction: segment.fraction,
+                    className: TOKEN_SEGMENT_CLASS[segment.key],
+                  }))}
+                />
+                <Legend
+                  items={mix.map((segment) => ({
+                    key: segment.key,
+                    label: segment.label,
+                    value: formatTokenCount(segment.value),
+                    className: TOKEN_SEGMENT_CLASS[segment.key],
+                  }))}
+                />
+              </div>
+            ) : null}
+            {allTime.reasoningTokens > 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Output includes {formatTokenCount(allTime.reasoningTokens)} reasoning tokens.
+              </p>
+            ) : null}
 
             <div className="space-y-3">
               <div className="text-xs font-medium text-muted-foreground">By provider</div>
@@ -1278,6 +1320,7 @@ function TokenUsageSection({
           </>
         ) : null}
       </Card>
+      {statistics.analytics ? <ProjectAnalyticsBreakdown analytics={statistics.analytics} /> : null}
       <TrackingNote since={trackingSince} />
     </SettingsSection>
   );

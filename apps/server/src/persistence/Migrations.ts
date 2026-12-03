@@ -20,6 +20,20 @@ import Migration0082 from "./Migrations/082_ProjectionThreadStorage.ts";
 import Migration0083 from "./Migrations/083_ProjectionThreadStorageCleanup.ts";
 import Migration0084 from "./Migrations/084_DropRedundantIndexes.ts";
 import Migration0085 from "./Migrations/085_VmAgentVoice.ts";
+import Migration0086 from "./Migrations/086_VmAgentMessages.ts";
+import Migration0087 from "./Migrations/087_Spark.ts";
+import Migration0088 from "./Migrations/088_SparkCallSessions.ts";
+import Migration0089 from "./Migrations/089_SparkMessageSummaries.ts";
+import Migration0090 from "./Migrations/090_MessageReplyTo.ts";
+import Migration0091 from "./Migrations/091_MessageErasures.ts";
+import Migration0092 from "./Migrations/092_SpawnedChatWatches.ts";
+import Migration0093 from "./Migrations/093_ProjectionThreadsPreviousTitles.ts";
+import Migration0094 from "./Migrations/094_DeduplicateLegacyAntigravityTurnUsage.ts";
+import Migration0095 from "./Migrations/095_ThreadArtifactRequests.ts";
+import Migration0096 from "./Migrations/096_ActivityFullOutputs.ts";
+import Migration0098 from "./Migrations/098_RemoteMessagesContacts.ts";
+import Migration0099 from "./Migrations/099_RemoteMessagesAttachments.ts";
+import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -196,6 +210,20 @@ export const migrationEntries = [
   [83, "ProjectionThreadStorageCleanup", Migration0083],
   [84, "DropRedundantIndexes", Migration0084],
   [85, "VmAgentVoice", Migration0085],
+  [86, "VmAgentMessages", Migration0086],
+  [87, "Spark", Migration0087],
+  [88, "SparkCallSessions", Migration0088],
+  [89, "SparkMessageSummaries", Migration0089],
+  [90, "MessageReplyTo", Migration0090],
+  [91, "MessageErasures", Migration0091],
+  [92, "SpawnedChatWatches", Migration0092],
+  [93, "ProjectionThreadsPreviousTitles", Migration0093],
+  [94, "DeduplicateLegacyAntigravityTurnUsage", Migration0094],
+  [95, "ThreadArtifactRequests", Migration0095],
+  [96, "ActivityFullOutputs", Migration0096],
+  [97, "RemoteMessages", Migration0097],
+  [98, "RemoteMessagesContacts", Migration0098],
+  [99, "RemoteMessagesAttachments", Migration0099],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

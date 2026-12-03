@@ -124,7 +124,10 @@ function scopeForSubscription(
   return typeof input.cwd === "string" ? { type: "vcs-status", cwd: input.cwd } : null;
 }
 
-function retainBackgroundScope(environmentId: EnvironmentId, scope: BackgroundScope): () => void {
+export function retainBackgroundScope(
+  environmentId: EnvironmentId,
+  scope: BackgroundScope,
+): () => void {
   const key = stableScopeKey(environmentId, scope);
   const existing = retainedScopes.get(key);
   if (existing) {
@@ -240,6 +243,7 @@ export const backgroundActivityReporterLayer = Layer.effectDiscard(
         window.addEventListener("blur", requestReport);
         window.addEventListener("online", requestReport);
         window.addEventListener("pointermove", recordInteraction);
+        window.addEventListener("pointerdown", recordInteraction);
         window.addEventListener("keydown", recordInteraction);
         window.addEventListener("wheel", recordInteraction, passiveListenerOptions);
         window.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
@@ -252,6 +256,7 @@ export const backgroundActivityReporterLayer = Layer.effectDiscard(
           window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", requestReport);
           window.removeEventListener("pointermove", recordInteraction);
+          window.removeEventListener("pointerdown", recordInteraction);
           window.removeEventListener("keydown", recordInteraction);
           window.removeEventListener("wheel", recordInteraction);
           window.removeEventListener("touchstart", recordInteraction);

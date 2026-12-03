@@ -468,12 +468,13 @@ function newThreadTerminal(
  * single layout, so groups persisted by older builds (or opened as right-panel
  * surfaces) are merged side by side instead of hiding behind each other.
  */
-function flattenThreadTerminalGroups(state: ThreadTerminalUiState): ThreadTerminalUiState {
-  const normalized = normalizeThreadTerminalUiState(state);
-  if (normalized.terminalGroups.length <= 1) {
-    return normalized;
+export function flattenTerminalGroupList(
+  terminalGroups: ReadonlyArray<ThreadTerminalGroup>,
+): ThreadTerminalGroup[] {
+  if (terminalGroups.length <= 1) {
+    return [...terminalGroups];
   }
-  const groups = copyTerminalGroups(normalized.terminalGroups);
+  const groups = copyTerminalGroups([...terminalGroups]);
   const children: TerminalPaneLayout[] = groups.map((group) => {
     const layout = groupLayout(group, group.terminalIds);
     return layout ?? { kind: "terminal", terminalId: group.terminalIds[0] ?? "" };
@@ -500,6 +501,18 @@ function flattenThreadTerminalGroups(state: ThreadTerminalUiState): ThreadTermin
             ),
     },
   };
+  return [merged];
+}
+
+function flattenThreadTerminalGroups(state: ThreadTerminalUiState): ThreadTerminalUiState {
+  const normalized = normalizeThreadTerminalUiState(state);
+  if (normalized.terminalGroups.length <= 1) {
+    return normalized;
+  }
+  const merged = flattenTerminalGroupList(normalized.terminalGroups)[0];
+  if (merged === undefined) {
+    return normalized;
+  }
   return normalizeThreadTerminalUiState({
     ...normalized,
     terminalGroups: [merged],
@@ -945,6 +958,20 @@ export function projectRemoteTerminalGroups(
   terminalIds: ReadonlyArray<string>,
 ): ThreadTerminalGroup[] {
   return normalizeTerminalGroups(remoteTerminalGroupsToLocal(groups), [...terminalIds]);
+}
+
+/**
+ * The groups as the terminal surface shows them: one merged layout. Layout
+ * sync compares this form, because the surface flattens every multi-group
+ * document it adopts. Comparing raw groups made a client the server would not
+ * take writes from push its flattened copy, get the multi-group document back,
+ * flatten again and push again — rebuilding every pane twice a second.
+ */
+export function terminalGroupsAsOneLayout(
+  groups: ReadonlyArray<ThreadTerminalGroup>,
+  terminalIds: ReadonlyArray<string>,
+): ThreadTerminalGroup[] {
+  return normalizeTerminalGroups(flattenTerminalGroupList(groups), [...terminalIds]);
 }
 
 /** Stable identity for sync comparisons; ignores legacy split fields. */

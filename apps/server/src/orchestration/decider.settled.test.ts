@@ -73,6 +73,35 @@ function makeSession(status: OrchestrationSession["status"]): OrchestrationSessi
 }
 
 it.layer(NodeServices.layer)("settled thread decider", (it) => {
+  it.effect("rejects settling a side chat and accepts it once promoted", () =>
+    Effect.gen(function* () {
+      const model = makeReadModel(null);
+      const withSideChat = (isSideChat: boolean) => ({
+        ...model,
+        threads: model.threads.map((thread) => ({ ...thread, isSideChat })),
+      });
+      const command = {
+        type: "thread.settle",
+        commandId: CommandId.make("settle-side-chat"),
+        threadId: ThreadId.make("thread-1"),
+      } as const;
+      const error = yield* Effect.flip(
+        decideOrchestrationCommand({ command, readModel: withSideChat(true) }),
+      );
+      expect(error).toMatchObject({
+        _tag: "OrchestrationCommandInvariantError",
+        detail: "thread thread-1 is a side chat and cannot be settled until it is promoted",
+      });
+
+      const promoted = yield* decideOrchestrationCommand({
+        command,
+        readModel: withSideChat(false),
+      });
+      const events = Array.isArray(promoted) ? promoted : [promoted];
+      expect(events[0]?.type).toBe("thread.settled");
+    }),
+  );
+
   it.effect("rejects settlement of a dedicated agent chat with an ordinary UUID", () =>
     Effect.gen(function* () {
       const model = makeReadModel(null);
@@ -203,6 +232,60 @@ it.layer(NodeServices.layer)("settled thread decider", (it) => {
             readModel: model,
           }),
         ).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect("starts a turn guarded by its running turn only while that turn runs", () =>
+    Effect.gen(function* () {
+      const turnId = TurnId.make("running-turn");
+      const running = { ...makeSession("running"), activeTurnId: turnId };
+      const command = {
+        type: "thread.turn.start" as const,
+        commandId: CommandId.make("assignment-switch"),
+        threadId: ThreadId.make("thread-1"),
+        expectedActiveTurnId: turnId,
+        message: {
+          messageId: MessageId.make("assignment-switch-message"),
+          role: "user" as const,
+          text: "Settings updated: another-model. Apply these settings immediately.",
+          attachments: [],
+        },
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        createdAt: NOW,
+      };
+      const accepted = yield* decideOrchestrationCommand({
+        command,
+        readModel: makeReadModel(null, null, running),
+      });
+      expect((Array.isArray(accepted) ? accepted : [accepted]).map((event) => event.type)).toEqual(
+        expect.arrayContaining(["thread.message-sent", "thread.turn-start-requested"]),
+      );
+      // Stopped, idle, interrupted and paused chats are never started by it,
+      // nor is a chat that has moved on to another turn.
+      for (const session of [
+        null,
+        makeSession("stopped"),
+        makeSession("ready"),
+        makeSession("interrupted"),
+        makeSession("error"),
+        { ...makeSession("stopped"), activeTurnId: turnId },
+        { ...running, activeTurnId: TurnId.make("next-turn") },
+        { ...running, activeTurnId: null },
+      ]) {
+        expect(
+          yield* Effect.flip(
+            decideOrchestrationCommand({
+              command,
+              readModel: makeReadModel(null, null, session),
+            }),
+          ),
+        ).toMatchObject({
+          _tag: "OrchestrationCommandInvariantError",
+          commandType: "thread.turn.start",
+          detail: "This chat is no longer working on the turn this was meant for.",
+        });
       }
     }),
   );
@@ -686,5 +769,50 @@ it.layer(NodeServices.layer)("settled thread decider", (it) => {
       const routineEvents = Array.isArray(routineResult) ? routineResult : [routineResult];
       expect(routineEvents.map((event) => event.type)).toEqual(["thread.activity-appended"]);
     }),
+  );
+
+  it.effect(
+    "pins a promoted side chat active so stale activity does not immediately auto-settle it",
+    () =>
+      Effect.gen(function* () {
+        const base = makeReadModel(null);
+        const readModel: OrchestrationReadModel = {
+          ...base,
+          threads: base.threads.map((thread) => ({
+            ...thread,
+            isSideChat: true,
+            sideChatParentThreadId: ThreadId.make("thread-parent"),
+            snoozedUntil: "2026-06-02T12:00:00.000Z",
+            snoozedAt: "2026-06-01T11:00:00.000Z",
+          })),
+        };
+
+        const result = yield* decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: CommandId.make("cmd-promote-side-chat"),
+            threadId: ThreadId.make("thread-1"),
+            isSideChat: false,
+          },
+          readModel,
+        });
+
+        const events = Array.isArray(result) ? result : [result];
+        expect(events.map((event) => event.type)).toEqual([
+          "thread.meta-updated",
+          "thread.unsettled",
+          "thread.unsnoozed",
+        ]);
+        const unsettled = events[1];
+        expect(unsettled?.type).toBe("thread.unsettled");
+        if (unsettled?.type === "thread.unsettled") {
+          expect(unsettled.payload.reason).toBe("user");
+        }
+        const unsnoozed = events[2];
+        expect(unsnoozed?.type).toBe("thread.unsnoozed");
+        if (unsnoozed?.type === "thread.unsnoozed") {
+          expect(unsnoozed.payload.reason).toBe("user");
+        }
+      }),
   );
 });

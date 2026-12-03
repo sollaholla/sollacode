@@ -37,7 +37,7 @@ describe("build-install-desktop-release", () => {
         version: "0.1.177",
         architecture: "arm64",
       }),
-    ).toBe("/repo/release/Solla-Code-0.1.177-arm64.zip");
+    ).toBe("/repo/release/mac/Solla-Code-0.1.177-arm64.zip");
   });
 
   it("selects only the server backend owned by the captured desktop process", () => {
@@ -102,7 +102,7 @@ describe("build-install-desktop-release", () => {
   it("passes exact captured processes and auto-resume installer inputs", () => {
     const context: DesktopReleaseContext = {
       appPath: "/Applications/Solla Code.app",
-      artifactPath: "/repo/release/Solla-Code-0.1.177-arm64.zip",
+      artifactPath: "/repo/release/mac/Solla-Code-0.1.177-arm64.zip",
       backendPid: 202,
       desktopPid: 101,
       healthUrl: "http://127.0.0.1:3773/",

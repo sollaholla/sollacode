@@ -1,6 +1,7 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   AGENT_BUILDER_THREAD_ID,
+  AGENTS_PROJECT_ID,
   EnvironmentId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
@@ -40,6 +41,20 @@ describe("new chats from the standing chats", () => {
       ).toEqual(scopeProjectRef(ENVIRONMENT_ID, FALLBACK_PROJECT_ID));
     },
   );
+
+  it("starts in the default project from a custom agent chat, not the hidden agents project", () => {
+    expect(
+      resolveThreadActionProjectRef(
+        createContext({
+          activeThread: {
+            id: "agent-thread-1",
+            environmentId: ENVIRONMENT_ID,
+            projectId: AGENTS_PROJECT_ID,
+          },
+        }),
+      ),
+    ).toEqual(scopeProjectRef(ENVIRONMENT_ID, FALLBACK_PROJECT_ID));
+  });
 
   it("still start in the current project from any other chat", () => {
     expect(

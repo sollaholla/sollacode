@@ -46,14 +46,17 @@ export function getPreviewPanelMaxWidth(viewportWidth: number, containerWidth?: 
 
 /**
  * Shell for the preview panel. In inline mode the panel is user-resizable
- * via a drag handle on the left edge; width persists per browser. In
- * sheet/sidebar modes the parent owns the size.
+ * via a drag handle on the left edge; width persists per thread when
+ * `onWidthCommit` is provided (or per browser otherwise). In sheet/sidebar
+ * modes the parent owns the size.
  */
 export function PreviewPanelShell(props: {
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
   onExitComplete?: () => void;
+  persistedWidth?: number | undefined;
+  onWidthCommit?: ((width: number) => void) | undefined;
   children: ReactNode;
 }) {
   const useDragRegion = isElectron && props.mode !== "sheet" && props.mode !== "embedded";
@@ -64,6 +67,8 @@ export function PreviewPanelShell(props: {
   const maxWidth = useClampedMaxWidth(hostRef, isInline && !props.maximized);
   const { width, handlers } = useResizableWidth({
     storageKey: PREVIEW_PANEL_WIDTH_STORAGE_KEY,
+    persistedWidth: props.persistedWidth,
+    onWidthCommit: props.onWidthCommit,
     defaultWidth: PREVIEW_PANEL_DEFAULT_WIDTH,
     minWidth: PREVIEW_PANEL_MIN_WIDTH,
     maxWidth,

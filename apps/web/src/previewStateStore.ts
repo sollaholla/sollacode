@@ -14,6 +14,8 @@ import {
 import {
   type DesktopPreviewColorScheme,
   type EnvironmentId,
+  type PreviewAutomationConsoleEntry,
+  type PreviewAutomationNetworkEntry,
   type PreviewDownload,
   type PreviewEvent,
   type PreviewListResult,
@@ -25,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import { Atom } from "effect/unstable/reactivity";
 
+import { hasHeldDownloads } from "@t3tools/client-runtime/preview/held-downloads";
 import { hasStablePreviewTabIdentity } from "./browser/previewRuntimeTabId";
 import { PREVIEW_RECENT_URL_LIMIT } from "./components/preview/previewConstants";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -46,6 +49,12 @@ export interface DesktopPreviewOverlay {
   pendingDownloadApprovals: ReadonlyArray<PreviewDownloadApproval>;
   /** Sign-in questions on this tab; absent from an older desktop host. */
   accountPrompts?: ReadonlyArray<PreviewAccountPrompt> | undefined;
+  /** Whether detached DevTools is currently open for this tab. */
+  devToolsOpen?: boolean | undefined;
+  /** Live console messages captured for this tab (newest last). */
+  consoleEntries?: ReadonlyArray<PreviewAutomationConsoleEntry> | undefined;
+  /** Live network requests/failures captured for this tab (newest last). */
+  networkEntries?: ReadonlyArray<PreviewAutomationNetworkEntry> | undefined;
 }
 
 export interface ThreadPreviewState {
@@ -119,6 +128,35 @@ const activePreviewSessionsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("preview:active-sessions"));
 
 const changedPreviewThreadKeys = new Set<string>();
+
+/**
+ * Chats with a browser tab holding a download for the person's answer. Kept
+ * beside the per-chat state so a sidebar of many chats reads one small set
+ * instead of subscribing to every chat's browser.
+ */
+const heldDownloadThreadKeysAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("preview:held-download-threads"),
+);
+
+function syncHeldDownloadThread(threadKey: string, state: ThreadPreviewState): void {
+  const holds = hasHeldDownloads(state.sessions);
+  const current = appAtomRegistry.get(heldDownloadThreadKeysAtom);
+  if (current.has(threadKey) === holds) return;
+  const next = new Set(current);
+  if (holds) next.add(threadKey);
+  else next.delete(threadKey);
+  appAtomRegistry.set(heldDownloadThreadKeysAtom, next);
+}
+
+/** Chats waiting on a download answer: they count as waiting for approval. */
+export function useHeldDownloadThreadKeys(): ReadonlySet<string> {
+  return useAtomValue(heldDownloadThreadKeysAtom);
+}
+
+export function readHeldDownloadThreadKeys(): ReadonlySet<string> {
+  return appAtomRegistry.get(heldDownloadThreadKeysAtom);
+}
 
 interface PreviewEnvironmentClock {
   readonly currentEpoch: string;
@@ -204,6 +242,7 @@ function updateThreadPreviewState(
   if (!changed) return;
   changedPreviewThreadKeys.add(threadKey);
   syncActivePreviewThread(threadKey, nextState);
+  syncHeldDownloadThread(threadKey, nextState);
 }
 
 const dedupeRecentUrls = (existing: string[], url: string): string[] => {
@@ -215,7 +254,7 @@ const rememberSnapshotUrl = (
   recentlySeenUrls: string[],
   snapshot: PreviewSessionSnapshot,
 ): string[] =>
-  snapshot.navStatus._tag === "Idle"
+  snapshot.simulator !== undefined || snapshot.navStatus._tag === "Idle"
     ? recentlySeenUrls
     : dedupeRecentUrls(recentlySeenUrls, snapshot.navStatus.url);
 
@@ -223,6 +262,7 @@ const latestSnapshot = (
   sessions: Record<string, PreviewSessionSnapshot>,
 ): PreviewSessionSnapshot | null =>
   Object.values(sessions)
+    .filter((session) => session.simulator === undefined)
     .toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt))
     .at(-1) ?? null;
 
@@ -289,6 +329,16 @@ const transitionPreviewServerEpoch = (
   };
 };
 
+function preserveSimulatorMeta(
+  incoming: PreviewSessionSnapshot,
+  existing: PreviewSessionSnapshot | undefined,
+): PreviewSessionSnapshot {
+  if (incoming.simulator !== undefined || existing?.simulator === undefined) {
+    return incoming;
+  }
+  return { ...incoming, simulator: existing.simulator };
+}
+
 export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEvent): void {
   if (!acceptsPreviewEvent(ref, event)) return;
   updateThreadPreviewState(ref, (current) => {
@@ -301,14 +351,21 @@ export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEven
         case "opened":
         case "navigated":
         case "resized": {
-          const snapshot = event.snapshot;
+          const existing =
+            base.sessions[event.snapshot.tabId] ?? base.hostedSessions[event.snapshot.tabId];
+          const snapshot = preserveSimulatorMeta(event.snapshot, existing);
           if (base.suppressedTabIds.has(snapshot.tabId)) return base;
-          const recentlySeenUrls =
-            snapshot.navStatus._tag === "Idle"
-              ? base.recentlySeenUrls
-              : dedupeRecentUrls(base.recentlySeenUrls, snapshot.navStatus.url);
+          const recentlySeenUrls = rememberSnapshotUrl(base.recentlySeenUrls, snapshot);
           const sessions = { ...base.sessions, [snapshot.tabId]: snapshot };
           const hostedSessions = { ...base.hostedSessions, [snapshot.tabId]: snapshot };
+          if (snapshot.simulator !== undefined) {
+            return {
+              ...base,
+              sessions,
+              hostedSessions,
+              recentlySeenUrls,
+            };
+          }
           const activeTabId = event.type === "opened" ? snapshot.tabId : base.activeTabId;
           const activeSnapshot = sessions[activeTabId ?? snapshot.tabId] ?? snapshot;
           return {
@@ -387,15 +444,63 @@ export function applyPreviewServerSnapshot(
     }
     if (current.suppressedTabIds.has(snapshot.tabId)) return current;
     const existing = current.sessions[snapshot.tabId] ?? current.hostedSessions[snapshot.tabId];
-    if (existing && existing.updatedAt > snapshot.updatedAt) return current;
-    const recentlySeenUrls = rememberSnapshotUrl(current.recentlySeenUrls, snapshot);
+    const upgradedOlderServerSim =
+      existing !== undefined &&
+      existing.updatedAt > snapshot.updatedAt &&
+      existing.simulator === undefined &&
+      snapshot.simulator !== undefined;
+    if (existing && existing.updatedAt > snapshot.updatedAt && !upgradedOlderServerSim) {
+      return current;
+    }
+    const resolved = upgradedOlderServerSim
+      ? { ...existing, simulator: snapshot.simulator }
+      : preserveSimulatorMeta(snapshot, existing);
+    const sessions = { ...current.sessions, [resolved.tabId]: resolved };
+    const hostedSessions = { ...current.hostedSessions, [resolved.tabId]: resolved };
+    if (resolved.simulator !== undefined) {
+      // When upgrading a legacy server session that arrived without
+      // `snapshot.simulator` (WS-before-RPC or post-reload backfill), scrub its
+      // loopback viewer URL from Browser recent URLs and release activeTabId.
+      const recentlySeenUrls =
+        existing !== undefined && existing.simulator === undefined
+          ? current.recentlySeenUrls.filter((url) => {
+              const snapshotUrl =
+                snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url.trim();
+              const existingUrl =
+                existing.navStatus._tag === "Idle" ? null : existing.navStatus.url.trim();
+              return url !== snapshotUrl && url !== existingUrl;
+            })
+          : current.recentlySeenUrls;
+      if (current.activeTabId === resolved.tabId) {
+        const fallback = latestSnapshot(sessions);
+        const nextActiveTabId = fallback?.tabId ?? null;
+        return {
+          ...current,
+          sessions,
+          hostedSessions,
+          activeTabId: nextActiveTabId,
+          snapshot: fallback,
+          desktopOverlay: nextActiveTabId
+            ? (current.desktopByTabId[nextActiveTabId] ?? null)
+            : null,
+          recentlySeenUrls,
+        };
+      }
+      return {
+        ...current,
+        sessions,
+        hostedSessions,
+        recentlySeenUrls,
+      };
+    }
+    const recentlySeenUrls = rememberSnapshotUrl(current.recentlySeenUrls, resolved);
     return {
       ...current,
-      snapshot,
-      sessions: { ...current.sessions, [snapshot.tabId]: snapshot },
-      hostedSessions: { ...current.hostedSessions, [snapshot.tabId]: snapshot },
-      activeTabId: snapshot.tabId,
-      desktopOverlay: current.desktopByTabId[snapshot.tabId] ?? null,
+      snapshot: resolved,
+      sessions,
+      hostedSessions,
+      activeTabId: resolved.tabId,
+      desktopOverlay: current.desktopByTabId[resolved.tabId] ?? null,
       recentlySeenUrls,
     };
   });
@@ -415,18 +520,32 @@ export function updatePreviewServerSnapshot(
     if (current.suppressedTabIds.has(snapshot.tabId)) return current;
     const existing = current.sessions[snapshot.tabId] ?? current.hostedSessions[snapshot.tabId];
     if (existing && existing.updatedAt > snapshot.updatedAt) return current;
-    const sessions = { ...current.sessions, [snapshot.tabId]: snapshot };
+    const resolved = preserveSimulatorMeta(snapshot, existing);
+    const sessions = { ...current.sessions, [resolved.tabId]: resolved };
+    const recentlySeenUrls = rememberSnapshotUrl(current.recentlySeenUrls, resolved);
+    if (resolved.simulator !== undefined) {
+      return {
+        ...current,
+        sessions,
+        hostedSessions: { ...current.hostedSessions, [resolved.tabId]: resolved },
+        recentlySeenUrls,
+      };
+    }
     const activeTabId =
-      current.activeTabId && sessions[current.activeTabId] ? current.activeTabId : snapshot.tabId;
-    const activeSnapshot = sessions[activeTabId] ?? snapshot;
+      current.activeTabId &&
+      sessions[current.activeTabId] &&
+      sessions[current.activeTabId]?.simulator === undefined
+        ? current.activeTabId
+        : resolved.tabId;
+    const activeSnapshot = sessions[activeTabId] ?? resolved;
     return {
       ...current,
       sessions,
-      hostedSessions: { ...current.hostedSessions, [snapshot.tabId]: snapshot },
+      hostedSessions: { ...current.hostedSessions, [resolved.tabId]: resolved },
       activeTabId,
       snapshot: activeSnapshot,
       desktopOverlay: current.desktopByTabId[activeTabId] ?? null,
-      recentlySeenUrls: rememberSnapshotUrl(current.recentlySeenUrls, snapshot),
+      recentlySeenUrls,
     };
   });
 }
@@ -461,7 +580,9 @@ export function reconcilePreviewServerSessions(
       const existing = sameServer
         ? (current.sessions[snapshot.tabId] ?? current.hostedSessions[snapshot.tabId])
         : undefined;
-      const next = existing && existing.updatedAt > snapshot.updatedAt ? existing : snapshot;
+      const baseSnapshot =
+        existing && existing.updatedAt > snapshot.updatedAt ? existing : snapshot;
+      const next = preserveSimulatorMeta(baseSnapshot, existing);
       sessions[next.tabId] = next;
       recentlySeenUrls = rememberSnapshotUrl(recentlySeenUrls, next);
     }
@@ -478,7 +599,9 @@ export function reconcilePreviewServerSessions(
 
     const fallback = latestSnapshot(sessions);
     const activeTabId =
-      current.activeTabId && sessions[current.activeTabId]
+      current.activeTabId &&
+      sessions[current.activeTabId] &&
+      sessions[current.activeTabId]?.simulator === undefined
         ? current.activeTabId
         : (fallback?.tabId ?? null);
     const snapshot = activeTabId ? (sessions[activeTabId] ?? null) : null;
@@ -605,7 +728,11 @@ export function applyPreviewDesktopState(
       (overlay.agentActive === true || overlay.controller === "agent") &&
       !(previous?.agentActive === true || previous?.controller === "agent");
     const focusSnapshot =
-      agentEngaged && current.activeTabId !== tabId ? current.sessions[tabId] : undefined;
+      agentEngaged && current.activeTabId !== tabId
+        ? current.sessions[tabId]?.simulator === undefined
+          ? current.sessions[tabId]
+          : undefined
+        : undefined;
     if (focusSnapshot) {
       return {
         ...current,
@@ -646,10 +773,16 @@ export function cancelPreviewSessionClose(
     if (!snapshot) {
       return { ...current, suppressedTabIds };
     }
-    const recentlySeenUrls =
-      snapshot.navStatus._tag !== "Idle"
-        ? dedupeRecentUrls(current.recentlySeenUrls, snapshot.navStatus.url)
-        : current.recentlySeenUrls;
+    const recentlySeenUrls = rememberSnapshotUrl(current.recentlySeenUrls, snapshot);
+    if (snapshot.simulator !== undefined) {
+      return {
+        ...current,
+        sessions: { ...current.sessions, [snapshot.tabId]: snapshot },
+        hostedSessions: { ...current.hostedSessions, [snapshot.tabId]: snapshot },
+        suppressedTabIds,
+        recentlySeenUrls,
+      };
+    }
     return {
       ...current,
       snapshot,
@@ -666,7 +799,9 @@ export function cancelPreviewSessionClose(
 export function setActivePreviewTab(ref: ScopedThreadRef, tabId: string): void {
   updateThreadPreviewState(ref, (current) => {
     const snapshot = current.sessions[tabId];
-    if (!snapshot || current.activeTabId === tabId) return current;
+    if (!snapshot || snapshot.simulator !== undefined || current.activeTabId === tabId) {
+      return current;
+    }
     return {
       ...current,
       activeTabId: tabId,
@@ -718,6 +853,7 @@ export function resetPreviewStateForTests(): void {
   changedPreviewThreadKeys.clear();
   previewEnvironmentClocks.clear();
   appAtomRegistry.set(activePreviewThreadKeysAtom, { keys: new Set<string>() });
+  appAtomRegistry.set(heldDownloadThreadKeysAtom, new Set<string>());
 }
 
 export const __testing = {

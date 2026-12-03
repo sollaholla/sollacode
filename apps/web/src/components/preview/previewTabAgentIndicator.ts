@@ -1,4 +1,4 @@
-import type { PreviewAgentControl } from "@t3tools/contracts";
+import type { PreviewAgentControl, PreviewTabController } from "@t3tools/contracts";
 
 import type { DesktopPreviewOverlay } from "../../previewStateStore";
 
@@ -30,9 +30,19 @@ export function resolvePreviewTabAgentIndicator(
         readonly agentActive?: boolean;
       }
     | undefined,
+  /**
+   * The server's explicit controller, when the caller has the tab's snapshot.
+   * A tab the person took over or that no agent currently controls never wears
+   * the agent badge, even if the desktop's sticky `agentActive` mark remained
+   * set after an earlier turn finished.
+   */
+  serverController?: PreviewTabController | "none",
 ): PreviewTabAgentIndicator {
-  if (overlay === undefined) return null;
+  if (serverController === "user") return null;
+  if (overlay === undefined) return serverController === "agent" ? "agent" : null;
   if (overlay.controller === "waiting-for-user") return "waiting";
+  if (serverController === "agent") return "agent";
+  if (serverController === "none") return null;
   // A tab the human has taken over is the one place the badge would be a lie,
   // even if an agent drove it a moment ago.
   if (overlay.controller === "human") return null;

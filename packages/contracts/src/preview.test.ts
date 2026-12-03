@@ -6,6 +6,7 @@ import {
   PreviewEvent,
   PreviewListInput,
   PreviewNavStatus,
+  PreviewRemoteInputAction,
   PreviewSessionSnapshot,
   PreviewRemoteSnapshotResult,
   PreviewViewportSetting,
@@ -21,6 +22,7 @@ import {
   PreviewAutomationError,
   PreviewAutomationOpenInput,
   PreviewAutomationOpenResult,
+  PreviewAutomationPressInput,
   PreviewAutomationResizeInput,
   PreviewAutomationResizeResult,
   PreviewAutomationScrollInput,
@@ -42,6 +44,8 @@ const decodeResizeInput = Schema.decodeUnknownSync(PreviewAutomationResizeInput)
 const decodeDragInput = Schema.decodeUnknownSync(PreviewAutomationDragInput);
 const decodeScrollInput = Schema.decodeUnknownSync(PreviewAutomationScrollInput);
 const decodeTypeInput = Schema.decodeUnknownSync(PreviewAutomationTypeInput);
+const decodePressInput = Schema.decodeUnknownSync(PreviewAutomationPressInput);
+const decodeRemoteInputAction = Schema.decodeUnknownSync(PreviewRemoteInputAction);
 const decodeCredentialFillInput = Schema.decodeUnknownSync(PreviewAutomationCredentialFillInput);
 const decodeOpenInput = Schema.decodeUnknownSync(PreviewAutomationOpenInput);
 const decodeOpenResult = Schema.decodeUnknownSync(PreviewAutomationOpenResult);
@@ -403,6 +407,27 @@ describe("preview text targets", () => {
     expect(() =>
       decodeTypeInput({ text: "hello", x: 120, y: 80, selector: "#password" }),
     ).toThrow();
+  });
+
+  it("accepts Space both as a named key and a literal space while rejecting untrimmed keys", () => {
+    expect(decodeRemoteInputAction({ kind: "press", key: "Space" })).toEqual({
+      kind: "press",
+      key: "Space",
+    });
+    expect(decodeRemoteInputAction({ kind: "press", key: " " })).toEqual({
+      kind: "press",
+      key: " ",
+    });
+    expect(decodePressInput({ key: " " })).toEqual({ key: " " });
+    expect(decodePressInput({ key: "Space", modifiers: ["Shift"] })).toEqual({
+      key: "Space",
+      modifiers: ["Shift"],
+    });
+    for (const bad of ["", "  ", "\t", "\n", " Enter", "Enter ", " a "]) {
+      expect(() => decodeRemoteInputAction({ kind: "press", key: bad })).toThrow();
+      expect(() => decodePressInput({ key: bad })).toThrow();
+    }
+    expect(() => decodeRemoteInputAction({ kind: "press", key: "a".repeat(33) })).toThrow();
   });
 
   it("accepts only an opaque credential ID and field target", () => {

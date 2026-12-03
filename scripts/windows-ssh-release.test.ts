@@ -150,6 +150,10 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("ResponseHeadersRead");
     expect(installer).toContain("Start-Sleep -Seconds 10");
     expect(installer).toContain("$stableDeadline = (Get-Date).AddSeconds(30)");
+    // A failed stop or install relaunches what is installed instead of
+    // leaving the machine with nothing running.
+    expect(installer).toMatch(/\} catch \{\s+Restore-InstalledApp\s+throw\s+\}/);
+    expect(installer).toContain("$forcedDeadline = (Get-Date).AddSeconds(60)");
     expect(installer).toContain("$consecutiveStableChecks -lt 6");
     expect(installer).toContain("New-Object -ComObject 'Schedule.Service'");
     expect(installer).toContain("$taskDefinition.Principal.LogonType = 3");

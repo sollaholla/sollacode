@@ -10,7 +10,7 @@ Settings → Appearance → **Theme** picks how Solla Code looks on web and desk
 
 A named theme recolors the whole app: the sidebar, panels, menus, buttons, focus rings and the accent that Solla Dark draws in gold. It also changes:
 
-- **Code and diffs.** Code blocks in chat, the diff panel, file previews and search results use the theme's own syntax colors (for example Dracula's).
+- **Code and diffs.** Code blocks in chat, the diff panel, file previews and search results use the theme's own syntax colors (for example Dracula's). In diffs, syntax colors that are hard to read are lightened or darkened against the row or word highlight behind them.
 - **The terminal.** The terminal uses the theme's 16 ANSI colors, with the cursor and selection in its accent.
 
 Named themes don't follow the computer's light or dark setting. Pick **System** to go back to that.

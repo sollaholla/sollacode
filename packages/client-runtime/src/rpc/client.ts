@@ -53,10 +53,12 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeDiscoveredLocalServers
   | typeof WS_METHODS.subscribeResourceTelemetry
   | typeof WS_METHODS.subscribeHostVitals
+  | typeof WS_METHODS.subscribeAppUpdate
   | typeof WS_METHODS.subscribeRelayedEnvironments
   | typeof WS_METHODS.previewAutomationConnect
   | typeof WS_METHODS.remoteControlHostConnect
   | typeof WS_METHODS.remoteControlWatch
+  | typeof WS_METHODS.hostApprovalSubscribe
   | typeof WS_METHODS.previewTabAudioWatch
   | typeof WS_METHODS.previewMediaWatch
   | typeof WS_METHODS.previewRemoteFrames
@@ -65,6 +67,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.vmAgentSubscribe
   | typeof WS_METHODS.vmAgentWorkspaceSubscribe
   | typeof WS_METHODS.vmAgentAttentionSubscribe
+  | typeof WS_METHODS.agentModeAutoAnswersSubscribe
   | typeof WS_METHODS.vmAgentCallsSubscribe
   | typeof WS_METHODS.vmAgentCollaborationSubscribe
   | typeof WS_METHODS.threadArtifactsSubscribe;
@@ -148,6 +151,15 @@ const currentSession = Effect.fn("EnvironmentRpc.currentSession")(function* () {
     environmentId: supervisor.target.environmentId,
     message: `${supervisor.target.label} did not reconnect within 30 seconds.`,
   });
+});
+
+/**
+ * Waits for the environment's session the way `request` does, failing with
+ * `EnvironmentRpcUnavailableError` when there is none: after this, a request
+ * goes out on the wire.
+ */
+export const ensureSession = Effect.fn("EnvironmentRpc.ensureSession")(function* () {
+  yield* currentSession();
 });
 
 export const request = Effect.fn("EnvironmentRpc.request")(function* <

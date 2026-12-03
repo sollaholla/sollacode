@@ -20,14 +20,14 @@ export interface AgentAvatarGesture {
   readonly duration: number;
   readonly turn?: { readonly deep: number; readonly dust: number };
   readonly root?: ReadonlyArray<AgentAvatarKeyframe>;
-  /** The corner status mark, which pops in just after the orb has moved. */
-  readonly badge?: ReadonlyArray<AgentAvatarKeyframe>;
 }
 
-/** The middle of the corner slot every status mark sits in, as fractions of the frame. */
-export const AGENT_AVATAR_BADGE_ORIGIN = [0.81, 0.16] as const;
-
 export const AGENT_AVATAR_TURN_EASING = "cubic-bezier(.45,0,.55,1)";
+
+/** Moods that express activity by running the moving galaxy orb animation. */
+export function isAgentAvatarMovingMood(mood: AgentAvatarMood): boolean {
+  return mood === "working" || mood === "speaking";
+}
 
 const OUT = "cubic-bezier(.2,.8,.3,1)";
 const IN_OUT = AGENT_AVATAR_TURN_EASING;
@@ -66,7 +66,7 @@ export const AGENT_AVATAR_PULSE: AgentAvatarGesture = {
 };
 
 /** Stuck: a small shake, the one move here that reads as a problem. */
-const SHAKE: AgentAvatarGesture = {
+export const AGENT_AVATAR_SHAKE: AgentAvatarGesture = {
   name: "shake",
   duration: 620,
   root: frames(
@@ -79,33 +79,25 @@ const SHAKE: AgentAvatarGesture = {
 };
 
 /** Done: one fast turn with a swell, then still. */
-const SURGE: AgentAvatarGesture = {
+export const AGENT_AVATAR_SURGE: AgentAvatarGesture = {
   name: "surge",
   duration: 1_300,
   turn: { deep: 150, dust: -220 },
   root: AGENT_AVATAR_PULSE.root!,
 };
 
-const BADGE_POP = frames(
-  [0, "scale(0)", OUT],
-  [0.55, "scale(0)", OUT],
-  [0.78, "scale(1.18)", IN_OUT],
-  [1, "scale(1)"],
-);
-
 const MOOD_ENTRANCES: Record<AgentAvatarMood, AgentAvatarGesture | null> = {
   idle: null,
   working: AGENT_AVATAR_SWIRL,
   waiting: AGENT_AVATAR_PULSE,
-  blocked: SHAKE,
-  happy: SURGE,
-  speaking: AGENT_AVATAR_PULSE,
+  blocked: AGENT_AVATAR_SHAKE,
+  happy: AGENT_AVATAR_SURGE,
+  speaking: AGENT_AVATAR_SWIRL,
   sleeping: null,
 };
 
 export function agentAvatarMoodGesture(mood: AgentAvatarMood): AgentAvatarGesture | null {
-  const gesture = MOOD_ENTRANCES[mood];
-  return gesture ? { ...gesture, badge: BADGE_POP } : null;
+  return MOOD_ENTRANCES[mood];
 }
 
 /** The move a mood keeps coming back to, and roughly how long it leaves between them. */
@@ -126,11 +118,19 @@ function restingMove(mood: AgentAvatarMood, seed: number) {
 
 // ---------------------------------------------------------------------------
 // One director for the whole client. Each avatar asks for its next move and a
-// single timer serves them, at most one every MIN_GAP_MS. So the cost of motion
-// stays flat however many avatars are on screen, nothing runs between moves, and
-// no timer exists at all once none are showing.
+// single timer serves them, one at a time with MIN_REST_MS of stillness after
+// each move ends. So the cost of motion stays flat however many avatars are on
+// screen, nothing runs between moves, and no timer exists at all once none are
+// showing.
+//
+// The rest counts from the end of a move, not its start. A 2.4 s move every
+// 2.5 s kept some orb turning 96% of the time, so with two agents online the
+// window redrew at the display's full rate even when nothing else happened
+// (measured 2026-11: ~67 frames a second on an idle page).
 
-const MIN_GAP_MS = 2_500;
+const MIN_REST_MS = 8_000;
+/** The longest resting move; bounds the wait if the clock jumps. */
+const MAX_MOVE_MS = 2_500;
 
 export interface AgentAvatarStage {
   readonly play: (gesture: AgentAvatarGesture) => void;
@@ -147,7 +147,8 @@ interface Registered {
 
 const registered = new Set<Registered>();
 let timer: ReturnType<typeof setTimeout> | undefined;
-let lastPlayedAt = Number.NEGATIVE_INFINITY;
+/** When the last move finished (or will finish); the next waits MIN_REST_MS past it. */
+let lastMoveEndsAt = Number.NEGATIVE_INFINITY;
 
 function arm(): void {
   if (timer !== undefined) clearTimeout(timer);
@@ -157,7 +158,8 @@ function arm(): void {
   let due = Number.POSITIVE_INFINITY;
   for (const entry of registered) due = Math.min(due, entry.nextMoveAt);
   // Bounded, so a clock set backwards cannot stall every avatar.
-  const gapLeft = Math.min(MIN_GAP_MS, lastPlayedAt + MIN_GAP_MS - now);
+  const restUntil = lastMoveEndsAt + MIN_REST_MS;
+  const gapLeft = Math.min(MIN_REST_MS + MAX_MOVE_MS, restUntil - now);
   timer = setTimeout(tick, Math.max(0, due - now, gapLeft));
 }
 
@@ -171,7 +173,7 @@ function tick(): void {
   if (next && next.nextMoveAt <= now) {
     const move = restingMove(next.mood(), next.seed);
     if (move) {
-      lastPlayedAt = now;
+      lastMoveEndsAt = now + move.gesture.duration;
       next.stage.play(move.gesture);
     }
     next.nextMoveAt = now + (move?.wait ?? 10_000);

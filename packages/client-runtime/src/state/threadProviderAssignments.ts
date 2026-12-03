@@ -1,0 +1,438 @@
+import {
+  isAgentBuilderThreadId,
+  isAgentsProjectId,
+  isProviderAvailable,
+  MessageId,
+  type ModelSelection,
+  type ModelAccessPolicy,
+  type ServerProvider,
+  type TurnId,
+} from "@t3tools/contracts";
+import { backgroundHeldMessageId, backgroundSendInterruption } from "@t3tools/shared/heldMessages";
+import {
+  buildProviderOptionSelectionsFromDescriptors,
+  findEffortOptionDescriptor,
+  getProviderOptionDescriptors,
+} from "@t3tools/shared/model";
+import {
+  modelAccessPoliciesAllow,
+  threadModelPolicyChain,
+} from "@t3tools/shared/modelAccessPolicy";
+import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import type { EnvironmentThreadShell } from "./models.ts";
+
+import { selectModelWithHighEffort } from "./modelSelection.ts";
+
+type AssignableThreadCandidate = Pick<
+  EnvironmentThreadShell,
+  "id" | "archivedAt" | "isSideChat" | "sideChatParentThreadId"
+> & {
+  readonly projectId?: EnvironmentThreadShell["projectId"];
+};
+
+/**
+ * Only active chats the user can actually work in belong in Provider
+ * Assignments: hides archived threads, legacy Agent Builder threads, orphaned
+ * or archived-parent side chats, and deleted-agent threads still sitting under
+ * the built-in Agents project.
+ */
+export function isAssignableThread(
+  thread: AssignableThreadCandidate,
+  options: {
+    readonly getThread: (id: string) => AssignableThreadCandidate | undefined;
+    /** Live VM agent thread ids for this environment, or null before the agent list loads. */
+    readonly liveAgentThreadIds?: ReadonlySet<string> | null;
+  },
+): boolean {
+  if (thread.archivedAt != null) return false;
+  if (isAgentBuilderThreadId(thread.id)) return false;
+
+  const visited = new Set<string>([String(thread.id)]);
+  let current: AssignableThreadCandidate = thread;
+  while (current.isSideChat === true) {
+    const parentId = current.sideChatParentThreadId;
+    if (parentId == null || visited.has(String(parentId))) return false;
+    const parent = options.getThread(String(parentId));
+    if (!parent || parent.archivedAt != null || isAgentBuilderThreadId(parent.id)) return false;
+    visited.add(String(parentId));
+    current = parent;
+  }
+
+  if (
+    current.projectId !== undefined &&
+    isAgentsProjectId(current.projectId) &&
+    options.liveAgentThreadIds != null &&
+    !options.liveAgentThreadIds.has(String(current.id))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function assignableProvider(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.installed &&
+    isProviderAvailable(provider) &&
+    provider.auth.status !== "unauthenticated" &&
+    provider.models.length > 0
+  );
+}
+
+export function assignProvider(
+  selection: ModelSelection,
+  provider: ServerProvider,
+): ModelSelection {
+  if (selection.instanceId === provider.instanceId) return selection;
+  const sameModel = provider.models.find((model) => model.slug === selection.model);
+  const model = sameModel ?? provider.models.find((model) => model.isDefault) ?? provider.models[0];
+  if (!model) return selection;
+  if (sameModel?.capabilities && selection.options) {
+    const options = buildProviderOptionSelectionsFromDescriptors(
+      getProviderOptionDescriptors({ caps: sameModel.capabilities, selections: selection.options }),
+    );
+    return { instanceId: provider.instanceId, model: model.slug, ...(options ? { options } : {}) };
+  }
+  return selectModelWithHighEffort(
+    selection,
+    { instanceId: provider.instanceId, model: model.slug },
+    model.capabilities,
+  );
+}
+
+export function effortForSelection(
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+) {
+  return findEffortOptionDescriptor(
+    provider?.models.find((model) => model.slug === selection.model)?.capabilities,
+  );
+}
+
+export function assignEffort(
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+  value: string,
+): ModelSelection {
+  const descriptor = effortForSelection(selection, provider);
+  if (!descriptor?.options.some((option) => option.id === value)) return selection;
+  const current = selection.options?.find((option) => option.id === descriptor.id)?.value;
+  const effective =
+    current ??
+    descriptor.currentValue ??
+    descriptor.options.find((item) => item.isDefault)?.id ??
+    descriptor.options[0]?.id;
+  if (effective === value) return selection;
+  return {
+    ...selection,
+    options: [
+      ...(selection.options ?? []).filter((option) => option.id !== descriptor.id),
+      { id: descriptor.id, value },
+    ],
+  };
+}
+
+export type BulkAssignmentField = "provider" | "account" | "model" | "effort";
+export type BulkAssignmentDraft = Readonly<Partial<Record<BulkAssignmentField, string>>>;
+
+export function changeBulkAssignment(
+  draft: BulkAssignmentDraft,
+  field: BulkAssignmentField,
+  value: string,
+): BulkAssignmentDraft {
+  switch (field) {
+    case "provider":
+      return { provider: value };
+    case "account":
+      return { provider: draft.provider ?? "", account: value };
+    case "model":
+      return { ...draft, model: value, effort: "" };
+    case "effort":
+      return { ...draft, effort: value };
+  }
+}
+
+function assignBulkModel(
+  selection: ModelSelection,
+  provider: ServerProvider,
+  draft: BulkAssignmentDraft,
+): ModelSelection | undefined {
+  const currentModel = provider.models.find((entry) => entry.slug === selection.model);
+  const model = draft.model
+    ? provider.models.find((entry) => entry.slug === draft.model)
+    : (currentModel ??
+      (draft.provider || draft.account
+        ? (provider.models.find((entry) => entry.isDefault) ?? provider.models[0])
+        : undefined));
+  if (!model) return undefined;
+  if (model === currentModel) return assignProvider(selection, provider);
+  return selectModelWithHighEffort(
+    selection,
+    { instanceId: provider.instanceId, model: model.slug },
+    model.capabilities,
+  );
+}
+
+type AssignmentSession = Pick<
+  NonNullable<EnvironmentThreadShell["session"]>,
+  "status" | "activeTurnId" | "providerInstanceId"
+>;
+
+/** The turn a chat is working through right now, or null when it is not working. */
+function runningTurnId(row: { readonly session?: AssignmentSession | null }): TurnId | null {
+  const session = row.session;
+  return session?.status === "running" ? (session.activeTurnId ?? null) : null;
+}
+
+/**
+ * True while a chat's turn runs on a different provider instance than the one
+ * it would be assigned. Saving the same assignment again is then not a no-op:
+ * the running work still has to move.
+ */
+export function runsOnAnotherInstance(
+  row: { readonly session?: AssignmentSession | null },
+  selection: ModelSelection,
+): boolean {
+  const instanceId = row.session?.providerInstanceId;
+  return (
+    runningTurnId(row) !== null && instanceId !== undefined && instanceId !== selection.instanceId
+  );
+}
+
+/** Compute dependent choices and a complete update for each compatible chat. */
+export function buildBulkThreadAssignments<
+  Row extends { modelSelection: ModelSelection; session?: AssignmentSession | null },
+>(
+  rows: ReadonlyArray<Row>,
+  providers: ReadonlyArray<ServerProvider>,
+  allowed: (row: Row, provider: ServerProvider) => ServerProvider,
+  draft: BulkAssignmentDraft,
+) {
+  const drivers = new Set<string>();
+  const accounts = new Set<string>();
+  const models = new Map<string, string>();
+  const efforts = new Map<string, string>();
+  const changes: Array<{ row: Row; selection: ModelSelection }> = [];
+  const ready = providers.filter(assignableProvider);
+  const hasDraft = Boolean(draft.provider || draft.account || draft.model || draft.effort);
+
+  for (const row of rows) {
+    const current = row.modelSelection;
+    const eligible = ready
+      .map((provider) => allowed(row, provider))
+      .filter((provider) => provider.models.length > 0);
+    const targets: ServerProvider[] = [];
+    for (const provider of eligible) {
+      drivers.add(provider.driver);
+      if (draft.provider && provider.driver !== draft.provider) continue;
+      accounts.add(provider.instanceId);
+      if (
+        draft.account
+          ? provider.instanceId !== draft.account
+          : !draft.provider && provider.instanceId !== current.instanceId
+      )
+        continue;
+      if (provider.instanceId === current.instanceId) targets.unshift(provider);
+      else targets.push(provider);
+    }
+
+    let next: ModelSelection | undefined;
+    for (const target of targets) {
+      for (const model of target.models) models.set(model.slug, model.name);
+      const selection = assignBulkModel(current, target, draft);
+      if (!selection) continue;
+      const options = effortForSelection(selection, target)?.options ?? [];
+      for (const option of options) efforts.set(option.id, option.label);
+      if (
+        hasDraft &&
+        next === undefined &&
+        (!draft.effort || options.some((option) => option.id === draft.effort))
+      ) {
+        next = draft.effort ? assignEffort(selection, target, draft.effort) : selection;
+      }
+    }
+    if (next !== undefined && (next !== current || runsOnAnotherInstance(row, next)))
+      changes.push({ row, selection: next });
+  }
+
+  return {
+    providers: [...drivers],
+    accounts: providers.filter((provider) => accounts.has(provider.instanceId)),
+    models: [...models].map(([id, label]) => ({ id, label })),
+    efforts: [...efforts].map(([id, label]) => ({ id, label })),
+    changes,
+  };
+}
+
+export function providerAllowedForThread(
+  thread: EnvironmentThreadShell,
+  provider: ServerProvider,
+  policyByThread: Readonly<Record<string, ModelAccessPolicy>> | undefined,
+  getThread: (id: string) => EnvironmentThreadShell | undefined,
+): ServerProvider {
+  if (!policyByThread || Object.keys(policyByThread).length === 0) return provider;
+  const chain = threadModelPolicyChain({
+    threadId: thread.id,
+    policies: policyByThread,
+    getParent: (id) => {
+      const ancestor = getThread(id);
+      return ancestor ? (ancestor.sideChatParentThreadId ?? null) : undefined;
+    },
+  });
+  if (chain.complete && chain.policies.length === 0) return provider;
+  return {
+    ...provider,
+    models: chain.complete
+      ? provider.models.filter((model) =>
+          modelAccessPoliciesAllow(chain.policies, {
+            instanceId: provider.instanceId,
+            model: model.slug,
+          }),
+        )
+      : [],
+  };
+}
+
+/** What the model sees, and the chat shows, for a selection applied to running work. */
+function describeAssignedSelection(selection: ModelSelection): string {
+  const effort = selection.options?.find(
+    (option) => option.id === "reasoningEffort" || option.id === "effort",
+  )?.value;
+  return `${selection.model}${typeof effort === "string" && effort ? ` with ${effort} effort` : ""}`;
+}
+
+type AssignmentRow = Pick<
+  EnvironmentThreadShell,
+  "modelSelection" | "session" | "backgroundTasks" | "runtimeMode" | "interactionMode"
+>;
+
+/** The turn start that hands a chat's running work to its new assignment. */
+export interface RunningTurnSwitch {
+  readonly messageId: MessageId;
+  readonly text: string;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: EnvironmentThreadShell["runtimeMode"];
+  readonly interactionMode: EnvironmentThreadShell["interactionMode"];
+  /** The server starts nothing unless this is still the chat's running turn. */
+  readonly expectedActiveTurnId: TurnId;
+}
+
+/**
+ * The hand-off for a chat that is working, or null when saving the assignment
+ * is all there is to do. A chat that is not mid-turn is never started: its next
+ * turn uses the saved assignment on its own.
+ *
+ * Background work is not cut short. As when the composer applies settings, the
+ * hand-off is held until that work finishes.
+ */
+export function runningTurnSwitch(
+  row: AssignmentRow,
+  selection: ModelSelection,
+  newId: () => string,
+): RunningTurnSwitch | null {
+  const expectedActiveTurnId = runningTurnId(row);
+  if (expectedActiveTurnId === null) return null;
+  const interruption = backgroundSendInterruption({
+    hasRunningBackgroundTask: (row.backgroundTasks?.count ?? 0) > 0,
+    turnRunning: true,
+    providerDriver: null,
+    replacesSession: true,
+  });
+  const id = newId();
+  return {
+    messageId: MessageId.make(interruption ? backgroundHeldMessageId(id, interruption) : id),
+    text: buildSettingsUpdatePrompt(describeAssignedSelection(selection)),
+    modelSelection: selection,
+    runtimeMode: row.runtimeMode,
+    interactionMode: row.interactionMode,
+    expectedActiveTurnId,
+  };
+}
+
+export interface ThreadAssignmentOutcome {
+  /** Chats whose saved assignment changed. */
+  readonly saved: number;
+  /** Chats whose assignment could not be saved. */
+  readonly failed: number;
+  /** Working chats whose running turn was handed to the new assignment. */
+  readonly switching: number;
+}
+
+/**
+ * Saves each assignment and moves the chats that are working right now.
+ *
+ * A saved assignment only steers a chat's next turn, so a chat mid-turn kept
+ * running on its old provider until that turn ended, however long that took
+ * (six minutes on 2026-11-29, until the person stepped in). Stopped, idle and
+ * paused chats are only saved: applying an assignment must never resume them.
+ */
+export async function applyThreadAssignments<Row extends AssignmentRow>(
+  changes: ReadonlyArray<{ readonly row: Row; readonly selection: ModelSelection }>,
+  commands: {
+    /** True when the server accepted the new assignment. */
+    readonly save: (row: Row, selection: ModelSelection) => Promise<boolean>;
+    /** True when the server accepted the hand-off of the running turn. */
+    readonly switchRunningTurn: (row: Row, request: RunningTurnSwitch) => Promise<boolean>;
+    /** The chat as it is now, not as it was when the person pressed Apply. */
+    readonly latest: (row: Row) => Row | undefined;
+    readonly newId: () => string;
+    /**
+     * Whether the server refuses a hand-off whose turn has ended. Without that
+     * guard a hand-off could restart a chat that stopped in the meantime, so
+     * running chats are left to pick the assignment up on their next turn.
+     */
+    readonly serverGuardsRunningTurn: boolean;
+  },
+): Promise<ThreadAssignmentOutcome> {
+  let saved = 0;
+  let failed = 0;
+  let switching = 0;
+  for (const { row, selection } of changes) {
+    const needsSave = selection !== row.modelSelection;
+    // Agent-mode chats roll from turn to turn, so the turn seen when Apply was
+    // pressed may be gone by the time this chat's place in the list comes up.
+    const turnBeforeSave = runningTurnId(commands.latest(row) ?? row);
+    if (needsSave) {
+      const accepted = await commands.save(row, selection).catch(() => false);
+      if (!accepted) {
+        failed += 1;
+        continue;
+      }
+      saved += 1;
+    }
+    if (!commands.serverGuardsRunningTurn) continue;
+    const now = commands.latest(row) ?? row;
+    const request = runningTurnSwitch(now, selection, commands.newId);
+    if (request === null) continue;
+    // Already on the assigned instance: only a turn that was running before the
+    // save can still be on the old model or effort. One that began during the
+    // save started from the new assignment.
+    if (
+      now.session?.providerInstanceId === selection.instanceId &&
+      (!needsSave || request.expectedActiveTurnId !== turnBeforeSave)
+    )
+      continue;
+    if (await commands.switchRunningTurn(now, request).catch(() => false)) switching += 1;
+  }
+  return { saved, failed, switching };
+}
+
+/** One line telling the person what Apply did, separating saved from moved. */
+export function describeThreadAssignmentOutcome(
+  outcome: ThreadAssignmentOutcome,
+  unchanged = 0,
+): string {
+  const chats = (count: number) => (count === 1 ? "chat" : "chats");
+  const parts: string[] = [];
+  if (outcome.saved > 0 || (outcome.failed === 0 && outcome.switching === 0))
+    parts.push(`${outcome.saved} ${chats(outcome.saved)} updated.`);
+  if (outcome.switching > 0)
+    parts.push(
+      outcome.switching === 1
+        ? "1 working chat is switching now."
+        : `${outcome.switching} working chats are switching now.`,
+    );
+  if (outcome.failed > 0) parts.push(`${outcome.failed} could not be updated.`);
+  if (unchanged > 0) parts.push(`${unchanged} unchanged.`);
+  return parts.join(" ");
+}

@@ -43,4 +43,48 @@ describe("ComposerPreviewAnnotationCards", () => {
     expect(markup).not.toContain("localhost:3000");
     expect(markup).not.toContain("Preview annotation");
   });
+
+  it("renders a click-to-source button when an annotated element maps to a workspace file", () => {
+    const withElement: PreviewAnnotationPayload = {
+      ...annotation,
+      elements: [
+        {
+          id: "element_1",
+          rect: { x: 0, y: 0, width: 100, height: 32 },
+          element: {
+            pageUrl: "http://localhost:3000/welcome",
+            pageTitle: "Welcome",
+            tagName: "h1",
+            selector: "h1.hero",
+            htmlPreview: "<h1>Acme</h1>",
+            componentName: "HeroHeading",
+            source: {
+              functionName: "HeroHeading",
+              fileName: "/Users/me/acme/src/HeroHeading.tsx",
+              lineNumber: 19,
+              columnNumber: 4,
+            },
+            stack: [],
+            styles: "",
+            pickedAt: "2026-06-13T00:00:00.000Z",
+          },
+        },
+      ],
+    };
+
+    const markup = renderToStaticMarkup(
+      <ComposerPreviewAnnotationCards
+        annotations={[withElement]}
+        images={[]}
+        workspaceRoot="/Users/me/acme"
+        onOpenSourceFile={vi.fn()}
+        onRemove={vi.fn()}
+        onExpandImage={vi.fn()}
+      />,
+    );
+
+    expect(markup).toContain('data-open-element-source="src/HeroHeading.tsx"');
+    expect(markup).toContain('title="Open src/HeroHeading.tsx:19"');
+    expect(markup).toContain("HeroHeading.tsx:19");
+  });
 });

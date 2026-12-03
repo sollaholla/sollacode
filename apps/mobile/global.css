@@ -33,15 +33,15 @@
       --color-inline-skill-foreground: #a21caf;
 
       /* Primary action */
-      --color-primary: #262626;
+      --color-primary: #a67a1e;
       --color-primary-foreground: #ffffff;
-      --color-primary-shadow: rgba(0, 0, 0, 0.18);
+      --color-primary-shadow: rgba(166, 122, 30, 0.22);
 
       /* Secondary action */
       --color-secondary: #ffffff;
       --color-secondary-foreground: #262626;
       --color-secondary-border: rgba(0, 0, 0, 0.08);
-      --color-switch-active: #34c759;
+      --color-switch-active: #b98a26;
 
       /* Danger */
       --color-danger: #fef2f2;
@@ -72,7 +72,7 @@
       --color-md-body: #111111;
       --color-md-strong: #000000;
       --color-md-link: #2563eb;
-      --color-md-blockquote-border: rgba(0, 0, 0, 0.08);
+      --color-md-blockquote-border: rgba(185, 138, 38, 0.42);
       --color-md-blockquote-bg: rgba(0, 0, 0, 0.02);
       --color-md-code-bg: rgba(0, 0, 0, 0.04);
       --color-md-code-text: #262626;
@@ -127,15 +127,15 @@
       --color-inline-skill-foreground: #f0abfc;
 
       /* Primary action */
-      --color-primary: #f5f5f5;
-      --color-primary-foreground: #0a0a0a;
-      --color-primary-shadow: rgba(0, 0, 0, 0.22);
+      --color-primary: #d9a93a;
+      --color-primary-foreground: #0b0b0b;
+      --color-primary-shadow: rgba(217, 169, 58, 0.24);
 
       /* Secondary action */
       --color-secondary: rgba(255, 255, 255, 0.04);
       --color-secondary-foreground: #f5f5f5;
       --color-secondary-border: rgba(255, 255, 255, 0.06);
-      --color-switch-active: #30d158;
+      --color-switch-active: #d9a93a;
 
       /* Danger */
       --color-danger: rgba(239, 68, 68, 0.14);
@@ -166,7 +166,7 @@
       --color-md-body: #e5e5e5;
       --color-md-strong: #f5f5f5;
       --color-md-link: #60a5fa;
-      --color-md-blockquote-border: rgba(255, 255, 255, 0.1);
+      --color-md-blockquote-border: rgba(217, 169, 58, 0.36);
       --color-md-blockquote-bg: rgba(255, 255, 255, 0.03);
       --color-md-code-bg: rgba(255, 255, 255, 0.06);
       --color-md-code-text: #e5e5e5;

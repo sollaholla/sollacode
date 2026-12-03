@@ -56,7 +56,11 @@ export function usePlaceAgentCall() {
       // The root observer keeps every host's call stream open, so this is current.
       const calls =
         Option.getOrNull(
-          AsyncResult.value(registry.get(vmAgentEnvironment.calls({ environmentId, input: {} }))),
+          AsyncResult.value(
+            registry.get(
+              vmAgentEnvironment.calls({ environmentId, input: { presentComposerCalls: true } }),
+            ),
+          ),
         )?.calls ?? null;
       const open = openCallForAgent(calls, vmAgentId);
       if (open !== null) {

@@ -1,4 +1,5 @@
 import type { ToolLifecycleItemType } from "@t3tools/contracts";
+import { isAntigravityToolName, normalizeAntigravityToolPayload } from "./antigravityTools.ts";
 import {
   previewComputerControlAction,
   previewComputerControlHeading,
@@ -18,7 +19,17 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** Expose OpenCode's nested tool state to the common tool readers, including saved receipts. */
+/** Expose provider-specific command and output fields to the shared work-log presentation. */
+export function normalizeToolActivityPayload<T extends { readonly data?: unknown }>(payload: T) {
+  // Antigravity rows an older build stored raw; rows stored since are
+  // already in this shape, and normalizing them again changes nothing.
+  if (isAntigravityToolName(asRecord(payload.data)?.name)) {
+    return normalizeAntigravityToolPayload(payload);
+  }
+  return normalizeOpenCodeToolPayload(payload);
+}
+
+/** OpenCode uses this normalization before storing native tool updates. */
 export function normalizeOpenCodeToolPayload<T extends { readonly data?: unknown }>(payload: T) {
   const data = asRecord(payload.data);
   const state = asRecord(data?.state);

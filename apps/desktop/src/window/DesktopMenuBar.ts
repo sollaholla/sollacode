@@ -15,6 +15,8 @@ import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { drawNotificationBadge, NOTIFICATION_BADGE_ICON_SIZE } from "./DesktopNotificationBadge.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
   EMPTY_MENU_BAR_STATS,
@@ -50,12 +52,27 @@ export const make = Effect.gen(function* () {
   const assets = yield* DesktopAssets.DesktopAssets;
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const electronApp = yield* ElectronApp.ElectronApp;
+  const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
 
   let tray: Electron.Tray | null = null;
   let stats = EMPTY_MENU_BAR_STATS;
+  let originalTrayIcon: Electron.NativeImage | null = null;
+  let lastTrayBadgeCount = 0;
+  let lastTaskbarWindow: Electron.BrowserWindow | null = null;
+  let lastTaskbarBadgeCount = 0;
+  const badgeDimensions = {
+    width: NOTIFICATION_BADGE_ICON_SIZE,
+    height: NOTIFICATION_BADGE_ICON_SIZE,
+  };
+
+  const drawBadge = (count: number, base?: Electron.NativeImage) =>
+    Electron.nativeImage.createFromBitmap(
+      drawNotificationBadge(count, base?.resize(badgeDimensions).toBitmap()),
+      badgeDimensions,
+    );
 
   // The server is a plain child process, so Electron's metrics don't include it
   // and it is usually the largest part. Asked only when the menu opens.
@@ -149,14 +166,36 @@ export const make = Effect.gen(function* () {
     created.on("click", () => (isMac ? openMenu() : openApp()));
     created.on("right-click", openMenu);
     tray = created;
+    originalTrayIcon = image;
   }).pipe(Effect.catchCause((cause) => logWarning("menu bar icon could not start", { cause })));
 
-  const publishStats = (next: DesktopMenuBarStats) =>
-    Effect.sync(() => {
-      stats = next;
-      if (environment.platform === "darwin") tray?.setTitle(menuBarTitle(next));
-      else tray?.setToolTip(`${environment.displayName}\n${menuBarSummary(next)}`);
-    });
+  const publishStats = Effect.fn("DesktopMenuBar.publishStats")(function* (
+    next: DesktopMenuBarStats,
+  ) {
+    const previousCount = stats.notificationCount;
+    stats = next;
+    const count = next.notificationCount ?? 0;
+    if (environment.platform === "darwin") {
+      tray?.setTitle(menuBarTitle(next));
+      if (previousCount !== next.notificationCount)
+        Electron.app.dock?.setBadge(count ? String(count) : "");
+    } else if (environment.platform === "win32") {
+      tray?.setToolTip(`${environment.displayName}\n${menuBarSummary(next)}`);
+      if (tray && originalTrayIcon && lastTrayBadgeCount !== count) {
+        tray.setImage(count ? drawBadge(count, originalTrayIcon) : originalTrayIcon);
+        lastTrayBadgeCount = count;
+      }
+      const window = Option.getOrNull(yield* electronWindow.main);
+      if (window && (lastTaskbarWindow !== window || lastTaskbarBadgeCount !== count)) {
+        window.setOverlayIcon(
+          count ? drawBadge(count) : null,
+          count ? `${count} notifications` : "",
+        );
+        lastTaskbarWindow = window;
+        lastTaskbarBadgeCount = count;
+      }
+    }
+  });
 
   return { configure, publishStats };
 });

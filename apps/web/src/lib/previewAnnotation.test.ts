@@ -84,4 +84,44 @@ describe("preview annotations", () => {
     expect(extractedFirst.annotation?.id).toBe("annotation_1");
     expect(extractedFirst.promptText).toBe("Fix this");
   });
+
+  it("extracts element source locations from preview annotations for click-to-source navigation", () => {
+    const withElement: PreviewAnnotationPayload = {
+      ...annotation,
+      elements: [
+        {
+          id: "element_1",
+          rect: { x: 0, y: 0, width: 120, height: 36 },
+          element: {
+            pageUrl: "http://localhost:3000",
+            pageTitle: "Example",
+            tagName: "button",
+            selector: "button.cta",
+            htmlPreview: "<button>Save</button>",
+            componentName: "SaveButton",
+            source: {
+              functionName: "SaveButton",
+              fileName: "/Users/me/acme/src/components/SaveButton.tsx",
+              lineNumber: 42,
+              columnNumber: 8,
+            },
+            stack: [],
+            styles: "",
+            pickedAt: "2026-06-11T00:00:00.000Z",
+          },
+        },
+      ],
+    };
+
+    const extracted = extractTrailingPreviewAnnotation(
+      appendPreviewAnnotationPrompt("Check button", withElement),
+    );
+    expect(extracted.annotation?.sources).toEqual([
+      {
+        label: "<SaveButton> (SaveButton.tsx:42)",
+        filePath: "/Users/me/acme/src/components/SaveButton.tsx",
+        lineNumber: 42,
+      },
+    ]);
+  });
 });

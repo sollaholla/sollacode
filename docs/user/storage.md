@@ -5,15 +5,20 @@ attachments in the environment that owns the thread.
 
 ## Start a storage cleanup thread
 
-Tap the free-space number beside the disk icon in the phone browser's top bar or a remote
-thread's header. The popup shows the machine's free and total space and a **Create cleanup
-thread** button.
+Tap the free-space number beside the disk icon in the thread header or the phone browser's top
+bar. The chip is also available in the desktop app on the host itself. The popup shows the
+machine's free and total space and a **Create cleanup thread** button.
 
 The button starts a dedicated thread in a **Storage cleanup** workspace on the machine whose
 storage is displayed. The host creates and checks its own maintenance folder and uses its
 configured Utility AI model, independently of your current project. Missing project folders
 and offline projects on other devices cannot redirect the cleanup. Your conversation and draft
 stay intact.
+
+Cleanup threads show **Storage cleanup** as their project name in the sidebar thread list, on a
+computer and on a phone. Their header names the workspace as plain text: there is no
+"New thread in…" link, and no scripts, editor or git controls, because the workspace is
+Solla Code's own, not one of your projects.
 
 New cleanup threads start in **Auto** approval mode, including their first turn. An AI reviewer
 approves routine actions; actions that need your approval still ask. You can change the approval
@@ -30,6 +35,18 @@ The cleanup request asks the agent to inspect disk usage, remove only confirmed 
 files, and report the space recovered. It explicitly preserves login cookies, signed-in sessions,
 saved credentials, personal files, source code, active work, and live Solla Code databases.
 Opening the popup alone does not start a cleanup.
+
+**Ask project chats to clean up** sends a request to the existing project chats on that machine.
+The storage control shows how many requests the host accepted, and each chat shows an expandable
+**Project storage cleanup** chip. In the native mobile app, the same action is under
+**Settings → Automatic storage cleanup**.
+
+Each chat keeps its provider, model, effort, and approval settings. Cleanup can join a busy chat
+when its provider accepts input into the running turn, even while sub-agents are working. If
+delivery would require stopping the turn, cleanup waits for it to finish. Archived, snoozed,
+manually settled, and chats waiting for your input or a plan decision are skipped. Agents can clear
+confirmed inactive, reproducible files from their own work and report what they reclaimed. Files
+that another chat may still need are left in place.
 
 ## Loading long conversations
 
@@ -55,6 +72,25 @@ Database pages freed by deletion are reused by SQLite, but the database file nev
 own. Solla Code does not compact it automatically during startup, because compacting a large
 database blocks launch for minutes and temporarily needs a second copy's worth of free disk. You
 can ask for it instead; see [Compacting the database](#compacting-the-database).
+
+## Delete old chat history
+
+In **Settings → Storage → Chat history**, enter how many days of inactivity to keep
+(30 by default) and choose **Preview cleanup**. The preview shows the number of eligible
+chats, how much space deleting their saved images could free, and how much database
+space compaction could recover. The estimate is approximate and excludes terminal logs.
+A preview with no eligible chats shows **0 B**.
+
+The cutoff applies to each chat's most recent activity. Older messages in a recently
+active chat stay with that chat. Cleanup keeps chats with work in progress, pending
+questions or approvals, saved artifacts, or dependent side chats. It also keeps system
+and dedicated agent chats. Workspaces, browser caches, and provider configuration are
+outside this cleanup.
+
+Choose **Delete chats…** and confirm to permanently remove the reviewed chats and their
+recorded attachments. If a chat changes before its deletion, the server keeps it and
+reports it as skipped. Deletion frees reusable database space, which can be returned
+to the disk by scheduling compaction separately.
 
 ## Compacting the database
 
@@ -107,11 +143,11 @@ ordinary start. Servers running under Bun cannot compact and report the request 
 ## Archived chat retention
 
 **Settings → Archive → Delete all archived chats** deletes the currently listed archives
-across connected environments after one confirmation. Active chats are kept. Each environment
-deletes its own archive in one request, up to the newest archive you were shown, so a chat
-archived after you opened the list stays. If some chats cannot be deleted, the rest are still
-deleted and the notice says how many went and why the others stayed. Environments running an
-older Solla Code server are cleaned one chat at a time.
+across connected environments after one confirmation. Chats archived while cleanup is running
+stay in Archive, including side chats archived with a main chat. Restoring and re-archiving a
+chat also protects the new archive on updated servers. The cleanup notice reports deletions
+and any chats the server skipped. Older servers receive a request for each confirmed chat
+with its original archive time as a cutoff.
 
 Enable **Settings → General → Auto-delete archived chats** to permanently delete chats
 48 hours after they were archived. This setting is off by default and applies to the
@@ -186,6 +222,16 @@ tree it includes is limited to about 48 KB (nodes Chromium marks as ignored are 
 result says how many nodes were left out), and the page is sent once instead of twice. Providers keep
 every tool result in their own history, so an unbounded snapshot repeated across hundreds of calls
 used to grow a single provider session to hundreds of megabytes.
+
+## Renders and other large page results
+
+`preview_evaluate` hands at most 64 KB back to the agent. For anything bigger, such as a canvas render
+or a file the page generated, the agent returns it whole and passes `saveTo` with a file path: the
+host writes the file, up to 32 MB, and the agent gets back only the path and size. A data URL (from
+`canvas.toDataURL()`, for example) is written as the picture's bytes. The path must be in the chat's
+project folder, its agent folder, or the temp folder. Before this option, an agent that wanted a
+render read it back a few kilobytes at a time, about forty tool calls per picture, and every piece
+landed in the chat's work log and the database.
 
 ## Stored tool diagnostics
 

@@ -1,7 +1,9 @@
 # Answering UAC over remote control (Windows)
 
-Status: **A shipped in 0.1.527. B designed, not built** — it needs to land with the
-Windows machine present.
+Status: **A shipped in 0.1.527 (with `secureDesktopPrompt` forwarding fixed in
+`RemoteControlCoordinator`). B implemented as opt-in `SollaElevationService` +
+cross-device `HostApprovalBroker` approval cards** — live verification on a
+Windows PC is still required before shipping the service as enabled-by-default.
 
 ## The constraint
 

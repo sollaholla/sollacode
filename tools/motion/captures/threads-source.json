@@ -4,24 +4,24 @@
     "width": 1314,
     "height": 912
   },
-  "duration": 11.066308975219727,
+  "duration": 10.948949813842773,
   "actions": [
     {
-      "at": 2.233308792114258,
+      "at": 2.2489500045776367,
       "x": 143.5,
-      "y": 517,
+      "y": 515,
       "name": "Open keyboard navigation review"
     },
     {
-      "at": 4.552308797836304,
+      "at": 4.496949911117554,
       "x": 143.5,
-      "y": 683,
+      "y": 598,
       "name": "Open the Fieldnotes reading-view thread"
     },
     {
-      "at": 6.833308935165405,
+      "at": 6.729949951171875,
       "x": 143.5,
-      "y": 434,
+      "y": 432,
       "name": "Return to the Lumen dashboard thread"
     }
   ],

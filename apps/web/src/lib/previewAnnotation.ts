@@ -1,8 +1,20 @@
 import type { PreviewAnnotationPayload } from "@t3tools/contracts";
-import { buildElementContextBlock, normalizeElementContextSelection } from "./elementContext";
+import {
+  buildElementContextBlock,
+  normalizeElementContextSelection,
+  parseElementContextEntries,
+} from "./elementContext";
 
 const TRAILING_PREVIEW_ANNOTATION_BLOCK_PATTERN =
   /\n*<preview_annotation>\n((?:(?!<preview_annotation>)[\s\S])*)\n<\/preview_annotation>\s*$/;
+
+const EMBEDDED_ELEMENT_CONTEXT_PATTERN = /<element_context>\n([\s\S]*?)\n<\/element_context>/;
+
+export interface PreviewAnnotationElementSource {
+  readonly label: string;
+  readonly filePath: string;
+  readonly lineNumber: number | null;
+}
 
 export interface ParsedPreviewAnnotation {
   id: string;
@@ -11,6 +23,7 @@ export interface ParsedPreviewAnnotation {
   targetSummary: string;
   styleChanges: string[];
   hasScreenshot: boolean;
+  sources: ReadonlyArray<PreviewAnnotationElementSource>;
 }
 
 export interface ExtractedPreviewAnnotation {
@@ -86,6 +99,20 @@ export function extractTrailingPreviewAnnotation(prompt: string): ExtractedPrevi
           .slice(0, elementContextIndex < 0 ? undefined : elementContextIndex)
           .filter((line) => line.startsWith("- "))
           .map((line) => line.slice(2));
+  const embeddedElementMatch = EMBEDDED_ELEMENT_CONTEXT_PATTERN.exec(body);
+  const sources: PreviewAnnotationElementSource[] = embeddedElementMatch
+    ? parseElementContextEntries(embeddedElementMatch[1] ?? "").flatMap((entry) =>
+        entry.source
+          ? [
+              {
+                label: entry.header,
+                filePath: entry.source.filePath,
+                lineNumber: entry.source.lineNumber,
+              },
+            ]
+          : [],
+      )
+    : [];
   return {
     promptText: prompt.slice(0, match.index).replace(/\n+$/, ""),
     annotation: {
@@ -95,6 +122,7 @@ export function extractTrailingPreviewAnnotation(prompt: string): ExtractedPrevi
       targetSummary: targetsLine?.slice("Targets: ".length).trim() || "",
       styleChanges,
       hasScreenshot: body.includes("The attached screenshot is the annotated preview crop."),
+      sources,
     },
   };
 }

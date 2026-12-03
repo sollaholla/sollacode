@@ -2,7 +2,7 @@
 export const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "90px";
 
 export const COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS =
-  "[[data-sidebar-state=collapsed]_&]:pl-[var(--workspace-titlebar-content-left)]";
+  "[[data-sidebar-state=collapsed]_&]:pl-[var(--workspace-collapsed-titlebar-content-left)]";
 
 /**
  * The same inset, but only where a docked sidebar rail actually exists.
@@ -13,4 +13,4 @@ export const COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS =
  * flush left.
  */
 export const COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS =
-  "md:[[data-sidebar-state=collapsed]_&]:pl-[var(--workspace-titlebar-content-left)]";
+  "md:[[data-sidebar-state=collapsed]_&]:pl-[var(--workspace-collapsed-titlebar-content-left)]";

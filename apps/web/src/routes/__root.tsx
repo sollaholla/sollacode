@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL, APP_VERSION } from "../branding";
+import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { useWelcomeTourReplayStore } from "../components/onboarding/welcomeTourStore";
@@ -20,9 +20,13 @@ import { CommandPaletteLoader } from "../components/CommandPaletteLoader";
 import { DesktopPermissionsGate } from "../components/desktop/DesktopPermissions";
 import { ProviderUpdateLaunchNotification } from "../components/ProviderUpdateLaunchNotification";
 import { StartupResumeCoordinator } from "../components/StartupResumeCoordinator";
+import { TaskCompletionSoundCoordinator } from "../components/TaskCompletionSoundCoordinator";
 import { LanPairingCoordinator } from "../components/LanPairingCoordinator";
 import { Button } from "../components/ui/button";
 import { AppConfirmHost } from "../components/ui/appConfirm";
+import { PendingContactChangeDialogHost } from "../components/chat/PendingContactChangeDialogHost";
+import { PendingResponseApprovalNotificationHost } from "../components/chat/PendingResponseApprovalNotificationHost";
+import { UsageLimitNotificationHost } from "../components/chat/UsageLimitNotificationHost";
 import {
   AnchoredToastProvider,
   stackedThreadToast,
@@ -53,7 +57,9 @@ import { OrchestratorSessionProvider } from "../orchestrator/OrchestratorSession
 import { AgentCallProvider } from "../agentCall/AgentCallProvider";
 import { AgentCallOverlay } from "../components/agentCall/AgentCallOverlay";
 import { useServiceWorkerNavigation } from "../browser/useServiceWorkerNavigation";
+import { recordWebPageLifecycleEvent } from "../browser/webPageLifecycle";
 import { useEnvironments, usePrimaryEnvironment } from "../state/environments";
+import { WebAppUpdatePrompt } from "../components/WebAppUpdatePrompt";
 import {
   primaryServerConfigAtom,
   primaryServerConfigEventAtom,
@@ -70,17 +76,20 @@ import {
   type KeybindingsUpdateToastController,
 } from "../components/KeybindingsUpdateToast.logic";
 import {
-  attemptDynamicImportRecovery,
   dynamicImportRecoveryCleanupDelayMs,
   dynamicImportRecoveryCleanupUrlAfterNavigation,
   dynamicImportRecoveryCleanupUrlWhenStale,
   isDynamicImportFailure,
   reloadWithFreshAppShell,
-  shouldAutoRecoverDynamicImportFailure,
 } from "./-rootErrorRecovery.logic";
 import { installRootErrorAutoRetry } from "./-rootErrorRetry.logic";
 import { LazyChatView } from "../lazyChatView";
-import { finishStartup, setStartupStage, startupRouteShowsChatView } from "../startupSplash";
+import {
+  finishStartup,
+  setStartupStage,
+  startupRouteShowsChatView,
+  waitForStartupChatMount,
+} from "../startupSplash";
 
 const SshPasswordPromptDialog = lazy(() =>
   import("../components/desktop/SshPasswordPromptDialog").then((module) => ({
@@ -103,6 +112,16 @@ function WelcomeTourReplayHost() {
 const RemoteControlCoordinator = lazy(() =>
   import("../components/remoteControl/RemoteControlCoordinator").then((module) => ({
     default: module.RemoteControlCoordinator,
+  })),
+);
+const HostElevationCoordinator = lazy(() =>
+  import("../components/hostApproval/HostElevationCoordinator").then((module) => ({
+    default: module.HostElevationCoordinator,
+  })),
+);
+const HostApprovalDialogHost = lazy(() =>
+  import("../components/hostApproval/HostApprovalDialogHost").then((module) => ({
+    default: module.HostApprovalDialogHost,
   })),
 );
 
@@ -244,6 +263,7 @@ function RootRouteView() {
         <StartupSplashGate />
         <DocumentTitleSync />
         <GlassAppearanceSync />
+        <TaskCompletionSoundCoordinator />
         <DesktopPermissionsGate>
           {primaryEnvironmentAuthenticated ? <AuthenticatedTracingBootstrap /> : null}
           {desktopBridgeAvailable ? (
@@ -255,12 +275,22 @@ function RootRouteView() {
           {primaryEnvironmentAuthenticated && desktopBridgeAvailable ? (
             <Suspense fallback={null}>
               <RemoteControlCoordinator />
+              <HostElevationCoordinator />
+            </Suspense>
+          ) : null}
+          {primaryEnvironmentAuthenticated ? (
+            <Suspense fallback={null}>
+              <HostApprovalDialogHost />
             </Suspense>
           ) : null}
           <HostedStaticEnvironmentBootstrap />
           {primaryEnvironmentAuthenticated ? <EventRouter /> : null}
+          {!desktopBridgeAvailable ? <WebAppUpdatePrompt /> : null}
           {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
           {primaryEnvironmentAuthenticated ? <StartupResumeCoordinator /> : null}
+          {primaryEnvironmentAuthenticated ? <PendingContactChangeDialogHost /> : null}
+          {primaryEnvironmentAuthenticated ? <PendingResponseApprovalNotificationHost /> : null}
+          {primaryEnvironmentAuthenticated ? <UsageLimitNotificationHost /> : null}
           {appShell}
         </DesktopPermissionsGate>
       </AnchoredToastProvider>
@@ -284,7 +314,10 @@ function StartupSplashGate() {
     }
     let cancelled = false;
     const firstScreenReady = startupRouteShowsChatView(initialPathname.current)
-      ? (setStartupStage("opening"), LazyChatView.preload?.() ?? Promise.resolve())
+      ? (setStartupStage("opening"),
+        (LazyChatView.preload?.() ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(() => waitForStartupChatMount()))
       : Promise.resolve();
     void firstScreenReady
       .catch(() => undefined)
@@ -367,10 +400,6 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
   const dynamicImportFailure = isDynamicImportFailure(error);
   // The server was out of reach, not broken: try again on our own.
   const unreachable = isPrimaryEnvironmentRequestError(error) && isTransientBootstrapError(error);
-  const autoRecoverDynamicImportFailure = shouldAutoRecoverDynamicImportFailure({
-    dynamicImportFailure,
-    desktopBridgeAvailable: window.desktopBridge !== undefined,
-  });
   // The desktop app's own server is on the same machine, so its message is
   // about a second copy holding the port; a phone just lost its connection.
   const unreachableFromAnotherDevice = unreachable && window.desktopBridge === undefined;
@@ -382,18 +411,8 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
   const details = errorDetails(error);
 
   useEffect(() => {
-    if (!autoRecoverDynamicImportFailure) {
-      return;
-    }
-
-    attemptDynamicImportRecovery({
-      appVersion: APP_VERSION,
-      error,
-      getStorage: () => window.sessionStorage,
-      location: window.location,
-      now: Date.now(),
-    });
-  }, [autoRecoverDynamicImportFailure, error]);
+    recordWebPageLifecycleEvent(dynamicImportFailure ? "module-error" : "route-error");
+  }, [error, dynamicImportFailure]);
 
   useEffect(() => {
     if (!unreachable) return;
@@ -426,6 +445,7 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
             size="sm"
             onClick={() => {
               if (dynamicImportFailure) {
+                recordWebPageLifecycleEvent("reload-error-screen");
                 reloadWithFreshAppShell(window.location, Date.now());
                 return;
               }
@@ -437,7 +457,14 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
             {dynamicImportFailure ? "Reload app" : "Try again"}
           </Button>
           {dynamicImportFailure ? null : (
-            <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                recordWebPageLifecycleEvent("reload-error-screen");
+                window.location.reload();
+              }}
+            >
               Reload app
             </Button>
           )}

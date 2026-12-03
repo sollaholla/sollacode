@@ -33,7 +33,7 @@ describe("contextRecovery", () => {
     // other context, so its closing line is an instruction, and it says which
     // way to resolve doubt about work the excerpt never showed.
     const handoff = contextRecoveryReminder("provider-handoff");
-    NodeAssert.ok(handoff.includes("Read that history before"));
+    NodeAssert.ok(handoff.includes("rebuild the whole job"));
     NodeAssert.ok(handoff.includes("still owed unless the record shows it delivered"));
     NodeAssert.ok(!handoff.includes("Prefer querying it over guessing"));
 
@@ -41,7 +41,7 @@ describe("contextRecovery", () => {
     // and most of its turns need no lookup at all.
     const compaction = contextRecoveryReminder("compaction");
     NodeAssert.ok(compaction.includes("Prefer querying it over guessing"));
-    NodeAssert.ok(!compaction.includes("Read that history before"));
+    NodeAssert.ok(!compaction.includes("rebuild the whole job"));
   });
 
   it("points a runtime without the history tool at the workspace", () => {

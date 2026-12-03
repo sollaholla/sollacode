@@ -1,4 +1,6 @@
 import type {
+  EventId,
+  OrchestrationThreadActivityContent,
   OrchestrationThreadDetailSnapshot,
   OrchestrationThreadHistoryPage,
   OrchestrationThreadHistoryPageInput,
@@ -85,6 +87,33 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
   );
 });
 
+export const fetchEnvironmentThreadActivityContent = Effect.fn(
+  "clientRuntime.state.fetchEnvironmentThreadActivityContent",
+)(function* (input: {
+  readonly prepared: PreparedConnection;
+  readonly threadId: ThreadId;
+  readonly activityId: EventId;
+  readonly timeoutMs?: number;
+}) {
+  const requestUrl = environmentEndpointUrl(
+    input.prepared.httpBaseUrl,
+    `/api/orchestration/threads/${input.threadId}/activities/${encodeURIComponent(input.activityId)}/content`,
+  );
+  const client = yield* makeEnvironmentHttpApiClient(input.prepared.httpBaseUrl);
+  const headers = yield* buildEnvironmentAuthHeaders(input.prepared.httpAuthorization);
+  return yield* executeEnvironmentHttpRequest(
+    requestUrl,
+    input.timeoutMs ?? DEFAULT_THREAD_SNAPSHOT_TIMEOUT_MS,
+    withEnvironmentCredentials(
+      input.prepared.httpAuthorization,
+      client.orchestration.threadActivityContent({
+        params: { threadId: input.threadId, activityId: input.activityId },
+        headers,
+      }),
+    ),
+  );
+});
+
 /**
  * Loads a thread's detail snapshot over HTTP, returning `Option.none()` when it
  * cannot be loaded (so the caller falls back to the socket-embedded snapshot).
@@ -103,6 +132,11 @@ export class ThreadSnapshotLoader extends Context.Service<
       threadId: ThreadId,
       input: OrchestrationThreadHistoryPageInput,
     ) => Effect.Effect<Option.Option<OrchestrationThreadHistoryPage>>;
+    readonly loadActivityContent?: (
+      prepared: PreparedConnection,
+      threadId: ThreadId,
+      activityId: EventId,
+    ) => Effect.Effect<Option.Option<OrchestrationThreadActivityContent>>;
   }
 >()("@t3tools/client-runtime/state/threadSnapshotHttp/ThreadSnapshotLoader") {}
 
@@ -156,6 +190,25 @@ export const threadSnapshotLoaderLayer: Layer.Layer<
             ),
           ),
         ),
+      loadActivityContent: (
+        prepared: PreparedConnection,
+        threadId: ThreadId,
+        activityId: EventId,
+      ) =>
+        fetchEnvironmentThreadActivityContent({ prepared, threadId, activityId }).pipe(
+          Effect.map(Option.some<OrchestrationThreadActivityContent>),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.catchTags({
+            EnvironmentResourceNotFoundError: () =>
+              Effect.succeed(Option.none<OrchestrationThreadActivityContent>()),
+          }),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not load activity full output over HTTP.").pipe(
+              Effect.annotateLogs({ threadId, activityId, cause: Cause.pretty(cause) }),
+              Effect.as(Option.none<OrchestrationThreadActivityContent>()),
+            ),
+          ),
+        ),
     });
   }),
 );
@@ -181,6 +234,33 @@ export function createEnvironmentThreadHistoryCommand<R, E>(
           return Option.none<OrchestrationThreadHistoryPage>();
         }
         return yield* loader.loadHistory(prepared.value, input.threadId, input.page);
+      }),
+  });
+}
+
+/**
+ * Fetches one activity's full output on demand without retaining it in shared
+ * thread state; callers keep the returned string only while a row or modal is
+ * open.
+ */
+export function createEnvironmentThreadActivityContentCommand<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | ThreadSnapshotLoader | R, E>,
+) {
+  return createEnvironmentCommand(runtime, {
+    label: "environment-data:commands:thread:load-activity-content",
+    concurrency: {
+      mode: "serial" as const,
+      key: ({ environmentId, input }) => `${environmentId}:${input.threadId}:${input.activityId}`,
+    },
+    execute: (input: { readonly threadId: ThreadId; readonly activityId: EventId }) =>
+      Effect.gen(function* () {
+        const supervisor = yield* EnvironmentSupervisor;
+        const loader = yield* ThreadSnapshotLoader;
+        const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+        if (Option.isNone(prepared) || loader.loadActivityContent === undefined) {
+          return Option.none<OrchestrationThreadActivityContent>();
+        }
+        return yield* loader.loadActivityContent(prepared.value, input.threadId, input.activityId);
       }),
   });
 }

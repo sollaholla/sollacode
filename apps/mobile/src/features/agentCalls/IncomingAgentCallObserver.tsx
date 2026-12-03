@@ -22,7 +22,7 @@ function EnvironmentCallsWatcher(props: {
 }) {
   const { environmentId, report } = props;
   const callsAtom = useMemo(
-    () => vmAgentEnvironment.calls({ environmentId, input: {} }),
+    () => vmAgentEnvironment.calls({ environmentId, input: { presentComposerCalls: true } }),
     [environmentId],
   );
   const snapshot = Option.getOrNull(AsyncResult.value(useAtomValue(callsAtom)));

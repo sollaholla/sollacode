@@ -37,7 +37,11 @@ const ROOT_TOKENS = [
 ];
 
 /** Derived on the sidebar wrapper so header content clears the parked toggles. */
-const WRAPPER_TOKENS = ["--workspace-titlebar-content-left", "--workspace-titlebar-content-right"];
+const WRAPPER_TOKENS = [
+  "--workspace-titlebar-content-left",
+  "--workspace-titlebar-content-right",
+  "--workspace-collapsed-titlebar-content-left",
+];
 
 describe("workspace chrome tokens", () => {
   it.each(ROOT_TOKENS)("declares %s", (token) => {

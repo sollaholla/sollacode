@@ -9,6 +9,9 @@ cookies, and logins. From any other device you can now _see_ those tabs as near-
 _control_ them with touch: taps, scrolling, dragging, and typing are forwarded to the real page
 on the desktop.
 
+When the preview says **Agent paused**, the agent is waiting for you to stop typing or clicking.
+You can keep using the remote page while it waits.
+
 There are two ways to use it. Both talk to the same desktop host and require the desktop app to
 be running with the tab open.
 
@@ -88,21 +91,23 @@ Open the web app from your phone's browser the way you already do for remote acc
 Interacting with the frame uses the same touch vocabulary as the remote-control viewer (see
 [Touch actions in remote control](./remote-touch-actions.md)):
 
-| Gesture                                    | What the desktop tab receives                                       |
-| ------------------------------------------ | ------------------------------------------------------------------- |
-| Tap                                        | A click at that spot                                                |
-| Swipe                                      | Scrolling, in natural touch direction                               |
-| Hold still ~0.4s                           | The radial menu: **Scroll**, **Drag**, **Right-click**, **Hold**    |
-| Menu → Scroll, then move                   | Scrolling, as a swipe does, while your finger stays down            |
-| Menu → Drag, then move                     | A drag from the held spot, dropped where you lift (sliders, maps)   |
-| Menu → Right-click                         | The page's right-click menu, drawn on your phone (see below)        |
-| Menu → Hold → Left / Right hold            | That button held at the spot until you lift (up to 5 seconds)       |
-| Two-finger pinch / pan                     | Zooms and moves the picture only; nothing reaches the page          |
-| **Keyboard** button (touch devices)        | Raises your phone's keyboard; letters, Return, and ⌫ go to the page |
-| ⏎ / ⌫ buttons                              | Enter / Backspace key presses                                       |
-| Mouse drag (desktop browsers)              | A drag; use the scroll wheel to scroll                              |
-| Right-click (desktop browsers)             | The page's right-click menu, drawn in the viewer                    |
-| Keyboard (desktop browsers, frame focused) | Letters, arrows, Enter, Tab, Escape as key presses; paste as text   |
+| Gesture                                    | What the desktop tab receives                                        |
+| ------------------------------------------ | -------------------------------------------------------------------- |
+| Tap                                        | A click at that spot                                                 |
+| Swipe                                      | Scrolling, in natural touch direction                                |
+| Hold still ~0.4s                           | The radial menu: **Scroll**, **Drag**, **Right-click**, **Hold**     |
+| Menu → Scroll, then move                   | Scrolling, as a swipe does, while your finger stays down             |
+| Menu → Drag, then move                     | A drag from the held spot, dropped where you lift (sliders, maps)    |
+| Menu → Right-click                         | The page's right-click menu, drawn on your phone (see below)         |
+| Menu → Hold → Left / Right hold            | That button held at the spot until you lift (up to 5 seconds)        |
+| Two-finger pinch / pan                     | Zooms and moves the picture only; nothing reaches the page           |
+| **Keyboard** button (touch devices)        | Raises your phone's keyboard; letters, Return, and ⌫ go to the page  |
+| ⏎ / ⌫ buttons                              | Enter / Backspace key presses                                        |
+| Copy button                                | Copies the text selected in the tab (or in its field) to this device |
+| Paste button                               | Types this device's clipboard into the tab's focused field           |
+| Mouse drag (desktop browsers)              | A drag; use the scroll wheel to scroll                               |
+| Right-click (desktop browsers)             | The page's right-click menu, drawn in the viewer                     |
+| Keyboard (desktop browsers, frame focused) | Letters, arrows, Enter, Tab, Escape as key presses; paste as text    |
 
 Tap the field on the page first, then type: text goes to whatever the desktop tab has focused.
 The keyboard stays up while you tap from field to field. Characters typed while an earlier batch
@@ -138,6 +143,10 @@ where you can't see it. Instead, the viewer shows a menu for what you right-clic
 
 Copy and paste use **your device's** clipboard, never the desktop's. Paste asks your browser for
 the clipboard; where it refuses (common over plain HTTP), open the keyboard and paste from it.
+The control strip's Copy and Paste buttons do the same without the menu: Copy takes whatever is
+selected in the page, or in its focused text field. A password field gives nothing, and nothing
+selected leaves your clipboard as it was. Where the browser copies only on a tap of its own, the
+notice that follows has a Copy button. Both are off while an agent controls the tab.
 Only web links are opened; a script link can be copied but not run. If the page draws its own
 right-click menu, that menu appears in the next frame and you tap it like anything else.
 
@@ -157,6 +166,14 @@ uncovered again if something has covered it since. macOS draws nothing for a cov
 before this a sign-in started from a phone could sit white on the Mac while the phone showed no
 change. A held download appears as an approval card with Allow once, Allow always,
 and Deny actions on both mobile surfaces.
+
+A download waiting for your answer counts as an approval: the chat shows **Pending Approval** in the
+sidebar on web and desktop, a push notification reaches your devices, and when the chat belongs to
+an agent (or is the orchestrator's) and agents may call you, it rings you like any other approval.
+All of it stops once nothing is held. A burst of downloads is one notice, updated with the count,
+and one ring. At most 20 downloads are held at a time: past that, a new unapproved download is
+cancelled before it transfers, so a page or an agent starting downloads in a loop cannot fill the
+disk with files nobody has looked at. The phone app's chat list does not show the status yet.
 
 ## Hearing the tab
 
@@ -195,11 +212,20 @@ page is navigating. Optional viewport and page diagnostics have short deadlines;
 does not need to finish those checks before the open result can return. Known human-verification
 gates remain in effect.
 
+## Agent control and taking over
+
+A tab an agent is driving is covered on every device: taps, scrolls and typing are held back,
+and the frame shows **Agent controlling · Tap to take over**. Tap once to take the tab; the cover
+goes away and **You're in control** appears with **Give back**. Control returns to the agent 30
+seconds after your last input on the page if the agent is still working there. See
+[Who controls a browser tab](./browser-tab-control.md).
+
 ## Native Mobile App
 
 The **Browser** screen (safari icon in a thread's header, or the Browser button on an agent —
 enabled once the agent has a thread) shows the same frames with the same touch controls: tap to
-click, swipe to scroll, hold-then-move to drag, and a typing row with Enter/Backspace/Tab/Esc.
+click, swipe to scroll, hold-then-move to drag, and a typing row with Copy/Paste and
+Enter/Backspace/Tab/Esc.
 "New tab" opens a tab on the desktop host. The agent's cursor is drawn on the frame, and a tab an
 agent is working in carries the agent cursor icon on its tab chip. The app needs a build containing this feature; it is
 a pure JavaScript change, so an over-the-air update or Metro reload is enough.
@@ -216,12 +242,14 @@ a pure JavaScript change, so an over-the-air update or Metro reload is enough.
 - Input goes through a `preview.remoteInput` RPC that forwards your gesture into the same
   per-tab, serialized automation operations agents use (`click`, `scroll`, `type`, `press`,
   `drag`, and `contextMenu`, which right-clicks and hands back what was under the pointer instead
-  of opening the desktop's native menu). Your phone sends coordinates as fractions of the frame; the server converts them
+  of opening the desktop's native menu). The Copy button's `readSelection` runs a fixed
+  server-side expression through `evaluate` and returns `selectionText`. Your phone sends coordinates as fractions of the frame; the server converts them
   against the host's measured viewport at dispatch time, so window resizes can't skew a tap.
 - Tap feedback is local and independent of frame polling. Preview markers retire when
   `preview.remoteInput` completes. Full remote control opts pointer-down events into receipts
   with `acknowledge`; the desktop sends `remoteControl.hostAcknowledgeInput` after the native
   helper responds. The broker forwards the matching session/sequence as `input-acknowledged`.
+  A `copy-selection` input asks for a receipt too, which carries the copied `clipboardText`.
   Enqueueing input alone never clears the marker, and blocked or failed injection is reported
   as unapplied. Keyboard and pointer-motion traffic do not request receipts.
 - The desktop always keeps rendering its own guest. Remote viewers are only viewers plus input
@@ -284,6 +312,12 @@ Remote clients get the same labels, usernames, and websites the desktop shows, a
 Only the desktop app signed in on that machine can answer these requests; another device cannot pose
 as the vault.
 
+On a matching password page, **Fill** is available on the desktop and in the remote preview.
+If an agent controls the tab, take over first. For Google Accounts, you choose the login and submit
+it yourself. The desktop fills the password in the page, and the remote device receives only a
+masked account hint and a one-time choice. The form stays open after filling so you can review it
+and continue.
+
 ## Limitations
 
 - **Fallback feeds can skip motion.** Native mobile and browsers without video support use images;
@@ -312,6 +346,12 @@ stored in iCloud Keychain, Google Password Manager, or on your phone: macOS only
 has approved reach iCloud Keychain, and using a phone needs a QR code and Bluetooth that the desktop
 engine doesn't have.
 
+Google's sign-in window therefore opens without passkey support. Google otherwise offers your account's
+passkey first and stops at "Something went wrong. Make sure Bluetooth is on". Without passkey support
+it asks for your password, or another method, straight away. This applies to the window a site opens
+for "Sign in with Google". If you open accounts.google.com in a tab yourself and it offers a passkey,
+choose **Try another way**.
+
 To set one up, choose **Use passkeys on this site** from the tab's **⋯** menu, or add the site under
 **Settings → Accounts → Passkeys**. Then sign in another way and add a new passkey in the site's
 security settings, as you would on a new device. An agent that meets a passkey prompt asks with a
@@ -322,6 +362,9 @@ browser on this computer, for you and your agents, with no prompt of its own.
   app. No client, agent, or log receives it. It doesn't sync, so it works on this computer only.
 - **Removing.** Turning a site off keeps its passkeys for if you turn it back on. **Remove** deletes one
   for good, so keep another way to sign in to that site.
+- **Interactive approval.** Turn on **Ask before using Solla passkeys** in **Settings → Connections**
+  (or **Settings → Accounts → Passkeys**) to pause passkey sign-ins and show an Approve / Deny card
+  across your connected devices. See [Remote elevation and passkey approvals](./remote-elevation-and-passkeys.md).
 - **Several for one site.** The newest is used. To sign in as another account, remove the newer one.
 - **Limits.** Google can't use this, since its sign-in refuses the debugging connection this needs. Sites
   that ask from an embedded frame aren't supported. While a site is on, its tabs keep that connection
@@ -342,11 +385,17 @@ cards without a link, and links that no longer match an open tab (such as a sign
 conservatively protect that chat's tabs. Connected side-chat approvals protect the parent chat's
 shared browser. Resolving the request starts a fresh 30-minute inactivity window.
 
+A tab you took over from an agent that has since stopped using it stays yours, uncovered, and
+closes on this same schedule, counted from your last input. See
+[Who controls a browser tab](./browser-tab-control.md).
+
 Closing a browser tab does not archive its chat. Use **+** in the browser tab strip to open the
 page again. The same policy applies to desktop, the remote web client, and the native mobile app.
 
 On phones and touch-first tablets, swiping the panel tab strip scrolls it without reordering
-tabs. Tab reordering is available on desktop-sized screens with a mouse or keyboard.
+tabs, and holding a finger on a tab opens its menu (**Rename**, **Close**, **Close others**, and the
+rest), as a right-click does with a mouse. Tab reordering is available on desktop-sized screens
+with a mouse or keyboard.
 
 ## Closing a tab yourself
 
@@ -359,3 +408,9 @@ own archive confirmation.
 
 Only a close you start asks. An agent closing its own tab with `preview_close` and a tab expiring
 after 30 minutes of inactivity never show the question.
+
+When the last tab of any kind leaves the panel (closed by you, by an agent, or by expiring), the
+panel folds away so the chat has the window back. Opening a chat whose panel was left open with
+nothing in it folds the panel too, the first time you look at it. A panel you open empty during this
+session, to pick a surface, stays open until you close it, including when **Panel** in an agent's
+header switches you to its chat.

@@ -9,7 +9,7 @@ import {
   Minimize2Icon,
   WrapTextIcon,
 } from "lucide-react";
-import type { EditorId, MessageId, ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
+import type { EventId, MessageId, ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { fileViewHref } from "~/fileViewHref";
 import { findBareFilePaths, remarkBareFilePaths, uniqueBareFilePaths } from "~/barePathLinks";
@@ -40,7 +40,6 @@ import React, {
 import type { Components, Options as ReactMarkdownOptions } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import { defaultUrlTransform } from "react-markdown";
-import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -48,6 +47,11 @@ import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { ProviderSlashCommandLink } from "./chat/ProviderSlashCommandLink";
 import type { LeadingProviderSlashCommand } from "../providerSlashCommands";
 import { CHAT_FILE_TAG_CHIP_CLASS_NAME, FileTagChipContent } from "./chat/FileTagChip";
+import { MarkdownReferenceLink } from "./chat/ReferenceChip";
+import {
+  isComposerReferenceHref,
+  parseComposerReferenceHref,
+} from "@t3tools/shared/composerReferences";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
 import {
   openExternalLinkDirectly,
@@ -91,6 +95,7 @@ import { cn } from "../lib/utils";
 import { resolveAssetUrl, resolveDisplayAssetUrl, withAssetRevision } from "../assets/assetUrls";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useRightPanelStore } from "../rightPanelStore";
+import { useRightPanelOwnerRef } from "../rightPanelOwner";
 import { useActiveEnvironmentId } from "../state/entities";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
@@ -104,6 +109,7 @@ import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import {
   isBrowserPreviewFile,
   openFileInPreview,
+  openThreadFileInPreview,
   openUrlInPreview,
   BrowserPreviewUnavailableError,
 } from "../browser/openFileInPreview";
@@ -130,6 +136,7 @@ interface ChatMarkdownProps {
   isStreaming?: boolean;
   assetRevision?: string;
   sourceMessageId?: MessageId;
+  sourceActivityId?: EventId;
   skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   /** A user message's leading provider slash command, drawn as a tappable link. */
   leadingSlashCommand?: LeadingProviderSlashCommand | null;
@@ -270,7 +277,9 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
   },
   protocols: {
     ...defaultSchema.protocols,
-    href: [...(defaultSchema.protocols?.href ?? []), ...MARKDOWN_FILE_LINK_HREF_PROTOCOLS],
+    // `solla` carries chat and project mentions; the link renderer turns them
+    // into chips and never hands them to the OS.
+    href: [...(defaultSchema.protocols?.href ?? []), ...MARKDOWN_FILE_LINK_HREF_PROTOCOLS, "solla"],
   },
 } satisfies Parameters<typeof rehypeSanitize>[0];
 
@@ -289,10 +298,47 @@ const CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS = [
   remarkTagInlineCode,
 ] satisfies NonNullable<ReactMarkdownOptions["remarkPlugins"]>;
 
+type RehypePlugins = NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
+
 const CHAT_MARKDOWN_REHYPE_PLUGINS = [
-  rehypeRaw,
   [rehypeSanitize, CHAT_MARKDOWN_SANITIZE_SCHEMA],
-] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
+] satisfies RehypePlugins;
+
+/** A tag, closing tag, or comment: the markdown has HTML for rehype-raw to parse. */
+const RAW_HTML_PATTERN = /<(?:[a-zA-Z][\w-]*[\s/>]|\/[a-zA-Z]|!--)/;
+
+/**
+ * rehype-raw (and the HTML parser it brings, ~115 KB of script) loads only
+ * once a message contains HTML. Most chats never do, and on a phone's
+ * cellular link that is a meaningful share of the chat view's download.
+ */
+let rehypePluginsWithRaw: RehypePlugins | null = null;
+let rehypeRawLoad: Promise<RehypePlugins> | null = null;
+function loadRehypePluginsWithRaw(): Promise<RehypePlugins> {
+  rehypeRawLoad ??= import("rehype-raw").then(({ default: rehypeRaw }) => {
+    rehypePluginsWithRaw = [rehypeRaw, [rehypeSanitize, CHAT_MARKDOWN_SANITIZE_SCHEMA]];
+    return rehypePluginsWithRaw;
+  });
+  return rehypeRawLoad;
+}
+
+function useChatMarkdownRehypePlugins(text: string): RehypePlugins {
+  const hasHtml = RAW_HTML_PATTERN.test(text);
+  const [loaded, setLoaded] = useState(rehypePluginsWithRaw);
+  useEffect(() => {
+    if (!hasHtml || loaded) return;
+    let cancelled = false;
+    void loadRehypePluginsWithRaw().then((plugins) => {
+      if (!cancelled) setLoaded(plugins);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasHtml, loaded]);
+  return hasHtml
+    ? (loaded ?? rehypePluginsWithRaw ?? CHAT_MARKDOWN_REHYPE_PLUGINS)
+    : CHAT_MARKDOWN_REHYPE_PLUGINS;
+}
 
 function extractFenceLanguage(className: string | undefined): string {
   const match = className?.match(CODE_FENCE_LANGUAGE_REGEX);
@@ -946,8 +992,17 @@ interface MarkdownFileLinkProps {
   canRevealOnThisDevice: boolean;
   onOpen: (targetPath: string) => Promise<AtomCommandResult<unknown, unknown>>;
   onOpenImage?: (() => void) | undefined;
-  onOpenInBrowser?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
-  /** Open a file outside the workspace through a link the thread's host signs. */
+  onOpenInBrowser?:
+    | ((panelThreadRef?: ScopedThreadRef) => Promise<AtomCommandResult<unknown, unknown>>)
+    | undefined;
+  /** Open a file or folder outside the workspace inside the in-app Preview tab. */
+  onOpenHostInPreview?:
+    | ((
+        filePath: string,
+        panelThreadRef?: ScopedThreadRef,
+      ) => Promise<AtomCommandResult<unknown, unknown>>)
+    | undefined;
+  /** Open a file outside the workspace in an external browser tab via a signed host link. */
   onOpenFromHost?: ((filePath: string) => void) | undefined;
   className?: string | undefined;
 }
@@ -1246,9 +1301,11 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
   onOpen,
   onOpenImage,
   onOpenInBrowser,
+  onOpenHostInPreview,
   onOpenFromHost,
   className,
 }: MarkdownFileLinkProps) {
+  const panelThreadRef = useRightPanelOwnerRef(threadRef);
   const handleOpenInEditor = useCallback(() => {
     void (async () => {
       try {
@@ -1289,8 +1346,10 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       handleOpenInEditor();
       return;
     }
-    useRightPanelStore.getState().openFile(threadRef, workspaceRelativePath, line);
-  }, [handleOpenInEditor, line, threadRef, workspaceRelativePath]);
+    useRightPanelStore
+      .getState()
+      .openFile(panelThreadRef ?? threadRef, workspaceRelativePath, line);
+  }, [handleOpenInEditor, line, panelThreadRef, threadRef, workspaceRelativePath]);
 
   /**
    * Open the file with the application the OS has registered for it.
@@ -1320,7 +1379,9 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
           threadRef &&
           workspaceRelativePath
         ) {
-          useRightPanelStore.getState().openFile(threadRef, workspaceRelativePath, line);
+          useRightPanelStore
+            .getState()
+            .openFile(panelThreadRef ?? threadRef, workspaceRelativePath, line);
           return;
         }
         toastManager.add(
@@ -1345,7 +1406,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
         );
       },
     );
-  }, [handleOpenInEditor, iconPath, line, threadRef, workspaceRelativePath]);
+  }, [handleOpenInEditor, iconPath, line, panelThreadRef, threadRef, workspaceRelativePath]);
 
   const handleRevealInFileExplorer = useCallback(() => {
     const bridge = window.desktopBridge;
@@ -1371,7 +1432,9 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
           threadRef &&
           workspaceRelativePath
         ) {
-          useRightPanelStore.getState().openFile(threadRef, workspaceRelativePath, line);
+          useRightPanelStore
+            .getState()
+            .openFile(panelThreadRef ?? threadRef, workspaceRelativePath, line);
           return;
         }
         toastManager.add(
@@ -1396,7 +1459,15 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
         );
       },
     );
-  }, [canRevealOnThisDevice, handleOpenInEditor, iconPath, line, threadRef, workspaceRelativePath]);
+  }, [
+    canRevealOnThisDevice,
+    handleOpenInEditor,
+    iconPath,
+    line,
+    panelThreadRef,
+    threadRef,
+    workspaceRelativePath,
+  ]);
 
   const handleOpenInBrowser = useCallback(() => {
     if (!onOpenInBrowser) {
@@ -1404,7 +1475,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
     }
     void (async () => {
       try {
-        const result = await onOpenInBrowser();
+        const result = await onOpenInBrowser(panelThreadRef ?? threadRef);
         if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
           return;
         }
@@ -1434,7 +1505,45 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
         );
       }
     })();
-  }, [onOpenInBrowser, targetPath]);
+  }, [onOpenInBrowser, panelThreadRef, targetPath, threadRef]);
+
+  const handleOpenHostInPreview = useCallback(() => {
+    if (!onOpenHostInPreview) {
+      return;
+    }
+    void (async () => {
+      try {
+        const result = await onOpenHostInPreview(iconPath, panelThreadRef ?? threadRef);
+        if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
+          return;
+        }
+        reportMarkdownActionFailure(
+          { operation: "open-host-file-in-preview", target: iconPath },
+          result.cause,
+        );
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Unable to open in preview",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          }),
+        );
+      } catch (cause) {
+        reportMarkdownActionFailure(
+          { operation: "open-host-file-in-preview", target: iconPath },
+          cause,
+        );
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Unable to open in preview",
+            description: cause instanceof Error ? cause.message : "An error occurred.",
+          }),
+        );
+      }
+    })();
+  }, [iconPath, onOpenHostInPreview, panelThreadRef, threadRef]);
 
   const handleCopy = useCallback(
     (value: string, title: string) => {
@@ -1486,12 +1595,15 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       try {
         const clicked = await api.contextMenu.show(
           [
-            ...(onOpenFromHost && !canRevealOnThisDevice && workspaceRelativePath === null
-              ? ([{ id: "open-from-host", label: "Open file" }] as const)
+            ...(onOpenHostInPreview && workspaceRelativePath === null
+              ? ([{ id: "open-host-in-preview", label: "Open in preview tab" }] as const)
               : []),
             { id: "open", label: "Open in editor" },
             ...(onOpenInBrowser
               ? ([{ id: "open-in-browser", label: "Open in integrated browser" }] as const)
+              : []),
+            ...(onOpenFromHost && workspaceRelativePath === null
+              ? ([{ id: "open-from-host", label: "Open in external browser" }] as const)
               : []),
             ...(canRevealOnThisDevice && Boolean(window.desktopBridge?.openPath)
               ? ([{ id: "open-in-default-app", label: "Open in default app" }] as const)
@@ -1510,6 +1622,10 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
           { x: event.clientX, y: event.clientY },
         );
 
+        if (clicked === "open-host-in-preview") {
+          handleOpenHostInPreview();
+          return;
+        }
         if (clicked === "open-from-host") {
           onOpenFromHost?.(iconPath);
           return;
@@ -1547,13 +1663,18 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
     [
       displayPath,
       handleCopy,
+      handleOpenHostInPreview,
       handleOpenInBrowser,
       handleOpenInDefaultApp,
       handleOpenInEditor,
       handleRevealInFileExplorer,
       canRevealOnThisDevice,
+      iconPath,
+      onOpenFromHost,
+      onOpenHostInPreview,
       onOpenInBrowser,
       targetPath,
+      workspaceRelativePath,
     ],
   );
 
@@ -1576,6 +1697,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
                 canRevealOnThisDevice,
                 canOpenInDefaultApp:
                   canRevealOnThisDevice && Boolean(window.desktopBridge?.openPath),
+                canOpenHostInPreview: onOpenHostInPreview !== undefined,
                 canOpenViewerTab: canOpenFileViewerTab({
                   viewHref: href,
                   pageOrigin: window.location.origin,
@@ -1589,6 +1711,9 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
                   return;
                 case "browser":
                   handleOpenInBrowser();
+                  return;
+                case "host-preview":
+                  handleOpenHostInPreview();
                   return;
                 case "reveal":
                   handleRevealInFileExplorer();
@@ -1647,6 +1772,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.onOpen === next.onOpen &&
     previous.onOpenImage === next.onOpenImage &&
     previous.onOpenInBrowser === next.onOpenInBrowser &&
+    previous.onOpenHostInPreview === next.onOpenHostInPreview &&
     previous.onOpenFromHost === next.onOpenFromHost &&
     previous.className === next.className
   );
@@ -1660,6 +1786,7 @@ function ChatMarkdown({
   isStreaming = false,
   assetRevision,
   sourceMessageId,
+  sourceActivityId,
   skills: skillsProp = EMPTY_MARKDOWN_SKILLS,
   leadingSlashCommand: leadingSlashCommandProp = null,
   className,
@@ -1718,24 +1845,43 @@ function ChatMarkdown({
   const imageAssetRevision = assetRevision ?? String(fnv1a32(text));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const availableEditors = useStableEditorList(serverConfig?.availableEditors);
+  const sollaToolMentions = serverConfig?.sollaToolMentions;
   const openInPreferredEditor = useOpenInPreferredEditor(environmentId, availableEditors);
   const { diffThemeName } = themeState;
-  // Bare absolute paths in prose (`/Users/me/x.png` with no link or code
-  // span) become chips once the host confirms they exist. The scan is one
-  // regex pass per message text; the confirmation is cached per path across
-  // messages and reloads, and is only requested once the message is no
-  // longer streaming, so a half-typed path never costs a round trip.
+  // Bare paths in prose and heuristic inline-code paths (`in/above.png`,
+  // `src/app.ts`) become clickable chips only once the host confirms they
+  // exist, so shorthands and not-yet-created filenames stay plain code instead
+  // of turning into broken file/image preview chips.
   const bareFilePathMatches = useMemo(() => findBareFilePaths(text), [text]);
   const bareFilePathCandidates = useMemo(
     () => uniqueBareFilePaths(bareFilePathMatches),
     [bareFilePathMatches],
   );
+  const candidateInlineCodeFileLinkMetaByText = useMemo(() => {
+    const metaByText = new Map<string, MarkdownFileLinkMeta>();
+    for (const span of extractInlineCodeSpans(text)) {
+      if (metaByText.has(span)) continue;
+      const meta = resolveInlineCodeFileLinkMeta(span, cwd);
+      if (meta) {
+        metaByText.set(span, meta);
+      }
+    }
+    return metaByText;
+  }, [cwd, text]);
+  const hostPathCandidates = useMemo(() => {
+    if (candidateInlineCodeFileLinkMetaByText.size === 0) return bareFilePathCandidates;
+    const unique = new Set(bareFilePathCandidates);
+    for (const meta of candidateInlineCodeFileLinkMetaByText.values()) {
+      unique.add(meta.filePath);
+    }
+    return [...unique];
+  }, [bareFilePathCandidates, candidateInlineCodeFileLinkMetaByText]);
   const probeHostPaths = useAtomCommand(filesystemEnvironment.pathsExistNow, {
     reportFailure: false,
   });
   const hostPathKinds = useHostPathExistence(
     environmentId ?? null,
-    bareFilePathCandidates,
+    hostPathCandidates,
     !isStreaming,
     probeHostPaths,
   );
@@ -1771,16 +1917,16 @@ function ChatMarkdown({
     return metaByHref;
   }, [bareFileLinkHrefs, cwd, text]);
   const inlineCodeFileLinkMetaByText = useMemo(() => {
-    const metaByText = new Map<string, MarkdownFileLinkMeta>();
-    for (const span of extractInlineCodeSpans(text)) {
-      if (metaByText.has(span)) continue;
-      const meta = resolveInlineCodeFileLinkMeta(span, cwd);
-      if (meta) {
-        metaByText.set(span, meta);
+    if (environmentId === undefined) return candidateInlineCodeFileLinkMetaByText;
+    const verified = new Map<string, MarkdownFileLinkMeta>();
+    for (const [span, meta] of candidateInlineCodeFileLinkMetaByText) {
+      const kind = hostPathKinds.get(meta.filePath);
+      if (kind === "file" || kind === "directory") {
+        verified.set(span, meta);
       }
     }
-    return metaByText;
-  }, [cwd, text]);
+    return verified;
+  }, [candidateInlineCodeFileLinkMetaByText, environmentId, hostPathKinds]);
   const fileLinkParentSuffixByPath = useMemo(() => {
     const filePaths = [
       ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
@@ -1790,6 +1936,7 @@ function ChatMarkdown({
   }, [inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref]);
   const markdownUrlTransform = useCallback(
     (href: string) =>
+      (isComposerReferenceHref(href) ? href : null) ??
       rewriteMarkdownFileUriHref(href) ??
       preserveMarkdownFileLinkHref(href, cwd) ??
       defaultUrlTransform(href),
@@ -1865,7 +2012,7 @@ function ChatMarkdown({
     [isRemoteThread, openArtifactLink, openExternalLinkInPreview],
   );
   const openMarkdownFileInPreview = useCallback(
-    (path: string) => {
+    (path: string, panelThreadRef?: ScopedThreadRef) => {
       if (!threadRef || preparedConnection._tag === "None") {
         return Promise.resolve(
           AsyncResult.failure<void, BrowserPreviewUnavailableError>(
@@ -1879,6 +2026,7 @@ function ChatMarkdown({
       }
       return openFileInPreview({
         threadRef,
+        panelThreadRef,
         filePath: path,
         httpBaseUrl: preparedConnection.value.httpBaseUrl,
         createAssetUrl,
@@ -1886,6 +2034,31 @@ function ChatMarkdown({
       });
     },
     [createAssetUrl, openPreview, preparedConnection, threadRef],
+  );
+  const openMarkdownHostFileInPreview = useCallback(
+    (filePath: string, panelThreadRef?: ScopedThreadRef) => {
+      if (!threadRef || preparedConnection._tag === "None") {
+        return Promise.resolve(
+          AsyncResult.failure<void, BrowserPreviewUnavailableError>(
+            Cause.fail(
+              new BrowserPreviewUnavailableError({
+                message: "Environment is not connected.",
+              }),
+            ),
+          ),
+        );
+      }
+      return openThreadFileInPreview({
+        threadRef,
+        panelThreadRef,
+        filePath,
+        sourceActivityId,
+        httpBaseUrl: preparedConnection.value.httpBaseUrl,
+        createAssetUrl,
+        openPreview,
+      });
+    },
+    [createAssetUrl, openPreview, preparedConnection, sourceActivityId, threadRef],
   );
   const openFileFromHost = useCallback(
     (filePath: string) => {
@@ -1901,7 +2074,12 @@ function ChatMarkdown({
           const result = await createAssetUrl({
             environmentId: threadRef.environmentId,
             input: {
-              resource: { _tag: "thread-file", threadId: threadRef.threadId, path: filePath },
+              resource: {
+                _tag: "thread-file",
+                threadId: threadRef.threadId,
+                path: filePath,
+                ...(sourceActivityId ? { sourceActivityId } : {}),
+              },
             },
           });
           if (result._tag === "Failure") {
@@ -1938,7 +2116,7 @@ function ChatMarkdown({
         }
       })();
     },
-    [createAssetUrl, preparedConnection, threadRef],
+    [createAssetUrl, preparedConnection, sourceActivityId, threadRef],
   );
   const openMarkdownImageInFullScreen = useCallback(
     (fileLinkMeta: MarkdownFileLinkMeta, assetPath: string) => {
@@ -2056,13 +2234,16 @@ function ChatMarkdown({
           canRevealOnThisDevice={canRevealFileOnThisDevice}
           onOpen={openInPreferredEditor}
           onOpenImage={onOpenImage}
+          onOpenHostInPreview={
+            threadRef && isPreviewSupportedInRuntime() ? openMarkdownHostFileInPreview : undefined
+          }
           onOpenFromHost={threadRef ? openFileFromHost : undefined}
           onOpenInBrowser={
             threadRef &&
             fileLinkMeta.workspaceRelativePath !== null &&
             isPreviewSupportedInRuntime() &&
             isBrowserPreviewFile(fileLinkMeta.filePath)
-              ? () => openMarkdownFileInPreview(fileLinkMeta.filePath)
+              ? (panelRef) => openMarkdownFileInPreview(fileLinkMeta.filePath, panelRef)
               : undefined
           }
           className={className}
@@ -2089,7 +2270,11 @@ function ChatMarkdown({
           leadingSlashCommand !== null && node?.position?.start.offset === leadingSlashCommand.start
             ? renderLeadingSlashCommandChildren(children, leadingSlashCommand)
             : children;
-        return <p {...props}>{renderSkillInlineMarkdownChildren(withCommand, skills)}</p>;
+        return (
+          <p {...props}>
+            {renderSkillInlineMarkdownChildren(withCommand, skills, sollaToolMentions)}
+          </p>
+        );
       },
       ol({ node, start, style, ...props }) {
         const itemCount =
@@ -2106,7 +2291,7 @@ function ChatMarkdown({
           typeof listItemStart === "number" ? findTaskListMarkerOffset(text, listItemStart) : null;
         return (
           <li {...props} data-task-marker-offset={markerOffset ?? undefined}>
-            {renderSkillInlineMarkdownChildren(children, skills)}
+            {renderSkillInlineMarkdownChildren(children, skills, sollaToolMentions)}
           </li>
         );
       },
@@ -2140,6 +2325,18 @@ function ChatMarkdown({
         );
       },
       a({ node, href, children, ...props }) {
+        // A chat or project mention: `[Title](solla://chat/<id>)`. Handled
+        // before anything external so `solla://` never reaches the OS.
+        const reference = href ? parseComposerReferenceHref(href) : null;
+        if (reference && href) {
+          return (
+            <MarkdownReferenceLink
+              reference={reference}
+              label={plainHastText(node) ?? ""}
+              routeRef={threadRef ?? null}
+            />
+          );
+        }
         const artifactLink = href ? resolveArtifactLink(href) : null;
         const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
         const fileLinkMeta =
@@ -2234,9 +2431,12 @@ function ChatMarkdown({
       code({ node, children, className, ...props }) {
         if (node?.properties?.dataInlineCode != null) {
           const codeText = nodeToPlainText(children);
+          const trimmedCodeText = codeText.trim();
           const fileLinkMeta =
-            inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
-            resolveInlineCodeFileLinkMeta(codeText, cwd);
+            environmentId !== undefined
+              ? inlineCodeFileLinkMetaByText.get(trimmedCodeText)
+              : (inlineCodeFileLinkMetaByText.get(trimmedCodeText) ??
+                resolveInlineCodeFileLinkMeta(codeText, cwd));
           if (fileLinkMeta) {
             return fileLinkChip(fileLinkMeta, `\`${codeText}\``);
           }
@@ -2285,6 +2485,7 @@ function ChatMarkdown({
   }, [
     cwd,
     diffThemeName,
+    environmentId,
     expandedImagePreviewController,
     fileLinkParentSuffixByPath,
     inlineCodeFileLinkMetaByText,
@@ -2293,20 +2494,25 @@ function ChatMarkdown({
     bareFileLinkHrefs,
     markdownFileLinkMetaByHref,
     onTaskListChange,
+    openFileFromHost,
     openInPreferredEditor,
     openExternalMarkdownLink,
     openExternalLinkInPreview,
     resolveArtifactLink,
     openMarkdownImageInFullScreen,
     openMarkdownFileInPreview,
+    openMarkdownHostFileInPreview,
     preparedConnection,
     resolvedTheme,
     skills,
+    sollaToolMentions,
     leadingSlashCommand,
     text,
     threadRef,
     canRevealFileOnThisDevice,
   ]);
+
+  const rehypePlugins = useChatMarkdownRehypePlugins(text);
 
   return (
     <div
@@ -2318,7 +2524,7 @@ function ChatMarkdown({
     >
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={CHAT_MARKDOWN_REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
         components={markdownComponents}
         urlTransform={markdownUrlTransform}
       >

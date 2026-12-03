@@ -1,4 +1,4 @@
-import { EnvironmentId, IsoDateTime, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -41,19 +41,31 @@ export const WorkspaceConsultInput = Schema.Struct({
     description:
       "The connected computer a thread or project is on, from the `environmentId` on its `list_threads` or `list_projects` row. Omit for this computer. On `list_threads` and `list_projects` it limits the list to that computer; without it they cover this computer and every connected one.",
   }),
-  question: Schema.optional(Schema.String.check(Schema.isMaxLength(10_000))).annotate({
+  question: Schema.optional(Schema.String.check(Schema.isMaxLength(32_000))).annotate({
     description:
-      "What to ask. Include the context the other conversation needs — it cannot see your screen or your chat. Required for `ask`.",
+      'What to ask or reply back. Include the context the other conversation needs — it cannot see your screen or your chat. It is told which chat sent this, so start with the point, not "From the … chat". Required for `ask`.',
   }),
   title: Schema.optional(Schema.String.check(Schema.isMaxLength(120))).annotate({
     description: "Title for the thread `ask` creates. Defaults to a summary of the question.",
   }),
   waitMs: Schema.optional(LenientNumber).annotate({
     description:
-      "How long `ask` waits for an answer before returning early, in milliseconds (at most 120000; 0 sends without waiting). If it returns still working, poll `read_thread` for the reply.",
+      "How long `ask` waits for an answer before returning early, in milliseconds (at most 120000; 0 sends without waiting — and when the target chat is currently waiting on your answer, waitMs 0 delivers your reply straight to its live wait). If it returns still working, poll `read_thread` for the reply.",
   }),
   limit: Schema.optional(LenientNumber).annotate({
     description: "How many recent messages `read_thread` returns. Defaults to 10.",
+  }),
+  messageId: Schema.optional(MessageId).annotate({
+    description:
+      "With `read_thread`: read one specific message by its `messageId` (for example `answerMessageId` from a truncated `ask` reply or a `messageId` from `read_thread`), starting at `charOffset`.",
+  }),
+  charOffset: Schema.optional(LenientNumber).annotate({
+    description:
+      "With `read_thread` (especially with `messageId`): 0-based character offset to continue reading a truncated message from. Defaults to 0.",
+  }),
+  maxChars: Schema.optional(LenientNumber).annotate({
+    description:
+      "Maximum characters returned per message for `read_thread` or `ask` `answer`. Defaults to 16000; up to 120000.",
   }),
   query: Schema.optional(Schema.String.check(Schema.isMaxLength(500))).annotate({
     description:
@@ -87,6 +99,10 @@ export const ConsultProjectSummary = Schema.Struct({
 export const ConsultThreadSummary = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
+  /** Previous titles before renames, newest first (retains at least the previous two aliases and the original title). Present when the chat has been renamed. */
+  previousTitles: Schema.optional(Schema.Array(Schema.String)),
+  /** Original title before the chat was renamed. Present when the chat has been renamed. */
+  originalTitle: Schema.optional(Schema.String),
   projectId: ProjectId,
   projectTitle: Schema.optional(Schema.String),
   /** Latest turn state: running, completed, error, … */
@@ -107,8 +123,12 @@ export const ConsultComputer = Schema.Struct({
 });
 
 export const ConsultMessage = Schema.Struct({
+  messageId: Schema.optional(MessageId),
   role: Schema.String,
   text: Schema.String,
+  textChars: Schema.optional(Schema.Int),
+  truncated: Schema.optional(Schema.Boolean),
+  nextCharOffset: Schema.optional(Schema.Int),
   createdAt: IsoDateTime,
 });
 
@@ -116,6 +136,8 @@ export const ConsultMessage = Schema.Struct({
 export const ConsultSearchMatch = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
+  previousTitles: Schema.optional(Schema.Array(Schema.String)),
+  originalTitle: Schema.optional(Schema.String),
   role: Schema.String,
   text: Schema.String,
   createdAt: IsoDateTime,
@@ -138,6 +160,11 @@ export const WorkspaceConsultResult = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   /** The reply, when one arrived before the wait elapsed. */
   answer: Schema.optional(Schema.String),
+  /** Message id of `answer` in `threadId`, so `read_thread` can read the full text if truncated. */
+  answerMessageId: Schema.optional(MessageId),
+  answerTotalChars: Schema.optional(Schema.Int),
+  answerTruncated: Schema.optional(Schema.Boolean),
+  answerNextCharOffset: Schema.optional(Schema.Int),
   answered: Schema.optional(Schema.Boolean),
   /** Set when `threadId` is on a connected computer: pass it back to continue or poll. */
   environmentId: Schema.optional(EnvironmentId),

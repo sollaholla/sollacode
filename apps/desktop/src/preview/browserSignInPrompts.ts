@@ -13,6 +13,7 @@ import type {
 import { isPersonOnlySignInOrigin } from "@t3tools/shared/credentialRequest";
 
 import { providerForCookieDomain } from "./browserAccounts.ts";
+import { registrableDomain } from "./downloadApproval.ts";
 
 export { isPersonOnlySignInOrigin };
 
@@ -24,6 +25,40 @@ const GOOGLE_ACCOUNTS_ORIGIN = "https://accounts.google.com";
 
 export const signInPromptNowMs = (): number => Date.now();
 export const newSignInPromptId = (): string => NodeCrypto.randomUUID();
+
+/**
+ * Whether a saved credential for `credentialOrigin` belongs to the same site
+ * as `pageOrigin` (e.g. `https://google.com` and `https://accounts.google.com`,
+ * or `https://app.example.com` and `https://login.example.com`).
+ *
+ * Uses `registrableDomain` so multi-tenant public suffixes like `github.io` or
+ * `vercel.app` stay isolated, never crosses `http:`/`https:` or ports, and
+ * keeps IP literals and `localhost` exact-origin only.
+ */
+export function isSameCredentialSite(pageOrigin: string, credentialOrigin: string): boolean {
+  if (pageOrigin === credentialOrigin) return true;
+  try {
+    const pageUrl = new URL(pageOrigin);
+    const credentialUrl = new URL(credentialOrigin);
+    if (pageUrl.origin === credentialUrl.origin) return true;
+    if (pageUrl.protocol !== "https:" || credentialUrl.protocol !== "https:") return false;
+    if (pageUrl.port !== credentialUrl.port) return false;
+    const pageDomain = registrableDomain(pageUrl.hostname);
+    const credentialDomain = registrableDomain(credentialUrl.hostname);
+    if (pageDomain.length === 0 || pageDomain !== credentialDomain) return false;
+    // Never match bare single-label hosts or IP literals across different hosts.
+    if (
+      !pageDomain.includes(".") ||
+      pageDomain.startsWith("[") ||
+      /^\d+(\.\d+)*$/.test(pageDomain)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** The same site, whichever host a sign-in moved through. */
 function sameSignInSite(left: string, right: string): boolean {
@@ -51,7 +86,12 @@ export interface SignInPromptDependencies {
     readonly secret: string;
   }) => Promise<unknown>;
   readonly setPrompts: (tabId: string, prompts: ReadonlyArray<PreviewAccountPrompt>) => void;
-  readonly fillForPerson: (tabId: string, secret: string) => Promise<void>;
+  readonly fillForPerson: (
+    tabId: string,
+    origin: string,
+    secret: string,
+    username?: string,
+  ) => Promise<void>;
   readonly profileKindOf: (directory: string) => "project" | "agent" | null;
   readonly findLiveElsewhere: (
     directory: string,
@@ -89,7 +129,15 @@ type PromptAction =
       readonly fromDirectory: string;
       readonly toDirectory: string;
     }
-  | { readonly kind: "fill-saved"; readonly credentialId: string; readonly origin: string };
+  | {
+      readonly kind: "fill-saved";
+      readonly credentialId: string;
+      /** The browser page origin that raised the prompt (verified before filling). */
+      readonly origin: string;
+      /** The vault entry's own origin (may be a same-site host like google.com on accounts.google.com). */
+      readonly credentialOrigin: string;
+      readonly username: string;
+    };
 
 /**
  * The sign-in questions shown on a browser tab: remember this password, use an
@@ -106,7 +154,10 @@ export class BrowserSignInPrompts {
     { readonly origin: string; readonly username: string; readonly atMs: number }
   >();
   private readonly promptsByTab = new Map<string, ReadonlyArray<PreviewAccountPrompt>>();
-  private readonly actions = new Map<string, { tabId: string; action: PromptAction }>();
+  private readonly actions = new Map<
+    string,
+    { tabId: string; promptId: string; action: PromptAction }
+  >();
   private neverSites: Set<string> | null = null;
 
   private readonly dependencies: SignInPromptDependencies;
@@ -167,16 +218,26 @@ export class BrowserSignInPrompts {
       this.attempts.delete(input.webContentsId);
       await this.offerRemember(attempt);
       return;
+    } else if (attempt && input.hasPasswordField && !sameSignInSite(attempt.origin, input.origin)) {
+      // The person left for a sign-in page on a different site; drop the
+      // unfinished attempt so saved credentials for the new site can show.
+      this.attempts.delete(input.webContentsId);
     }
-    if (attempt) return;
+    if (this.attempts.has(input.webContentsId)) return;
     await this.offerAccountOrSavedLogin(input);
   }
 
-  async answer(id: string, answer: PreviewAccountPromptAnswer): Promise<void> {
+  async answer(id: string, answer: PreviewAccountPromptAnswer, fillForTab?: string): Promise<void> {
     const held = this.actions.get(id);
+    if (
+      fillForTab !== undefined &&
+      (held?.tabId !== fillForTab || held.action.kind !== "fill-saved" || answer !== "accept")
+    ) {
+      throw new Error("The saved login is no longer available for this browser tab.");
+    }
     if (!held) return;
-    this.actions.delete(id);
-    this.dropPrompt(held.tabId, id);
+    this.clearActionsForPrompt(held.promptId);
+    this.dropPrompt(held.tabId, held.promptId);
     const { action } = held;
     if (answer === "never-for-site" && action.kind === "remember") {
       this.addNeverSite(action.attempt.origin);
@@ -201,8 +262,17 @@ export class BrowserSignInPrompts {
       );
       return;
     }
-    const secret = await this.dependencies.readSecret(action.credentialId, action.origin);
-    if (secret !== null) await this.dependencies.fillForPerson(held.tabId, secret);
+    const secret = await this.dependencies.readSecret(action.credentialId, action.credentialOrigin);
+    if (secret === null) {
+      if (fillForTab !== undefined) throw new Error("The saved login is no longer available.");
+      return;
+    }
+    await this.dependencies.fillForPerson(
+      held.tabId,
+      action.origin,
+      secret,
+      action.username.length > 0 ? action.username : undefined,
+    );
   }
 
   forgetGuest(webContentsId: number): void {
@@ -231,6 +301,7 @@ export class BrowserSignInPrompts {
     if (username.length === 0) return;
     const existing = (await dependencies.listCredentials()).find(
       (credential) =>
+        (credential.kind ?? "password") === "password" &&
         credential.origin === attempt.origin &&
         (credential.username ?? "").toLowerCase() === username.toLowerCase(),
     );
@@ -288,43 +359,146 @@ export class BrowserSignInPrompts {
         );
         return;
       }
+    } else {
+      this.dropPromptsOfKind(input.tabId, "use-account");
     }
-    if (!input.hasPasswordField || this.hasPrompt(input.tabId, "fill-saved")) return;
-    const saved = (await dependencies.listCredentialsForOrigin(input.origin)).find(
+    if (!input.hasPasswordField) {
+      this.dropPromptsOfKind(input.tabId, "fill-saved");
+      return;
+    }
+    const exactMatches = (await dependencies.listCredentialsForOrigin(input.origin)).filter(
       (credential) => (credential.kind ?? "password") === "password",
     );
-    if (!saved) return;
-    this.addPrompt(
+    const seenIds = new Set(exactMatches.map((credential) => credential.id));
+    const sameSiteMatches = (await dependencies.listCredentials()).filter(
+      (credential) =>
+        !seenIds.has(credential.id) &&
+        (credential.kind ?? "password") === "password" &&
+        isSameCredentialSite(input.origin, credential.origin),
+    );
+    const savedPasswords = [...exactMatches, ...sameSiteMatches];
+    const first = savedPasswords[0];
+    if (!first) {
+      this.dropPromptsOfKind(input.tabId, "fill-saved");
+      return;
+    }
+    const existingFill = (this.promptsByTab.get(input.tabId) ?? []).find(
+      (prompt): prompt is PreviewAccountPrompt & { kind: "fill-saved" } =>
+        prompt.kind === "fill-saved",
+    );
+    const existingIds =
+      existingFill === undefined
+        ? null
+        : existingFill.choices && existingFill.choices.length > 0
+          ? existingFill.choices.map((choice) => choice.credentialId)
+          : [existingFill.credentialId];
+    const nextIds = savedPasswords.map((credential) => credential.id);
+    if (
+      existingFill !== undefined &&
+      existingFill.origin === input.origin &&
+      existingIds !== null &&
+      existingIds.length === nextIds.length &&
+      existingIds.every((id, index) => id === nextIds[index])
+    ) {
+      return;
+    }
+    if (savedPasswords.length === 1) {
+      this.addPrompt(
+        input.tabId,
+        {
+          id: "",
+          kind: "fill-saved",
+          credentialId: first.id,
+          origin: input.origin,
+          username: first.username ?? "",
+        },
+        {
+          kind: "fill-saved",
+          credentialId: first.id,
+          origin: input.origin,
+          credentialOrigin: first.origin,
+          username: first.username ?? "",
+        },
+      );
+      return;
+    }
+    const choices = savedPasswords.map((credential) => ({
+      promptId: this.dependencies.newId(),
+      credentialId: credential.id,
+      username: credential.username ?? "",
+      ...(credential.label ? { label: credential.label } : {}),
+      credentialOrigin: credential.origin,
+    }));
+    const promptId = this.addPrompt(
       input.tabId,
       {
         id: "",
         kind: "fill-saved",
-        credentialId: saved.id,
+        credentialId: first.id,
         origin: input.origin,
-        username: saved.username ?? "",
+        username: first.username ?? "",
+        choices: choices.map(({ credentialOrigin: _credentialOrigin, ...choice }) => choice),
       },
-      { kind: "fill-saved", credentialId: saved.id, origin: input.origin },
+      {
+        kind: "fill-saved",
+        credentialId: first.id,
+        origin: input.origin,
+        credentialOrigin: first.origin,
+        username: first.username ?? "",
+      },
     );
+    for (const choice of choices) {
+      this.actions.set(choice.promptId, {
+        tabId: input.tabId,
+        promptId,
+        action: {
+          kind: "fill-saved",
+          credentialId: choice.credentialId,
+          origin: input.origin,
+          credentialOrigin: choice.credentialOrigin,
+          username: choice.username,
+        },
+      });
+    }
   }
 
   private hasPrompt(tabId: string, kind: PreviewAccountPrompt["kind"]): boolean {
     return (this.promptsByTab.get(tabId) ?? []).some((prompt) => prompt.kind === kind);
   }
 
-  private addPrompt(tabId: string, prompt: PreviewAccountPrompt, action: PromptAction): void {
+  private clearActionsForPrompt(promptId: string): void {
+    for (const [actionId, entry] of this.actions) {
+      if (entry.promptId === promptId) this.actions.delete(actionId);
+    }
+  }
+
+  private dropPromptsOfKind(tabId: string, kind: PreviewAccountPrompt["kind"]): void {
+    const existing = this.promptsByTab.get(tabId);
+    if (!existing || !existing.some((prompt) => prompt.kind === kind)) return;
+    const next = existing.filter((prompt) => {
+      if (prompt.kind !== kind) return true;
+      this.clearActionsForPrompt(prompt.id);
+      return false;
+    });
+    this.promptsByTab.set(tabId, next);
+    this.dependencies.setPrompts(tabId, next);
+  }
+
+  private addPrompt(tabId: string, prompt: PreviewAccountPrompt, action: PromptAction): string {
     const id = this.dependencies.newId();
-    this.actions.set(id, { tabId, action });
     const next = [
       // A newer question of the same kind replaces the last: one bar at a time.
       ...(this.promptsByTab.get(tabId) ?? []).filter((existing) => {
         if (existing.kind !== prompt.kind) return true;
-        this.actions.delete(existing.id);
+        this.clearActionsForPrompt(existing.id);
         return false;
       }),
       { ...prompt, id },
     ];
+    this.actions.set(id, { tabId, promptId: id, action });
     this.promptsByTab.set(tabId, next);
     this.dependencies.setPrompts(tabId, next);
+    return id;
   }
 
   private dropPrompt(tabId: string, id: string): void {

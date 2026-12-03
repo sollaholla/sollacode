@@ -1,4 +1,5 @@
 import { Outlet, useLocation } from "@tanstack/react-router";
+import { ChevronRightIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
@@ -41,9 +42,11 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
   const [restoreSignal, setRestoreSignal] = useState(0);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const phoneLayout = useSettingsMobileTabs();
-  const sectionLabel = SETTINGS_NAV_ITEMS.find((item) =>
+  const activeSection = SETTINGS_NAV_ITEMS.find((item) =>
     isSettingsSectionActive(location.pathname, item.to),
-  )?.label;
+  );
+  const sectionLabel = activeSection?.label;
+  const SectionIcon = activeSection?.icon;
   const showRestoreDefaults = location.pathname === "/settings/general";
   const handleRestored = () => setRestoreSignal((value) => value + 1);
   const closeSettings = useCloseSettings();
@@ -85,40 +88,98 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
         {!isElectron && (
-          <header
-            className={cn(
-              "workspace-topbar px-3 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none sm:px-5",
-              // Phones have no sidebar rail to clear, so the desktop inset only
-              // applies from `md` up. Below it the title sits flush left with
-              // the tabs and the panel beneath it.
-              COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
-            )}
-          >
-            <div className="flex w-full items-center gap-2">
-              <span className="shrink-0 text-sm font-medium text-foreground">
-                {phoneLayout ? (sectionLabel ?? "Settings") : "Settings"}
-              </span>
-              {showRestoreDefaults ? (
-                <div className="ms-auto flex items-center gap-2">
-                  <Suspense fallback={null}>
-                    <RestoreDefaultsButton onRestored={handleRestored} />
-                  </Suspense>
-                </div>
-              ) : null}
-            </div>
-          </header>
+          <>
+            {/* Mobile (< md) renders the unified Settings bar inside MobileTopBar,
+                avoiding two stacked headers. Show a compact utility bar only when
+                General has its Restore defaults action. */}
+            {showRestoreDefaults ? (
+              <div className="flex items-center justify-end border-b border-border/70 px-4 py-2 md:hidden">
+                <Suspense fallback={null}>
+                  <RestoreDefaultsButton onRestored={handleRestored} />
+                </Suspense>
+              </div>
+            ) : null}
+            <header
+              className={cn(
+                "workspace-topbar hidden border-b border-border/70 px-3 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none md:flex sm:px-6",
+                // Phones have no sidebar rail to clear, so the desktop inset only
+                // applies from `md` up. Below it MobileTopBar owns the header.
+                COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+              )}
+            >
+              <div className="flex w-full min-w-0 items-center gap-2">
+                {phoneLayout ? (
+                  <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+                    {SectionIcon ? (
+                      <SectionIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" />
+                    ) : null}
+                    <span className="truncate">{sectionLabel ?? "Settings"}</span>
+                  </span>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-1.5 text-sm">
+                    <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
+                    {sectionLabel ? (
+                      <>
+                        <ChevronRightIcon
+                          className="size-3.5 shrink-0 text-muted-foreground/50"
+                          aria-hidden
+                        />
+                        <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                          {SectionIcon ? (
+                            <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
+                          ) : null}
+                          <span className="truncate">{sectionLabel}</span>
+                        </span>
+                        {activeSection?.description ? (
+                          <span className="hidden truncate pl-2 text-xs text-muted-foreground/75 lg:inline">
+                            {activeSection.description}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                )}
+                {showRestoreDefaults ? (
+                  <div className="ms-auto flex items-center gap-2">
+                    <Suspense fallback={null}>
+                      <RestoreDefaultsButton onRestored={handleRestored} />
+                    </Suspense>
+                  </div>
+                ) : null}
+              </div>
+            </header>
+          </>
         )}
 
         {isElectron && (
           <div
             className={cn(
-              "drag-region flex h-[52px] shrink-0 items-center px-5 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none wco:h-[env(titlebar-area-height)] wco:pr-[calc(100vw-env(titlebar-area-width)-env(titlebar-area-x)+1em)]",
+              "drag-region flex h-[52px] shrink-0 items-center border-b border-border/70 px-6 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none wco:h-[env(titlebar-area-height)] wco:pr-[calc(100vw-env(titlebar-area-width)-env(titlebar-area-x)+1em)]",
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            <span className="text-xs font-medium tracking-wide text-muted-foreground/70">
-              Settings
-            </span>
+            <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+              <span className="shrink-0 font-medium text-muted-foreground/80">Settings</span>
+              {sectionLabel ? (
+                <>
+                  <ChevronRightIcon
+                    className="size-3.5 shrink-0 text-muted-foreground/45"
+                    aria-hidden
+                  />
+                  <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                    {SectionIcon ? (
+                      <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
+                    ) : null}
+                    <span className="truncate">{sectionLabel}</span>
+                  </span>
+                  {activeSection?.description ? (
+                    <span className="hidden truncate pl-2 text-xs text-muted-foreground/70 lg:inline">
+                      {activeSection.description}
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
             {showRestoreDefaults ? (
               <div className="ms-auto flex items-center gap-2">
                 <Suspense fallback={null}>

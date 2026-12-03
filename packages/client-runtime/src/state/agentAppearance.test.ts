@@ -4,7 +4,6 @@ import {
   AGENT_ORBS,
   ORCHESTRATOR_ORB,
   agentAvatarHue,
-  agentMoodBadgeSvg,
   agentOrb,
   agentPresence,
 } from "./agentAppearance.ts";
@@ -40,28 +39,5 @@ describe("agent orbs", () => {
       expect(agentPresence(status).online).toBe(status === "running");
     }
     expect(agentPresence("failed").description).toBe("Offline — Agent failed");
-  });
-});
-
-describe("what each mood says", () => {
-  it("marks finished work with a green check", () => {
-    expect(agentMoodBadgeSvg("happy", true)).toContain("#16a34a");
-  });
-
-  it("has no mark at rest or while talking", () => {
-    expect(agentMoodBadgeSvg("idle", true)).toBeNull();
-    expect(agentMoodBadgeSvg("speaking", true)).toBeNull();
-  });
-
-  it("sleeps offline whatever the mood says", () => {
-    expect(agentMoodBadgeSvg("working", false)).toBe(agentMoodBadgeSvg("sleeping", true));
-  });
-
-  it("draws a self-contained image", () => {
-    for (const mood of ["working", "waiting", "blocked", "happy", "sleeping"] as const) {
-      const svg = agentMoodBadgeSvg(mood, true);
-      expect(svg).toMatch(/^<svg xmlns=.*<\/svg>$/s);
-      expect(svg).not.toMatch(/undefined|NaN|<script|<image/);
-    }
   });
 });

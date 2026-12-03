@@ -42,4 +42,13 @@ describe("terminal mode layout", () => {
     expect(alternatives.some((alternative) => alternative.includes("max-width"))).toBe(true);
     expect(alternatives.some((alternative) => alternative.includes("max-height"))).toBe(true);
   });
+
+  it("keeps folded phone landscape in phone layout while allowing unfolded foldable landscape to split", () => {
+    const heightMatch = PHONE_TERMINAL_LAYOUT_MEDIA_QUERY.match(/max-height:\s*(\d+)px/);
+    const maxHeight = Number(heightMatch?.[1]);
+    // Folded phones in landscape top out around 466px tall.
+    expect(maxHeight).toBeGreaterThanOrEqual(466);
+    // Unfolded foldable landscape viewports (e.g. iPhone Duo ~585-626px tall) stay split-capable.
+    expect(maxHeight).toBeLessThan(585);
+  });
 });

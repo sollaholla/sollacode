@@ -225,6 +225,9 @@ export const handleAgentBuilder = Effect.fn("AgentBuilder.handle")(function* (
             ? { notificationPolicy: input.notificationPolicy }
             : {}),
           ...(input.taskStatus !== undefined ? { status: input.taskStatus } : {}),
+          // The builder writes for the person, as create_task does: activating
+          // an agent's draft is their approval of it.
+          ...(input.taskStatus === "active" ? { approvalState: "approved" as const } : {}),
         })
         .pipe(Effect.mapError(mapFailure("updating the task")));
       yield* scheduler.wake();

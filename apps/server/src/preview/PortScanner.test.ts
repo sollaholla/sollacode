@@ -1,6 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off - The stop tests need a real process to signal.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeNet from "node:net";
 
 import { it as effectIt } from "@effect/vitest";
+import { PreviewStopLocalServerError } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Net from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
@@ -29,7 +32,10 @@ const TestProcessRunner = Layer.succeed(ProcessRunner.ProcessRunner, {
     ),
 });
 
-const makeProbeFailureLayer = (run: ProcessRunner.ProcessRunner["Service"]["run"]) =>
+const makeProbeFailureLayer = (
+  run: ProcessRunner.ProcessRunner["Service"]["run"],
+  platform: "linux" | "darwin" = "linux",
+) =>
   PortScanner.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -40,7 +46,7 @@ const makeProbeFailureLayer = (run: ProcessRunner.ProcessRunner["Service"]["run"
           reserveLoopbackPort: () => Effect.succeed(40_000),
           findAvailablePort: (preferred) => Effect.succeed(preferred),
         }),
-        Layer.succeed(HostProcessPlatform, "linux"),
+        Layer.succeed(HostProcessPlatform, platform),
       ),
     ),
   );
@@ -155,3 +161,164 @@ effectIt("does not swallow process probe interruption", () =>
     }
   }),
 );
+
+const spawnIdleChild = (ignoreTerm: boolean) => {
+  const child = NodeChildProcess.spawn(
+    process.execPath,
+    [
+      "-e",
+      `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ""}process.stdout.write('ready');setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const ready = new Promise<void>((resolve) => child.stdout?.once("data", () => resolve()));
+  return { child, ready };
+};
+
+/** A scanner whose `lsof` reports `pid` listening on `port`, and `ps` names it. */
+const makeListenerLayer = (port: number, pid: number) =>
+  makeProbeFailureLayer((input) => {
+    const stdout =
+      input.command === "lsof" && input.args.includes("-sTCP:LISTEN")
+        ? `p${pid}\ncnode\nn127.0.0.1:${port}\n`
+        : input.command === "ps" && input.args.includes("eww")
+          ? `${pid} node /work/demo-app/server.mjs PATH=/usr/bin SOLLA_THREAD_ID=thread-demo\n`
+          : input.command === "ps"
+            ? `${pid} node /work/demo-app/server.mjs\n`
+            : "";
+    return Effect.succeed({
+      stdout,
+      stderr: "",
+      code: 0 as ProcessRunner.ProcessRunOutput["code"],
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
+  });
+
+const stopWith = (port: number, pid: number, request: { port: number; pid: number }) =>
+  Effect.flatMap(PortScanner.PortDiscovery, (scanner) => scanner.stop(request)).pipe(
+    Effect.provide(makeListenerLayer(port, pid)),
+    Effect.exit,
+  );
+
+effectIt.live("names a listener from its command line", () =>
+  Effect.gen(function* () {
+    const servers = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+      scanner.scan(),
+    ).pipe(Effect.provide(makeListenerLayer(4310, 424242)));
+    expect(servers).toMatchObject([
+      {
+        port: 4310,
+        pid: 424242,
+        label: "server",
+        project: "demo-app",
+        stoppable: true,
+        startedByThreadId: "thread-demo",
+      },
+    ]);
+  }),
+);
+
+effectIt.live("stops a listener with SIGTERM", () =>
+  Effect.gen(function* () {
+    const { child, ready } = spawnIdleChild(false);
+    try {
+      yield* Effect.promise(() => ready);
+      const pid = child.pid!;
+      const exit = yield* stopWith(4311, pid, { port: 4311, pid });
+      expect(exit).toEqual(Exit.succeed({ forced: false }));
+      expect(child.exitCode !== null || child.signalCode !== null || !isAlive(pid)).toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }),
+);
+
+effectIt.live(
+  "kills a listener that ignores SIGTERM",
+  () =>
+    Effect.gen(function* () {
+      const { child, ready } = spawnIdleChild(true);
+      try {
+        yield* Effect.promise(() => ready);
+        const pid = child.pid!;
+        const exit = yield* stopWith(4312, pid, { port: 4312, pid });
+        expect(exit).toEqual(Exit.succeed({ forced: true }));
+        expect(isAlive(pid)).toBe(false);
+      } finally {
+        child.kill("SIGKILL");
+      }
+    }),
+  15_000,
+);
+
+effectIt.live("stops a macOS launch agent through launchd so KeepAlive cannot restart it", () =>
+  Effect.gen(function* () {
+    const { child, ready } = spawnIdleChild(true);
+    const bootouts: Array<ReadonlyArray<string>> = [];
+    try {
+      yield* Effect.promise(() => ready);
+      const pid = child.pid!;
+      const output = (stdout: string) =>
+        Effect.succeed({
+          stdout,
+          stderr: "",
+          code: 0 as ProcessRunner.ProcessRunOutput["code"],
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        });
+      const layer = makeProbeFailureLayer((input) => {
+        if (input.command === "launchctl" && input.args[0] === "list") {
+          return output(
+            `PID\tStatus\tLabel\n-\t0\tcom.example.idle\n${pid}\t0\tcom.example.beats\n`,
+          );
+        }
+        if (input.command === "launchctl" && input.args[0] === "bootout") {
+          bootouts.push(input.args);
+          // launchd stops the job; the child ignores SIGTERM, so only this ends it.
+          child.kill("SIGKILL");
+          return output("");
+        }
+        return output(
+          input.command === "lsof" && input.args.includes("-sTCP:LISTEN")
+            ? `p${pid}\ncPython\nn127.0.0.1:4315\n`
+            : "",
+        );
+      }, "darwin");
+      const exit = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+        scanner.stop({ port: 4315, pid }),
+      ).pipe(Effect.provide(layer), Effect.exit);
+      expect(exit).toEqual(Exit.succeed({ forced: false }));
+      expect(bootouts).toHaveLength(1);
+      expect(bootouts[0]?.[1]).toMatch(/^gui\/\d+\/com\.example\.beats$/u);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }),
+);
+
+effectIt.live("refuses a process that no longer holds the port, and Solla's own", () =>
+  Effect.gen(function* () {
+    const reasonOf = (exit: Exit.Exit<unknown, PreviewStopLocalServerError>) =>
+      Exit.isFailure(exit)
+        ? (Cause.squash(exit.cause) as PreviewStopLocalServerError).reason
+        : null;
+    expect(reasonOf(yield* stopWith(4313, 424242, { port: 4313, pid: 424243 }))).toBe(
+      "not-listening",
+    );
+    expect(reasonOf(yield* stopWith(4314, process.pid, { port: 4314, pid: process.pid }))).toBe(
+      "protected",
+    );
+  }),
+);
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

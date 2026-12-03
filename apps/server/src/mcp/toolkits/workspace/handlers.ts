@@ -1,14 +1,18 @@
 import {
   CommandId,
+  EventId,
   isOrchestratorThreadId,
   MessageId,
   parseRemoteThreadId,
+  THREAD_MODEL_SWITCHED_ACTIVITY_KIND,
   ThreadId,
+  type ModelSelection,
   type OrchestrationThreadShell,
   type TerminalSummary,
 } from "@t3tools/contracts";
 import { ORCHESTRATOR_CALLER_ID } from "@t3tools/shared/orchestratorCaller";
 import { encodeTerminalWrite, visibleTerminalText } from "@t3tools/shared/terminalText";
+import { threadRenameIdentityFields } from "@t3tools/shared/threadTitleAliases";
 import { isThreadWorking, liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -19,9 +23,21 @@ import * as Stream from "effect/Stream";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import {
+  modelPolicyError,
+  resolveThreadModelPolicies,
+} from "../../../orchestration/modelAccessPolicy.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import { TerminalManager } from "../../../terminal/Manager.ts";
 import { AgentCalls, type AgentCallRingOutcome } from "../../../vm/AgentCalls.ts";
 import { WorkspaceOrchestrationToolkit } from "./tools.ts";
+import {
+  PROVIDER_USAGE_STALE_AFTER_MS,
+  resolveModelSwitch,
+  selectionEffort,
+  summarizeProviderUsage,
+} from "./providerUsage.ts";
 import {
   ORCHESTRATOR_ONLY_WORKSPACE_ACTIONS,
   WorkspaceOrchestrationInvalidInputError,
@@ -63,6 +79,15 @@ function compactTerminals(
     status: terminal.status,
     hasRunningSubprocess: terminal.hasRunningSubprocess,
   }));
+}
+
+function compactModel(selection: ModelSelection): WorkspaceThreadSummary["model"] {
+  const effort = selectionEffort(selection);
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(effort === undefined ? {} : { effort }),
+  };
 }
 
 export function summarizeThread(
@@ -112,6 +137,7 @@ export function summarizeThread(
     projectId: shell.projectId,
     ...(projectTitle === undefined ? {} : { projectTitle }),
     title: shell.title,
+    ...threadRenameIdentityFields(shell.previousTitles),
     status: shell.session?.status ?? "idle",
     waitingOn,
     isWorking,
@@ -125,10 +151,12 @@ export function summarizeThread(
     // effectiveSettled(): a user who explicitly reactivated a thread has not
     // settled it, however old settledAt is.
     settled:
-      shell.settledOverride === "settled" ||
-      (shell.settledOverride !== "active" && shell.settledAt !== null),
+      shell.isSideChat !== true &&
+      (shell.settledOverride === "settled" ||
+        (shell.settledOverride !== "active" && shell.settledAt !== null)),
     ...(shell.updatedAt === undefined ? {} : { lastActivityAt: shell.updatedAt }),
     ...(latestTurnState === undefined ? {} : { latestTurnState }),
+    model: compactModel(shell.modelSelection),
     terminals: compactTerminals(context.terminals ?? []),
   };
 }
@@ -602,6 +630,228 @@ export const handleWorkspaceOrchestration = Effect.fn("WorkspaceOrchestration.ha
       return { action: "close_side_chat" as const, threadId, closed: "archived" as const };
     }
 
+    case "provider_usage": {
+      const providerRegistry = yield* ProviderRegistry;
+      // Readings older than the bar's "Stale" line are re-checked first, the
+      // way a connecting client asks; a slow probe falls back to what is cached.
+      yield* providerRegistry
+        .refreshStale(PROVIDER_USAGE_STALE_AFTER_MS)
+        .pipe(Effect.timeoutOption("10 seconds"), Effect.ignoreCause({ log: true }));
+      const providers = yield* providerRegistry.getProviders;
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const selected = providers.filter(
+        (provider) =>
+          provider.availability !== "unavailable" &&
+          (input.instanceId === undefined
+            ? provider.enabled
+            : provider.instanceId === input.instanceId),
+      );
+      if (input.instanceId !== undefined && selected.length === 0) {
+        return yield* new WorkspaceOrchestrationRefusedError({
+          reason: `No provider instance '${input.instanceId}'. Call provider_usage without instanceId to list them.`,
+        });
+      }
+      return {
+        action: "provider_usage" as const,
+        checkedAt: DateTime.formatIso(now),
+        providers: selected.map((provider) =>
+          summarizeProviderUsage(provider, {
+            nowMs,
+            listAllModels: input.instanceId !== undefined,
+          }),
+        ),
+      };
+    }
+
+    case "set_thread_model": {
+      const threadId = yield* requireThreadId();
+      if (input.instanceId === undefined) {
+        return yield* new WorkspaceOrchestrationInvalidInputError({
+          action: input.action,
+          missing: "instanceId",
+        });
+      }
+      if (input.model === undefined) {
+        return yield* new WorkspaceOrchestrationInvalidInputError({
+          action: input.action,
+          missing: "model",
+        });
+      }
+      if (isOrchestratorThreadId(threadId)) {
+        return yield* new WorkspaceOrchestrationRefusedError({
+          reason: "The orchestrator's model is set in Settings, not by another chat.",
+        });
+      }
+      const { threads } = yield* readSnapshot();
+      const thread = threads.find((candidate) => candidate.id === threadId);
+      if (!thread) {
+        return yield* new WorkspaceOrchestrationThreadNotFoundError({ threadId });
+      }
+      if (thread.archivedAt !== null) {
+        return yield* new WorkspaceOrchestrationRefusedError({
+          reason: `"${thread.title}" is archived. Its model can be changed after the person restores it.`,
+        });
+      }
+      const providerRegistry = yield* ProviderRegistry;
+      const providers = yield* providerRegistry.getProviders;
+      const provider = providers.find((candidate) => candidate.instanceId === input.instanceId);
+      const resolved = resolveModelSwitch({
+        provider,
+        instanceId: input.instanceId,
+        model: input.model,
+        effort: input.effort,
+        current: thread.modelSelection,
+      });
+      if ("refused" in resolved) {
+        return yield* new WorkspaceOrchestrationRefusedError({ reason: resolved.refused });
+      }
+      // Model restrictions on the chat (or its agent) bind a switch the same
+      // way they bind the person's picker; the turn would be refused anyway.
+      const settings = yield* (yield* ServerSettingsService).getSettings.pipe(
+        Effect.mapError(
+          () =>
+            new WorkspaceOrchestrationOperationFailedError({
+              operation: "reading model restrictions",
+              threadId: thread.id,
+            }),
+        ),
+      );
+      const policies = yield* resolveThreadModelPolicies({
+        threadId: thread.id,
+        settings,
+        getThread: projection.getThreadShellById,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new WorkspaceOrchestrationOperationFailedError({
+              operation: "reading model restrictions",
+              threadId: thread.id,
+            }),
+        ),
+      );
+      const blocked = modelPolicyError(policies, resolved);
+      if (blocked !== null) {
+        return yield* new WorkspaceOrchestrationRefusedError({ reason: blocked });
+      }
+      // Some bridged providers cannot change model inside a running session;
+      // the person's own picker leaves those to a new chat, and so does this.
+      if (
+        provider?.requiresNewThreadForModelChange === true &&
+        thread.modelSelection.instanceId === resolved.instanceId &&
+        thread.modelSelection.model !== resolved.model &&
+        thread.session !== null &&
+        thread.session.status !== "stopped"
+      ) {
+        return yield* new WorkspaceOrchestrationRefusedError({
+          reason: `${provider.displayName ?? provider.instanceId} cannot change model inside a running session. Move the chat to another provider instance, or start a new chat.`,
+        });
+      }
+
+      const nowDateTime = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(nowDateTime);
+      const previousOptions = thread.modelSelection.options ?? [];
+      const nextOptions = resolved.options ?? [];
+      const changed =
+        thread.modelSelection.instanceId !== resolved.instanceId ||
+        thread.modelSelection.model !== resolved.model ||
+        previousOptions.length !== nextOptions.length ||
+        nextOptions.some(
+          (option) =>
+            previousOptions.find((previous) => previous.id === option.id)?.value !== option.value,
+        );
+      const base = {
+        action: "set_thread_model" as const,
+        threadId: thread.id,
+        title: thread.title,
+        previousModelSelection: thread.modelSelection,
+        modelSelection: changed ? resolved : thread.modelSelection,
+        changed,
+        effectiveOn: "next_turn" as const,
+        targetIsWorking: isThreadWorking(thread, nowMs),
+      };
+      if (!changed) return { ...base, noticePosted: false };
+
+      const randomId = crypto.randomUUIDv4.pipe(
+        Effect.mapError(
+          () =>
+            new WorkspaceOrchestrationOperationFailedError({
+              operation: "generating command identifiers",
+            }),
+        ),
+      );
+      // The same command thread_collaboration set_model uses on its own chat:
+      // it takes effect on the next turn and never interrupts the current one.
+      // Access and interaction mode are left alone.
+      yield* engine
+        .dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(yield* randomId),
+          threadId: thread.id,
+          modelSelection: resolved,
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              new WorkspaceOrchestrationOperationFailedError({
+                operation: "switching the chat's model",
+                threadId: thread.id,
+              }),
+          ),
+        );
+
+      // A line in that chat saying who moved it and why, so a model change
+      // the person did not make is never a mystery.
+      const callerTitle = isOrchestratorThreadId(invocation.threadId)
+        ? "Orchestrator"
+        : invocation.threadId === thread.id
+          ? "this chat"
+          : `"${threads.find((candidate) => candidate.id === invocation.threadId)?.title ?? "another chat"}"`;
+      const describe = (selection: ModelSelection) => {
+        const owner = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+        const name =
+          owner?.models.find((candidate) => candidate.slug === selection.model)?.name ??
+          selection.model;
+        const effort = selectionEffort(selection);
+        const instance = owner?.displayName?.trim() || selection.instanceId;
+        return `${name} on ${instance}${effort === undefined ? "" : ` (${effort})`}`;
+      };
+      const createdAt = DateTime.formatIso(nowDateTime);
+      const reason = input.reason?.trim();
+      const noticePosted = yield* Effect.gen(function* () {
+        const activityId = yield* randomId;
+        yield* engine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(`server:thread-model-switched:${activityId}`),
+          threadId: thread.id,
+          activity: {
+            id: EventId.make(`thread-model-switched:${activityId}`),
+            tone: "info",
+            kind: THREAD_MODEL_SWITCHED_ACTIVITY_KIND,
+            summary: `Model switched to ${describe(resolved)} by ${callerTitle}${reason ? `: ${reason}` : ""}`,
+            payload: {
+              previousModelSelection: thread.modelSelection,
+              modelSelection: resolved,
+              byThreadId: invocation.threadId,
+              ...(reason ? { reason } : {}),
+            },
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+        return true;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("could not post a model-switch notice", {
+            threadId: thread.id,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      return { ...base, noticePosted };
+    }
+
     case "call_user": {
       const callReason = input.callReason?.trim();
       if (callReason === undefined || callReason.length === 0) {
@@ -628,6 +878,7 @@ const ORCHESTRATOR_CALL_STATUS: Record<AgentCallRingOutcome["status"], string> =
     "ringing — if the person answers, the call's conversation arrives in this chat as messages. End your turn so you can reply to them.",
   disabled:
     "calls are turned off (Settings → Orchestrator → Agents can call me) or no voice key is set; write in this chat instead",
+  "in-chat": "the person is already in this chat",
   "already-ringing": "already ringing",
   busy: "already on a call with the person",
   duplicate: "already ringing",

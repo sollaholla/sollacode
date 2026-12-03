@@ -2,16 +2,31 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  ProjectCreateDirectoryError,
+  ProjectCreateDirectoryInput,
+  ProjectDeleteEntryError,
+  ProjectDeleteEntryInput,
   ProjectReadFileError,
+  ProjectReadFileResult,
+  ProjectRenameEntryError,
+  ProjectRenameEntryInput,
   ProjectSearchContentsError,
   ProjectSearchContentsInput,
   ProjectSearchEntriesError,
   ProjectSearchEntriesInput,
   ProjectWriteFileError,
+  ProjectWriteFileInput,
+  ProjectWriteFileResult,
 } from "./project.ts";
 
 const decodeSearchEntriesInput = Schema.decodeUnknownSync(ProjectSearchEntriesInput);
 const decodeSearchContentsInput = Schema.decodeUnknownSync(ProjectSearchContentsInput);
+const decodeReadFileResult = Schema.decodeUnknownSync(ProjectReadFileResult);
+const decodeWriteFileInput = Schema.decodeUnknownSync(ProjectWriteFileInput);
+const decodeWriteFileResult = Schema.decodeUnknownSync(ProjectWriteFileResult);
+const decodeCreateDirectoryInput = Schema.decodeUnknownSync(ProjectCreateDirectoryInput);
+const decodeRenameEntryInput = Schema.decodeUnknownSync(ProjectRenameEntryInput);
+const decodeDeleteEntryInput = Schema.decodeUnknownSync(ProjectDeleteEntryInput);
 
 describe("project search inputs", () => {
   it("allows an empty entries query for bounded frecency browsing", () => {
@@ -105,5 +120,90 @@ describe("project RPC errors", () => {
     expect(writeError.message).toBe("Legacy project write failure.");
     expect(writeError.relativePath).toBeUndefined();
     expect(writeError.failure).toBeUndefined();
+  });
+
+  it("supports mtimeMs, optimistic concurrency, and CRUD schemas and tagged errors", () => {
+    const readWithMtime = decodeReadFileResult({
+      relativePath: "src/index.ts",
+      contents: "export {};\n",
+      byteLength: 11,
+      truncated: false,
+      mtimeMs: 1_700_000_000_000,
+    });
+    expect(readWithMtime.mtimeMs).toBe(1_700_000_000_000);
+
+    const writeInput = decodeWriteFileInput({
+      cwd: "/workspace",
+      relativePath: "src/index.ts",
+      contents: "export const a = 1;\n",
+      expectedMtimeMs: 1_700_000_000_000,
+      createOnly: false,
+    });
+    expect(writeInput.expectedMtimeMs).toBe(1_700_000_000_000);
+
+    const writeResult = decodeWriteFileResult({
+      relativePath: "src/index.ts",
+      mtimeMs: 1_700_000_001_000,
+    });
+    expect(writeResult.mtimeMs).toBe(1_700_000_001_000);
+
+    const conflictError = new ProjectWriteFileError({
+      cwd: "/workspace",
+      relativePath: "src/index.ts",
+      failure: "file_conflict",
+      diskMtimeMs: 1_700_000_005_000,
+    });
+    expect(conflictError.failure).toBe("file_conflict");
+    expect(conflictError.diskMtimeMs).toBe(1_700_000_005_000);
+    expect(conflictError.message).toContain("changed on disk");
+
+    expect(
+      decodeCreateDirectoryInput({
+        cwd: "/workspace",
+        relativePath: "src/components",
+      }).relativePath,
+    ).toBe("src/components");
+
+    expect(
+      decodeRenameEntryInput({
+        cwd: "/workspace",
+        fromRelativePath: "src/a.ts",
+        toRelativePath: "src/b.ts",
+      }).toRelativePath,
+    ).toBe("src/b.ts");
+
+    expect(
+      decodeDeleteEntryInput({
+        cwd: "/workspace",
+        relativePath: "src/old",
+        recursive: true,
+      }).recursive,
+    ).toBe(true);
+
+    expect(
+      new ProjectCreateDirectoryError({
+        cwd: "/workspace",
+        relativePath: "src/existing",
+        failure: "target_exists",
+      }).message,
+    ).toContain("already exists");
+
+    expect(
+      new ProjectRenameEntryError({
+        cwd: "/workspace",
+        relativePath: "src/a.ts",
+        fromRelativePath: "src/a.ts",
+        toRelativePath: "src/b.ts",
+        failure: "target_exists",
+      }).message,
+    ).toContain("already exists");
+
+    expect(
+      new ProjectDeleteEntryError({
+        cwd: "/workspace",
+        relativePath: "src/non-empty",
+        failure: "directory_not_empty",
+      }).message,
+    ).toContain("not empty");
   });
 });

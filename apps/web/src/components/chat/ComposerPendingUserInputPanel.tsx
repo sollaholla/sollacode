@@ -1,15 +1,29 @@
-import { type ApprovalRequestId, type EnvironmentId } from "@t3tools/contracts";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { type ApprovalRequestId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
 import { credentialRequestSiteName } from "@t3tools/shared/credentialRequest";
+import {
+  isResponseApprovalQuestion,
+  responseApprovalTitle,
+} from "@t3tools/shared/responseApprovalPrompt";
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
 import { type PendingUserInput } from "../../session-logic";
 import {
   derivePendingUserInputProgress,
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, TriangleAlertIcon } from "lucide-react";
+import { useClientSettings, useUpdateClientSettings } from "../../hooks/useSettings";
+import { Switch } from "../ui/switch";
+import { NotificationPreview } from "../NotificationPreview";
+import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
 import { CredentialRequestForm, PasskeyRequestAction } from "./CredentialRequestForm";
 import { cn } from "~/lib/utils";
+import {
+  AgentModeAutoAnswerCountdown,
+  useAgentModeAutoAnswer,
+  useAgentModeAutoAnswerHold,
+} from "./AgentModeAutoAnswerCountdown";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -20,6 +34,10 @@ interface PendingUserInputPanelProps {
   onAdvance: () => void;
   environmentId: EnvironmentId;
   onRespond: (requestId: ApprovalRequestId, answers: Record<string, string>) => void;
+  askFewerQuestionsAvailable?: boolean;
+  scrollContextWithCard?: boolean;
+  /** The chat the questions belong to, so Agent mode's countdown can be held. */
+  threadId?: ThreadId | null;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -31,6 +49,9 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   onAdvance,
   environmentId,
   onRespond,
+  askFewerQuestionsAvailable = false,
+  scrollContextWithCard = false,
+  threadId = null,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -47,6 +68,9 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       onAdvance={onAdvance}
       environmentId={environmentId}
       onRespond={onRespond}
+      askFewerQuestionsAvailable={askFewerQuestionsAvailable}
+      scrollContextWithCard={scrollContextWithCard}
+      threadId={threadId}
     />
   );
 });
@@ -60,6 +84,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onAdvance,
   environmentId,
   onRespond,
+  askFewerQuestionsAvailable,
+  scrollContextWithCard,
+  threadId,
 }: {
   prompt: PendingUserInput;
   isResponding: boolean;
@@ -69,9 +96,29 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   onAdvance: () => void;
   environmentId: EnvironmentId;
   onRespond: (requestId: ApprovalRequestId, answers: Record<string, string>) => void;
+  askFewerQuestionsAvailable: boolean;
+  scrollContextWithCard: boolean;
+  threadId: ThreadId | null;
 }) {
+  // Agent mode answers for the person after a countdown, paused while they
+  // hover the card, work inside it, or type an answer in the composer.
+  const autoAnswer = useAgentModeAutoAnswer(environmentId, prompt.requestId);
+  const autoAnswerHold = useAgentModeAutoAnswerHold({
+    environmentId,
+    threadId,
+    requestId: prompt.requestId,
+    counting: autoAnswer !== null && !isResponding,
+  });
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
+  // Typing an answer in the composer is working on the question.
+  const typedAnswer = progress.customAnswer;
+  const markAutoAnswerActive = autoAnswerHold.markActive;
+  useEffect(() => {
+    if (typedAnswer.length > 0) markAutoAnswerActive();
+  }, [typedAnswer, markAutoAnswerActive]);
   const activeQuestion = progress.activeQuestion;
+  const askFewerQuestions = useClientSettings(selectAskFewerQuestions);
+  const updateClientSettings = useUpdateClientSettings();
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const onAdvanceRef = useRef(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -114,6 +161,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   }, []);
 
   const handleOptionSelection = useEffectEvent((questionId: string, optionLabel: string) => {
+    autoAnswerHold.markActive();
     if (activeQuestion?.multiSelect) {
       onToggleOption(questionId, optionLabel);
       return;
@@ -165,13 +213,39 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   const customAnswerActive = progress.customAnswer.trim().length > 0;
   const isActionApproval = isActionApprovalQuestion(activeQuestion);
+  const responseApproval = prompt.responseApproval ?? null;
+  const isResponseApproval =
+    responseApproval !== null || isResponseApprovalQuestion(activeQuestion);
   const credentialRequest = prompt.credentialRequest ?? null;
+  const contactChangeRequest = prompt.contactChangeRequest ?? null;
+
+  if (contactChangeRequest) {
+    return (
+      <div className="min-w-0 px-3 py-3 sm:px-5" {...autoAnswerHold.cardProps}>
+        <ContactChangeApprovalCard
+          request={contactChangeRequest}
+          questionId={activeQuestion.id}
+          isResponding={isResponding}
+          onRespond={(nextAnswers) => onRespond(prompt.requestId, nextAnswers)}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="min-w-0 px-3 py-3 sm:px-5">
+    <div className="min-w-0 px-3 py-3 sm:px-5" {...autoAnswerHold.cardProps}>
       <div className="mb-2 flex items-center gap-3">
-        <span className="text-[11px] font-semibold tracking-widest text-muted-foreground/55 uppercase">
-          {isActionApproval ? "Action approval" : activeQuestion.header}
+        <span
+          className={cn(
+            "text-[11px] font-semibold tracking-widest uppercase",
+            isResponseApproval ? "text-amber-600 dark:text-amber-300" : "text-muted-foreground/55",
+          )}
+        >
+          {isActionApproval
+            ? "Action approval"
+            : isResponseApproval
+              ? responseApprovalTitle(responseApproval)
+              : activeQuestion.header}
         </span>
         {prompt.questions.length > 1 ? (
           <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground/60">
@@ -186,33 +260,71 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       </div>
       {credentialRequest ? (
         <div className="mb-1 min-w-0">
-          <p className="truncate text-sm font-semibold text-foreground">
-            {credentialRequestSiteName(credentialRequest.origin)}
-          </p>
+          {credentialRequest.origin !== null ? (
+            <p className="truncate text-sm font-semibold text-foreground">
+              {credentialRequestSiteName(credentialRequest.origin)}
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground/70">
-            {credentialRequest.mode === "person"
-              ? "Sign in on its browser tab. The agent has stopped and won't touch the page."
-              : credentialRequest.mode === "passkey"
-                ? "This site wants a passkey. Solla can hold one, encrypted on your computer. Passkeys in iCloud Keychain, Google Password Manager, or on your phone can't be used here."
-                : "The agent can't sign in until you enter this."}
+            {credentialRequest.mode === "manual"
+              ? "Open the service directly, sign in there, then confirm here."
+              : credentialRequest.mode === "person"
+                ? "Sign in on its browser tab. The agent has stopped and won't touch the page."
+                : credentialRequest.mode === "passkey"
+                  ? "This site wants a passkey. Solla can hold one, encrypted on your computer. Passkeys in iCloud Keychain, Google Password Manager, or on your phone can't be used here."
+                  : "The agent can't sign in until you enter this."}
           </p>
         </div>
       ) : null}
-      <p
-        // The composer's mobile touch boundary blocks any touch scroll that
-        // does not start inside a marked scroll container, so this pane is
-        // unscrollable on touch devices without the marker.
-        data-chat-composer-scroll-container={isActionApproval ? "true" : undefined}
-        className={cn(
-          "text-sm text-foreground/90",
-          isActionApproval &&
-            "max-h-64 touch-pan-y overscroll-contain overflow-y-auto overflow-x-hidden break-words [overflow-wrap:anywhere] whitespace-pre-wrap rounded-lg border border-border/55 bg-background/55 p-3 font-mono text-xs leading-relaxed",
-        )}
-      >
-        {credentialRequest
-          ? `The agent says: ${credentialRequest.reason}`
-          : activeQuestion.question}
-      </p>
+      {isActionApproval ? (
+        <p
+          // The composer's mobile touch boundary blocks any touch scroll that
+          // does not start inside a marked scroll container, so this pane is
+          // unscrollable on touch devices without the marker.
+          data-chat-composer-scroll-container={!scrollContextWithCard ? "true" : undefined}
+          className={cn(
+            "text-sm text-foreground/90",
+            !scrollContextWithCard &&
+              "max-h-64 touch-pan-y overscroll-contain overflow-y-auto overflow-x-hidden",
+            "break-words [overflow-wrap:anywhere] whitespace-pre-wrap rounded-lg border border-border/55 bg-background/55 p-3 font-mono text-xs leading-relaxed",
+          )}
+        >
+          {activeQuestion.question}
+        </p>
+      ) : (
+        <div
+          // The composer's mobile touch boundary blocks any touch scroll that
+          // does not start inside a marked scroll container, so this pane is
+          // unscrollable on touch devices without the marker.
+          data-chat-composer-scroll-container={
+            !scrollContextWithCard && isResponseApproval ? "true" : undefined
+          }
+          className={cn(
+            "text-sm text-foreground/90",
+            !scrollContextWithCard &&
+              isResponseApproval &&
+              "max-h-64 touch-pan-y overscroll-contain overflow-y-auto overflow-x-hidden",
+            isResponseApproval &&
+              "break-words [overflow-wrap:anywhere] rounded-lg border border-amber-500/35 bg-background/65 p-3 text-sm leading-relaxed text-foreground/95",
+          )}
+        >
+          <NotificationPreview
+            text={
+              credentialRequest
+                ? `The agent says: ${credentialRequest.mode === "manual" ? notificationDisplayText(credentialRequest.reason) : credentialRequest.reason}`
+                : responseApproval
+                  ? responseApproval.context
+                  : activeQuestion.question
+            }
+            expanded
+            className={cn(
+              "mt-0 text-sm leading-relaxed",
+              isResponseApproval ? "text-foreground/95" : "text-foreground/90",
+            )}
+            contentClassName="space-y-1.5"
+          />
+        </div>
+      )}
       {credentialRequest?.mode === "passkey" ? (
         <PasskeyRequestAction
           origin={credentialRequest.origin}
@@ -222,7 +334,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         />
       ) : null}
       {credentialRequest &&
-      (credentialRequest.mode === "password" || credentialRequest.mode === "code") ? (
+      (credentialRequest.mode === "password" ||
+        credentialRequest.mode === "code" ||
+        credentialRequest.mode === "username") ? (
         <CredentialRequestForm
           request={{ ...credentialRequest, mode: credentialRequest.mode }}
           environmentId={environmentId}
@@ -230,63 +344,103 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           onProvided={(answers) => onRespond(prompt.requestId, answers)}
         />
       ) : null}
+      {credentialRequest ? (
+        // The composer below answers this card in plain text, into the chat.
+        <p
+          data-testid="credential-reply-warning"
+          className="mt-3 flex items-start gap-1.5 text-xs text-warning"
+        >
+          <TriangleAlertIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span>
+            The message box below sends plain text into this chat, where the agent and its provider
+            read it. Never type a password or code there.
+          </span>
+        </p>
+      ) : null}
       {activeQuestion.multiSelect ? (
         <p className="mt-1 text-xs text-muted-foreground/65">Select one or more options.</p>
       ) : null}
-      <div className="mt-3 space-y-1.5">
-        {activeQuestion.options.map((option, index) => {
-          const isOptimisticallySelected =
-            optimisticSingleSelect?.questionId === activeQuestion.id &&
-            optimisticSingleSelect.optionLabel === option.label;
-          const isSelected =
-            isOptimisticallySelected ||
-            (!customAnswerActive && progress.selectedOptionLabels.includes(option.label));
-          const shortcutKey = index < 9 ? index + 1 : null;
-          const className = cn(
-            "group flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left outline-none transition-all duration-150 focus-visible:border-primary/40 focus-visible:ring-1 focus-visible:ring-primary/25",
-            isSelected
-              ? "border-primary/30 bg-primary/8 text-foreground"
-              : "border-transparent bg-muted/22 text-foreground/85 hover:border-border/45 hover:bg-muted/34",
-            isResponding && "opacity-50 cursor-not-allowed",
-            !isResponding && "cursor-pointer",
-          );
-          const content = (
-            <>
-              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                <span className="text-sm font-medium">{option.label}</span>
-                {option.description && option.description !== option.label ? (
-                  <span className="text-xs text-muted-foreground">{option.description}</span>
+      {activeQuestion.options.length > 0 ? (
+        <div className="mt-3 space-y-1.5">
+          {activeQuestion.options.map((option, index) => {
+            const isOptimisticallySelected =
+              optimisticSingleSelect?.questionId === activeQuestion.id &&
+              optimisticSingleSelect.optionLabel === option.label;
+            const isSelected =
+              isOptimisticallySelected ||
+              (!customAnswerActive && progress.selectedOptionLabels.includes(option.label));
+            const shortcutKey = index < 9 ? index + 1 : null;
+            const className = cn(
+              "group flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left outline-none transition-all duration-150 focus-visible:border-primary/40 focus-visible:ring-1 focus-visible:ring-primary/25",
+              isSelected
+                ? "border-primary/30 bg-primary/8 text-foreground"
+                : "border-transparent bg-muted/22 text-foreground/85 hover:border-border/45 hover:bg-muted/34",
+              isResponding && "opacity-50 cursor-not-allowed",
+              !isResponding && "cursor-pointer",
+            );
+            const content = (
+              <>
+                <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                  <span className="text-sm font-medium">{option.label}</span>
+                  {option.description && option.description !== option.label ? (
+                    <span className="text-xs text-muted-foreground">{option.description}</span>
+                  ) : null}
+                </div>
+                {isSelected ? (
+                  <CheckIcon className="size-3.5 shrink-0 text-primary" />
+                ) : shortcutKey !== null ? (
+                  <kbd
+                    className={cn(
+                      "flex size-5 shrink-0 items-center justify-center rounded border border-border/50 text-[11px] font-medium tabular-nums transition-colors duration-150",
+                      "bg-background/35 text-muted-foreground/70 group-hover:border-border/70 group-hover:text-muted-foreground",
+                    )}
+                  >
+                    {shortcutKey}
+                  </kbd>
                 ) : null}
-              </div>
-              {isSelected ? (
-                <CheckIcon className="size-3.5 shrink-0 text-primary" />
-              ) : shortcutKey !== null ? (
-                <kbd
-                  className={cn(
-                    "flex size-5 shrink-0 items-center justify-center rounded border border-border/50 text-[11px] font-medium tabular-nums transition-colors duration-150",
-                    "bg-background/35 text-muted-foreground/70 group-hover:border-border/70 group-hover:text-muted-foreground",
-                  )}
-                >
-                  {shortcutKey}
-                </kbd>
-              ) : null}
-            </>
-          );
-          return (
-            <button
-              key={`${activeQuestion.id}:${option.label}`}
-              type="button"
-              disabled={isResponding}
-              onClick={() => {
-                handleOptionSelection(activeQuestion.id, option.label);
-              }}
-              className={className}
-            >
-              {content}
-            </button>
-          );
-        })}
-      </div>
+              </>
+            );
+            return (
+              <button
+                key={`${activeQuestion.id}:${option.label}`}
+                type="button"
+                disabled={isResponding}
+                onClick={() => {
+                  handleOptionSelection(activeQuestion.id, option.label);
+                }}
+                className={className}
+              >
+                {content}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {autoAnswer && !isResponding ? <AgentModeAutoAnswerCountdown countdown={autoAnswer} /> : null}
+      {!askFewerQuestionsAvailable ||
+      isActionApproval ||
+      isResponseApproval ||
+      credentialRequest ? null : (
+        <label className="mt-3 flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none hover:text-foreground/80">
+          <Switch
+            checked={askFewerQuestions}
+            disabled={isResponding}
+            onCheckedChange={(checked) =>
+              updateClientSettings({ askFewerQuestions: Boolean(checked) })
+            }
+            aria-label="Ask fewer questions"
+            aria-describedby={ASK_FEWER_HINT_ID}
+          />
+          <span>Ask fewer questions</span>
+          <span id={ASK_FEWER_HINT_ID} className="sr-only">
+            Your answer asks the agent to decide minor things itself and only ask when it needs you.
+          </span>
+        </label>
+      )}
     </div>
   );
 });
+
+const ASK_FEWER_HINT_ID = "pending-user-input-ask-fewer-hint";
+const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
+  settings.askFewerQuestions;

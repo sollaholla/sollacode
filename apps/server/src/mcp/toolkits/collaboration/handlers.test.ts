@@ -22,6 +22,7 @@ import { McpSchema, McpServer } from "effect/unstable/ai";
 
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -155,6 +156,8 @@ const makeHarness = (
     readonly delegatedThreadIds?: ReadonlySet<ThreadId>;
     readonly vmAgentThreadIds?: ReadonlySet<ThreadId>;
     readonly stoppedAgentThreadIds?: ReadonlySet<ThreadId>;
+    /** The person's "Start chats in Agent mode" switch; on unless a test turns it off. */
+    readonly startChatsInAgentMode?: boolean;
   } = {},
 ) => {
   let threads = [...initialThreads];
@@ -336,6 +339,11 @@ const makeHarness = (
     Layer.provide(historyLayer),
     Layer.provide(agentCollaborationLayer),
     Layer.provide(vmAgentLayer),
+    Layer.provide(
+      ServerSettingsService.layerTest({
+        startChatsInAgentMode: options.startChatsInAgentMode ?? true,
+      }),
+    ),
     Layer.provide(NodeServices.layer),
   );
   return { layer, commands, queriedThreadIds, readThreads: () => threads };
@@ -444,6 +452,22 @@ it.effect(
     }).pipe(Effect.provide(harness.layer));
   },
 );
+
+it.effect("starts side chats in Default mode while Start chats in Agent mode is off", () => {
+  const harness = makeHarness(undefined, { startChatsInAgentMode: false });
+  return Effect.gen(function* () {
+    const result = yield* callTool(
+      { action: "create_side_chat", title: "Investigate", task: "Trace it." },
+      invocationFor(mainThreadId),
+    );
+    expect(result.isError).toBe(false);
+    expect(harness.commands[0]).toMatchObject({ type: "thread.fork", interactionMode: "default" });
+    expect(harness.commands[1]).toMatchObject({
+      type: "thread.turn.start",
+      interactionMode: "default",
+    });
+  }).pipe(Effect.provide(harness.layer));
+});
 
 it.effect("creates and starts an Agent side task while leaving the source active", () => {
   const source = {

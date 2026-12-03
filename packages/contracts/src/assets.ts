@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { EventId, MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { ThreadArtifactSummary } from "./artifacts.ts";
+import { ThreadArtifactEntryResource, ThreadArtifactIconResource } from "./artifacts.ts";
 
 const ASSET_PATH_MAX_LENGTH = 1024;
 
@@ -13,13 +13,13 @@ export const AssetResource = Schema.Union([
     sourceMessageId: Schema.optional(MessageId),
   }),
   /**
-   * Any file on the host, opened from a chat link. The host signs it only when
-   * an assistant message in this thread names the exact path, and the link is
-   * short-lived and read-only.
+   * An exact file named by an assistant message or a file tool in this thread.
+   * The resulting link is short-lived and read-only.
    */
   Schema.TaggedStruct("thread-file", {
     threadId: ThreadId,
     path: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
+    sourceActivityId: Schema.optional(EventId),
   }),
   Schema.TaggedStruct("attachment", {
     attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
@@ -27,8 +27,8 @@ export const AssetResource = Schema.Union([
   Schema.TaggedStruct("project-favicon", {
     cwd: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),
   }),
-  ThreadArtifactSummary.fields.entryResource,
-  ThreadArtifactSummary.fields.iconResource,
+  ThreadArtifactEntryResource,
+  ThreadArtifactIconResource,
 ]);
 export type AssetResource = typeof AssetResource.Type;
 
@@ -170,7 +170,7 @@ export class AssetThreadFileRefusedError extends Schema.TaggedErrorClass<AssetTh
   override get message(): string {
     return this.reason === "not-a-file"
       ? "Only a file can be opened from this link, not a folder."
-      : "This chat doesn't name that file, so it can't be opened from here.";
+      : "This file link couldn't be verified against the chat's messages or tool activity.";
   }
 }
 

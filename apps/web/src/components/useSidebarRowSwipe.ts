@@ -61,6 +61,8 @@ export interface UseSidebarRowSwipeResult<TAction> {
    * one click.
    */
   readonly consumeSuppressedClick: () => boolean;
+  /** Drop any in-progress swipe tracking (for example when a long press opens a menu). */
+  readonly cancel: () => void;
 }
 
 /**
@@ -185,5 +187,6 @@ export function useSidebarRowSwipe<TAction>(
     state: enabled ? state : IDLE,
     handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel },
     consumeSuppressedClick,
+    cancel: reset,
   };
 }

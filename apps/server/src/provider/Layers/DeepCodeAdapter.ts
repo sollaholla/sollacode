@@ -51,6 +51,7 @@ import {
   isDeepCodeContextOverflow,
 } from "../deepcodeContext.ts";
 import { DEEPCODE_DRIVER_KIND } from "../deepcodeRuntime.ts";
+import { withSollaThreadTag } from "../sollaThreadTag.ts";
 
 interface ActiveTurn {
   readonly id: TurnId;
@@ -353,6 +354,8 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
                 payload: {
                   itemType: "reasoning",
                   detail: boundDeepCodeText(reasoning, REASONING_MAX_CHARS),
+                  // DeepSeek's raw reasoning: the model's own working, folded.
+                  folded: true,
                 },
               });
             }
@@ -630,10 +633,13 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
         let previousLastMessageId = resumeSessionId
           ? ((yield* readSessionMessages(resumeSessionId, cwd)).at(-1)?.id ?? null)
           : null;
-        const environment = buildDeepCodeTurnEnvironment(currentEnvironment, {
-          model,
-          effort: selectedEffort,
-        });
+        const environment = withSollaThreadTag(
+          buildDeepCodeTurnEnvironment(currentEnvironment, {
+            model,
+            effort: selectedEffort,
+          }),
+          input.threadId,
+        );
         let publisher: ReturnType<typeof makeSessionActivityPublisher> | undefined;
         let previousIndex: ReadonlyArray<DeepCodeSessionIndexEntry> = [];
         /**

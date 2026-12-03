@@ -37,6 +37,15 @@ describe("Antigravity native account switching", () => {
       loggedIn: true,
       accountLabel: "fixture@example.com",
     });
+    expect(
+      parseAntigravityAuthStatus(
+        quota,
+        "I1124 14:30:04 server_oauth.go:221] applyAuthResult: email=alt@example.com, authMethod=consumer\n",
+      ),
+    ).toEqual({
+      loggedIn: true,
+      accountLabel: "alt@example.com",
+    });
     expect(parseAntigravityAuthStatus("Authentication required", identity).accountLabel).toBeNull();
   });
   it("recognizes ANSI auth screens without treating legal links as an OAuth flow", () => {
@@ -52,7 +61,11 @@ describe("Antigravity native account switching", () => {
       antigravityAuthScreen("Terms of Service & Data Use https://policies.google.com/terms"),
     ).toMatchObject({ url: null, needsSetup: true });
     expect(antigravityAuthScreen("Gemini API Key Mode\n? for shortcuts").apiKeyMode).toBe(true);
-    expect(antigravityAuthScreen("Google OAuth\nGemini API key")).toMatchObject({
+    expect(
+      antigravityAuthScreen(
+        "Select login method:\n> 1. Google OAuth\n2. Use a Google Cloud project",
+      ),
+    ).toMatchObject({
       oauthChoice: true,
       apiKeyMode: false,
     });
@@ -64,6 +77,11 @@ describe("Antigravity native account switching", () => {
       url: authUrl,
       waitingForCode: true,
     });
+    expect(
+      antigravityAuthScreen(
+        'Got an error: token exchange failed: oauth2: "invalid_grant" "Bad Request"\nPress any key to go back.',
+      ).failed,
+    ).toBe(true);
   });
 
   it.each(["\x07", "\x1b\\"])(
@@ -87,107 +105,123 @@ describe("Antigravity native account switching", () => {
     expect(antigravityAuthScreen(`${authUrl}\r\n`).url).toBe(authUrl);
   });
 
-  it.live.each(["success", "cancel", "rejected", "unverified", "setup", "api-key"] as const)(
-    "handles %s with a scoped auth-only process",
-    (scenario) =>
-      Effect.gen(function* () {
-        const dir = yield* Effect.acquireRelease(
-          Effect.promise(() =>
-            NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-agy-auth-test-")),
-          ),
-          (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+  it.live.each([
+    "success",
+    "cancel",
+    "rejected",
+    "ineligible",
+    "unverified",
+    "setup",
+    "api-key",
+    "already-signed-in",
+  ] as const)("handles %s with a scoped auth-only process", (scenario) =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-agy-auth-test-")),
+        ),
+        (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+      );
+      const cache = NodePath.join(dir, ".gemini", "antigravity-cli", "cache");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(cache, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(cache, "onboarding.json"),
+          scenario === "setup" ? '{"onboardingComplete":false}' : '{"onboardingComplete":true}',
         );
-        const cache = NodePath.join(dir, ".gemini", "antigravity-cli", "cache");
-        yield* Effect.promise(async () => {
-          await NodeFSP.mkdir(cache, { recursive: true });
-          await NodeFSP.writeFile(
-            NodePath.join(cache, "onboarding.json"),
-            scenario === "setup" ? '{"onboardingComplete":false}' : '{"onboardingComplete":true}',
-          );
-        });
-        const binaryPath = NodePath.join(dir, "agy");
-        yield* Effect.promise(() =>
-          NodeFSP.writeFile(
-            binaryPath,
-            `#!/usr/bin/env node\nprocess.stdout.write(${encodeString(quota)});process.exit(${scenario === "unverified" ? 1 : 0});\n`,
-            { mode: 0o755 },
-          ),
-        );
-        const registered = yield* Deferred.make<void>();
-        let emit: (data: string) => void = () => {};
-        let submit: ((code: string) => Effect.Effect<void, Error>) | undefined;
-        const progress: Array<{ authUrl?: string; waitingForCode?: boolean }> = [];
-        const disposeData = vi.fn();
-        const disposeExit = vi.fn();
-        const child: PtyProcess = {
-          pid: 123,
-          resize: vi.fn(),
-          kill: vi.fn(),
-          onData: (cb) => {
-            emit = cb;
-            return disposeData;
-          },
-          onExit: () => disposeExit,
-          write: vi.fn((data: string) => {
-            if (data === "/logout\r") emit("Google OAuth\nGemini API key");
-            if (data === "\r")
-              emit(
-                `${authUrl}\nAfter authenticating, copy the code displayed in the browser and paste it below:`,
-              );
-            if (data === "private-fixture-code\r")
-              emit(
-                scenario === "rejected"
-                  ? "Invalid authorization code"
-                  : "Authentication successful!\n? for shortcuts",
-              );
-          }),
-        };
-        const spawn = vi.fn(() => Effect.succeed(child));
-        const capability = makeAntigravityAccountAuth({
+      });
+      const binaryPath = NodePath.join(dir, "agy");
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
           binaryPath,
-          environment: { ...process.env, HOME: dir },
-          cwd: dir,
-        });
-        const run = capability
-          .switchAccount({
-            wasAuthenticated: true,
-            onProgress: (p) => progress.push(p),
-            onSubmitCode: (callback) => {
-              submit = callback;
-              Deferred.doneUnsafe(registered, Effect.void);
-            },
-          })
-          .pipe(Effect.provideService(PtyAdapter, { spawn }), Effect.scoped);
-        if (scenario === "setup") {
-          const result = yield* Effect.result(run);
-          expect(result._tag).toBe("Failure");
-          expect(spawn).not.toHaveBeenCalled();
-          return;
-        }
-        const fiber = yield* run.pipe(Effect.result, Effect.forkScoped);
-        yield* Deferred.await(registered);
-        emit(scenario === "api-key" ? "Gemini API Key Mode\n? for shortcuts" : "? for shortcuts");
-        if (scenario === "cancel") {
-          yield* Fiber.interrupt(fiber);
-        } else {
-          if (scenario !== "api-key") {
-            expect(progress).toContainEqual({ authUrl, waitingForCode: true });
-            yield* submit!("private-fixture-code");
+          `#!/usr/bin/env node\nprocess.stdout.write(${encodeString(quota)});process.exit(${scenario === "unverified" ? 1 : 0});\n`,
+          { mode: 0o755 },
+        ),
+      );
+      const registered = yield* Deferred.make<void>();
+      let emit: (data: string) => void = () => {};
+      let submit: ((code: string) => Effect.Effect<void, Error>) | undefined;
+      const progress: Array<{ authUrl?: string; waitingForCode?: boolean }> = [];
+      const disposeData = vi.fn();
+      const disposeExit = vi.fn();
+      const child: PtyProcess = {
+        pid: 123,
+        resize: vi.fn(),
+        kill: vi.fn(),
+        onData: (cb) => {
+          emit = cb;
+          return disposeData;
+        },
+        onExit: () => disposeExit,
+        write: vi.fn((data: string) => {
+          if (data === "/logout\r")
+            emit("Select login method:\n> 1. Google OAuth\n2. Use a Google Cloud project");
+          if (data === "\r")
+            emit(
+              `${authUrl}\nAfter authenticating, copy the code displayed in the browser and paste it below:`,
+            );
+          if (data === "private-fixture-code\r") {
+            if (scenario === "ineligible") {
+              emit(
+                "Your current account is not eligible for Antigravity. Verify your account to continue.",
+              );
+              return;
+            }
+            emit(
+              scenario === "rejected"
+                ? "Invalid authorization code"
+                : "Authentication successful!\n? for shortcuts",
+            );
           }
-          const result = yield* Fiber.join(fiber);
-          expect(result._tag).toBe(scenario === "success" ? "Success" : "Failure");
+        }),
+      };
+      const spawn = vi.fn(() => Effect.succeed(child));
+      const capability = makeAntigravityAccountAuth({
+        binaryPath,
+        environment: { ...process.env, HOME: dir },
+        cwd: dir,
+      });
+      const run = capability
+        .switchAccount({
+          wasAuthenticated: scenario !== "already-signed-in",
+          onProgress: (p) => progress.push(p),
+          onSubmitCode: (callback) => {
+            submit = callback;
+            Deferred.doneUnsafe(registered, Effect.void);
+          },
+        })
+        .pipe(Effect.provideService(PtyAdapter, { spawn }), Effect.scoped);
+      if (scenario === "setup") {
+        const result = yield* Effect.result(run);
+        expect(result._tag).toBe("Failure");
+        expect(spawn).not.toHaveBeenCalled();
+        return;
+      }
+      const fiber = yield* run.pipe(Effect.result, Effect.forkScoped);
+      yield* Deferred.await(registered);
+      emit(scenario === "api-key" ? "Gemini API Key Mode\n? for shortcuts" : "? for shortcuts");
+      if (scenario === "cancel") {
+        yield* Fiber.interrupt(fiber);
+      } else {
+        if (scenario !== "api-key" && scenario !== "already-signed-in") {
+          expect(progress).toContainEqual({ authUrl, waitingForCode: true });
+          yield* submit!("private-fixture-code");
         }
-        expect(child.kill).toHaveBeenCalledTimes(1);
-        expect(disposeData).toHaveBeenCalledTimes(1);
-        expect(disposeExit).toHaveBeenCalledTimes(1);
-        expect(progress.map((entry) => entry.authUrl ?? "").join(" ")).not.toContain(
-          "private-fixture-code",
-        );
-        const call = spawn.mock.calls[0];
-        expect(call).toBeDefined();
-        expect(child.write).not.toHaveBeenCalledWith("-i /logout");
-        if (scenario === "api-key") expect(child.write).not.toHaveBeenCalled();
-      }).pipe(Effect.provide(NodeServices.layer)),
+        const result = yield* Fiber.join(fiber);
+        expect(result._tag).toBe(scenario === "success" ? "Success" : "Failure");
+      }
+      expect(child.kill).toHaveBeenCalledTimes(1);
+      expect(disposeData).toHaveBeenCalledTimes(1);
+      expect(disposeExit).toHaveBeenCalledTimes(1);
+      expect(progress.map((entry) => entry.authUrl ?? "").join(" ")).not.toContain(
+        "private-fixture-code",
+      );
+      const call = spawn.mock.calls[0];
+      expect(call).toBeDefined();
+      expect(child.write).not.toHaveBeenCalledWith("-i /logout");
+      if (scenario === "api-key" || scenario === "already-signed-in")
+        expect(child.write).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 

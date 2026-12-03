@@ -1,4 +1,7 @@
-import { agentPresence } from "@t3tools/client-runtime/state/agent-appearance";
+import {
+  agentPresence,
+  type AgentAvatarMood,
+} from "@t3tools/client-runtime/state/agent-appearance";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -24,6 +27,7 @@ import { SymbolView } from "../../components/AppSymbol";
 import { EmptyState } from "../../components/EmptyState";
 import { ControlPillMenu } from "../../components/ControlPill";
 import { useEnvironments } from "../../state/environments";
+import { useThreadShell, useThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { transformComposerDraftText } from "../../state/use-composer-drafts";
@@ -31,8 +35,10 @@ import { vmAgentEnvironment } from "../../state/vmAgents";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { requestComposerFocus } from "../../state/composer-focus-requests";
+import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import { openMobileWaitingOnYouFollowUp } from "./mobileAgentAttentionFollowUp";
 import { useAgentCallBlockedReason, usePlaceAgentCall } from "../agentCalls/usePlaceAgentCall";
+import { resolveThreadListV2Status, type ThreadListV2Status } from "../threads/threadListV2";
 import { AgentVoiceRow } from "./AgentVoiceRow";
 import { RenameAgentModal } from "./RenameAgentModal";
 import {
@@ -52,6 +58,21 @@ const TERMINAL_STATUSES = new Set<VmAgentDelegationStatus>([
   "cancelled",
   "expired",
 ]);
+
+function resolveMobileAgentMood(input: {
+  readonly threadStatus: ThreadListV2Status | null;
+  readonly hasOpenBlockers: boolean;
+  readonly activeWork: number;
+  readonly onCall: boolean;
+  readonly lastTurnFailed: boolean;
+}): AgentAvatarMood {
+  if (input.threadStatus === "approval" || input.threadStatus === "input") return "waiting";
+  if (input.onCall) return "speaking";
+  if (input.threadStatus === "working" || input.activeWork > 0) return "working";
+  if (input.hasOpenBlockers) return "waiting";
+  if (input.threadStatus === "failed" || input.lastTurnFailed) return "blocked";
+  return "idle";
+}
 
 function statusTone(status: string): string {
   if (status === "running" || status === "available" || status === "completed") {
@@ -139,6 +160,31 @@ function AgentEnvironmentSection(props: {
     [props.environmentId],
   );
   const attentionResult = useAtomValue(attentionAtom);
+  const callsAtom = useMemo(
+    () => vmAgentEnvironment.calls({ environmentId: props.environmentId, input: {} }),
+    [props.environmentId],
+  );
+  const callsResult = useAtomValue(callsAtom);
+  const threadShells = useThreadShells();
+  const threadShellById = useMemo(() => {
+    const map = new Map<string, (typeof threadShells)[number]>();
+    for (const shell of threadShells) {
+      if (shell.environmentId === props.environmentId) {
+        map.set(String(shell.id), shell);
+      }
+    }
+    return map;
+  }, [props.environmentId, threadShells]);
+  const openCallAgentIds = useMemo(() => {
+    const calls = Option.getOrNull(AsyncResult.value(callsResult))?.calls ?? [];
+    const active = new Set<string>();
+    for (const call of calls) {
+      if (call.status === "ringing" || call.status === "active") {
+        active.add(String(call.vmAgentId));
+      }
+    }
+    return active;
+  }, [callsResult]);
   const [renameAgentId, setRenameAgentId] = useState<VmAgentId | null>(null);
   const callBlockedReason = useAgentCallBlockedReason(props.environmentId);
   const agentCall = usePlaceAgentCall();
@@ -223,6 +269,17 @@ function AgentEnvironmentSection(props: {
               ?.activeDelegations ?? 0;
           const agentAttention =
             attention.find((entry) => entry.vmAgentId === agent.vmAgentId) ?? null;
+          const agentThreadShell =
+            agent.threadId !== null ? (threadShellById.get(String(agent.threadId)) ?? null) : null;
+          const agentThreadStatus =
+            agentThreadShell !== null ? resolveThreadListV2Status(agentThreadShell) : null;
+          const agentMood = resolveMobileAgentMood({
+            threadStatus: agentThreadStatus,
+            hasOpenBlockers: (agentAttention?.openBlockerCount ?? 0) > 0,
+            activeWork,
+            onCall: openCallAgentIds.has(String(agent.vmAgentId)),
+            lastTurnFailed: agentThreadShell?.latestTurn?.state === "error",
+          });
           const openDetails = () =>
             navigation.navigate("Agent", {
               environmentId: String(props.environmentId),
@@ -252,13 +309,7 @@ function AgentEnvironmentSection(props: {
                   agentId={agent.vmAgentId}
                   avatarColor={agent.avatarColor}
                   online={agentPresence(agent.status).online}
-                  mood={
-                    (agentAttention?.openBlockerCount ?? 0) > 0
-                      ? "waiting"
-                      : activeWork > 0
-                        ? "working"
-                        : "idle"
-                  }
+                  mood={agentMood}
                   size={40}
                 />
                 <View className="min-w-0 flex-1">
@@ -955,6 +1006,7 @@ function CollaborationSection(props: {
 type AgentRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly agentId: string;
+  readonly blockerId?: string;
 }>;
 
 type AgentRulesRouteProps = StaticScreenProps<{
@@ -1098,6 +1150,16 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
     [environmentId, vmAgentId],
   );
   const workspaceResult = useAtomValue(workspaceAtom);
+  const collaborationAtom = useMemo(
+    () => vmAgentEnvironment.collaboration({ environmentId, input: {} }),
+    [environmentId],
+  );
+  const collaborationResult = useAtomValue(collaborationAtom);
+  const callsAtom = useMemo(
+    () => vmAgentEnvironment.calls({ environmentId, input: {} }),
+    [environmentId],
+  );
+  const callsResult = useAtomValue(callsAtom);
   const resolveBlocker = useAtomCommand(vmAgentEnvironment.resolveBlocker, {
     reportFailure: false,
   });
@@ -1107,20 +1169,55 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
   const [renaming, setRenaming] = useState(false);
   const [busyBlockerId, setBusyBlockerId] = useState<string | null>(null);
   const [attentionError, setAttentionError] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const scrolledToBlocker = useRef<string | null>(null);
+  const requestedBlockerId = route.params.blockerId;
   const latest = Option.getOrNull(AsyncResult.value(result));
   const workspaceItem = Option.getOrNull(AsyncResult.value(workspaceResult));
   const workspace = workspaceItem?.type === "snapshot" ? workspaceItem : null;
+  const collaborationItem = Option.getOrNull(AsyncResult.value(collaborationResult));
+  const collaboration = collaborationItem?.type === "snapshot" ? collaborationItem : null;
+  const activeWork =
+    collaboration?.agents.find((entry) => entry.vmAgentId === route.params.agentId)
+      ?.activeDelegations ?? 0;
   const agent =
     latest?.type === "snapshot"
       ? (latest.agents.find((candidate) => candidate.vmAgentId === route.params.agentId) ?? null)
       : null;
+  const agentThreadRef = useMemo(
+    () => (agent?.threadId ? { environmentId, threadId: agent.threadId } : null),
+    [agent?.threadId, environmentId],
+  );
+  const agentThreadShell = useThreadShell(agentThreadRef);
+  const onCall = useMemo(() => {
+    const calls = Option.getOrNull(AsyncResult.value(callsResult))?.calls ?? [];
+    return calls.some(
+      (call) =>
+        String(call.vmAgentId) === route.params.agentId &&
+        (call.status === "ringing" || call.status === "active"),
+    );
+  }, [callsResult, route.params.agentId]);
   const openBlockers = useMemo(
     () =>
       (workspace?.blockers ?? [])
         .filter((blocker) => blocker.resolvedAt === null)
-        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)),
-    [workspace?.blockers],
+        .sort(
+          (left, right) =>
+            Number(right.blockerId === requestedBlockerId) -
+              Number(left.blockerId === requestedBlockerId) ||
+            right.updatedAt.localeCompare(left.updatedAt),
+        ),
+    [requestedBlockerId, workspace?.blockers],
   );
+  const focusedBlockerId =
+    openBlockers[0]?.blockerId === requestedBlockerId ? requestedBlockerId : undefined;
+  const agentMood = resolveMobileAgentMood({
+    threadStatus: agentThreadShell !== null ? resolveThreadListV2Status(agentThreadShell) : null,
+    hasOpenBlockers: openBlockers.length > 0,
+    activeWork,
+    onCall,
+    lastTurnFailed: agentThreadShell?.latestTurn?.state === "error",
+  });
 
   const followUpOnBlocker = async (blocker: VmAgentBlocker) => {
     if (!agent?.threadId || busyBlockerId !== null) return;
@@ -1183,6 +1280,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
 
   return (
     <ScrollView
+      ref={scrollRef}
       className="flex-1 bg-screen"
       contentInsetAdjustmentBehavior="automatic"
       showsHorizontalScrollIndicator={false}
@@ -1194,6 +1292,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
             agentId={agent.vmAgentId}
             avatarColor={agent.avatarColor}
             online={agentPresence(agent.status).online}
+            mood={agentMood}
             size={48}
           />
           <View className="min-w-0 flex-1">
@@ -1288,25 +1387,41 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         <AgentVoiceRow environmentId={environmentId} agent={agent} />
       </View>
       {openBlockers.length > 0 ? (
-        <View className="min-w-0 gap-3">
+        <View
+          className="min-w-0 gap-3"
+          onLayout={(event) => {
+            if (!focusedBlockerId || scrolledToBlocker.current === focusedBlockerId) return;
+            scrolledToBlocker.current = focusedBlockerId;
+            scrollRef.current?.scrollTo({
+              y: Math.max(0, event.nativeEvent.layout.y - 12),
+              animated: false,
+            });
+          }}
+        >
           <View className="min-w-0 flex-row items-center gap-2 px-1">
             <SymbolView name="hand.raised.fill" size={18} tintColor="#d97706" />
             <Text className="text-base font-t3-bold text-foreground">Waiting on you</Text>
           </View>
           {openBlockers.map((blocker) => {
             const isBusy = busyBlockerId === blocker.blockerId;
+            const blockerTitle = stripAgentStopToken(blocker.title) || "Waiting on you";
+            const blockerDetail = stripAgentStopToken(blocker.detail);
             return (
               <View
                 key={blocker.blockerId}
-                className="min-w-0 gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/8 p-4"
+                className={`min-w-0 gap-3 rounded-2xl border bg-amber-500/8 p-4 ${
+                  blocker.blockerId === focusedBlockerId
+                    ? "border-amber-500"
+                    : "border-amber-500/30"
+                }`}
               >
                 <View className="min-w-0 gap-1">
-                  <Text className="text-base font-t3-bold text-foreground">{blocker.title}</Text>
-                  <Text className="text-sm leading-5 text-foreground-muted">{blocker.detail}</Text>
+                  <Text className="text-base font-t3-bold text-foreground">{blockerTitle}</Text>
+                  <Text className="text-sm leading-5 text-foreground-muted">{blockerDetail}</Text>
                 </View>
                 <View className="min-w-0 flex-row flex-wrap gap-2">
                   <Pressable
-                    accessibilityLabel={`Follow up on ${blocker.title}`}
+                    accessibilityLabel={`Follow up on ${blockerTitle}`}
                     accessibilityRole="button"
                     className="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-50"
                     disabled={busyBlockerId !== null || agent.threadId === null}
@@ -1317,7 +1432,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
                     </Text>
                   </Pressable>
                   <Pressable
-                    accessibilityLabel={`Mark ${blocker.title} resolved`}
+                    accessibilityLabel={`Mark ${blockerTitle} resolved`}
                     accessibilityRole="button"
                     className="min-h-11 items-center justify-center rounded-xl border border-border bg-sheet px-4 disabled:opacity-50"
                     disabled={busyBlockerId !== null}
@@ -1326,7 +1441,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
                     <Text className="font-t3-bold text-foreground">Mark resolved</Text>
                   </Pressable>
                   <Pressable
-                    accessibilityLabel={`Dismiss ${blocker.title}`}
+                    accessibilityLabel={`Dismiss ${blockerTitle}`}
                     accessibilityRole="button"
                     className="min-h-11 items-center justify-center px-2 disabled:opacity-50"
                     disabled={busyBlockerId !== null}

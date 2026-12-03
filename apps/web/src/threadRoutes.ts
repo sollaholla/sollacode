@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  EnvironmentId,
   isOrchestratorThreadId,
-  type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -103,6 +103,68 @@ export function resolveThreadRouteTarget(
   return {
     kind: "draft",
     draftId: params.draftId as DraftId,
+  };
+}
+
+export function resolveAgentRouteParams(
+  params: Partial<Record<"environmentId" | "agentId", string | undefined>>,
+  primaryEnvironmentId: EnvironmentId | null,
+): { readonly environmentId: EnvironmentId; readonly agentId: string } | null {
+  if (!params.agentId) {
+    return null;
+  }
+  const environmentId = params.environmentId
+    ? EnvironmentId.make(params.environmentId)
+    : primaryEnvironmentId;
+  if (!environmentId) {
+    return null;
+  }
+  return { environmentId, agentId: params.agentId };
+}
+
+export type ArtifactRouteNavigationTarget =
+  | {
+      readonly to: "/$environmentId/$threadId";
+      readonly params: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+      readonly search: { readonly artifact?: string };
+      readonly replace: true;
+    }
+  | {
+      readonly to: "/agents/$environmentId/$agentId";
+      readonly params: { readonly environmentId: EnvironmentId; readonly agentId: string };
+      readonly search: { readonly artifact?: string };
+      readonly replace: true;
+    };
+
+/**
+ * Keeps `?artifact=` route updates on the current workspace route so opening or
+ * closing an artifact on an agent route does not unmount `AgentWorkspace` via a
+ * thread-route redirect.
+ */
+export function resolveArtifactRouteNavigation(input: {
+  readonly agentSurfaces: boolean;
+  readonly agentId: string | null;
+  readonly routeThreadRef: ScopedThreadRef;
+  readonly artifactId: string | null;
+}): ArtifactRouteNavigationTarget | null {
+  const search = input.artifactId ? { artifact: input.artifactId } : {};
+  if (input.agentSurfaces) {
+    if (!input.agentId) return null;
+    return {
+      to: "/agents/$environmentId/$agentId",
+      params: {
+        environmentId: input.routeThreadRef.environmentId,
+        agentId: input.agentId,
+      },
+      search,
+      replace: true,
+    };
+  }
+  return {
+    to: "/$environmentId/$threadId",
+    params: buildThreadRouteParams(input.routeThreadRef),
+    search,
+    replace: true,
   };
 }
 

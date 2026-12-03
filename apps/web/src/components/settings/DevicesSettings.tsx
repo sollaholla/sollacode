@@ -29,10 +29,10 @@ import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 const PLATFORM_ORDER: ReadonlyArray<DevicePlatform> = ["ios", "android"];
 
 /**
- * Settings → Devices: the iOS simulators and Android emulators on the
+ * Settings → Simulators: the iOS simulators and Android emulators on the
  * computer running Solla Code. Add any model the installed tools offer,
- * start or shut one down, or remove it. Devices are opened from the browser
- * panel in a chat.
+ * start or shut one down, or remove it. Devices are opened from the Simulator
+ * surface in a chat's right panel.
  */
 export function DevicesSettingsPanel() {
   const environmentId = usePrimaryEnvironmentId();
@@ -189,10 +189,10 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
           ) : null
         }
       >
-        <p className="mb-4 max-w-2xl px-3 text-sm leading-relaxed text-muted-foreground sm:px-4">
+        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
           Simulated iPhones, iPads, and Android phones that run on the computer running Solla Code.
-          Open one from the browser panel in any chat to see it live and use it with your mouse and
-          keyboard, from this computer or a connected phone.
+          Open one from the Simulator surface in any chat's right panel to see it live and use it
+          with your mouse and keyboard, from this computer or a connected phone.
         </p>
         {actionError ? (
           <Alert variant="error" className="mb-3">

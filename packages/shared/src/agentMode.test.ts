@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  AGENT_CONTINUE_PROMPT,
+  AGENT_CONTINUE_PROMPT_WITH_RULES,
+  AGENT_MODE_RULES,
   appendAgentStreamText,
   consumeAgentStopStreamDelta,
   containsAgentStopToken,
@@ -12,13 +13,30 @@ import {
   isTerminalProviderRefusal,
   sessionNeedsProviderReset,
   shouldAgentContinueAfterReply,
+  stripAgentStopToken,
 } from "./agentMode.ts";
 
 describe("AGENT_CONTINUE_PROMPT", () => {
   it("allows a clean stop while a configured scheduled task owns the remaining work", () => {
-    expect(AGENT_CONTINUE_PROMPT).toContain("active scheduled task");
-    expect(AGENT_CONTINUE_PROMPT).toContain("start a fresh turn automatically");
-    expect(AGENT_CONTINUE_PROMPT).toContain("instead of sending repeated waiting updates");
+    for (const rules of [AGENT_MODE_RULES, AGENT_CONTINUE_PROMPT_WITH_RULES]) {
+      expect(rules).toContain("active scheduled task");
+      expect(rules).toContain("start a fresh turn");
+      expect(rules).toContain("instead of sending repeated waiting updates");
+    }
+  });
+
+  it("keeps working while the person holds a browser tab the agent is using", () => {
+    expect(AGENT_MODE_RULES).toContain(
+      "The person taking over a browser tab you are working in is not a reason to stop",
+    );
+  });
+
+  it("stops the loop when the account is out of usage credits", () => {
+    // The loop kept nudging, and every unanswered nudge stayed in the request.
+    const refusal =
+      "You're out of usage credits. Switch to another model, or manage your usage limits.";
+    expect(isTerminalProviderRefusal(refusal)).toBe(true);
+    expect(shouldAgentContinueAfterReply(refusal)).toBe(false);
   });
 });
 
@@ -89,6 +107,29 @@ describe("consumeAgentStopStreamDelta", () => {
       "Starting with the stuck microphone and queued follow-ups/AGENT_STOP",
     );
     expect(result.emittedStop).toBe(false);
+  });
+
+  it("does not reconsider an inline mention when preceding prose leaves the stream tail", () => {
+    const first = consumeAgentStopStreamDelta(
+      INITIAL_AGENT_STOP_STREAM_STATE,
+      "The instructions explain " + "`AGENT_STOP` in a paragraph. ".padEnd(96, "x"),
+    );
+    const next = consumeAgentStopStreamDelta(first.state, " The reply continues.");
+
+    expect(first.emittedStop).toBe(false);
+    expect(next.emittedStop).toBe(false);
+    expect(next.delta).toBe(" The reply continues.");
+  });
+
+  it("preserves the line prefix when a mention is split across deltas", () => {
+    const first = consumeAgentStopStreamDelta(
+      INITIAL_AGENT_STOP_STREAM_STATE,
+      "The instructions explain" + " ".repeat(96) + "`AGENT_",
+    );
+    const next = consumeAgentStopStreamDelta(first.state, "STOP` in an example.");
+
+    expect(next.emittedStop).toBe(false);
+    expect(next.delta).toBe("STOP` in an example.");
   });
 });
 
@@ -215,6 +256,8 @@ describe("isProviderAuthenticationFailure", () => {
     "Not logged in",
     "Unauthorized: request rejected",
     "401 Unauthorized",
+    "⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.",
+    "UNAUTHENTICATED (code 401): Request had invalid authentication credentials.",
     "Invalid API key",
   ])("recognizes provider login failures: %s", (message) => {
     expect(isProviderAuthenticationFailure(message)).toBe(true);
@@ -278,6 +321,12 @@ describe("isProviderAuthenticationFailure", () => {
 });
 
 describe("emittedAgentStop (continuation stop-gate)", () => {
+  it("checks the full line prefix at the edge of the trailing search window", () => {
+    const mention = "`AGENT_STOP` in a paragraph. ".padEnd(300, "x");
+
+    expect(emittedAgentStop(`The instructions explain ${mention}`)).toBe(false);
+  });
+
   it("honors a terminal token exactly like the strict parser", () => {
     expect(emittedAgentStop("All done.\n\nAGENT_STOP")).toBe(true);
     expect(emittedAgentStop('Finished. "AGENT_STOP"')).toBe(true);
@@ -308,6 +357,17 @@ describe("emittedAgentStop (continuation stop-gate)", () => {
 });
 
 describe("shouldAgentContinueAfterReply", () => {
+  it("does not retry Antigravity credit and quota warnings stored as replies", () => {
+    expect(shouldAgentContinueAfterReply("⚠ Your AI credits balance is too low to continue.")).toBe(
+      false,
+    );
+    expect(
+      shouldAgentContinueAfterReply(
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 64h58m45s.",
+      ),
+    ).toBe(false);
+  });
+
   it("stops when the token is wrapped or trailed by a short postscript", () => {
     expect(shouldAgentContinueAfterReply("Complete. `AGENT_STOP`")).toBe(false);
     expect(shouldAgentContinueAfterReply("Complete. AGENT_STOP\n\nAll checks passed.")).toBe(false);
@@ -423,5 +483,42 @@ describe("sessionNeedsProviderReset", () => {
     expect(sessionNeedsProviderReset({ status: "ready", lastError: null })).toBe(false);
     expect(sessionNeedsProviderReset({ status: "stopped", lastError: null })).toBe(false);
     expect(sessionNeedsProviderReset(null)).toBe(false);
+  });
+});
+
+describe("stripAgentStopToken", () => {
+  it("strips standalone, wrapped, trailing, and inline AGENT_STOP tokens for notifications", () => {
+    expect(stripAgentStopToken("Build succeeded.\n\nAGENT_STOP")).toBe("Build succeeded.");
+    expect(stripAgentStopToken("All done! `AGENT_STOP`")).toBe("All done!");
+    expect(stripAgentStopToken("Finished AGENT_STOP Next step ready.")).toBe(
+      "Finished Next step ready.",
+    );
+    expect(stripAgentStopToken("Report ready (AGENT_STOP)")).toBe("Report ready");
+    expect(stripAgentStopToken("AGENT_STOP")).toBe("");
+    expect(stripAgentStopToken("Plain update without control token.")).toBe(
+      "Plain update without control token.",
+    );
+  });
+
+  it("preserves identifiers, paths, balanced wrappers, and paragraph breaks", () => {
+    expect(stripAgentStopToken("Fixed MY_AGENT_STOPWATCH timer bug")).toBe(
+      "Fixed MY_AGENT_STOPWATCH timer bug",
+    );
+    expect(stripAgentStopToken("Updated AGENT_STOP_TOKEN regex")).toBe(
+      "Updated AGENT_STOP_TOKEN regex",
+    );
+    expect(stripAgentStopToken("Audited queued follow-ups/AGENT_STOP")).toBe(
+      "Audited queued follow-ups/AGENT_STOP",
+    );
+    expect(stripAgentStopToken('Agent said "Done. AGENT_STOP" and left.')).toBe(
+      'Agent said "Done." and left.',
+    );
+    expect(stripAgentStopToken("Report ready (see logs; AGENT_STOP)")).toBe(
+      "Report ready (see logs;)",
+    );
+    expect(stripAgentStopToken("Finished **bold AGENT_STOP**")).toBe("Finished **bold**");
+    expect(stripAgentStopToken("Paragraph one AGENT_STOP\n\nParagraph two")).toBe(
+      "Paragraph one\n\nParagraph two",
+    );
   });
 });

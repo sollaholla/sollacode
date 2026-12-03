@@ -24,6 +24,8 @@ import {
   providerUsageDetailsSide,
   providerUsageExternalLink,
   providerUsageName,
+  providersForUsageStrip,
+  ProviderUsageAccountMeters,
   resolveProviderUsagePlacement,
   resolveUsageWindowElapsedPercent,
   resolveUsageWindowPaceDeltaMs,
@@ -1050,6 +1052,29 @@ describe("provider usage summaries", () => {
       ).toEqual(gemini);
     }
     expect(compactProviderUsageMetric(summary)).toEqual(gemini);
+  });
+
+  it("shows the AGY family window closest to running out, five-hour included", () => {
+    const provider = makeProvider("antigravity");
+    const summary = {
+      provider,
+      state: "available" as const,
+      reportedAt: null,
+      windows: [
+        { key: "gemini", label: "Gemini · Weekly", usedPercent: 0, resetAt: null },
+        { key: "gemini:five-hour", label: "Gemini · 5-hour", usedPercent: 2, resetAt: null },
+        {
+          key: "claude-gpt:five-hour",
+          label: "Claude and GPT · 5-hour",
+          usedPercent: 90,
+          resetAt: null,
+        },
+      ],
+    };
+    expect(compactProviderUsageMetric(summary)).toEqual({
+      label: "Gemini",
+      window: expect.objectContaining({ key: "gemini:five-hour", usedPercent: 2 }),
+    });
   });
 
   it("does not substitute another AGY pool when the displayed family is unreported", () => {
@@ -2807,5 +2832,53 @@ describe("Grok weekly usage", () => {
   it("still shows a genuine zero and a real percentage", () => {
     expect(windowsFor({ creditUsagePercent: 0, currentPeriod: period })[0]?.usedPercent).toBe(0);
     expect(windowsFor({ creditUsagePercent: 52, currentPeriod: period })[0]?.usedPercent).toBe(52);
+  });
+});
+
+describe("several Claude logins", () => {
+  const login = (instanceId: string, displayName: string): ServerProvider => ({
+    ...makeProvider("claudeAgent"),
+    instanceId: ProviderInstanceId.make(instanceId),
+    displayName,
+  });
+  const main = login("claudeAgent", "Claude");
+  const second = login("claude_account_2", "Claude 2");
+  const codex = makeProvider("codex");
+
+  it("keeps one strip slot: the chat's login, else the main one", () => {
+    const providers = [main, second, codex];
+    expect(
+      providersForUsageStrip(providers, { instanceId: second.instanceId, model: "claude-opus" }),
+    ).toEqual([second, codex]);
+    expect(providersForUsageStrip(providers, null)).toEqual([main, codex]);
+    expect(providersForUsageStrip([main, codex], null)).toEqual([main, codex]);
+  });
+
+  it("names a second login after itself", () => {
+    expect(providerUsageName(main)).toBe("Claude");
+    expect(providerUsageName(second)).toBe("Claude 2");
+  });
+
+  it("shows each reported limit of a login as its own meter", () => {
+    const [summary] = deriveProviderUsageSummaries(
+      [
+        {
+          ...second,
+          accountUsageReportedAt: "2026-07-29T15:00:00.000Z",
+          accountUsage: {
+            rate_limits_available: true,
+            rate_limits: { seven_day: { utilization: 34, resets_at: "2026-08-03T00:00:00Z" } },
+          },
+        },
+      ],
+      [],
+      {},
+      Date.parse("2026-07-29T15:01:00.000Z"),
+    );
+    const html = renderToStaticMarkup(<ProviderUsageAccountMeters summary={summary!} />);
+    expect(html).toContain("Weekly");
+    expect(html).toContain("34%");
+    // No Fable reading, so no Fable meter.
+    expect(html).not.toContain("Fable");
   });
 });

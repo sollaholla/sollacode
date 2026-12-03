@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveToolActivityPresentation, normalizeOpenCodeToolPayload } from "./toolActivity.ts";
+import { deriveToolActivityPresentation, normalizeToolActivityPayload } from "./toolActivity.ts";
+
+it("keeps command output beyond the activity preview for saved and live Antigravity steps", () => {
+  const output = "line of output\n".repeat(50);
+  expect(
+    normalizeToolActivityPayload({
+      detail: output.slice(0, 180),
+      data: { name: "run_command", arguments: { CommandLine: "run-tests" }, output },
+    }),
+  ).toMatchObject({
+    itemType: "command_execution",
+    title: "Run command",
+    detail: output.trimEnd(),
+    data: { command: "run-tests" },
+  });
+});
 
 describe("OpenCode tool payloads", () => {
   it.each([
@@ -14,9 +29,9 @@ describe("OpenCode tool payloads", () => {
       metadata: { exit },
       output,
     };
-    const payload = normalizeOpenCodeToolPayload({ data: { tool: "bash", state } });
+    const payload = normalizeToolActivityPayload({ data: { tool: "bash", state } });
     expect(payload).toMatchObject({ status, data: { command: "run-tests", state } });
-    expect(payload.data.state).toBe(state);
+    expect(payload.data?.state).toBe(state);
   });
 
   it("extracts edit paths without duplicating the edit body", () => {
@@ -25,7 +40,7 @@ describe("OpenCode tool payloads", () => {
       input: { filePath: "/project/src/model.ts", oldString: "before", newString: "after" },
       output: "Edit applied successfully.",
     };
-    expect(normalizeOpenCodeToolPayload({ data: { tool: "edit", state } })).toEqual({
+    expect(normalizeToolActivityPayload({ data: { tool: "edit", state } })).toEqual({
       status: "completed",
       data: { tool: "edit", state, changes: [{ path: "/project/src/model.ts" }] },
     });
@@ -33,7 +48,7 @@ describe("OpenCode tool payloads", () => {
 
   it("retains explicit tool errors and extracts multiple patch paths", () => {
     expect(
-      normalizeOpenCodeToolPayload({
+      normalizeToolActivityPayload({
         data: {
           tool: "apply_patch",
           state: {
@@ -51,9 +66,9 @@ describe("OpenCode tool payloads", () => {
 
   it("preserves other provider payloads and pending OpenCode tool status", () => {
     const other = { data: { item: { command: "run-tests" } } };
-    expect(normalizeOpenCodeToolPayload(other)).toBe(other);
+    expect(normalizeToolActivityPayload(other)).toBe(other);
     expect(
-      normalizeOpenCodeToolPayload({
+      normalizeToolActivityPayload({
         data: { tool: "bash", state: { status: "running", input: { command: "run-tests" } } },
       }),
     ).toMatchObject({ status: "inProgress" });

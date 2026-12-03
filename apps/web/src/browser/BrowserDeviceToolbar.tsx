@@ -27,6 +27,11 @@ import { BROWSER_DEVICE_TOOLBAR_HEIGHT, resizeFreeformViewport } from "./browser
 import { commitViewportAndAspectRatio } from "./browserDeviceToolbarState";
 
 const RESPONSIVE_VALUE = "responsive";
+const PRESET_CATEGORIES = ["Desktop", "Tablet", "Phone"] as const;
+const PRESETS_BY_CATEGORY = PRESET_CATEGORIES.map((category) => ({
+  category,
+  presets: PREVIEW_VIEWPORT_PRESETS.filter((preset) => preset.category === category),
+})).filter((group) => group.presets.length > 0);
 const SELECT_ITEMS = [
   { value: RESPONSIVE_VALUE, label: "Responsive" },
   ...PREVIEW_VIEWPORT_PRESETS.map((preset) => ({ value: preset.id, label: preset.label })),
@@ -221,19 +226,21 @@ export function BrowserDeviceToolbar({
         </SelectTrigger>
         <SelectPopup align="start" alignItemWithTrigger={false} className="min-w-64">
           <SelectItem value={RESPONSIVE_VALUE}>Responsive</SelectItem>
-          <SelectGroup>
-            <SelectGroupLabel>Standard</SelectGroupLabel>
-            {PREVIEW_VIEWPORT_PRESETS.map((preset) => (
-              <SelectItem key={preset.id} value={preset.id}>
-                <span className="flex w-full items-center justify-between gap-5">
-                  <span>{preset.label}</span>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {preset.detail}
+          {PRESETS_BY_CATEGORY.map((group) => (
+            <SelectGroup key={group.category}>
+              <SelectGroupLabel>{group.category}</SelectGroupLabel>
+              {group.presets.map((preset) => (
+                <SelectItem key={preset.id} value={preset.id}>
+                  <span className="flex w-full items-center justify-between gap-5">
+                    <span>{preset.label}</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {preset.detail}
+                    </span>
                   </span>
-                </span>
-              </SelectItem>
-            ))}
-          </SelectGroup>
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          ))}
         </SelectPopup>
       </Select>
 

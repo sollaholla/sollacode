@@ -1,18 +1,22 @@
 "use client";
 
+import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  type DesktopPreviewColorScheme,
   FILL_PREVIEW_VIEWPORT,
   PreviewTabId,
   type PreviewViewportSetting,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLinkIcon, LoaderCircleIcon, ShieldAlertIcon } from "lucide-react";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { useComposerHandleContext } from "~/composerHandleContext";
+import { shortcutLabelForCommand } from "~/keybindings";
 import { previewAnnotationScreenshotFile } from "~/lib/previewAnnotation";
 import { ensureLocalApi } from "~/localApi";
 import {
@@ -22,8 +26,8 @@ import {
 } from "~/previewStateStore";
 import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
 import { useEnvironment, useEnvironmentHttpBaseUrl } from "~/state/environments";
-import { useThreadShell } from "~/state/entities";
 import { previewEnvironment } from "~/state/preview";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { selectThreadPreviewMiniPlayer, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -32,6 +36,8 @@ import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
 import { openPreviewSession } from "./openPreviewSession";
 import { PreviewChromeRow } from "./PreviewChromeRow";
+import { PreviewDiagnosticsDrawer } from "./PreviewDiagnosticsDrawer";
+import { countPreviewDiagnosticIssues } from "./previewDiagnosticsFormat";
 import { formatPreviewUrl } from "./previewUrlPresentation";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu } from "./PreviewMoreMenu";
@@ -54,10 +60,16 @@ import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { previewControllerFromAgentControl } from "./previewTabAgentIndicator";
+import {
+  PreviewAgentControlCover,
+  PreviewControlChip,
+  PreviewControlOwner,
+  previewControlChipState,
+  usePreviewTabControl,
+} from "./PreviewTabControl";
 import { PreviewAccountPrompts } from "./PreviewAccountPrompts";
 import { PreviewDownloadApprovalPrompt } from "./PreviewDownloadApprovalPrompt";
 import { PreviewDownloadNotice } from "./PreviewDownloadNotice";
-import { cn } from "~/lib/utils";
 import {
   findActiveBrowserRecordingRuntimeTabId,
   startBrowserRecording,
@@ -76,21 +88,46 @@ interface Props {
   tabId?: string | null;
   configuredUrls?: ReadonlyArray<string> | undefined;
   visible: boolean;
+  /** When two browser tabs are docked side-by-side, only the focused or primary pane handles global preview shortcuts. */
+  isPrimaryActionTarget?: boolean;
 }
 
 const localApi = typeof window === "undefined" ? null : ensureLocalApi();
+const mountedVisiblePreviewRoots = new Map<string, HTMLElement | null>();
+let lastInteractedPreviewInstanceId: string | null = null;
+let previewInstanceSeq = 0;
+
+const NEXT_COLOR_SCHEME: Record<DesktopPreviewColorScheme, DesktopPreviewColorScheme> = {
+  system: "light",
+  light: "dark",
+  dark: "system",
+};
+const EMPTY_CONSOLE_ENTRIES = Object.freeze([]);
+const EMPTY_NETWORK_ENTRIES = Object.freeze([]);
+const PREVIEW_SHORTCUT_CONTEXT = { context: { previewFocus: true } } as const;
 
 /**
  * Single-tab preview surface: chrome row on top, one webview below, empty
  * state when no session exists for the thread.
  */
-export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, visible }: Props) {
+export function PreviewView({
+  threadRef,
+  tabId: requestedTabId,
+  configuredUrls,
+  visible,
+  isPrimaryActionTarget = true,
+}: Props) {
+  const [instanceId] = useState(() => `preview-view:${++previewInstanceSeq}`);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [focusUrlNonce, setFocusUrlNonce] = useState<number | undefined>(undefined);
   const [pickActive, setPickActive] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [checkingVerification, setCheckingVerification] = useState(false);
   const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
   const pickActiveRef = useRef(false);
   const isMountedRef = useRef(true);
+  const composerHandleRef = useComposerHandleContext();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const previewState = useThreadPreviewState(threadRef);
   const miniPlayer = usePreviewMiniPlayerStore((state) =>
     selectThreadPreviewMiniPlayer(state.byThreadKey, threadRef),
@@ -101,7 +138,6 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
   const locallyHosted =
     isElectron && environment !== null && isDesktopOwnedConnectionTarget(environment.entry.target);
   const localPreviewBridge = locallyHosted ? previewBridge : undefined;
-  const thread = useThreadShell(threadRef);
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const open = useAtomCommand(previewEnvironment.open);
   const resize = useAtomCommand(previewEnvironment.resize, "preview viewport resize");
@@ -142,6 +178,42 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
   const controller =
     desktopOverlay?.controller ??
     previewControllerFromAgentControl(snapshot?.agentControl).controller;
+  // Who may act on the page: the server's explicit controller, not the
+  // desktop's per-command `controller` above (which also reads "agent" while
+  // a phone's taps run, since those execute as automation).
+  const tabControl = usePreviewTabControl({ threadRef, tabId, snapshot });
+  const takeOverTab = tabControl.takeOver;
+  const coverShown = Boolean(
+    tabControl.view === "agent" && runtimeTabId && snapshot && !showEmptyState && !isUnreachable,
+  );
+  // Matches the branch below that shows the desktop's tab through RemoteBrowserFrame.
+  const remoteFrameShown = Boolean(
+    runtimeTabId && snapshot && !showEmptyState && !locallyHosted && tabId,
+  );
+  const controlChipState = previewControlChipState({
+    view: tabControl.view,
+    driver: controller,
+    covered: coverShown,
+  });
+  const controlChip =
+    controlChipState === null ? null : (
+      <PreviewControlChip
+        state={controlChipState}
+        onGiveBack={tabControl.giveBack}
+        owner={
+          controlChipState.kind === "agent" && snapshot?.controllerThreadId ? (
+            <PreviewControlOwner
+              browserThread={threadRef}
+              controllingThreadId={snapshot.controllerThreadId}
+              startedAt={snapshot.agentControlStartedAt}
+            />
+          ) : null
+        }
+      />
+    );
+  const controlCover = coverShown ? (
+    <PreviewAgentControlCover key={tabId} onTakeOver={tabControl.takeOver} />
+  ) : null;
   const loadProgress = useLoadingProgress(loading);
   const displayUrl =
     url && environment && environmentHttpBaseUrl
@@ -172,13 +244,17 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     lastChromeActivityMs.current = Date.now();
     void reportActivity({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, tabId, interacted: true },
+      // Using the browser's own controls keeps a takeover's hold alive too.
+      input: { threadId: threadRef.threadId, tabId, interacted: true, pageInput: true },
     });
   }, [reportActivity, tabId, threadRef.environmentId, threadRef.threadId]);
   const remoteInput = useAtomCommand(previewEnvironment.remoteInput, { reportFailure: false });
 
   const navigateToResolvedUrl = useCallback(
     async (resolvedUrl: string) => {
+      // Navigating from the browser's own controls is taking the tab: the
+      // desktop path never passes through the server, so say so first.
+      takeOverTab();
       if (runtimeTabId && localPreviewBridge) {
         // Drive the webview imperatively; `usePreviewBridge` mirrors the
         // resolved URL back to the server so other clients stay in sync.
@@ -203,7 +279,7 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
         });
       }
     },
-    [localPreviewBridge, open, remoteInput, runtimeTabId, tabId, threadRef],
+    [localPreviewBridge, open, remoteInput, runtimeTabId, tabId, takeOverTab, threadRef],
   );
 
   const handleSubmitUrl = useCallback(
@@ -247,12 +323,13 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
 
   const handleRefresh = useCallback(() => {
     if (humanVerification) return;
+    takeOverTab();
     if (localPreviewBridge && runtimeTabId) {
       void localPreviewBridge.refresh(runtimeTabId);
       return;
     }
     dispatchRemoteHistory("reload");
-  }, [dispatchRemoteHistory, humanVerification, localPreviewBridge, runtimeTabId]);
+  }, [dispatchRemoteHistory, humanVerification, localPreviewBridge, runtimeTabId, takeOverTab]);
 
   const handleCheckHumanVerification = useCallback(async () => {
     const bridge = localPreviewBridge;
@@ -362,7 +439,32 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     [resize, tabId, threadRef],
   );
 
-  const handleToggleDeviceToolbar = () => {
+  const consoleEntries = desktopOverlay?.consoleEntries ?? EMPTY_CONSOLE_ENTRIES;
+  const networkEntries = desktopOverlay?.networkEntries ?? EMPTY_NETWORK_ENTRIES;
+  const diagnosticCounts = useMemo(
+    () => countPreviewDiagnosticIssues(consoleEntries, networkEntries),
+    [consoleEntries, networkEntries],
+  );
+  const shortcutPlatform = typeof navigator !== "undefined" ? navigator.platform : "";
+  const pickShortcutLabel = shortcutLabelForCommand(keybindings, "preview.pickElement", {
+    ...PREVIEW_SHORTCUT_CONTEXT,
+    platform: shortcutPlatform,
+  });
+  const deviceToolbarShortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    "preview.toggleDeviceToolbar",
+    { ...PREVIEW_SHORTCUT_CONTEXT, platform: shortcutPlatform },
+  );
+  const diagnosticsShortcutLabel = shortcutLabelForCommand(keybindings, "preview.toggleConsole", {
+    ...PREVIEW_SHORTCUT_CONTEXT,
+    platform: shortcutPlatform,
+  });
+  const devToolsShortcutLabel = shortcutLabelForCommand(keybindings, "preview.toggleDevTools", {
+    ...PREVIEW_SHORTCUT_CONTEXT,
+    platform: shortcutPlatform,
+  });
+
+  const handleToggleDeviceToolbar = useCallback(() => {
     if (!runtimeTabId) return;
     if (viewport._tag !== "fill") {
       void commitBrowserViewportChange(runtimeTabId, FILL_PREVIEW_VIEWPORT).catch(() => undefined);
@@ -375,7 +477,61 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     void commitBrowserViewportChange(runtimeTabId, { _tag: "freeform", ...responsiveSize }).catch(
       () => undefined,
     );
-  };
+  }, [desktopOverlay?.zoomFactor, panelRect, runtimeTabId, viewport._tag]);
+
+  const handleCycleColorScheme = useCallback(() => {
+    if (!localPreviewBridge || !runtimeTabId) return;
+    takeOverTab();
+    const current = desktopOverlay?.colorScheme ?? "system";
+    const next = NEXT_COLOR_SCHEME[current];
+    void localPreviewBridge.setColorScheme(runtimeTabId, next).catch(() => undefined);
+  }, [desktopOverlay?.colorScheme, localPreviewBridge, runtimeTabId, takeOverTab]);
+
+  const handleToggleDevTools = useCallback(() => {
+    if (!localPreviewBridge || !runtimeTabId) return;
+    const operation = localPreviewBridge.toggleDevTools ?? localPreviewBridge.openDevTools;
+    void operation(runtimeTabId).catch(() => undefined);
+  }, [localPreviewBridge, runtimeTabId]);
+
+  const handleToggleDiagnostics = useCallback(() => {
+    setDiagnosticsOpen((open) => !open);
+  }, []);
+
+  const handleClearDiagnostics = useCallback(() => {
+    if (!localPreviewBridge || !runtimeTabId) return;
+    void localPreviewBridge.clearDiagnostics?.(runtimeTabId).catch(() => undefined);
+  }, [localPreviewBridge, runtimeTabId]);
+
+  const handleSendDiagnosticsToAgent = useCallback(
+    (markdown: string) => {
+      const store =
+        typeof useComposerDraftStore.getState === "function"
+          ? useComposerDraftStore.getState()
+          : null;
+      const existing =
+        composerHandleRef?.current?.readSnapshot().value ??
+        store?.getComposerDraft(threadRef)?.prompt ??
+        "";
+      const leadingSeparator =
+        existing.length === 0
+          ? ""
+          : existing.endsWith("\n\n")
+            ? ""
+            : existing.endsWith("\n")
+              ? "\n"
+              : "\n\n";
+      const inserted =
+        composerHandleRef?.current?.insertTextAtEnd(`${leadingSeparator}${markdown}\n`) ?? false;
+      if (!inserted && store) {
+        store.setPrompt(threadRef, `${existing}${leadingSeparator}${markdown}\n`);
+      }
+      toastManager.add({
+        type: "success",
+        title: "Added browser diagnostics to composer",
+      });
+    },
+    [composerHandleRef, threadRef],
+  );
 
   useEffect(() => {
     if (!runtimeTabId) return;
@@ -383,20 +539,22 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
   }, [handleViewportChange, runtimeTabId]);
 
   const handleBack = useCallback(() => {
+    takeOverTab();
     if (localPreviewBridge && runtimeTabId) {
       void localPreviewBridge.goBack(runtimeTabId);
       return;
     }
     dispatchRemoteHistory("back");
-  }, [dispatchRemoteHistory, localPreviewBridge, runtimeTabId]);
+  }, [dispatchRemoteHistory, localPreviewBridge, runtimeTabId, takeOverTab]);
 
   const handleForward = useCallback(() => {
+    takeOverTab();
     if (localPreviewBridge && runtimeTabId) {
       void localPreviewBridge.goForward(runtimeTabId);
       return;
     }
     dispatchRemoteHistory("forward");
-  }, [dispatchRemoteHistory, localPreviewBridge, runtimeTabId]);
+  }, [dispatchRemoteHistory, localPreviewBridge, runtimeTabId, takeOverTab]);
 
   const handleOpenInBrowser = useCallback(() => {
     if (!localApi || !url) return;
@@ -431,7 +589,7 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     (record: boolean) => {
       if (!localPreviewBridge || !runtimeTabId || !tabId) return;
       const bridge = localPreviewBridge;
-      if (recordingRuntimeTabId) {
+      if (record && recordingRuntimeTabId) {
         void stopBrowserRecording(recordingRuntimeTabId).then(
           (artifact) => {
             if (!artifact) return;
@@ -666,6 +824,10 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     [localPreviewBridge, recordingRuntimeTabId, runtimeTabId, tabId, threadRef],
   );
 
+  const handleRecord = useCallback(() => {
+    handleCapture(true);
+  }, [handleCapture]);
+
   const handlePickElement = useCallback(() => {
     if (!localPreviewBridge || !runtimeTabId) return;
     if (pickActiveRef.current) {
@@ -737,11 +899,57 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
     };
   }, [localPreviewBridge, runtimeTabId]);
 
+  useEffect(() => {
+    if (!visible) return;
+    mountedVisiblePreviewRoots.set(instanceId, rootRef.current);
+    return () => {
+      mountedVisiblePreviewRoots.delete(instanceId);
+      if (lastInteractedPreviewInstanceId === instanceId) {
+        lastInteractedPreviewInstanceId = null;
+      }
+    };
+  }, [instanceId, visible]);
+
+  const canUseDiagnostics = Boolean(localPreviewBridge && tabId && !showEmptyState);
+
   // Subscribe only while visible; `toggle-panel` is owned by ChatView's
   // URL-aware handler regardless of whether the panel is currently mounted.
   useEffect(() => {
     if (!visible) return;
     return subscribePreviewAction((action) => {
+      let isTarget = true;
+      if (mountedVisiblePreviewRoots.size > 1) {
+        const activeElement = typeof document !== "undefined" ? document.activeElement : null;
+        const focusedWebviewTabId =
+          activeElement instanceof Element
+            ? (activeElement.closest("[data-preview-tab]")?.getAttribute("data-preview-tab") ??
+              null)
+            : null;
+        if (focusedWebviewTabId !== null) {
+          isTarget = runtimeTabId === focusedWebviewTabId;
+        } else {
+          let focusedInstanceId: string | null = null;
+          if (activeElement !== null) {
+            for (const [candidateId, candidateRoot] of mountedVisiblePreviewRoots) {
+              if (candidateRoot?.contains(activeElement)) {
+                focusedInstanceId = candidateId;
+                break;
+              }
+            }
+          }
+          if (focusedInstanceId !== null) {
+            isTarget = focusedInstanceId === instanceId;
+          } else if (
+            lastInteractedPreviewInstanceId !== null &&
+            mountedVisiblePreviewRoots.has(lastInteractedPreviewInstanceId)
+          ) {
+            isTarget = lastInteractedPreviewInstanceId === instanceId;
+          } else {
+            isTarget = isPrimaryActionTarget;
+          }
+        }
+      }
+      if (!isTarget) return;
       switch (action) {
         case "refresh":
           handleRefresh();
@@ -758,18 +966,65 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
         case "reset-zoom":
           handleResetZoom();
           return;
+        case "pick-element":
+          if (localPreviewBridge && tabId && !isUnreachable) handlePickElement();
+          return;
+        case "toggle-device-toolbar":
+          if (localPreviewBridge && tabId && desktopOverlay?.hasWebContents) {
+            handleToggleDeviceToolbar();
+          }
+          return;
+        case "toggle-devtools":
+          if (localPreviewBridge && tabId && desktopOverlay?.hasWebContents) {
+            handleToggleDevTools();
+          }
+          return;
+        case "toggle-console":
+          if (canUseDiagnostics || diagnosticsOpen) {
+            handleToggleDiagnostics();
+          }
+          return;
         case "toggle-panel":
           return;
       }
     });
-  }, [handleRefresh, handleResetZoom, handleZoomIn, handleZoomOut, visible]);
+  }, [
+    canUseDiagnostics,
+    desktopOverlay?.hasWebContents,
+    diagnosticsOpen,
+    handlePickElement,
+    handleRefresh,
+    handleResetZoom,
+    handleToggleDeviceToolbar,
+    handleToggleDevTools,
+    handleToggleDiagnostics,
+    handleZoomIn,
+    handleZoomOut,
+    instanceId,
+    isPrimaryActionTarget,
+    isUnreachable,
+    localPreviewBridge,
+    runtimeTabId,
+    tabId,
+    visible,
+  ]);
 
   return (
     <div
+      ref={rootRef}
       className="flex min-h-0 flex-1 flex-col bg-background"
       data-thread-key={scopedThreadKey(threadRef)}
-      onPointerDownCapture={reportChromeActivity}
-      onKeyDownCapture={reportChromeActivity}
+      onPointerDownCapture={() => {
+        lastInteractedPreviewInstanceId = instanceId;
+        reportChromeActivity();
+      }}
+      onFocusCapture={() => {
+        lastInteractedPreviewInstanceId = instanceId;
+      }}
+      onKeyDownCapture={() => {
+        lastInteractedPreviewInstanceId = instanceId;
+        reportChromeActivity();
+      }}
     >
       <PreviewChromeRow
         url={url}
@@ -786,6 +1041,7 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
         onCapture={localPreviewBridge && tabId ? handleCapture : undefined}
+        onRecord={localPreviewBridge && tabId ? handleRecord : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={localPreviewBridge && tabId ? handlePictureInPicture : undefined}
@@ -800,6 +1056,23 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
         pickDisabledReason={
           isUnreachable ? "Page didn't load — pick unavailable until the page renders" : undefined
         }
+        pickShortcutLabel={pickShortcutLabel}
+        onToggleDeviceToolbar={localPreviewBridge && tabId ? handleToggleDeviceToolbar : undefined}
+        deviceToolbarActive={viewport._tag !== "fill"}
+        deviceToolbarDisabled={!desktopOverlay?.hasWebContents}
+        deviceToolbarShortcutLabel={deviceToolbarShortcutLabel}
+        colorScheme={desktopOverlay?.colorScheme ?? "system"}
+        onCycleColorScheme={localPreviewBridge && tabId ? handleCycleColorScheme : undefined}
+        colorSchemeDisabled={!desktopOverlay?.hasWebContents}
+        onToggleDiagnostics={localPreviewBridge && tabId ? handleToggleDiagnostics : undefined}
+        diagnosticsOpen={diagnosticsOpen}
+        diagnosticsErrorCount={diagnosticCounts.totalErrorCount}
+        diagnosticsDisabled={!diagnosticsOpen && !canUseDiagnostics}
+        diagnosticsShortcutLabel={diagnosticsShortcutLabel}
+        onToggleDevTools={localPreviewBridge && tabId ? handleToggleDevTools : undefined}
+        devToolsOpen={desktopOverlay?.devToolsOpen ?? false}
+        devToolsDisabled={!desktopOverlay?.hasWebContents}
+        devToolsShortcutLabel={devToolsShortcutLabel}
         trailingActions={
           localPreviewBridge ? (
             <PreviewMoreMenu
@@ -810,8 +1083,11 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
               colorScheme={desktopOverlay?.colorScheme ?? "system"}
               deviceToolbarVisible={viewport._tag !== "fill"}
               onToggleDeviceToolbar={handleToggleDeviceToolbar}
+              devToolsOpen={desktopOverlay?.devToolsOpen ?? false}
+              onToggleDevTools={handleToggleDevTools}
               nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
               onNativePictureInPicture={handleNativePictureInPicture}
+              onPageAction={takeOverTab}
             />
           ) : null
         }
@@ -836,6 +1112,13 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
               threadRef={threadRef}
               tabId={tabId}
               agentControl={snapshot.agentControl ?? "none"}
+              inputBlocked={tabControl.view === "agent"}
+              pageOverlay={
+                <>
+                  {controlCover}
+                  {controlChip}
+                </>
+              }
               visible={visible && !isUnreachable}
               className="absolute inset-0 h-full w-full"
               onOpenInNewTab={(url) => void handleOpenRemoteInNewTab(url)}
@@ -848,7 +1131,6 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
             configuredUrls={configuredUrls}
             recentlySeenUrls={previewState.recentlySeenUrls}
             onOpenUrl={(next) => void handleOpenServerUrl(next)}
-            onOpenDeviceUrl={(next) => void handleSubmitUrl(next)}
           />
         ) : null}
         {snapshot && desktopOverlay ? (
@@ -872,24 +1154,11 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
             controller={controller === "waiting-for-user" ? "none" : controller}
           />
         ) : null}
-        {controller !== "none" ? (
-          <div
-            className={cn(
-              "pointer-events-none absolute left-3 top-3 z-40 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-sm backdrop-blur",
-              // Amber for the held state: it is the one of the three that means
-              // something is being blocked, and a neutral chip read as ordinary
-              // status rather than "the agent is stopped, waiting on you".
-              controller === "waiting-for-user"
-                ? "border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-300"
-                : "border-border/70 bg-background/90",
-            )}
-          >
-            {controller === "agent"
-              ? "Agent controlling browser"
-              : controller === "waiting-for-user"
-                ? "Agent paused — waiting for typing or clicking to stop"
-                : "Human control"}
-          </div>
+        {!remoteFrameShown ? (
+          <>
+            {controlCover}
+            {controlChip}
+          </>
         ) : null}
         {humanVerification ? (
           <div className="absolute inset-x-3 top-3 z-50 mx-auto max-w-2xl rounded-xl border border-amber-500/40 bg-background/95 p-3 shadow-xl backdrop-blur">
@@ -959,6 +1228,16 @@ export function PreviewView({ threadRef, tabId: requestedTabId, configuredUrls, 
           </div>
         ) : null}
       </div>
+      {diagnosticsOpen && canUseDiagnostics ? (
+        <PreviewDiagnosticsDrawer
+          pageUrl={url}
+          consoleEntries={consoleEntries}
+          networkEntries={networkEntries}
+          onClear={handleClearDiagnostics}
+          onSendToAgent={handleSendDiagnosticsToAgent}
+          onClose={() => setDiagnosticsOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import {
   resolveUserInputDeferral,
   shouldReclaimGuestKeyForApp,
   USER_INPUT_DEFERRAL_MS,
-} from "./Manager.ts";
+} from "./userInputDeferral.ts";
 
 /**
  * The regression this exists for: an agent click or keystroke landing while the

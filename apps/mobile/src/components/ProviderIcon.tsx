@@ -1,5 +1,9 @@
+import { IconPlug } from "@tabler/icons-react-native";
+import { Image } from "expo-image";
 import { useColorScheme } from "react-native";
 import { Circle, Path, Svg } from "react-native-svg";
+
+const ANTIGRAVITY_ICON = require("../../../../assets/providers/antigravity.png");
 
 type ProviderIconProps = {
   readonly provider: string | null | undefined;
@@ -10,6 +14,12 @@ export function ProviderIcon(props: ProviderIconProps) {
   const isDarkMode = useColorScheme() === "dark";
   const size = props.size ?? 16;
   const mono = isDarkMode ? "#e5e5e5" : "#171717";
+
+  if (props.provider === "antigravity") {
+    return (
+      <Image source={ANTIGRAVITY_ICON} contentFit="contain" style={{ width: size, height: size }} />
+    );
+  }
 
   if (props.provider === "claudeAgent") {
     return (
@@ -98,7 +108,10 @@ export function ProviderIcon(props: ProviderIconProps) {
     );
   }
 
-  // codex (and unknown drivers)
+  if (props.provider && props.provider !== "codex") {
+    return <IconPlug size={size} color={mono} />;
+  }
+
   return (
     <Svg width={size} height={size} viewBox="0 0 256 260" fill="none">
       <Path

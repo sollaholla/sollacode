@@ -24,6 +24,7 @@ import {
   buildSelectOptionDescriptor,
   buildServerProvider,
   customModelCapabilitiesFrom,
+  DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseGenericCliVersion,
   providerModelsFromSettings,
@@ -52,7 +53,7 @@ const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [],
 });
 
-const VERSION_PROBE_TIMEOUT_MS = 4_000;
+const VERSION_PROBE_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 /** Initialize + authenticate only. `session/new` is not part of this budget. */
 const GROK_ACP_MODEL_DISCOVERY_TIMEOUT_MS = 30_000;
 

@@ -622,6 +622,37 @@ describe("GPT-Live routes and mute", () => {
     );
   });
 
+  it("retries a leased call's start whose answer was lost, as the same attempt", async () => {
+    const f = fixture(
+      {},
+      {
+        live: {
+          sessionPath: "/api/agents/call/session",
+          releasePath: "/api/agents/call/session/release",
+          delegationPath: "/api/agents/call/delegation",
+          startBody: () => ({ callId: "call-1", history: [] }),
+          heartbeat: { path: "/api/agents/call/session/heartbeat", everySeconds: 15 },
+        },
+      },
+    );
+    const answer = f.fetchMock.getMockImplementation()!;
+    f.fetchMock.mockImplementationOnce(async () => {
+      throw new TypeError("Load failed");
+    });
+    const starting = f.session.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    f.fetchMock.mockImplementation(answer);
+    await f.negotiating;
+    f.event({ type: "session.started" });
+    await starting;
+    const starts = f.fetchMock.mock.calls.filter(([url]) => url.endsWith("/call/session"));
+    expect(starts).toHaveLength(2);
+    const [first, second] = starts.map(([, init]) => JSON.parse(String(init.body)));
+    expect(first.attemptId).toEqual(expect.any(String));
+    expect(second).toEqual(first);
+    expect(f.session.state).toBe("listening");
+  });
+
   it("fails the start, without creating a session, when the start body rejects", async () => {
     const errors = vi.fn();
     const f = fixture(

@@ -11,9 +11,10 @@ import { BACKGROUND_TASK_STALE_AFTER_MS } from "@t3tools/shared/backgroundTasks"
  */
 
 /**
- * A "running" task that has not reported in this long is downgraded to
- * `stale`; see BACKGROUND_TASK_STALE_AFTER_MS. Shared with the thread summary
- * so this panel and the sidebar agree on what is still running.
+ * A "running" task that has not reported in this long is no longer treated as
+ * live and auto-dismisses from the panel; see BACKGROUND_TASK_STALE_AFTER_MS.
+ * Shared with the thread summary so this panel and the sidebar agree on what
+ * is still running.
  */
 export const PROVIDER_TASK_STALE_AFTER_MS = BACKGROUND_TASK_STALE_AFTER_MS;
 
@@ -28,21 +29,15 @@ export const PROVIDER_TASK_STALE_AFTER_MS = BACKGROUND_TASK_STALE_AFTER_MS;
 export const PROVIDER_TASK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long a failed task stays listed after its last event.
- *
- * Completed and stopped tasks leave the list as soon as they finish: they have
- * answered their question, and the owner asked for them to clear themselves
- * rather than linger (they used to stay ten minutes). The transcript keeps the
- * record. A failure holds on, because a failure the user has not noticed yet
- * is the one finished state that still needs them.
+ * Completed, stopped, and failed tasks leave the list as soon as they finish:
+ * they are already recorded in the thread transcript / work log, and keeping
+ * finished rows on the composer chip gets noisy.
  */
-export const PROVIDER_TASK_FAILED_RETENTION_MS = 60 * 60 * 1000;
+export const PROVIDER_TASK_FAILED_RETENTION_MS = 0;
 
 /**
- * Even inside the retention window, only this many finished rows stay. A
- * parallel burst finishing at once would otherwise flood the pager with
- * near-identical rows; the newest few carry all the signal, and anything the
- * user needed longer is in the transcript.
+ * Legacy cap retained for callers that reference the constant; finished rows
+ * now clear immediately on completion.
  */
 export const PROVIDER_TASK_FINISHED_MAX_COUNT = 20;
 
@@ -186,55 +181,28 @@ export function foldProviderTasks(
 }
 
 /**
- * The tasks worth showing: a *status* view, not a log. Completed and stopped
- * work clears itself as soon as it finishes, failures stay an hour, a hard
- * cap keeps a burst of failures from flooding the list, and silent "running"
- * work is downgraded to `stale`. Without these, the list accumulates every
- * task since the thread began and reports long-dead processes as live.
+ * The tasks worth showing: a live *status* view, not a log. Completed, stopped,
+ * and failed work clears itself as soon as it finishes (the transcript keeps
+ * the record), and silent "running" work auto-dismisses once it passes
+ * `PROVIDER_TASK_STALE_AFTER_MS` (and reappears if newer activity ever
+ * arrives). Without these, the list accumulates finished noise and ghosts whose
+ * runtime never emitted `task.completed`.
  */
 export function deriveProviderTasks(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
   options?: ProviderTaskSessionOptions & { readonly nowMs?: number },
 ): ReadonlyArray<ProviderTask> {
   const nowMs = options?.nowMs ?? Date.now();
-  const aged: ProviderTask[] = [];
+  const active: ProviderTask[] = [];
   for (const settled of foldProviderTasks(activities, options)) {
+    if (isFinished(settled.status)) continue;
     const updatedMs = Date.parse(settled.updatedAt);
     const ageMs = Number.isNaN(updatedMs) ? 0 : nowMs - updatedMs;
-
-    // Checked before the status branch so it applies to everything. A task
-    // that has said nothing for a day is history regardless of whether we ever
-    // saw it end — and a ghost never will.
-    if (ageMs > PROVIDER_TASK_MAX_AGE_MS) continue;
-
-    if (isFinished(settled.status)) {
-      if (settled.status !== "failed") continue;
-      if (nowMs - Date.parse(settled.updatedAt) > PROVIDER_TASK_FAILED_RETENTION_MS) continue;
-      aged.push(settled);
-      continue;
-    }
-    aged.push(
-      ageMs > PROVIDER_TASK_STALE_AFTER_MS ? { ...settled, status: "stale" as const } : settled,
-    );
+    if (ageMs > PROVIDER_TASK_STALE_AFTER_MS) continue;
+    active.push(settled);
   }
 
-  // Running first — those are the ones still consuming time and the reason to
-  // look at the panel at all. Stale next, because unexplained silence is the
-  // next most actionable thing. Ties break on most-recently-updated.
-  const rank = (task: ProviderTask) =>
-    task.status === "running" ? 0 : task.status === "stale" ? 1 : 2;
-  const sorted = aged.toSorted((left, right) => {
-    const byRank = rank(left) - rank(right);
-    return byRank === 0 ? right.updatedAt.localeCompare(left.updatedAt) : byRank;
-  });
-  // Finished rows sort newest-first within their rank, so keeping the first N
-  // finished entries keeps the newest ones. Live work is never capped.
-  let finishedKept = 0;
-  return sorted.filter((task) => {
-    if (!isFinished(task.status)) return true;
-    finishedKept += 1;
-    return finishedKept <= PROVIDER_TASK_FINISHED_MAX_COUNT;
-  });
+  return active.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
 /**

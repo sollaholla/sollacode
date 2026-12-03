@@ -11,7 +11,7 @@ export async function createMcpShellBridge(
 ): Promise<string> {
   const directory = NodePath.join(stateDir, "mcp-tools");
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
-  const file = NodePath.join(directory, `${config.providerSessionId}.cjs`);
+  const file = mcpShellBridgePath(config, stateDir);
   const source = `const endpoint = ${JSON.stringify(config.endpoint)};
 const authorization = ${JSON.stringify(config.authorizationHeader)};
 let sessionId;
@@ -29,10 +29,12 @@ async function request(method, params, notification = false) {
  return reply.result;
 }
 (async () => {
- await request('initialize', { protocolVersion:'2025-03-26', capabilities:{}, clientInfo:{name:'solla-provider-tools',version:'1'} });
+ const initialized = await request('initialize', { protocolVersion:'2025-03-26', capabilities:{}, clientInfo:{name:'solla-provider-tools',version:'1'} });
  await request('notifications/initialized', {}, true);
  const [action, name, json] = process.argv.slice(2);
- if (action === 'call') {
+ if (action === 'instructions') {
+   console.log(initialized?.instructions || '');
+ } else if (action === 'call') {
    if (!name) throw new Error('Usage: call tool_name JSON_arguments');
    console.log(JSON.stringify(await request('tools/call', {name, arguments:JSON.parse(json || '{}')})));
  } else {
@@ -50,19 +52,30 @@ async function request(method, params, notification = false) {
       : `'${value.replaceAll("'", "'\\''")}'`;
   const command = `${platform === "win32" ? 'set "ELECTRON_RUN_AS_NODE=1" && ' : "ELECTRON_RUN_AS_NODE=1 "}${quote(process.execPath)} ${quote(file)}`;
   return `[Solla host tools]
-You have access to this thread's MCP tools, including persisted history, workspace consultation (messaging other chats and custom agents), collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
+You have access to this thread's MCP tools, including artifacts (thread_artifact), persisted history, workspace consultation (messaging other chats and custom agents), collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
 ${command} list
 ${command} describe thread_history_query
 ${command} call thread_history_query '{}'
-For other tools, describe the tool first, then call it with one JSON object argument. The client uses your existing thread credential; do not read, copy or print the helper's source. Do not claim history or host tools are unavailable without trying this client. Tool permissions and approvals still apply.
+For other tools, describe the tool first, then call it with one JSON object argument (run \`instructions\` for Solla's full tool rules). The client uses your existing thread credential; do not read, copy or print the helper's source. Do not claim history or host tools are unavailable without trying this client. Tool permissions and approvals still apply.
 [/Solla host tools]`;
+}
+
+/**
+ * One path per thread, rewritten with each session's credential, so the
+ * instructions a provider already holds keep working after its session is
+ * replaced and repeat as identical text.
+ */
+export function mcpShellBridgePath(config: McpProviderSessionConfig, stateDir: string): string {
+  return NodePath.join(
+    stateDir,
+    "mcp-tools",
+    `thread-${config.threadId.replaceAll(/[^A-Za-z0-9_-]/g, "_")}.cjs`,
+  );
 }
 
 export async function removeMcpShellBridge(
   config: McpProviderSessionConfig,
   stateDir: string,
 ): Promise<void> {
-  await NodeFSP.rm(NodePath.join(stateDir, "mcp-tools", `${config.providerSessionId}.cjs`), {
-    force: true,
-  });
+  await NodeFSP.rm(mcpShellBridgePath(config, stateDir), { force: true });
 }

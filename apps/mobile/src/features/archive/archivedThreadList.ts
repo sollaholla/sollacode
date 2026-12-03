@@ -65,7 +65,10 @@ export function buildArchivedThreadGroups(input: {
       const matchingThreads = groupMatches
         ? projectThreads
         : projectThreads.filter(
-            (thread) => matchesQuery(thread.title, query) || matchesQuery(thread.branch, query),
+            (thread) =>
+              matchesQuery(thread.title, query) ||
+              (thread.previousTitles?.some((alias) => matchesQuery(alias, query)) ?? false) ||
+              matchesQuery(thread.branch, query),
           );
 
       if (matchingThreads.length === 0) {

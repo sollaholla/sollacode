@@ -14,6 +14,9 @@ import { TextGenerationError } from "@t3tools/contracts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
+  buildFollowUpSuggestionPrompt,
+  buildMessageSummaryPrompt,
+  buildProviderHandoffPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
@@ -26,6 +29,9 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
+  sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
 } from "./TextGenerationUtils.ts";
 import {
@@ -60,7 +66,10 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt";
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -307,6 +316,45 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
       });
     });
 
+  const generateFollowUpSuggestion: TextGeneration.TextGeneration["Service"]["generateFollowUpSuggestion"] =
+    Effect.fn("GrokTextGeneration.generateFollowUpSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildFollowUpSuggestionPrompt(input);
+      const generated = yield* runGrokJson({
+        operation: "generateFollowUpSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
+    });
+
+  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
+    Effect.fn("GrokTextGeneration.generateMessageSummary")(function* (input) {
+      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
+      const generated = yield* runGrokJson({
+        operation: "generateMessageSummary",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { summary: sanitizeMessageSummary(generated.summary) };
+    });
+
+  const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
+    Effect.fn("GrokTextGeneration.generateProviderHandoff")(function* (input) {
+      const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
+      const generated = yield* runGrokJson({
+        operation: "generateProviderHandoff",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { handoffPrompt: sanitizeProviderHandoffPrompt(generated.handoffPrompt) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -315,5 +363,8 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
     correctVoiceTranscript,
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
+    generateFollowUpSuggestion,
+    generateMessageSummary,
+    generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

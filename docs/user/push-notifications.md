@@ -14,8 +14,8 @@ Android and supported desktop browsers can enable notifications from the HTTPS s
 
 ## What arrives
 
-- **Agent alerts:** agent messages and task notifications that the agent's own notification preferences allow.
-- **Approval and input requests:** provider approvals, questions, tool action approvals, and agent blockers.
+- **Agent alerts:** agent messages and task notifications that the agent's own notification preferences allow. Each agent's alerts share one notification: a newer alert replaces the one before it, so an agent that sends many leaves one to clear. A project action saved in a chat replaces that chat's previous one the same way.
+- **Approval and input requests:** provider approvals, questions, tool action approvals, agent blockers, and usage-limit pauses. Each gets its own notification (usage-limit pauses replace the previous one for the same chat).
 - **Agent calls:** an agent ringing you. These follow the **Approval and input requests** setting.
 
 Text is private by default: the notification says that an agent sent an alert or needs your approval/input. Enable **Show notification details** to include message text on the lock screen. Tapping a notification opens the relevant thread or agent in an existing Solla window when possible. That window switches pages without reloading, so a call in progress there keeps going. A tab showing a page the host serves outside the app, such as an image opened from a chat or a sign-in page, is skipped: the tap uses another Solla window or opens a new one. A tap never approves a request automatically.

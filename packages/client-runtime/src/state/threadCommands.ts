@@ -3,10 +3,17 @@ import {
   updateOutboxMessage,
   type EnqueueThreadTurnInput,
 } from "../operations/messageOutbox.ts";
-import { removeQueuedMessage, type RemoveQueuedMessageInput } from "../operations/commands.ts";
+import {
+  eraseMessage,
+  removeQueuedMessage,
+  type EraseMessageInput,
+  type RemoveQueuedMessageInput,
+} from "../operations/commands.ts";
 import { sendQueuedMessageNow, type SendQueuedMessageNowInput } from "../operations/commands.ts";
 import * as Crypto from "effect/Crypto";
 import { Atom } from "effect/unstable/reactivity";
+import { scopedThreadKey, scopeThreadRef } from "../environment/index.ts";
+import { markThreadManuallyStopped, markThreadUserMessageSent } from "./taskCompletionSound.ts";
 
 import {
   type AtomCommandConcurrency,
@@ -192,6 +199,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    eraseMessage: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:erase-message",
+      execute: (input: EraseMessageInput) => eraseMessage(input),
+      scheduler,
+      concurrency,
+    }),
     removeQueuedMessage: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:remove-queued-message",
       execute: (input: RemoveQueuedMessageInput) => removeQueuedMessage(input),
@@ -200,7 +213,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     sendQueuedMessageNow: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:send-queued-message-now",
-      execute: (input: SendQueuedMessageNowInput) => sendQueuedMessageNow(input),
+      execute: (input: SendQueuedMessageNowInput, _registry, environmentId) => {
+        markThreadUserMessageSent(scopedThreadKey(scopeThreadRef(environmentId, input.threadId)));
+        return sendQueuedMessageNow(input);
+      },
       scheduler,
       // Shares the control-command lane with Stop: a force-send is a stop, and
       // running it at ordinary command concurrency would let it queue behind
@@ -209,7 +225,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     enqueueTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:enqueue-turn",
-      execute: (input: EnqueueThreadTurnInput) => enqueueThreadTurn(input),
+      execute: (input: EnqueueThreadTurnInput, _registry, environmentId) => {
+        markThreadUserMessageSent(scopedThreadKey(scopeThreadRef(environmentId, input.threadId)));
+        return enqueueThreadTurn(input);
+      },
       // A local durable write must not wait behind a stalled network request.
       concurrency: { mode: "parallel" },
     }),
@@ -220,7 +239,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     startTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:start-turn",
-      execute: (input: StartThreadTurnInput) => startThreadTurn(input),
+      execute: (input: StartThreadTurnInput, _registry, environmentId) => {
+        markThreadUserMessageSent(scopedThreadKey(scopeThreadRef(environmentId, input.threadId)));
+        return startThreadTurn(input);
+      },
       scheduler,
       concurrency,
     }),
@@ -232,7 +254,13 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     interruptTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:interrupt-turn",
-      execute: (input: InterruptThreadTurnInput) => interruptThreadTurn(input),
+      execute: (input: InterruptThreadTurnInput, _registry, environmentId) => {
+        markThreadManuallyStopped(
+          scopedThreadKey(scopeThreadRef(environmentId, input.threadId)),
+          input.turnId,
+        );
+        return interruptThreadTurn(input);
+      },
       scheduler,
       concurrency: threadControlCommandConcurrency,
     }),
@@ -268,7 +296,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     stopSession: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:stop-session",
-      execute: (input: StopThreadSessionInput) => stopThreadSession(input),
+      execute: (input: StopThreadSessionInput, _registry, environmentId) => {
+        markThreadManuallyStopped(scopedThreadKey(scopeThreadRef(environmentId, input.threadId)));
+        return stopThreadSession(input);
+      },
       scheduler,
       concurrency: threadControlCommandConcurrency,
     }),

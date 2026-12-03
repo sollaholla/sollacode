@@ -3,8 +3,10 @@ import { SearchIcon, XIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { cn } from "../../lib/utils";
+import { AccountsAccessConfirmDialog, grantAccountsPageAccess } from "./accountsAccessGate";
 import { searchSettings, type SettingsSearchResult } from "./settingsSearchIndex";
 import { useSettingsSearchNavigation } from "./useSettingsSearchNavigation";
+import { useMessagesHostIsMac } from "./messagesHost";
 
 /**
  * Settings search for the portrait phone layout.
@@ -17,17 +19,24 @@ import { useSettingsSearchNavigation } from "./useSettingsSearchNavigation";
 export function SettingsMobileSearch(): React.JSX.Element {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const [pendingAccountsHash, setPendingAccountsHash] = useState<string | null>(null);
+  const messagesHost = useMessagesHostIsMac();
   const trimmed = query.trim();
   const results = useMemo(
     () =>
       searchSettings(query, undefined, {
         includeDesktopOnly:
           typeof window !== "undefined" && window.desktopBridge?.permissions !== undefined,
+        includeMacHostOnly: messagesHost,
       }),
-    [query],
+    [messagesHost, query],
   );
   const selectResult = (result: SettingsSearchResult) => {
     setQuery("");
+    if (result.tab === "/settings/credentials") {
+      setPendingAccountsHash(result.anchorId);
+      return;
+    }
     void navigate({ to: result.tab, hash: result.anchorId, replace: true });
   };
   const searchNavigation = useSettingsSearchNavigation({
@@ -91,7 +100,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
                 onClick={() => selectResult(result)}
                 className={cn(
                   "flex w-full flex-col items-start gap-0 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-surface-hover active:bg-surface-hover",
-                  index === searchNavigation.activeIndex && "bg-surface-hover",
+                  index === searchNavigation.activeIndex && "bg-[var(--gold-tint)]",
                 )}
               >
                 <span className="truncate text-[13px] text-foreground">{result.title}</span>
@@ -103,6 +112,20 @@ export function SettingsMobileSearch(): React.JSX.Element {
           )}
         </div>
       ) : null}
+      <AccountsAccessConfirmDialog
+        open={pendingAccountsHash !== null}
+        onConfirm={() => {
+          const hash = pendingAccountsHash;
+          setPendingAccountsHash(null);
+          grantAccountsPageAccess();
+          void navigate({
+            to: "/settings/credentials",
+            ...(hash ? { hash } : {}),
+            replace: true,
+          });
+        }}
+        onCancel={() => setPendingAccountsHash(null)}
+      />
     </div>
   );
 }

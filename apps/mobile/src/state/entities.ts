@@ -11,9 +11,10 @@ import type {
 } from "@t3tools/contracts";
 import { Atom } from "effect/unstable/reactivity";
 import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
-import { isAgentsProjectId } from "@t3tools/contracts";
+import { isAgentsProjectId, isQuickChatProjectId } from "@t3tools/contracts";
 import { useMemo } from "react";
 
+import { appAtomRegistry } from "./atom-registry";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { environmentThreadShells } from "./threads";
@@ -45,6 +46,24 @@ export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
   );
 }
 
+/**
+ * Projects a user can pick when starting a new thread. Excludes every built-in
+ * Solla workspace (Agents, Orchestrator, Storage cleanup, and Quick chat).
+ */
+export function useCreatableProjects(): ReadonlyArray<EnvironmentProject> {
+  const projects = useProjects();
+  return useMemo(() => projects.filter((project) => !isBuiltInProject(project)), [projects]);
+}
+
+/** The built-in workspace backing "No project" quick chats, when available. */
+export function useQuickChatProject(): EnvironmentProject | null {
+  const projects = useProjects();
+  return useMemo(
+    () => projects.find((project) => isQuickChatProjectId(project.id)) ?? null,
+    [projects],
+  );
+}
+
 export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.threadShellsAtom);
 }
@@ -56,6 +75,17 @@ export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | n
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_SHELL_ATOM : environmentThreadShells.threadShellAtom(ref),
+  );
+}
+
+const EMPTY_THREAD_TITLE_ATOM = Atom.make<string | null>(null).pipe(
+  Atom.withLabel("mobile-thread-title:empty"),
+);
+
+/** A chat's title alone, so naming a chat does not follow every change to it. */
+export function useThreadTitle(ref: ScopedThreadRef | null): string | null {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_TITLE_ATOM : environmentThreadShells.threadTitleAtom(ref),
   );
 }
 
@@ -71,4 +101,8 @@ export function useEnvironmentServerConfig(
 
 export function useServerConfigs(): ReadonlyMap<EnvironmentId, ServerConfig> {
   return useAtomValue(environmentServerConfigsAtom);
+}
+
+export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
+  return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
 }

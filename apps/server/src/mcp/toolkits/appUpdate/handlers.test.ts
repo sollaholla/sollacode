@@ -1,7 +1,13 @@
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { McpSchema } from "effect/unstable/ai";
+
+import { ServerConfig } from "../../../config.ts";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as DesktopAppUpdater from "./DesktopAppUpdater.ts";
@@ -31,6 +37,11 @@ const client = McpSchema.McpServerClient.of({
   },
   getClient: Effect.die("unused by mocked confirmation"),
 });
+
+const configLayer = () =>
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3code-app-update-test-" }).pipe(
+    Layer.provideMerge(NodeServices.layer),
+  );
 
 const invocation = (capabilities: ReadonlySet<McpInvocationContext.McpCapability>) =>
   McpInvocationContext.McpInvocationContext.of({
@@ -73,7 +84,14 @@ const run = (
     ),
     Effect.provideService(McpSchema.McpServerClient, client),
   );
-  return { effect, inspect, schedule, confirm };
+  return {
+    effect: effect.pipe(Effect.provide(configLayer())),
+    /** Without its own state folder, for a test that reads what it wrote. */
+    bare: effect,
+    inspect,
+    schedule,
+    confirm,
+  };
 };
 
 it.effect("verifies, confirms, and schedules an app update", () => {
@@ -147,4 +165,21 @@ it.effect("rejects credentials without app-update capability before inspecting d
     expect(harness.inspect).not.toHaveBeenCalled();
     expect(harness.schedule).not.toHaveBeenCalled();
   });
+});
+
+it.effect("records the chat that installs, so the new version resumes it", () => {
+  const harness = run({ path: inspection.artifactPath });
+  return Effect.gen(function* () {
+    yield* harness.bare;
+    const config = yield* ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const pending = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(
+        Schema.Array(Schema.Struct({ threadId: Schema.String, version: Schema.String })),
+      ),
+    )(yield* fs.readFileString(`${config.stateDir}/app-update-resume.json`));
+    expect(pending.map((entry) => [entry.threadId, entry.version])).toEqual([
+      [String(invocation(new Set()).threadId), "0.1.96"],
+    ]);
+  }).pipe(Effect.provide(configLayer()));
 });

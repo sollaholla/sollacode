@@ -1,0 +1,111 @@
+import { expect, it } from "@effect/vitest";
+import { type OrchestrationCommand, ThreadId, TurnId } from "@t3tools/contracts";
+import * as Crypto from "effect/Crypto";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+
+import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
+import * as UserQuestionPrompt from "./prompt.ts";
+import type { UserQuestionInput } from "./types.ts";
+
+const threadId = ThreadId.make("thread-user-question");
+const turnId = TurnId.make("turn-user-question");
+
+const makeHarness = () => {
+  const commands: OrchestrationCommand[] = [];
+  const engineLayer = Layer.succeed(
+    OrchestrationEngineService,
+    OrchestrationEngineService.of({
+      readEvents: () => Stream.empty,
+      readThreadEvents: () => Stream.empty,
+      dispatch: (command) =>
+        Effect.sync(() => {
+          commands.push(command);
+        }).pipe(Effect.as({ sequence: commands.length })),
+      streamDomainEvents: Stream.empty,
+      latestSequence: Effect.succeed(0),
+    }),
+  );
+  let seed = 0;
+  const cryptoLayer = Layer.succeed(
+    Crypto.Crypto,
+    Crypto.make({
+      randomBytes: (size) =>
+        Uint8Array.from({ length: size }, () => {
+          seed += 1;
+          return seed % 256;
+        }),
+      digest: (_algorithm, data) => Effect.succeed(data),
+    }),
+  );
+  const layer = UserQuestionPrompt.makeLayer().pipe(
+    Layer.provideMerge(engineLayer),
+    Layer.provideMerge(cryptoLayer),
+  );
+  return { commands, layer };
+};
+
+it.effect(
+  "persists a durable question card (choices + free-text) and interrupts the active turn",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      const input: UserQuestionInput = {
+        questions: [
+          {
+            question: "Which target should ship first?",
+            options: [{ label: "macOS", description: "Apple Silicon build" }, { label: "Windows" }],
+          },
+          {
+            header: "Release Note",
+            question: "What release note should we include?",
+          },
+        ],
+      };
+
+      yield* Effect.gen(function* () {
+        const prompt = yield* UserQuestionPrompt.UserQuestionPrompt;
+        const outcome = yield* prompt.request(input, { threadId, turnId });
+        expect(outcome.status).toBe("pending");
+        expect(outcome.requestId).toMatch(/^user-question:/);
+
+        const requested = harness.commands.find(
+          (command): command is Extract<OrchestrationCommand, { type: "thread.activity.append" }> =>
+            command.type === "thread.activity.append" &&
+            command.activity.kind === "user-input.requested",
+        );
+        expect(requested).toBeDefined();
+        if (requested === undefined) return;
+        expect(requested.activity.turnId).toBeNull();
+        expect(requested.activity.payload).toEqual({
+          requestId: outcome.requestId,
+          questions: [
+            {
+              id: "q1",
+              header: "Question",
+              question: "Which target should ship first?",
+              options: [
+                { label: "macOS", description: "Apple Silicon build" },
+                { label: "Windows", description: "Windows" },
+              ],
+              multiSelect: false,
+            },
+            {
+              id: "q2",
+              header: "Release Note",
+              question: "What release note should we include?",
+              options: [],
+              multiSelect: false,
+            },
+          ],
+        });
+
+        const interrupt = harness.commands.find(
+          (command): command is Extract<OrchestrationCommand, { type: "thread.turn.interrupt" }> =>
+            command.type === "thread.turn.interrupt",
+        );
+        expect(interrupt).toMatchObject({ threadId, turnId });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);

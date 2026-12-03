@@ -134,6 +134,7 @@ it.layer(NodeServices.layer)("Claude capability probe SDK boundary", (it) => {
           ENABLE_CLAUDEAI_MCP_SERVERS: "true",
         },
         workspaceCwd,
+        { includeUsage: true },
       );
 
       assert.deepEqual(capabilities, {

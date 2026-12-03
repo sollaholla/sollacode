@@ -6,6 +6,7 @@ import {
   migratePersistedTerminalUiStateStoreState,
   localTerminalGroupsToRemote,
   projectRemoteTerminalGroups,
+  terminalGroupsAsOneLayout,
   selectThreadTerminalUiState,
   terminalGroupsSyncKey,
   useTerminalUiStateStore,
@@ -964,6 +965,36 @@ describe("single-layout actions", () => {
     store.reconcileTerminalIds(THREAD_REF, ["term-1"]);
     store.applyRemoteTerminalLayout(THREAD_REF, [{ id: "group-term-1", terminalIds: ["term-1"] }]);
     expect(read().terminalGroups).toEqual(expected);
+  });
+
+  it("a document that only groups panes differently is not a layout change to push", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.newTerminal(THREAD_REF, "term-1");
+    store.splitTerminal(THREAD_REF, "term-2");
+    const local = read();
+    expect(local.terminalGroups).toHaveLength(1);
+
+    // The server files a newly opened terminal as its own group. A client the
+    // server won't take writes from used to push its merged copy, get this
+    // back, merge it, and push again - rebuilding both panes twice a second.
+    const serverDocument = [
+      { id: "group-term-1", terminalIds: ["term-1"] },
+      { id: "group-term-2", terminalIds: ["term-2"] },
+    ];
+    const projected = projectRemoteTerminalGroups(serverDocument, local.terminalIds);
+    expect(terminalGroupsSyncKey(projected)).not.toBe(terminalGroupsSyncKey(local.terminalGroups));
+    expect(terminalGroupsSyncKey(terminalGroupsAsOneLayout(projected, local.terminalIds))).toBe(
+      terminalGroupsSyncKey(terminalGroupsAsOneLayout(local.terminalGroups, local.terminalIds)),
+    );
+
+    // Adopting it the way the sync hook does lands on the merged layout.
+    store.applyRemoteTerminalLayout(THREAD_REF, serverDocument);
+    store.flattenTerminalGroups(THREAD_REF);
+    const adopted = read();
+    expect(adopted.terminalGroups).toHaveLength(1);
+    expect(terminalGroupsSyncKey(adopted.terminalGroups)).toBe(
+      terminalGroupsSyncKey(terminalGroupsAsOneLayout(projected, adopted.terminalIds)),
+    );
   });
 
   it("launches a grid of terminals as one layout", () => {

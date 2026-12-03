@@ -16,12 +16,14 @@ import { Route as ChatRouteImport } from './routes/_chat'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as SettingsStorageRouteImport } from './routes/settings.storage'
+import { Route as SettingsSparkRouteImport } from './routes/settings.spark'
 import { Route as SettingsSourceControlRouteImport } from './routes/settings.source-control'
 import { Route as SettingsSoundRouteImport } from './routes/settings.sound'
 import { Route as SettingsProvidersRouteImport } from './routes/settings.providers'
 import { Route as SettingsProjectsRouteImport } from './routes/settings.projects'
 import { Route as SettingsPermissionsRouteImport } from './routes/settings.permissions'
 import { Route as SettingsOrchestratorRouteImport } from './routes/settings.orchestrator'
+import { Route as SettingsMessagesRouteImport } from './routes/settings.messages'
 import { Route as SettingsKeybindingsRouteImport } from './routes/settings.keybindings'
 import { Route as SettingsGeneralRouteImport } from './routes/settings.general'
 import { Route as SettingsDiagnosticsRouteImport } from './routes/settings.diagnostics'
@@ -73,6 +75,11 @@ const SettingsStorageRoute = SettingsStorageRouteImport.update({
   path: '/storage',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsSparkRoute = SettingsSparkRouteImport.update({
+  id: '/spark',
+  path: '/spark',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SettingsSourceControlRoute = SettingsSourceControlRouteImport.update({
   id: '/source-control',
   path: '/source-control',
@@ -101,6 +108,11 @@ const SettingsPermissionsRoute = SettingsPermissionsRouteImport.update({
 const SettingsOrchestratorRoute = SettingsOrchestratorRouteImport.update({
   id: '/orchestrator',
   path: '/orchestrator',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsMessagesRoute = SettingsMessagesRouteImport.update({
+  id: '/messages',
+  path: '/messages',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsKeybindingsRoute = SettingsKeybindingsRouteImport.update({
@@ -202,12 +214,14 @@ export interface FileRoutesByFullPath {
   '/settings/diagnostics': typeof SettingsDiagnosticsRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/keybindings': typeof SettingsKeybindingsRoute
+  '/settings/messages': typeof SettingsMessagesRoute
   '/settings/orchestrator': typeof SettingsOrchestratorRoute
   '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
+  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/': typeof SettingsIndexRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
@@ -230,12 +244,14 @@ export interface FileRoutesByTo {
   '/settings/diagnostics': typeof SettingsDiagnosticsRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/keybindings': typeof SettingsKeybindingsRoute
+  '/settings/messages': typeof SettingsMessagesRoute
   '/settings/orchestrator': typeof SettingsOrchestratorRoute
   '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
+  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/': typeof ChatIndexRoute
   '/settings': typeof SettingsIndexRoute
@@ -262,12 +278,14 @@ export interface FileRoutesById {
   '/settings/diagnostics': typeof SettingsDiagnosticsRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/keybindings': typeof SettingsKeybindingsRoute
+  '/settings/messages': typeof SettingsMessagesRoute
   '/settings/orchestrator': typeof SettingsOrchestratorRoute
   '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/providers': typeof SettingsProvidersRoute
   '/settings/sound': typeof SettingsSoundRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
+  '/settings/spark': typeof SettingsSparkRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/_chat/': typeof ChatIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -295,12 +313,14 @@ export interface FileRouteTypes {
     | '/settings/diagnostics'
     | '/settings/general'
     | '/settings/keybindings'
+    | '/settings/messages'
     | '/settings/orchestrator'
     | '/settings/permissions'
     | '/settings/projects'
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
+    | '/settings/spark'
     | '/settings/storage'
     | '/settings/'
     | '/$environmentId/$threadId'
@@ -323,12 +343,14 @@ export interface FileRouteTypes {
     | '/settings/diagnostics'
     | '/settings/general'
     | '/settings/keybindings'
+    | '/settings/messages'
     | '/settings/orchestrator'
     | '/settings/permissions'
     | '/settings/projects'
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
+    | '/settings/spark'
     | '/settings/storage'
     | '/'
     | '/settings'
@@ -354,12 +376,14 @@ export interface FileRouteTypes {
     | '/settings/diagnostics'
     | '/settings/general'
     | '/settings/keybindings'
+    | '/settings/messages'
     | '/settings/orchestrator'
     | '/settings/permissions'
     | '/settings/projects'
     | '/settings/providers'
     | '/settings/sound'
     | '/settings/source-control'
+    | '/settings/spark'
     | '/settings/storage'
     | '/_chat/'
     | '/settings/'
@@ -430,6 +454,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsStorageRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/spark': {
+      id: '/settings/spark'
+      path: '/spark'
+      fullPath: '/settings/spark'
+      preLoaderRoute: typeof SettingsSparkRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/source-control': {
       id: '/settings/source-control'
       path: '/source-control'
@@ -470,6 +501,13 @@ declare module '@tanstack/react-router' {
       path: '/orchestrator'
       fullPath: '/settings/orchestrator'
       preLoaderRoute: typeof SettingsOrchestratorRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/messages': {
+      id: '/settings/messages'
+      path: '/messages'
+      fullPath: '/settings/messages'
+      preLoaderRoute: typeof SettingsMessagesRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/keybindings': {
@@ -616,12 +654,14 @@ interface SettingsRouteChildren {
   SettingsDiagnosticsRoute: typeof SettingsDiagnosticsRoute
   SettingsGeneralRoute: typeof SettingsGeneralRoute
   SettingsKeybindingsRoute: typeof SettingsKeybindingsRoute
+  SettingsMessagesRoute: typeof SettingsMessagesRoute
   SettingsOrchestratorRoute: typeof SettingsOrchestratorRoute
   SettingsPermissionsRoute: typeof SettingsPermissionsRoute
   SettingsProjectsRoute: typeof SettingsProjectsRoute
   SettingsProvidersRoute: typeof SettingsProvidersRoute
   SettingsSoundRoute: typeof SettingsSoundRoute
   SettingsSourceControlRoute: typeof SettingsSourceControlRoute
+  SettingsSparkRoute: typeof SettingsSparkRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   SettingsProjectsEnvironmentIdProjectIdRoute: typeof SettingsProjectsEnvironmentIdProjectIdRoute
@@ -638,12 +678,14 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsDiagnosticsRoute: SettingsDiagnosticsRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
   SettingsKeybindingsRoute: SettingsKeybindingsRoute,
+  SettingsMessagesRoute: SettingsMessagesRoute,
   SettingsOrchestratorRoute: SettingsOrchestratorRoute,
   SettingsPermissionsRoute: SettingsPermissionsRoute,
   SettingsProjectsRoute: SettingsProjectsRoute,
   SettingsProvidersRoute: SettingsProvidersRoute,
   SettingsSoundRoute: SettingsSoundRoute,
   SettingsSourceControlRoute: SettingsSourceControlRoute,
+  SettingsSparkRoute: SettingsSparkRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   SettingsProjectsEnvironmentIdProjectIdRoute:

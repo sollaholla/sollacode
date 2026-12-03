@@ -59,6 +59,74 @@ pointer to `workspace_consult`.
 Agent ids are always paired with an environment id in client routes. The server payload can omit the
 environment because the selected connection already determines its authority boundary.
 
+## Messages (Mac)
+
+`apps/server/src/messages/` connects agents to the macOS Messages app.
+
+- `MessagesHost.ts` reads `~/Library/Messages/chat.db` read-only through
+  `node:sqlite` (this needs Full Disk Access) and watches its folder with
+  `fs.watch`, with a 2-second poll as a backstop. It sends with `osascript`,
+  passing the text and ids as arguments: first to `chat id`, then falling back
+  to a participant of the iMessage account (this needs Automation › Messages).
+- `messagesLogic.ts` holds the pure rules:
+  - Only one-to-one chats count.
+  - The note-to-self chat speaks as the user, and only over iMessage, from its
+    received copies.
+  - A contact reaches the one agent that listed them.
+  - Reactions, auto-replies, the user's own outgoing texts and anything over
+    10 minutes old are ignored.
+  - Repeated received copies and echoes of the agent's own note-to-self replies
+    are dropped.
+  - Per-chat limits apply: 20 incoming and 12 outgoing texts per 5 minutes.
+  - `TextBatcher` groups a chat's texts for one agent: a batch goes after 4 s
+    of quiet or 20 s at most, carries at most 10 texts and 6,000 characters,
+    and counts the rest of a burst as overflow. A single longer text is cut to
+    fit. `inboundBatchPrompt` quotes each text with its send time; a batch of
+    one is framed exactly like `inboundPrompt`.
+- `AgentMessages.ts` is the service.
+  - Settings are stored in `vm_agent_messages` (per agent) and
+    `vm_agent_messages_state` (the connect switch, the rules, and the read
+    cursor, so a restart neither drops nor repeats texts).
+  - A delivered batch becomes a `thread.turn.start` in the agent's main chat
+    with a deterministic message id, `agent-messages:<first message guid>`.
+    Batches are timed on the Effect clock; the read loop waits for a new row or
+    the next batch's due time, whichever comes first.
+  - Texts held back by the rate limit (reported once per window per chat), and
+    the overflow of a full batch, are recorded as `held` in the activity list.
+  - A note-to-self text arrives exactly like a typed message. A contact's text
+    carries `senderThreadId` (the agent's own chat) and
+    `senderThreadTitle: "<name> · Messages"`. That keeps it from approving a
+    waiting plan and makes tasks its turn adds wait for the user.
+  - Neither uses `inputOrigin: "agent-loop"`: that marks app housekeeping,
+    which does not steer a running turn and is skipped by carry-over recovery.
+  - Agents answer through the `agent_workspace` actions `send_text` and
+    `read_texts`, which refuse anyone not authorized and anyone set to listen
+    only.
+- `search_texts` (`AgentMessages.searchTexts`) scans the chats the agent may read
+  with `rowsInChats`, 25,000 texts at most per search (about 0.2 s across every
+  chat), and matches with `parseTextSearch`/`matchesTextSearch`: all words,
+  quoted phrases, -exclusions. `searchTextExcerpts` returns each match with its
+  context, overlapping windows merged, newest first.
+- The overview carries an in-memory activity list (the last 20 texts heard and
+  sent), `hasNoteToSelfChat`, and the Automation decision read from TCC.db
+  (`sendAccess`), so setup shows it without prompting. `messages.conversations`
+  lists recent one-to-one chats named from every Contacts store
+  (`AddressBook-v22.abcddb`). `messages.sendTest` texts the note-to-self chat.
+- RPCs: `messages.get`, `messages.connect`, `messages.rules.set`,
+  `messages.agent.set`, `messages.remoteAgent.set`, `messages.conversations`,
+  `messages.sendTest` and `messages.openPrivacySettings`, shown in Settings ›
+  Messages (Mac) when a Mac environment is available.
+- For an enabled agent on another environment, the Mac uses its existing
+  shared connection to authenticate a private Messages route on that host.
+  The Mac queues explicitly addressed note-to-self texts and new one-to-one texts
+  from contacts assigned to the agent. Remote agents receive contact labels,
+  opaque conversation IDs, and Reply or Listen permissions. The Mac retains
+  contact addresses and checks the current permission before sending each reply.
+  Remote hosts mark texts from contacts as third-party messages when dispatching
+  them into the agent's main chat. The Mac pulls queued tool replies and agent
+  notifications, and advances delivery cursors after sending through Messages.
+  Both queues discard texts older than a day.
+
 ## Cross-chat messages
 
 `workspace_consult` ([consult/handlers.ts](../../apps/server/src/mcp/toolkits/consult/handlers.ts))
@@ -127,6 +195,67 @@ without a second card and uses the approval up, checked after the Agent-mode rul
 reusing an open card; a later repeat, new work, corrections, cancellations and a server restart ask
 again.
 
+### Started chats and their notices
+
+`project_chat` ([projectChat/handlers.ts](../../apps/server/src/mcp/toolkits/projectChat/handlers.ts))
+is the second way a chat opens another, for work rather than a question. `start` dispatches
+`thread.create` (with `createdByThreadId` and the caller's browser profile), writes a row to
+`spawned_chat_watches`, then dispatches the task as a `thread.turn.start` whose sender is the caller.
+The watch is written before the first turn so nothing the chat does is missed. The handler holds the
+limits: access is `min(auto, caller's)`, Agent mode only from a caller in Agent mode, no start from
+a watched chat (one generation) or from delegated work, internal projects refused, and the same cap
+of 10 open created threads `ask` uses.
+
+`SpawnedChatNotices` ([SpawnedChatNotices.ts](../../apps/server/src/spawnedChats/SpawnedChatNotices.ts))
+follows the watched chats for the life of the server. Three causes make it look at a chat, taken one
+at a time in arrival order:
+
+- a thread event from `streamDomainEvents` (streaming text and tool, thought and usage rows only
+  re-check notices held for that thread as a starter; they cannot change a chat's state);
+- `ThreadPendingWorkSignal`, the scheduler saying the thread's queued work changed;
+- the chat having been quiet for `SPAWNED_CHAT_SETTLE_MS` (2 seconds) since the last of those.
+
+Nothing is announced on the first two. They take a glance: if the chat is working, a wait that was
+answered is recorded and any pending announcement is dropped; otherwise the quiet timer starts again.
+Only the quiet look reads the reply and sends a notice. One event is too early because the state it
+shows is often one the chat is passing through: ingestion sets the session `ready` just before it
+writes the turn's final reply, a follow-up on a provider without live steering ends one turn just
+before the next starts, and the scheduler signals when work is claimed as well as when it ends
+([spawnedChatNotices.integration.test.ts](../../apps/server/integration/spawnedChatNotices.integration.test.ts)
+runs these against the real engine). By the time a chat has been quiet, whatever follows a turn is
+running or queued, and both read as working: a parked follow-up, a retry, and an Agent-mode
+continuation, which the projection queues in the same transaction as the final reply.
+
+`spawnedChatStatus` ([spawnedChats.ts](../../packages/shared/src/spawnedChats.ts)) turns the thread
+shell into working, unsettled, waiting, blocked or ended. Waiting is read first, since a chat waiting
+on an approval still has a running session. One end needs more than quiet: an `incomplete` turn, cut
+off by a restart, is resumed some time after start-up, so it counts as ended only when a scheduler
+signal was among the causes. At start-up every watch gets a quiet look, for a
+chat that finished just before the server went down. That look announces only a turn that plainly
+finished or failed: one that was stopped, cut off or never settled may be about to be resumed (the
+resume is queued as the server boots), and the events that resuming or giving up produces bring an
+ordinary look.
+
+A notice is a `thread.turn.start` into the starter. Its command id and message id derive from the
+chat and the state's key (`spawned-chat-notice:<kind>:<chat>:<key>`), and the row's `last_notice_key`
+is written after the dispatch, so a crash in between re-sends the same command and the receipt makes
+it one message. A waiting key carries the row's `waiting_episodes`, which goes up each time the chat
+works again, so a second wait in one turn is new. The notice names the started chat as
+`senderThreadId`: it quotes that chat's reply, so `getTurnTrigger` gives the turn another chat's
+trust, never the person's. `ProviderHandoff` leaves notices out of the list of the person's requests.
+
+Three cases hold a notice in memory instead of sending it, and the starter's next thread event looks
+again: the starter has a turn in flight on a provider with `liveSteering: "unsupported"`, where a
+message would interrupt that turn; the starter is a stopped agent's chat, which `ask` would not wake
+either; and the starter's own waiting `ask` to that chat is still open
+([askWaits.ts](../../apps/server/src/spawnedChats/askWaits.ts)). When that ask carried the turn's
+reply back, the state is recorded as told without a message. Held notices are not persisted: after a
+restart the start-up look produces them again from the row.
+
+Nothing is sent while either chat is archived, and the watch stays, so restoring them resumes it and
+an archived starter does not free its started chats to start chats of their own. Deleting the started
+chat drops the watch on the next look.
+
 ## One voice, one agent
 
 On a call the voice and the agent's work are one agent. `agentCallInstructions` tells the voice
@@ -156,19 +285,18 @@ be transferring you to Gregg.") or a reply read out ("…, adding logging to the
 The pure rules live in [agentCallGroup.ts](../../apps/server/src/vm/agentCallGroup.ts);
 `AgentCallLive` ([AgentCallLive.ts](../../apps/server/src/vm/AgentCallLive.ts)) does the I/O.
 
-**Roster.** `callRoster` runs once in `AgentCallLive.start`, from the agent list and the shell
-snapshot (empty when either read fails), and is kept on the session. It lists the host's other
-agents that are not stopped and have a chat, then at most 12 of the most recently updated chats,
-skipping archived chats, side chats, the orchestrator, Agent Builder, `delegation-worker:*` threads
-and agents' main chats. It holds at most 30 entries and 1,500 characters of names, cuts names to 100
+**Roster.** `callRoster` runs once in `AgentCallLive.start`, from the agent list (empty when the
+read fails), and is kept on the session. It lists the host's other agents that are not stopped and
+have a chat; plain chats are never on it (since 0.1.845), and `callParticipantFor` refuses one
+with "Only agents can join a call.". The web drops plain chats from an older host's roster too. It
+holds at most 30 entries and 1,500 characters of names, cuts names to 100
 characters, and drops a name that compares equal (`spokenKey`: case, accents and punctuation
 ignored) to one already listed or to the called agent, so agents win. `agentCallInstructions`, the
 session's immutable GPT-Live instructions, never mention it. `vmAgent.call.roster`
 (`AuthVmOperateScope`) returns the session's roster, or `AgentCallError` "This call has ended." when
 no live session holds the call. The device fetches it once the call is live and appends
 `callRosterInstructions` as silent instructions (`VoiceSession.instruct`,
-`session.instructions.append`), one append per line: the phrase lines first (the transfer lines
-only with agents), then the names, split between names so each line fits one 480-byte append
+`session.instructions.append`), one append per line: the phrase lines first, then the names, split between names so each line fits one 480-byte append
 (`LIVE_APPEND_CHUNK_BYTES`). A device that can't act on the phrases never teaches them, so an older
 client's voice never offers a transfer, and a host without the method leaves the roster empty and
 the voice untaught.

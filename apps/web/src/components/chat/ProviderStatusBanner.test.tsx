@@ -141,6 +141,20 @@ describe("ProviderStatusBanner", () => {
     expect(shouldShowProviderStatusBanner(status, null)).toBe(false);
   });
 
+  it("suppresses timed-out Antigravity model/status warnings even when already authenticated", () => {
+    const status: ServerProvider = {
+      ...warningProvider(),
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      auth: { status: "authenticated" },
+      message: "Antigravity model list check timed out. The next provider refresh will try again.",
+    };
+
+    expect(isTransientProviderStatusCheck(status)).toBe(true);
+    expect(shouldShowProviderStatusBanner(status, null)).toBe(false);
+  });
+
   it("labels error dismiss controls with the correct severity", () => {
     const markup = renderToStaticMarkup(
       <ProviderStatusBanner

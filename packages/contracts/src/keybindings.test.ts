@@ -273,3 +273,16 @@ it.effect("drops unknown fields in resolved keybinding rules", () =>
     }),
   ),
 );
+
+it.effect("accepts rightPanel.toggleSplit keybinding command", () =>
+  decode(KeybindingRule, {
+    key: "mod+\\",
+    command: "rightPanel.toggleSplit",
+    when: "!terminalFocus",
+  }).pipe(
+    Effect.map((parsed) => {
+      assert.strictEqual(parsed.command, "rightPanel.toggleSplit");
+      assert.strictEqual(parsed.key, "mod+\\");
+    }),
+  ),
+);

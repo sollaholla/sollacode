@@ -1,8 +1,16 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { useThreadUrlOpener } from "../preview/useThreadUrlOpener";
 import { NativeHeaderToolbar, NativeStackScreenOptions } from "../../native/StackHeader";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, useColorScheme, View } from "react-native";
+import {
+  StackActions,
+  useNavigation,
+  usePreventRemove,
+  type StaticScreenProps,
+} from "@react-navigation/native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Alert, Platform, useColorScheme, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import {
@@ -12,15 +20,19 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 
-import { AndroidScreenHeader } from "../../components/AndroidScreenHeader";
+import type { MenuAction, NativeActionEvent } from "@react-native-menu/menu";
+import { AndroidHeaderIconButton, AndroidScreenHeader } from "../../components/AndroidScreenHeader";
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
+import { ControlPillMenu } from "../../components/ControlPill";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { resolveFileSelectionNavigationAction } from "../../lib/adaptive-navigation";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useThemeColor } from "../../lib/useThemeColor";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useEnvironmentQuery } from "../../state/query";
@@ -33,11 +45,17 @@ import {
 import { createNativeMailSearchToolbarItem } from "../layout/native-mail-search-toolbar";
 import { WorkspaceSidebarToolbar } from "../layout/workspace-sidebar-toolbar";
 import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
+import { EditableSourceFileSurface } from "./EditableSourceFileSurface";
+import {
+  formatComposerFileMentionAppend,
+  isWriteFileConflictFailure,
+} from "./editableSourceHelpers";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FileTreeBrowser } from "./FileTreeBrowser";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { ThreadFileNavigatorPane } from "./thread-file-navigator-pane";
+import { WorkspaceFileGlbPreview } from "./WorkspaceFileGlbPreview";
 import { WorkspaceFileImagePreview } from "./WorkspaceFileImagePreview";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
 import {
@@ -47,9 +65,10 @@ import {
   isExternalMediaPreviewFile,
   isImagePreviewFile,
   isMarkdownPreviewFile,
+  isModelPreviewFile,
   isSvgImagePreviewFile,
 } from "./filePath";
-import { useWorkspaceFileAssetUrl } from "./workspaceFileAssetUrl";
+import { useWorkspaceFileAssetUrlState } from "./workspaceFileAssetUrl";
 
 type FileViewMode = "preview" | "source";
 
@@ -78,7 +97,8 @@ function normalizeRouteLine(value: string | null): number | null {
 }
 
 function defaultViewMode(path: string | null): FileViewMode {
-  return path !== null && (isBrowserPreviewFile(path) || isImagePreviewFile(path))
+  return path !== null &&
+    (isBrowserPreviewFile(path) || isImagePreviewFile(path) || isModelPreviewFile(path))
     ? "preview"
     : "source";
 }
@@ -98,6 +118,18 @@ function FileContent(props: {
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const isBrowserFile = isBrowserPreviewFile(props.relativePath);
   const isImageFile = isImagePreviewFile(props.relativePath);
+  const isModelFile = isModelPreviewFile(props.relativePath);
+
+  if (isModelFile) {
+    return (
+      <WorkspaceFileGlbPreview
+        key={props.relativePath}
+        uri={props.previewUri}
+        fileName={basename(props.relativePath)}
+        onRefresh={props.onRefresh}
+      />
+    );
+  }
 
   if (isExternalMediaPreviewFile(props.relativePath)) {
     const isAudio = isAudioPreviewFile(props.relativePath);
@@ -509,17 +541,19 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const [previewRevision, setPreviewRevision] = useState(0);
   const isBrowserFile = relativePath !== null && isBrowserPreviewFile(relativePath);
   const isImageFile = relativePath !== null && isImagePreviewFile(relativePath);
+  const isModelFile = relativePath !== null && isModelPreviewFile(relativePath);
   const isExternalMediaFile = relativePath !== null && isExternalMediaPreviewFile(relativePath);
   const canPreview =
-    relativePath !== null && (isMarkdownPreviewFile(relativePath) || isBrowserFile || isImageFile);
+    relativePath !== null &&
+    (isMarkdownPreviewFile(relativePath) || isBrowserFile || isImageFile || isModelFile);
   const activeMode =
     relativePath !== null && modeOverride?.path === relativePath
       ? modeOverride.mode
       : defaultViewMode(relativePath);
   const resolvedActiveMode = canPreview ? activeMode : "source";
   const assetPreviewPath =
-    isBrowserFile || isImageFile || isExternalMediaFile ? relativePath : null;
-  const assetPreviewUri = useWorkspaceFileAssetUrl({
+    isBrowserFile || isImageFile || isModelFile || isExternalMediaFile ? relativePath : null;
+  const { uri: assetPreviewUri, refresh: refreshAssetPreviewUri } = useWorkspaceFileAssetUrlState({
     cwd,
     environmentId,
     relativePath: assetPreviewPath,
@@ -532,6 +566,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const needsFileContents =
     relativePath !== null &&
     !isExternalMediaFile &&
+    !isModelFile &&
     (resolvedActiveMode === "source" || isMarkdownPreviewFile(relativePath));
   const fileQuery = useEnvironmentQuery(
     environmentId !== null && cwd !== null && relativePath !== null && needsFileContents
@@ -542,16 +577,307 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       : null,
   );
   const fileData = fileQuery.data as ProjectReadFileResult | null;
+  const writeFileCommand = useAtomCommand(projectEnvironment.writeFile, { reportFailure: false });
+  const isAndroid = Platform.OS === "android";
+  const [editSession, setEditSession] = useState<{
+    readonly path: string;
+    readonly draft: string;
+    readonly baseContents: string;
+    readonly expectedMtimeMs?: number | undefined;
+  } | null>(null);
+  // Defer confirmed discard navigation until editSession=null commits so
+  // usePreventRemove has disabled interception before the action dispatches.
+  const [pendingPostDiscardNavigation, setPendingPostDiscardNavigation] = useState<
+    (() => void) | null
+  >(null);
+  // Hold the freshly saved snapshot until the async readFile refresh catches up
+  // so SourceFileSurface never flashes stale pre-save text or re-edits stale mtime.
+  const [savedOverride, setSavedOverride] = useState<{
+    readonly path: string;
+    readonly contents: string;
+    readonly mtimeMs?: number | undefined;
+  } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!savedOverride || !fileData || savedOverride.path !== relativePath) {
+      return;
+    }
+    const diskCaughtUp =
+      (fileData.mtimeMs !== undefined &&
+        savedOverride.mtimeMs !== undefined &&
+        fileData.mtimeMs >= savedOverride.mtimeMs) ||
+      fileData.contents === savedOverride.contents;
+    if (diskCaughtUp) {
+      setSavedOverride(null);
+    }
+  }, [fileData, relativePath, savedOverride]);
+
+  const activeSavedOverride =
+    savedOverride !== null && relativePath !== null && savedOverride.path === relativePath
+      ? savedOverride
+      : null;
+  const effectiveFileContents = activeSavedOverride?.contents ?? fileData?.contents ?? null;
+  const effectiveMtimeMs = activeSavedOverride?.mtimeMs ?? fileData?.mtimeMs;
+
+  const activeEditSession =
+    editSession !== null && relativePath !== null && editSession.path === relativePath
+      ? editSession
+      : null;
+  const isEditing = activeEditSession !== null;
+  const isEditDirty =
+    activeEditSession !== null && activeEditSession.draft !== activeEditSession.baseContents;
+  const canEditFile =
+    relativePath !== null &&
+    !isImageFile &&
+    !isModelFile &&
+    !isExternalMediaFile &&
+    effectiveFileContents !== null &&
+    fileData !== null &&
+    !fileData.truncated;
+
+  useEffect(() => {
+    if (pendingPostDiscardNavigation === null || isEditDirty) {
+      return;
+    }
+    const run = pendingPostDiscardNavigation;
+    setPendingPostDiscardNavigation(null);
+    run();
+  }, [isEditDirty, pendingPostDiscardNavigation]);
+
+  const confirmDiscardIfDirty = useCallback(
+    (onProceed: () => void) => {
+      if (!isEditDirty) {
+        setEditSession(null);
+        setEditError(null);
+        onProceed();
+        return;
+      }
+      Alert.alert("Discard unsaved changes?", "Your edits to this file have not been saved yet.", [
+        { text: "Keep Editing", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            setEditSession(null);
+            setEditError(null);
+            setPendingPostDiscardNavigation(() => onProceed);
+          },
+        },
+      ]);
+    },
+    [isEditDirty],
+  );
+
+  usePreventRemove(isEditDirty && !savingEdit, ({ data }) => {
+    Alert.alert("Discard unsaved changes?", "Your edits to this file have not been saved yet.", [
+      { text: "Keep Editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => {
+          setEditSession(null);
+          setEditError(null);
+          setPendingPostDiscardNavigation(() => () => navigation.dispatch(data.action));
+        },
+      },
+    ]);
+  });
+
+  const handleStartEdit = useCallback(() => {
+    if (!relativePath || effectiveFileContents === null || !fileData || fileData.truncated) return;
+    setEditError(null);
+    setModeOverride({ path: relativePath, mode: "source" });
+    setEditSession({
+      path: relativePath,
+      draft: effectiveFileContents,
+      baseContents: effectiveFileContents,
+      ...(effectiveMtimeMs !== undefined ? { expectedMtimeMs: effectiveMtimeMs } : {}),
+    });
+  }, [effectiveFileContents, effectiveMtimeMs, fileData, relativePath]);
+
+  const handleCancelEdit = useCallback(() => {
+    if (!activeEditSession) return;
+    confirmDiscardIfDirty(() => undefined);
+  }, [activeEditSession, confirmDiscardIfDirty]);
+
+  const commitWriteFile = useCallback(
+    async (contentsToWrite: string, forceOverwrite: boolean) => {
+      if (!environmentId || !cwd || !relativePath || !activeEditSession) return;
+      setSavingEdit(true);
+      setEditError(null);
+      const result = await writeFileCommand({
+        environmentId,
+        input: {
+          cwd,
+          relativePath,
+          contents: contentsToWrite,
+          ...(!forceOverwrite && activeEditSession.expectedMtimeMs !== undefined
+            ? { expectedMtimeMs: activeEditSession.expectedMtimeMs }
+            : {}),
+        },
+      });
+      setSavingEdit(false);
+      if (result._tag === "Success") {
+        setSavedOverride({
+          path: relativePath,
+          contents: contentsToWrite,
+          ...(result.value.mtimeMs !== undefined ? { mtimeMs: result.value.mtimeMs } : {}),
+        });
+        setEditSession(null);
+        setEditError(null);
+        fileQuery.refresh();
+        return;
+      }
+      const cause: unknown = squashAtomCommandFailure(result);
+      if (!forceOverwrite && isWriteFileConflictFailure(cause)) {
+        Alert.alert(
+          "File changed on disk",
+          "This file was modified outside this editor since you opened it.",
+          [
+            {
+              text: "Reload from disk",
+              onPress: () => {
+                setSavedOverride(null);
+                setEditSession(null);
+                setEditError(null);
+                fileQuery.refresh();
+              },
+            },
+            {
+              text: "Overwrite disk",
+              style: "destructive",
+              onPress: () => {
+                void commitWriteFile(contentsToWrite, true);
+              },
+            },
+            { text: "Cancel", style: "cancel" },
+          ],
+        );
+        return;
+      }
+      setEditError(cause instanceof Error ? cause.message : "Failed to save file.");
+    },
+    [activeEditSession, cwd, environmentId, fileQuery, relativePath, writeFileCommand],
+  );
+
+  const handleSaveEdit = useCallback(() => {
+    if (!activeEditSession || savingEdit) return;
+    void commitWriteFile(activeEditSession.draft, false);
+  }, [activeEditSession, commitWriteFile, savingEdit]);
+
+  const handleMentionInChat = useCallback(() => {
+    if (!environmentId || !threadId || !relativePath) return;
+    const draftKey = scopedThreadKey(scopeThreadRef(environmentId, threadId));
+    const existingText = getComposerDraftSnapshot(draftKey).text;
+    appendComposerDraftText(
+      draftKey,
+      formatComposerFileMentionAppend(existingText, serializeComposerFileLink(relativePath)),
+    );
+    navigation.navigate("Thread", {
+      environmentId: String(environmentId),
+      threadId: String(threadId),
+    });
+  }, [environmentId, navigation, relativePath, threadId]);
 
   const handleSelectFile = useCallback(
     (path: string) => {
-      navigation.navigate("ThreadFile", {
-        environmentId: String(environmentId),
-        threadId: String(threadId),
-        path: path.split("/").filter(Boolean),
+      confirmDiscardIfDirty(() => {
+        navigation.navigate("ThreadFile", {
+          environmentId: String(environmentId),
+          threadId: String(threadId),
+          path: path.split("/").filter(Boolean),
+        });
       });
     },
-    [environmentId, navigation, threadId],
+    [confirmDiscardIfDirty, environmentId, navigation, threadId],
+  );
+
+  const handleAndroidBack = useCallback(() => {
+    // Dispatch directly so usePreventRemove is the single prompt owner when dirty.
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+      return;
+    }
+    if (environmentId !== null && threadId !== null) {
+      navigation.navigate("Thread", {
+        environmentId: String(environmentId),
+        threadId: String(threadId),
+      });
+    }
+  }, [environmentId, navigation, threadId]);
+
+  const androidMenuActions = useMemo<MenuAction[]>(() => {
+    const actions: MenuAction[] = [];
+    if (canEditFile) {
+      actions.push({ id: "edit", title: "Edit file" });
+    }
+    if (relativePath !== null) {
+      actions.push({ id: "mention", title: "Mention in chat" });
+    }
+    if (canPreview && !isImageFile && !isExternalMediaFile && !isModelFile) {
+      actions.push({
+        id: resolvedActiveMode === "preview" ? "mode-source" : "mode-preview",
+        title: resolvedActiveMode === "preview" ? "View source" : "View preview",
+      });
+    }
+    if (relativePath !== null) {
+      actions.push({ id: "copy-path", title: "Copy path" });
+    }
+    if (isBrowserFile && typeof assetPreviewUri === "string") {
+      actions.push({ id: "open-external", title: "Open in browser" });
+    }
+    if (isExternalMediaFile && typeof assetPreviewUri === "string") {
+      actions.push({ id: "open-external", title: "Open in player" });
+    }
+    if (resolvedActiveMode === "preview" && (isBrowserFile || isImageFile || isModelFile)) {
+      actions.push({ id: "refresh", title: "Refresh" });
+    }
+    return actions;
+  }, [
+    assetPreviewUri,
+    canEditFile,
+    canPreview,
+    isBrowserFile,
+    isExternalMediaFile,
+    isImageFile,
+    isModelFile,
+    relativePath,
+    resolvedActiveMode,
+  ]);
+
+  const handleAndroidMenuAction = useCallback(
+    ({ nativeEvent }: NativeActionEvent) => {
+      if (!relativePath) return;
+      switch (nativeEvent.event) {
+        case "edit":
+          handleStartEdit();
+          break;
+        case "mention":
+          handleMentionInChat();
+          break;
+        case "mode-preview":
+          setModeOverride({ path: relativePath, mode: "preview" });
+          break;
+        case "mode-source":
+          setModeOverride({ path: relativePath, mode: "source" });
+          break;
+        case "copy-path":
+          void copyTextWithHaptic(relativePath);
+          break;
+        case "open-external":
+          if (typeof assetPreviewUri === "string") {
+            void tryOpenExternalUrl(assetPreviewUri, "file-preview");
+          }
+          break;
+        case "refresh":
+          refreshAssetPreviewUri();
+          setPreviewRevision((current) => current + 1);
+          break;
+      }
+    },
+    [assetPreviewUri, handleMentionInChat, handleStartEdit, refreshAssetPreviewUri, relativePath],
   );
   const renderInspector = useCallback(
     (headerInset: number) =>
@@ -603,23 +929,72 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   return (
     <View className="flex-1 bg-sheet">
       <NativeStackScreenOptions
-        options={{
-          // Static header config lives in Stack.tsx (SOLID_HEADER_OPTIONS: solid
-          // sheet-colored header — this route's content scrolls internally, so
-          // there is nothing for glass to sample). Only dynamic values here.
-          headerTintColor: iconColor,
-          headerTitle: basename(relativePath),
-          title: basename(relativePath),
-          unstable_headerSubtitle:
-            Platform.OS === "ios" && headerSubtitle.length > 0 ? headerSubtitle : undefined,
-        }}
+        options={
+          isAndroid
+            ? { headerShown: false }
+            : {
+                // Static header config lives in Stack.tsx (SOLID_HEADER_OPTIONS: solid
+                // sheet-colored header — this route's content scrolls internally, so
+                // there is nothing for glass to sample). Only dynamic values here.
+                headerTintColor: iconColor,
+                headerTitle: basename(relativePath),
+                title: basename(relativePath),
+                unstable_headerSubtitle:
+                  Platform.OS === "ios" && headerSubtitle.length > 0 ? headerSubtitle : undefined,
+              }
+        }
       />
+      {isAndroid ? (
+        <AndroidScreenHeader
+          title={basename(relativePath)}
+          subtitle={headerSubtitle || undefined}
+          onBack={handleAndroidBack}
+          actions={
+            isEditing
+              ? [
+                  {
+                    accessibilityLabel: "Cancel editing",
+                    disabled: savingEdit,
+                    icon: "xmark",
+                    onPress: handleCancelEdit,
+                  },
+                  {
+                    accessibilityLabel: "Save file",
+                    disabled: !isEditDirty || savingEdit,
+                    icon: "checkmark",
+                    onPress: handleSaveEdit,
+                  },
+                ]
+              : canEditFile
+                ? [
+                    {
+                      accessibilityLabel: "Edit file",
+                      icon: "square.and.pencil",
+                      onPress: handleStartEdit,
+                    },
+                  ]
+                : undefined
+          }
+          trailing={
+            !isEditing && androidMenuActions.length > 0 ? (
+              <ControlPillMenu
+                actions={androidMenuActions}
+                isAnchoredToRight
+                onPressAction={handleAndroidMenuAction}
+              >
+                <AndroidHeaderIconButton accessibilityLabel="File actions" icon="ellipsis.circle" />
+              </ControlPillMenu>
+            ) : undefined
+          }
+        />
+      ) : null}
       <WorkspaceSidebarToolbar>
         {fileInspector.supported ? (
           <NativeHeaderToolbar.Button
             accessibilityLabel="Return to chat"
             icon="chevron.left"
             onPress={() => {
+              // Dispatch directly so usePreventRemove owns any unsaved-edit prompt.
               navigation.dispatch(
                 StackActions.replace("Thread", {
                   environmentId: String(environmentId),
@@ -630,8 +1005,36 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           />
         ) : null}
       </WorkspaceSidebarToolbar>
+      {/* Keep every toolbar button/menu as a direct child (no React Fragments):
+          StackHeader.collectToolbarItems inspects direct children without flattening Fragments. */}
       <NativeHeaderToolbar placement="right">
-        {fileInspector.supported ? (
+        {isEditing ? (
+          <NativeHeaderToolbar.Button
+            accessibilityLabel="Cancel editing"
+            disabled={savingEdit}
+            icon="xmark"
+            onPress={handleCancelEdit}
+            separateBackground
+          />
+        ) : null}
+        {isEditing ? (
+          <NativeHeaderToolbar.Button
+            accessibilityLabel="Save file"
+            disabled={!isEditDirty || savingEdit}
+            icon="checkmark"
+            onPress={handleSaveEdit}
+            separateBackground
+          />
+        ) : null}
+        {!isEditing && canEditFile ? (
+          <NativeHeaderToolbar.Button
+            accessibilityLabel="Edit file"
+            icon="square.and.pencil"
+            onPress={handleStartEdit}
+            separateBackground
+          />
+        ) : null}
+        {!isEditing && fileInspector.supported ? (
           <NativeHeaderToolbar.Button
             accessibilityLabel={
               panes.auxiliaryPaneVisible ? "Hide file navigator" : "Show file navigator"
@@ -641,81 +1044,116 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             separateBackground
           />
         ) : null}
-        <NativeHeaderToolbar.Menu accessibilityLabel="File actions" icon="ellipsis">
-          {canPreview && !isImageFile && !isExternalMediaFile ? (
-            <NativeHeaderToolbar.Menu inline>
-              <NativeHeaderToolbar.MenuAction
-                icon="eye"
-                isOn={resolvedActiveMode === "preview"}
-                onPress={() => setModeOverride({ path: relativePath, mode: "preview" })}
-              >
-                Preview
+        {!isEditing ? (
+          <NativeHeaderToolbar.Menu accessibilityLabel="File actions" icon="ellipsis">
+            {canEditFile ? (
+              <NativeHeaderToolbar.MenuAction icon="square.and.pencil" onPress={handleStartEdit}>
+                Edit file
               </NativeHeaderToolbar.MenuAction>
+            ) : null}
+            <NativeHeaderToolbar.MenuAction icon="text.bubble" onPress={handleMentionInChat}>
+              Mention in chat
+            </NativeHeaderToolbar.MenuAction>
+            {canPreview && !isImageFile && !isExternalMediaFile && !isModelFile ? (
+              <NativeHeaderToolbar.Menu inline>
+                <NativeHeaderToolbar.MenuAction
+                  icon="eye"
+                  isOn={resolvedActiveMode === "preview"}
+                  onPress={() => setModeOverride({ path: relativePath, mode: "preview" })}
+                >
+                  Preview
+                </NativeHeaderToolbar.MenuAction>
+                <NativeHeaderToolbar.MenuAction
+                  icon="doc.text"
+                  isOn={resolvedActiveMode === "source"}
+                  onPress={() => setModeOverride({ path: relativePath, mode: "source" })}
+                >
+                  Source
+                </NativeHeaderToolbar.MenuAction>
+              </NativeHeaderToolbar.Menu>
+            ) : null}
+            <NativeHeaderToolbar.MenuAction
+              icon="doc.on.doc"
+              onPress={() => copyTextWithHaptic(relativePath)}
+            >
+              Copy path
+            </NativeHeaderToolbar.MenuAction>
+            {isBrowserFile && typeof assetPreviewUri === "string" ? (
               <NativeHeaderToolbar.MenuAction
-                icon="doc.text"
-                isOn={resolvedActiveMode === "source"}
-                onPress={() => setModeOverride({ path: relativePath, mode: "source" })}
+                icon="safari"
+                onPress={() => {
+                  void tryOpenExternalUrl(assetPreviewUri, "file-preview");
+                }}
               >
-                Source
+                Open in Safari
               </NativeHeaderToolbar.MenuAction>
-            </NativeHeaderToolbar.Menu>
-          ) : null}
-          <NativeHeaderToolbar.MenuAction
-            icon="doc.on.doc"
-            onPress={() => copyTextWithHaptic(relativePath)}
-          >
-            Copy path
-          </NativeHeaderToolbar.MenuAction>
-          {isBrowserFile && typeof assetPreviewUri === "string" ? (
-            <NativeHeaderToolbar.MenuAction
-              icon="safari"
-              onPress={() => {
-                void tryOpenExternalUrl(assetPreviewUri, "file-preview");
-              }}
-            >
-              Open in Safari
-            </NativeHeaderToolbar.MenuAction>
-          ) : null}
-          {isExternalMediaFile && typeof assetPreviewUri === "string" ? (
-            <NativeHeaderToolbar.MenuAction
-              icon="play.fill"
-              onPress={() => {
-                void tryOpenExternalUrl(assetPreviewUri, "file-preview");
-              }}
-            >
-              Open in player
-            </NativeHeaderToolbar.MenuAction>
-          ) : null}
-          {resolvedActiveMode === "preview" && (isBrowserFile || isImageFile) ? (
-            <NativeHeaderToolbar.MenuAction
-              icon="arrow.clockwise"
-              onPress={() => {
-                setPreviewRevision((current) => current + 1);
-              }}
-            >
-              Refresh
-            </NativeHeaderToolbar.MenuAction>
-          ) : null}
-        </NativeHeaderToolbar.Menu>
+            ) : null}
+            {isExternalMediaFile && typeof assetPreviewUri === "string" ? (
+              <NativeHeaderToolbar.MenuAction
+                icon="play.fill"
+                onPress={() => {
+                  void tryOpenExternalUrl(assetPreviewUri, "file-preview");
+                }}
+              >
+                Open in player
+              </NativeHeaderToolbar.MenuAction>
+            ) : null}
+            {resolvedActiveMode === "preview" && (isBrowserFile || isImageFile || isModelFile) ? (
+              <NativeHeaderToolbar.MenuAction
+                icon="arrow.clockwise"
+                onPress={() => {
+                  refreshAssetPreviewUri();
+                  setPreviewRevision((current) => current + 1);
+                }}
+              >
+                Refresh
+              </NativeHeaderToolbar.MenuAction>
+            ) : null}
+          </NativeHeaderToolbar.Menu>
+        ) : null}
       </NativeHeaderToolbar>
-      <FileContent
-        onLinkPress={openThreadUrl}
-        activeMode={resolvedActiveMode}
-        previewUri={previewUri}
-        fileContents={fileData?.contents ?? null}
-        fileError={fileQuery.error}
-        initialLine={targetLine}
-        relativePath={relativePath}
-        truncated={fileData?.truncated ?? false}
-        onRefresh={() => fileQuery.refresh()}
-        {...(typeof previewUri === "string"
-          ? {
-              onOpenExternalMedia: () => {
-                void tryOpenExternalUrl(previewUri, "file-preview");
-              },
-            }
-          : {})}
-      />
+      {activeEditSession !== null ? (
+        <EditableSourceFileSurface
+          value={activeEditSession.draft}
+          dirty={isEditDirty}
+          saving={savingEdit}
+          errorMessage={editError}
+          onChangeText={(nextText) =>
+            setEditSession((curr) =>
+              curr && curr.path === relativePath ? { ...curr, draft: nextText } : curr,
+            )
+          }
+        />
+      ) : (
+        <FileContent
+          onLinkPress={openThreadUrl}
+          activeMode={resolvedActiveMode}
+          previewUri={previewUri}
+          fileContents={effectiveFileContents}
+          fileError={fileQuery.error}
+          initialLine={targetLine}
+          relativePath={relativePath}
+          truncated={fileData?.truncated ?? false}
+          onRefresh={
+            isModelFile
+              ? () => {
+                  refreshAssetPreviewUri();
+                  setPreviewRevision((current) => current + 1);
+                }
+              : () => {
+                  setSavedOverride(null);
+                  fileQuery.refresh();
+                }
+          }
+          {...(typeof previewUri === "string"
+            ? {
+                onOpenExternalMedia: () => {
+                  void tryOpenExternalUrl(previewUri, "file-preview");
+                },
+              }
+            : {})}
+        />
+      )}
     </View>
   );
 }

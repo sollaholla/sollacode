@@ -5,6 +5,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
+import JpegJs from "jpeg-js";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { describe, expect, it } from "@effect/vitest";
@@ -12,7 +14,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
-import { ImageThumbnails, isThumbnailSourcePath, layer } from "./ImageThumbnails.ts";
+import {
+  ImageThumbnails,
+  imagePixelSize,
+  isThumbnailSourcePath,
+  layer,
+} from "./ImageThumbnails.ts";
 
 /** A noisy RGB PNG, so it compresses poorly and is well over the thumbnail threshold. */
 function noisyPng(width: number, height: number): Buffer {
@@ -51,9 +58,22 @@ function noisyPng(width: number, height: number): Buffer {
 }
 
 describe("image thumbnails", () => {
+  it("reads a picture's size from its first bytes", () => {
+    expect(imagePixelSize(noisyPng(30, 20))).toEqual({ width: 30, height: 20 });
+    const jpeg = JpegJs.encode(
+      { data: NodeCrypto.randomBytes(40 * 24 * 4), width: 40, height: 24 },
+      50,
+    ).data;
+    expect(imagePixelSize(jpeg)).toEqual({ width: 40, height: 24 });
+    const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0x01, 0x08, 0x00]);
+    expect(imagePixelSize(gif)).toEqual({ width: 272, height: 8 });
+    expect(imagePixelSize(NodeCrypto.randomBytes(64).fill(0, 0, 4))).toBeNull();
+  });
+
   it("only resizes formats sips reads", () => {
     expect(isThumbnailSourcePath("/tmp/shot.PNG")).toBe(true);
     expect(isThumbnailSourcePath("/tmp/photo.heic")).toBe(true);
+    expect(isThumbnailSourcePath("/tmp/anim.gif")).toBe(false);
     expect(isThumbnailSourcePath("/tmp/icon.svg")).toBe(false);
     expect(isThumbnailSourcePath("/tmp/favicon.ico")).toBe(false);
     expect(isThumbnailSourcePath("/tmp/no-extension")).toBe(false);
@@ -89,6 +109,120 @@ describe("image thumbnails", () => {
       expect(yield* thumbnails.thumbnail(large)).toEqual(first);
       expect(yield* thumbnails.thumbnail(small)).toBeNull();
       expect(yield* thumbnails.thumbnail(NodePath.join(baseDir, "missing.png"))).toBeNull();
+      // A size beyond the picture's own keeps the picture's size: `sips` alone
+      // would enlarge it.
+      const screen = yield* thumbnails.thumbnail(large, 2048);
+      expect(screen).not.toBeNull();
+      expect(jpegSize(screen!)).toEqual({ width: 400, height: 300 });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("makes a 64-pixel PNG of a large favicon and leaves a small one alone", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcessPlatform) !== "darwin") return;
+      const baseDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-favicons-")),
+      );
+      const large = NodePath.join(baseDir, "icon-180.png");
+      const small = NodePath.join(baseDir, "icon-16.png");
+      yield* Effect.promise(() => NodeFSP.writeFile(large, noisyPng(180, 180)));
+      yield* Effect.promise(() => NodeFSP.writeFile(small, noisyPng(16, 16)));
+
+      const thumbnails = yield* ImageThumbnails.pipe(
+        Effect.provide(
+          layer.pipe(
+            Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      const copy = yield* thumbnails.favicon(large);
+      expect(copy).not.toBeNull();
+      // Still a PNG (transparency survives), 64 pixels wide, far smaller.
+      expect([...copy!.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      expect(Buffer.from(copy!).readUInt32BE(16)).toBe(64);
+      expect(copy!.byteLength).toBeLessThan(20_000);
+      expect(yield* thumbnails.favicon(large)).toEqual(copy);
+      expect(yield* thumbnails.favicon(small)).toBeNull();
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  // Windows and Linux have no `sips`: the server resizes PNG and JPEG itself.
+  it.effect("resizes a PNG and a misnamed JPEG without any system tool", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-thumbnails-")),
+      );
+      const large = NodePath.join(baseDir, "render.png");
+      yield* Effect.promise(() => NodeFSP.writeFile(large, noisyPng(640, 360)));
+
+      const thumbnails = yield* ImageThumbnails.pipe(
+        Effect.provide(
+          layer.pipe(
+            Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+        Effect.provideService(HostProcessPlatform, "win32"),
+      );
+      const first = yield* thumbnails.thumbnail(large);
+      expect(first).not.toBeNull();
+      expect([...first!.subarray(0, 2)]).toEqual([0xff, 0xd8]);
+      expect(first!.byteLength).toBeLessThan(100_000);
+      // 640x360 fits 320 on its longest side.
+      expect(jpegSize(first!)).toEqual({ width: 320, height: 180 });
+      // Served from the cache the second time, byte for byte.
+      expect(yield* thumbnails.thumbnail(large)).toEqual(first);
+      // A larger size is its own copy; this resizer never enlarges a picture.
+      const wide = yield* thumbnails.thumbnail(large, 1024);
+      expect(wide).not.toBeNull();
+      expect(jpegSize(wide!)).toEqual({ width: 640, height: 360 });
+
+      // An agent's JPEG saved under a .png name is read by its bytes. Padding
+      // after the end marker takes it over the size that is sent as it is.
+      const misnamed = NodePath.join(baseDir, "sheet.png");
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(misnamed, Buffer.concat([Buffer.from(first!), Buffer.alloc(120_000)])),
+      );
+      const again = yield* thumbnails.thumbnail(misnamed);
+      expect(again).not.toBeNull();
+      expect(jpegSize(again!)).toEqual({ width: 320, height: 180 });
+
+      // Not an image at all: the original is sent.
+      const junk = NodePath.join(baseDir, "junk.png");
+      yield* Effect.promise(() => NodeFSP.writeFile(junk, NodeCrypto.randomBytes(200_000)));
+      expect(yield* thumbnails.thumbnail(junk)).toBeNull();
+
+      // A low-quality JPEG re-encoded at full size only grows: the original is
+      // sent, and the empty copy left behind answers the next request.
+      const coarse = NodePath.join(baseDir, "coarse.jpg");
+      const noise = { data: NodeCrypto.randomBytes(600 * 400 * 4), width: 600, height: 400 };
+      yield* Effect.promise(() => NodeFSP.writeFile(coarse, JpegJs.encode(noise, 30).data));
+      expect((yield* Effect.promise(() => NodeFSP.stat(coarse))).size).toBeGreaterThan(96 * 1024);
+      expect(yield* thumbnails.thumbnail(coarse, 1024)).toBeNull();
+      const cachedSizes = yield* Effect.promise(async () => {
+        const names = await NodeFSP.readdir(baseDir, { recursive: true });
+        const files = names.filter((name) => name.endsWith(".jpg") && !name.includes("coarse"));
+        return Promise.all(
+          files.map(async (name) => (await NodeFSP.stat(NodePath.join(baseDir, name))).size),
+        );
+      });
+      expect(cachedSizes).toContain(0);
+      expect(yield* thumbnails.thumbnail(coarse, 1024)).toBeNull();
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
+
+/** Width and height from a baseline JPEG's frame header. */
+function jpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const view = Buffer.from(bytes);
+  let at = 2;
+  while (at + 9 < view.length && view[at] === 0xff) {
+    const marker = view[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xc2) {
+      return { height: view.readUInt16BE(at + 5), width: view.readUInt16BE(at + 7) };
+    }
+    at += 2 + view.readUInt16BE(at + 2);
+  }
+  return null;
+}

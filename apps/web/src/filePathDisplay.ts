@@ -61,3 +61,70 @@ export function formatWorkspaceRelativePath(
   if (!line) return displayPath;
   return `${displayPath}:${line}${column ? `:${column}` : ""}`;
 }
+
+/**
+ * Resolves a raw file path (absolute or relative, optionally with `:line[:col]`)
+ * to a workspace-relative POSIX path suitable for `FilePreviewPanel`. Returns
+ * `null` when the path escapes `workspaceRoot` or cannot be resolved safely.
+ */
+export function resolveWorkspaceRelativeFilePath(
+  pathWithPosition: string,
+  workspaceRoot: string | undefined,
+): { readonly relativePath: string; readonly line: number | null } | null {
+  const trimmed = pathWithPosition.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0") || /[\r\n]/.test(trimmed)) return null;
+  if (
+    /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) ||
+    /^(?:file|data|javascript):/i.test(trimmed)
+  ) {
+    return null;
+  }
+  const { path, line } = splitPathAndPosition(trimmed);
+  const normalizedPath = canonicalizeWindowsDrivePath(
+    normalizePathSeparators(normalizeEmbeddedWindowsAbsolutePath(path)),
+  );
+  if (normalizedPath.length === 0) return null;
+  if (
+    normalizedPath === "~" ||
+    normalizedPath.startsWith("~/") ||
+    /^~[^/]+\//.test(normalizedPath)
+  ) {
+    return null;
+  }
+
+  let relativePath: string | null = null;
+  const isWindowsAbs = isWindowsAbsolutePath(normalizedPath);
+  if (!isWindowsAbs && /^[A-Za-z]:/.test(normalizedPath)) {
+    // Reject Windows drive-relative paths like `C:foo/bar.ts`.
+    return null;
+  }
+  if (normalizedPath.startsWith("/") || isWindowsAbs) {
+    if (!workspaceRoot) return null;
+    const normalizedRoot = canonicalizeWindowsDrivePath(
+      normalizePathSeparators(
+        trimTrailingPathSeparators(normalizeEmbeddedWindowsAbsolutePath(workspaceRoot)),
+      ),
+    );
+    if (!normalizedRoot) return null;
+    const caseInsensitive = isWindowsAbs || isWindowsAbsolutePath(normalizedRoot);
+    const pathCompare = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
+    const rootCompare = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
+    if (!pathCompare.startsWith(`${rootCompare}/`)) return null;
+    relativePath = normalizedPath.slice(normalizedRoot.length + 1);
+  } else {
+    relativePath = stripRelativePrefixes(normalizedPath);
+  }
+
+  if (!relativePath) return null;
+  const segments = relativePath
+    .split("/")
+    .filter((segment) => segment.length > 0 && segment !== ".");
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+    return null;
+  }
+  const parsedLine = line !== undefined ? Number(line) : null;
+  return {
+    relativePath: segments.join("/"),
+    line: parsedLine !== null && Number.isFinite(parsedLine) ? parsedLine : null,
+  };
+}

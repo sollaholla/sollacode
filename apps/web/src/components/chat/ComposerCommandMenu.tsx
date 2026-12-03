@@ -1,15 +1,37 @@
+import type { ComposerResourceMentionItem } from "@t3tools/shared/composerReferenceSearch";
+import { ComposerTabThumbnail } from "./ComposerTabThumbnail";
 import {
+  type EnvironmentId,
   type ProjectEntry,
   type ProviderDriverKind,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
-import { BotIcon } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import type { SollaToolMentionItem } from "@t3tools/shared/sollaToolMentions";
+import type { ComposerReference } from "@t3tools/shared/composerReferences";
+import {
+  BotIcon,
+  FolderIcon,
+  MessageCircleIcon,
+  ServerIcon,
+  WrenchIcon,
+  BoxIcon,
+  GlobeIcon,
+} from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
 import { formatProviderSkillInstallSource } from "~/providerSkillPresentation";
 import { cn } from "~/lib/utils";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import {
   Command,
   CommandGroup,
@@ -21,6 +43,8 @@ import {
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
 export type ComposerCommandItem =
+  | SollaToolMentionItem
+  | ComposerResourceMentionItem
   | {
       id: string;
       type: "path";
@@ -49,6 +73,14 @@ export type ComposerCommandItem =
       type: "skill";
       provider: ProviderDriverKind;
       skill: ServerProviderSkill;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      /** A Solla chat, project, or environment, inserted as `[Title](solla://…)`. */
+      type: "chat" | "project" | "environment";
+      reference: ComposerReference;
       label: string;
       description: string;
     };
@@ -86,6 +118,9 @@ function groupCommandItems(
   if (triggerKind === "skill") {
     return items.length > 0 ? [{ id: "skills", label: "Skills", items }] : [];
   }
+  if (triggerKind === "path") {
+    return groupMentionItems(items);
+  }
   if (triggerKind !== "slash-command" || !groupSlashCommandSections) {
     return [{ id: "default", label: null, items }];
   }
@@ -103,8 +138,61 @@ function groupCommandItems(
   return groups;
 }
 
+const MENTION_GROUP_LABELS = {
+  chat: "Chats",
+  project: "Projects",
+  environment: "Environments",
+  path: "Files",
+  "solla-tool": "Solla tools",
+  artifact: "Artifacts",
+  tab: "Browser tabs",
+} as const;
+
+/**
+ * The `@` menu, split into runs of chats, projects, environments, files, and tools in
+ * the order the items arrive, so arrow keys walk the list exactly as it is
+ * drawn. Files on their own keep the unlabelled look the menu always had.
+ */
+function groupMentionItems(items: ComposerCommandItem[]): ComposerCommandGroup[] {
+  const groups: ComposerCommandGroup[] = [];
+  for (const item of items) {
+    const kind =
+      item.type === "chat" ||
+      item.type === "project" ||
+      item.type === "environment" ||
+      item.type === "solla-tool" ||
+      item.type === "artifact" ||
+      item.type === "tab"
+        ? item.type
+        : "path";
+    const last = groups[groups.length - 1];
+    if (last?.id === kind) {
+      last.items.push(item);
+    } else {
+      groups.push({ id: kind, label: MENTION_GROUP_LABELS[kind], items: [item] });
+    }
+  }
+  if (groups.length === 1 && groups[0]?.id === "path") {
+    return [{ id: "default", label: null, items }];
+  }
+  return groups;
+}
+
+const TAB_PREVIEW_WIDTH = 360;
+const TAB_PREVIEW_HEIGHT = 220;
+const TAB_PREVIEW_MARGIN = 12;
+
+function tabPreviewOffset(pointer: number, viewport: number, size: number): number {
+  const offset =
+    pointer + TAB_PREVIEW_MARGIN + size <= viewport - TAB_PREVIEW_MARGIN
+      ? pointer + TAB_PREVIEW_MARGIN
+      : pointer - TAB_PREVIEW_MARGIN - size;
+  return Math.max(TAB_PREVIEW_MARGIN, offset);
+}
+
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   items: ComposerCommandItem[];
+  environmentId?: EnvironmentId;
   resolvedTheme: "light" | "dark";
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
@@ -129,6 +217,28 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     el?.scrollIntoView({ block: "nearest" });
   }, [props.activeItemId]);
 
+  const canHoverPreview = useMediaQuery("(hover: hover) and (pointer: fine)");
+  const [hoveredTabId, setHoveredTabId] = useState<string | null>(null);
+  const previewPositionRef = useRef<HTMLDivElement>(null);
+  const onItemPointerMove = useCallback(
+    (item: ComposerCommandItem, event: PointerEvent<HTMLElement>) => {
+      if (event.pointerType !== "mouse" || item.type !== "tab" || !item.reference.threadId) {
+        setHoveredTabId(null);
+        return;
+      }
+      const element = previewPositionRef.current;
+      if (!element) return;
+      const width = Math.min(TAB_PREVIEW_WIDTH, window.innerWidth - TAB_PREVIEW_MARGIN * 2);
+      const height = Math.min(TAB_PREVIEW_HEIGHT, window.innerHeight - TAB_PREVIEW_MARGIN * 2);
+      element.style.left = `${tabPreviewOffset(event.clientX, window.innerWidth, width)}px`;
+      element.style.top = `${tabPreviewOffset(event.clientY, window.innerHeight, height)}px`;
+      setHoveredTabId(item.id);
+    },
+    [],
+  );
+  const hoveredTab = canHoverPreview
+    ? props.items.find((item) => item.type === "tab" && item.id === hoveredTabId)
+    : undefined;
   return (
     <Command
       autoHighlight={false}
@@ -141,6 +251,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     >
       <div
         ref={listRef}
+        onPointerLeave={() => setHoveredTabId(null)}
         className="dropdown-glass relative w-full overflow-hidden rounded-[20px] **:data-[slot=scroll-area-scrollbar]:data-[orientation=vertical]:my-4"
       >
         {props.items.length > 0 ? (
@@ -161,6 +272,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                       resolvedTheme={props.resolvedTheme}
                       isActive={props.activeItemId === item.id}
                       onHighlight={props.onHighlightedItemChange}
+                      onPointerMove={canHoverPreview ? onItemPointerMove : undefined}
                       onSelect={props.onSelect}
                     />
                   ))}
@@ -188,13 +300,30 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                   ? "Searching workspace files..."
                   : (props.emptyStateText ??
                     (props.triggerKind === "path"
-                      ? "No matching files or folders."
+                      ? "No matching tools, artifacts, tabs, chats, projects, environments or files."
                       : "No matching command."))}
               </p>
             )}
           </div>
         )}
       </div>
+      {canHoverPreview && props.environmentId ? (
+        <div
+          ref={previewPositionRef}
+          className="pointer-events-none fixed z-10 max-h-[calc(100dvh-24px)] max-w-[calc(100vw-24px)]"
+          style={{ width: TAB_PREVIEW_WIDTH, height: TAB_PREVIEW_HEIGHT }}
+          hidden={hoveredTab?.type !== "tab"}
+        >
+          {hoveredTab?.type === "tab" && hoveredTab.reference.threadId ? (
+            <ComposerTabThumbnail
+              key={`${props.environmentId}:${hoveredTab.reference.threadId}:${hoveredTab.id}`}
+              environmentId={props.environmentId}
+              threadId={hoveredTab.reference.threadId}
+              tabId={hoveredTab.reference.id}
+            />
+          ) : null}
+        </div>
+      ) : null}
     </Command>
   );
 });
@@ -204,10 +333,20 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   resolvedTheme: "light" | "dark";
   isActive: boolean;
   onHighlight: (itemId: string | null) => void;
+  onPointerMove?:
+    | ((item: ComposerCommandItem, event: PointerEvent<HTMLElement>) => void)
+    | undefined;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const skillSourceLabel =
     props.item.type === "skill" ? formatProviderSkillInstallSource(props.item.skill) : null;
+  const isReference =
+    props.item.type === "chat" ||
+    props.item.type === "project" ||
+    props.item.type === "environment" ||
+    props.item.type === "solla-tool" ||
+    props.item.type === "artifact" ||
+    props.item.type === "tab";
 
   return (
     <CommandItem
@@ -217,6 +356,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         "cursor-pointer select-none gap-2 hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit",
         props.isActive && "bg-accent! text-accent-foreground!",
       )}
+      onPointerMove={(event) => props.onPointerMove?.(props.item, event)}
       onMouseMove={() => {
         if (!props.isActive) props.onHighlight(props.item.id);
       }}
@@ -247,10 +387,39 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           <SkillGlyph className="size-3.5" />
         </span>
       ) : null}
+      {props.item.type === "solla-tool" ? (
+        <WrenchIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
+      {props.item.type === "chat" ? (
+        <MessageCircleIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
+      {props.item.type === "project" ? (
+        <FolderIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
+      {props.item.type === "artifact" ? (
+        <BoxIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
+      {props.item.type === "tab" ? (
+        <GlobeIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
+      {props.item.type === "environment" ? (
+        <ServerIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
+      ) : null}
       <span className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="shrink-0">{props.item.label}</span>
+        <span
+          className={isReference ? "min-w-0 max-w-[70%] shrink truncate" : "shrink-0"}
+          title={isReference ? props.item.label : undefined}
+        >
+          {props.item.label}
+        </span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground/70 text-xs">
-          {props.item.description}
+          {props.item.type === "solla-tool" ? (
+            <>
+              Reference the <code>{props.item.referenceName}</code> tool to your agent
+            </>
+          ) : (
+            props.item.description
+          )}
         </span>
       </span>
       {skillSourceLabel ? (

@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { sendWouldStopBackgroundWork, shouldHoldComposerSend } from "./composerSendQueue";
+import { backgroundSendInterruption } from "@t3tools/shared/heldMessages";
+
+import { shouldHoldComposerSend } from "./composerSendQueue";
 
 describe("composer send hold", () => {
   it("holds a send that would stop running background tasks", () => {
     expect(
       shouldHoldComposerSend({
-        backgroundTasksRunning: true,
+        wouldStopBackgroundTasks: true,
         hasSendableContent: true,
         sendNow: false,
       }),
@@ -16,7 +18,7 @@ describe("composer send hold", () => {
   it("sends straight through when no background work is at risk", () => {
     expect(
       shouldHoldComposerSend({
-        backgroundTasksRunning: false,
+        wouldStopBackgroundTasks: false,
         hasSendableContent: true,
         sendNow: false,
       }),
@@ -27,7 +29,7 @@ describe("composer send hold", () => {
     // The override behind the warned control: the user has accepted the cost.
     expect(
       shouldHoldComposerSend({
-        backgroundTasksRunning: true,
+        wouldStopBackgroundTasks: true,
         hasSendableContent: true,
         sendNow: true,
       }),
@@ -40,7 +42,7 @@ describe("composer send hold", () => {
     // unrelated composer actions.
     expect(
       shouldHoldComposerSend({
-        backgroundTasksRunning: true,
+        wouldStopBackgroundTasks: true,
         hasSendableContent: false,
         sendNow: false,
       }),
@@ -48,44 +50,76 @@ describe("composer send hold", () => {
   });
 });
 
-describe("sendWouldStopBackgroundWork", () => {
+describe("backgroundSendInterruption", () => {
   it("is destructive only while a turn is running over background tasks", () => {
-    // Antigravity's headless transport refuses a live steer, so the send has
+    // Deep Code's one-shot transport refuses a live steer, so the send has
     // to interrupt the turn -- and take its tasks with it.
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: true,
         turnRunning: true,
-        providerDriver: "antigravity",
+        providerDriver: "deepcode",
       }),
-    ).toBe(true);
+    ).toBe("interrupt-turn");
   });
 
   it("destroys nothing for a provider that steers the live turn", () => {
     // The message joins the running turn instead of interrupting it, so every
     // background task under that turn survives. Naming only Grok here offered
-    // to kill tasks on every Claude, Codex, Cursor and OpenCode send.
-    for (const providerDriver of ["claudeAgent", "codex", "cursor", "grok", "opencode"]) {
+    // to kill tasks on every Antigravity, Claude, Codex, Cursor and OpenCode send.
+    for (const providerDriver of [
+      "antigravity",
+      "claudeAgent",
+      "codex",
+      "cursor",
+      "grok",
+      "muse",
+      "opencode",
+    ]) {
       expect(
-        sendWouldStopBackgroundWork({
+        backgroundSendInterruption({
           hasRunningBackgroundTask: true,
           turnRunning: true,
           providerDriver,
         }),
-      ).toBe(false);
+      ).toBeNull();
     }
+  });
+
+  it("honors the external provider's declared steering support", () => {
+    for (const supportsLiveSteering of [true, false]) {
+      expect(
+        backgroundSendInterruption({
+          hasRunningBackgroundTask: true,
+          turnRunning: true,
+          providerDriver: "mcpBridge",
+          supportsLiveSteering,
+        }),
+      ).toBe(supportsLiveSteering ? null : "interrupt-turn");
+    }
+  });
+
+  it("protects tasks that survive the turn when the send replaces their session", () => {
+    expect(
+      backgroundSendInterruption({
+        hasRunningBackgroundTask: true,
+        turnRunning: false,
+        providerDriver: "codex",
+        replacesSession: true,
+      }),
+    ).toBe("replace-session");
   });
 
   it("treats an unrecognised driver as unable to steer", () => {
     // Fail closed: a driver this build does not ship must never silently lose
     // someone's background work.
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: true,
         turnRunning: true,
         providerDriver: "nimbus-quill",
       }),
-    ).toBe(true);
+    ).toBe("interrupt-turn");
   });
 
   it("destroys nothing on an idle thread", () => {
@@ -94,44 +128,44 @@ describe("sendWouldStopBackgroundWork", () => {
     // stopped work every send had no reason to touch, and let a task whose
     // completion never arrived hold messages until the panel aged it out.
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: true,
         turnRunning: false,
         providerDriver: "claudeAgent",
       }),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   it("destroys nothing when no background task is running", () => {
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: false,
         turnRunning: true,
         providerDriver: "claudeAgent",
       }),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   it("exempts a running Grok session", () => {
     // Grok queues the message itself and keeps its tasks.
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: true,
         turnRunning: true,
         providerDriver: "grok",
       }),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   it("treats an unknown driver as destructive", () => {
     // The exemption is a claim about a specific runtime; anything unrecognised
     // gets the warning rather than a silent assumption it survives.
     expect(
-      sendWouldStopBackgroundWork({
+      backgroundSendInterruption({
         hasRunningBackgroundTask: true,
         turnRunning: true,
         providerDriver: null,
       }),
-    ).toBe(true);
+    ).toBe("interrupt-turn");
   });
 });

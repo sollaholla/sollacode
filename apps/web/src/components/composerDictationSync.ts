@@ -161,6 +161,16 @@ export function rememberComposerEmittedValue(
 }
 
 /**
+ * The history once the editor takes a value from outside: an accepted
+ * suggestion, a slash command, a restored or cleared draft. What it emitted
+ * before is not coming back any more, so nothing can be mistaken for it.
+ * Keeping it meant the empty box from just before accepting a suggestion made
+ * the clear after a quick send look like a lagging echo of itself: the clear
+ * was skipped and the sent text stayed in the box.
+ */
+export const NO_EMITTED_ECHOES: readonly ComposerEmittedEcho[] = [];
+
+/**
  * Whether an incoming `value` prop is this editor's own output coming back.
  *
  * The editor emits on every edit, and that value returns as a prop a render

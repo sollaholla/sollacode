@@ -130,6 +130,27 @@ describe("resolveThreadListV2Status", () => {
     ).toBe("working");
   });
 
+  it("keeps reaped usage-locked threads marked as failed", () => {
+    expect(
+      resolveThreadListV2Status(
+        makeThread({
+          id: ThreadId.make("reaped"),
+          title: "Reaped",
+          session: {
+            threadId: ThreadId.make("reaped"),
+            status: "stopped",
+            providerName: "claudeAgent",
+            providerInstanceId: ProviderInstanceId.make("claude_2"),
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "You've hit your weekly limit · out of usage credits",
+            updatedAt: NOW,
+          },
+        }),
+      ),
+    ).toBe("failed");
+  });
+
   it("resolves ready for quiescent threads", () => {
     expect(resolveThreadListV2Status(makeThread({ id: ThreadId.make("t"), title: "t" }))).toBe(
       "ready",

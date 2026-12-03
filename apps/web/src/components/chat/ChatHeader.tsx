@@ -15,6 +15,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   ProjectScriptsControlForProject,
   type NewProjectScriptInput,
+  type ProjectActionAgentRequest,
   type ProjectScriptActionResult,
 } from "../ProjectScriptsControl";
 import { isSingletonChat } from "~/lib/chatThreadActions";
@@ -33,6 +34,12 @@ interface ChatHeaderProps {
   draftId?: DraftId;
   activeThreadTitle: string;
   activeProjectName: string | undefined;
+  /**
+   * The thread lives in a workspace Solla Code keeps for itself (Storage
+   * cleanup): its name is shown as plain text, and nothing offers a new
+   * thread, scripts, an editor or git there.
+   */
+  projectReadOnly?: boolean;
   activeProjectCwd: string | null;
   openInCwd: string | null;
   activeProjectScripts: ReadonlyArray<ProjectScript> | undefined;
@@ -56,6 +63,7 @@ interface ChatHeaderProps {
     input: NewProjectScriptInput,
   ) => Promise<ProjectScriptActionResult>;
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
+  projectActionAgentRequest?: ProjectActionAgentRequest | undefined;
 }
 
 /**
@@ -93,6 +101,7 @@ export const ChatHeader = memo(function ChatHeader({
   draftId,
   activeThreadTitle,
   activeProjectName,
+  projectReadOnly = false,
   activeProjectCwd,
   openInCwd,
   activeProjectScripts,
@@ -110,14 +119,17 @@ export const ChatHeader = memo(function ChatHeader({
   onAddProjectScript,
   onUpdateProjectScript,
   onDeleteProjectScript,
+  projectActionAgentRequest,
 }: ChatHeaderProps) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const showOpenInPicker = shouldShowOpenInPicker({
-    activeProjectName,
-    activeThreadEnvironmentId,
-    primaryEnvironmentId,
-    isDesktopClient: isElectron,
-  });
+  const showOpenInPicker =
+    !projectReadOnly &&
+    shouldShowOpenInPicker({
+      activeProjectName,
+      activeThreadEnvironmentId,
+      primaryEnvironmentId,
+      isDesktopClient: isElectron,
+    });
   return (
     <div className="@container/header-actions flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-3">
@@ -127,7 +139,23 @@ export const ChatHeader = memo(function ChatHeader({
             tight: it shrinks (its name truncates) down to a floor, while the
             title keeps a tappable minimum of its own. As `shrink-0` a long
             project name left the title a few pixels wide on a phone. */}
-        {activeProjectName && !isSingletonChat(activeThreadId) ? (
+        {activeProjectName && projectReadOnly ? (
+          <span className="inline-flex min-w-[5.5rem] shrink items-center gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+              <ProjectFavicon
+                environmentId={activeThreadEnvironmentId}
+                cwd={activeProjectCwd ?? ""}
+                className="size-3.5 shrink-0 text-foreground opacity-100"
+              />
+              <span className="min-w-0 max-w-40 truncate text-sm font-medium">
+                {activeProjectName}
+              </span>
+            </span>
+            <span aria-hidden className="shrink-0 text-muted-foreground/40">
+              /
+            </span>
+          </span>
+        ) : activeProjectName && !isSingletonChat(activeThreadId) ? (
           <span className="inline-flex min-w-[5.5rem] shrink items-center gap-2">
             <Tooltip>
               <TooltipTrigger
@@ -218,7 +246,7 @@ export const ChatHeader = memo(function ChatHeader({
             </TooltipPopup>
           </Tooltip>
         ) : null}
-        {activeProjectScripts && (
+        {activeProjectScripts && !projectReadOnly && (
           <ProjectScriptsControlForProject
             environmentId={activeThreadEnvironmentId}
             cwd={activeProjectCwd}
@@ -229,6 +257,7 @@ export const ChatHeader = memo(function ChatHeader({
             onAddScript={onAddProjectScript}
             onUpdateScript={onUpdateProjectScript}
             onDeleteScript={onDeleteProjectScript}
+            agentRequest={projectActionAgentRequest}
           />
         )}
         <RemoteConnectionControl activeEnvironmentId={activeThreadEnvironmentId} />
@@ -240,7 +269,7 @@ export const ChatHeader = memo(function ChatHeader({
             openInCwd={openInCwd}
           />
         )}
-        {activeProjectName && (
+        {activeProjectName && !projectReadOnly && (
           <GitActionsControl
             gitCwd={gitCwd}
             activeThreadRef={scopeThreadRef(activeThreadEnvironmentId, activeThreadId)}

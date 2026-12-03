@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  clearLinkPreviewCaches,
+  fetchLinkPreviewHeroImage,
+  fetchLinkPreviewMetadata,
+  isPrivateOrDisallowedIp,
+  isPublicPreviewHostname,
+  parseHtmlLinkPreview,
+} from "./linkPreview.ts";
+
+describe("linkPreview", () => {
+  afterEach(() => {
+    clearLinkPreviewCaches();
+  });
+
+  it("extracts Open Graph and Twitter metadata, resolves relative images, and decodes entities", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <title>Fallback &amp; Title</title>
+          <meta property="og:title" content="Acme &mdash; Build &amp; Ship" />
+          <meta property="og:description" content="Fast &amp; reliable tools&#39; guide." />
+          <meta property="og:site_name" content="Acme Docs" />
+          <meta property="og:image" content="/assets/hero.png" />
+        </head>
+        <body><h1>Hello</h1></body>
+      </html>
+    `;
+    const parsed = parseHtmlLinkPreview(html, "https://docs.example.com/guide");
+    expect(parsed).toEqual({
+      url: "https://docs.example.com/guide",
+      host: "docs.example.com",
+      title: "Acme &mdash; Build & Ship",
+      description: "Fast & reliable tools' guide.",
+      siteName: "Acme Docs",
+      imageUrl: "https://docs.example.com/assets/hero.png",
+    });
+  });
+
+  it("falls back to <title> and ignores private/localhost og:image URLs", () => {
+    const html = `
+      <html><head>
+        <title>  Simple   Page  </title>
+        <meta property="og:image" content="http://127.0.0.1:8080/internal.png" />
+      </head></html>
+    `;
+    const parsed = parseHtmlLinkPreview(html, "https://example.org/post");
+    expect(parsed.title).toBe("Simple Page");
+    expect(parsed.imageUrl).toBeNull();
+  });
+
+  it("blocks private, loopback, link-local, and local hostnames", () => {
+    expect(isPrivateOrDisallowedIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("10.0.0.5")).toBe(true);
+    expect(isPrivateOrDisallowedIp("192.168.1.20")).toBe(true);
+    expect(isPrivateOrDisallowedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrDisallowedIp("100.64.0.1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("93.184.216.34")).toBe(false);
+
+    expect(isPublicPreviewHostname("localhost")).toBe(false);
+    expect(isPublicPreviewHostname("printer.local")).toBe(false);
+    expect(isPublicPreviewHostname("intranet")).toBe(false);
+    expect(isPublicPreviewHostname("example.com")).toBe(true);
+  });
+
+  it("fetches metadata and verified hero image bytes while refusing private redirects", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
+    const lookup = async (hostname: string) =>
+      hostname === "example.com" ? [{ address: "93.184.216.34" }] : [{ address: "127.0.0.1" }];
+
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const target = String(input);
+      if (target === "https://example.com/article") {
+        return new Response(
+          `<html><head><meta property="og:title" content="Launch Notes"><meta property="og:image" content="https://example.com/hero.png"></head></html>`,
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      if (target === "https://example.com/hero.png") {
+        return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      if (target === "https://example.com/evil-redirect") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "http://127.0.0.1/secret" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const meta = await fetchLinkPreviewMetadata("https://example.com/article", {
+      fetchImpl,
+      lookup,
+    });
+    expect(meta.title).toBe("Launch Notes");
+    expect(meta.imageUrl).toBe("https://example.com/hero.png");
+
+    const hero = await fetchLinkPreviewHeroImage("https://example.com/article", {
+      fetchImpl,
+      lookup,
+    });
+    expect(hero?.contentType).toBe("image/png");
+    expect(hero?.bytes).toEqual(pngBytes);
+
+    const blocked = await fetchLinkPreviewMetadata("https://example.com/evil-redirect", {
+      fetchImpl,
+      lookup,
+    });
+    expect(blocked.title).toBeNull();
+    expect(blocked.imageUrl).toBeNull();
+  });
+});

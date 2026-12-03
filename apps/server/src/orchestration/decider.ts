@@ -1,12 +1,19 @@
+import {
+  MESSAGE_ERASED_ACTIVITY_KIND,
+  messageErasedActivityId,
+} from "@t3tools/shared/messageErase";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
+import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { waitingProposedPlan } from "@t3tools/shared/proposedPlans";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
+import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 import {
   AGENT_BUILDER_THREAD_ID,
   EventId,
   isAgentBuilderThreadId,
   isAgentsProjectId,
   isOrchestratorProjectId,
+  isQuickChatProjectId,
   isOrchestratorThreadId,
   type OrchestrationCommand,
   type OrchestrationEvent,
@@ -207,12 +214,38 @@ type DecideOrchestrationCommandResult =
   | PlannedOrchestrationEvent
   | ReadonlyArray<PlannedOrchestrationEvent>;
 
+function activeSideChatsUnder(readModel: OrchestrationReadModel, parentThreadId: ThreadId) {
+  type Thread = OrchestrationReadModel["threads"][number];
+  const childrenByParent = new Map<ThreadId, Thread[]>();
+  for (const thread of readModel.threads) {
+    if (thread.isSideChat !== true || thread.sideChatParentThreadId == null) continue;
+    const siblings = childrenByParent.get(thread.sideChatParentThreadId);
+    if (siblings) siblings.push(thread);
+    else childrenByParent.set(thread.sideChatParentThreadId, [thread]);
+  }
+
+  const seen = new Set([parentThreadId]);
+  const parents = [parentThreadId];
+  const active: Thread[] = [];
+  for (const parentId of parents) {
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      parents.push(child.id);
+      if (child.archivedAt === null && child.deletedAt === null) active.push(child);
+    }
+  }
+  return active;
+}
+
 const decideCommandSequence = Effect.fn("decideCommandSequence")(function* ({
   commands,
   readModel,
+  deletingProject,
 }: {
   readonly commands: ReadonlyArray<OrchestrationCommand>;
   readonly readModel: OrchestrationReadModel;
+  readonly deletingProject?: boolean;
 }): Effect.fn.Return<
   ReadonlyArray<PlannedOrchestrationEvent>,
   OrchestrationCommandInvariantError | PlatformError.PlatformError,
@@ -226,6 +259,7 @@ const decideCommandSequence = Effect.fn("decideCommandSequence")(function* ({
     const decided = yield* decideOrchestrationCommand({
       command: nextCommand,
       readModel: nextReadModel,
+      deletingProject,
     });
     const nextEvents = Array.isArray(decided) ? decided : [decided];
     for (const nextEvent of nextEvents) {
@@ -241,12 +275,65 @@ const decideCommandSequence = Effect.fn("decideCommandSequence")(function* ({
   return plannedEvents;
 });
 
+const planThreadArchives = Effect.fn("planThreadArchives")(function* ({
+  readModel,
+  command,
+  threads,
+  occurredAt,
+}: {
+  readonly readModel: OrchestrationReadModel;
+  readonly command: Extract<OrchestrationCommand, { type: "thread.archive" | "thread.delete" }>;
+  readonly threads: OrchestrationReadModel["threads"];
+  readonly occurredAt: string;
+}) {
+  const stops = yield* decideCommandSequence({
+    readModel,
+    commands: threads
+      .filter(
+        (thread) =>
+          thread.id !== command.threadId &&
+          thread.session !== null &&
+          thread.session.status !== "stopped",
+      )
+      .map((thread) => ({
+        type: "thread.session.stop",
+        commandId: command.commandId,
+        threadId: thread.id,
+        createdAt: occurredAt,
+      })),
+  });
+  const archives = yield* Effect.forEach(threads, (thread) =>
+    withEventBase({
+      aggregateKind: "thread",
+      aggregateId: thread.id,
+      occurredAt,
+      commandId: command.commandId,
+    }).pipe(
+      Effect.map((base) => ({
+        ...base,
+        type: "thread.archived" as const,
+        payload: {
+          threadId: thread.id,
+          archivedAt: occurredAt,
+          updatedAt: occurredAt,
+          ...(thread.id === command.threadId
+            ? {}
+            : { archivedWithParentThreadId: command.threadId }),
+        },
+      })),
+    ),
+  );
+  return [...stops, ...archives];
+});
+
 export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand")(function* ({
   command,
   readModel,
+  deletingProject,
 }: {
   readonly command: OrchestrationCommand;
   readonly readModel: OrchestrationReadModel;
+  readonly deletingProject?: boolean | undefined;
 }): Effect.fn.Return<
   DecideOrchestrationCommandResult,
   OrchestrationCommandInvariantError | PlatformError.PlatformError,
@@ -333,6 +420,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: "The orchestrator project cannot be deleted.",
         });
       }
+      if (isQuickChatProjectId(command.projectId)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The quick chat workspace cannot be deleted.",
+        });
+      }
       yield* requireProject({
         readModel,
         command,
@@ -350,6 +443,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       if (activeThreads.length > 0) {
         return yield* decideCommandSequence({
           readModel,
+          deletingProject: true,
           commands: [
             ...activeThreads.map(
               (thread): Extract<OrchestrationCommand, { type: "thread.delete" }> => ({
@@ -445,18 +539,17 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
             ? (sourceThread.sideChatParentThreadId ?? sourceThread.id)
             : sourceThread.id;
         sideChatParentThreadId = command.sideChatParentThreadId ?? owningParentThreadId;
-        if (command.sideChatParentThreadId !== undefined) {
-          const allowedParentThreadId = owningParentThreadId;
-          if (command.sideChatParentThreadId !== allowedParentThreadId) {
-            return yield* new OrchestrationCommandInvariantError({
-              commandType: command.type,
-              detail: `Side chat parent '${command.sideChatParentThreadId}' is not the source chat's owning parent.`,
-            });
-          }
+        if (sideChatParentThreadId !== owningParentThreadId) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: `Side chat parent '${sideChatParentThreadId}' is not the source chat's owning parent.`,
+          });
+        }
+        if (sideChatParentThreadId !== sourceThread.id) {
           yield* requireThreadNotArchived({
             readModel,
             command,
-            threadId: command.sideChatParentThreadId,
+            threadId: sideChatParentThreadId,
           });
         }
       } else if (command.sideChatParentThreadId !== undefined) {
@@ -522,8 +615,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         threadId: command.threadId,
       });
       if (
-        command.archivedBefore !== undefined &&
-        (thread.archivedAt === null ||
+        ((command.archivedBefore !== undefined || command.archiveSnapshotSequence !== undefined) &&
+          thread.archivedAt === null) ||
+        (command.archivedBefore !== undefined &&
+          thread.archivedAt !== null &&
           Date.parse(thread.archivedAt) > Date.parse(command.archivedBefore))
       ) {
         return yield* new OrchestrationCommandInvariantError({
@@ -532,19 +627,31 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         });
       }
       const occurredAt = yield* nowIso;
-      return {
+      const deletion = {
         ...(yield* withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
           occurredAt,
           commandId: command.commandId,
         })),
-        type: "thread.deleted",
+        type: "thread.deleted" as const,
         payload: {
           threadId: command.threadId,
           deletedAt: occurredAt,
         },
       };
+      // A project deletion already deletes every chat it owns. A single chat
+      // deletion keeps its side-chat history in Archive.
+      if (deletingProject) return deletion;
+      const sideChats = activeSideChatsUnder(readModel, thread.id);
+      if (sideChats.length === 0) return deletion;
+      const archives = yield* planThreadArchives({
+        readModel,
+        command,
+        threads: sideChats,
+        occurredAt,
+      });
+      return [...archives, deletion];
     }
 
     case "thread.archive": {
@@ -563,34 +670,35 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: "The Agent Builder thread cannot be archived.",
         });
       }
-      yield* requireThreadNotArchived({
+      const archiving = yield* requireThreadNotDeleted({
         readModel,
         command,
         threadId: command.threadId,
       });
+      const sideChats =
+        archiving.isSideChat === true ? [] : activeSideChatsUnder(readModel, archiving.id);
+      const threads = archiving.archivedAt === null ? [...sideChats, archiving] : sideChats;
+      if (threads.length === 0) return [];
       const occurredAt = yield* nowIso;
-      return {
-        ...(yield* withEventBase({
-          aggregateKind: "thread",
-          aggregateId: command.threadId,
-          occurredAt,
-          commandId: command.commandId,
-        })),
-        type: "thread.archived",
-        payload: {
-          threadId: command.threadId,
-          archivedAt: occurredAt,
-          updatedAt: occurredAt,
-        },
-      };
+      return yield* planThreadArchives({ readModel, command, threads, occurredAt });
     }
 
     case "thread.unarchive": {
-      yield* requireThreadArchived({
+      const thread = yield* requireThreadArchived({
         readModel,
         command,
         threadId: command.threadId,
       });
+      const parent =
+        thread.isSideChat === true && thread.sideChatParentThreadId != null
+          ? readModel.threads.find((candidate) => candidate.id === thread.sideChatParentThreadId)
+          : undefined;
+      if (parent && parent.deletedAt === null && parent.archivedAt !== null) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Unarchive the parent chat before restoring its side chat.",
+        });
+      }
       const occurredAt = yield* nowIso;
       return {
         ...(yield* withEventBase({
@@ -622,6 +730,14 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           new OrchestrationCommandInvariantError({
             commandType: command.type,
             detail: `thread ${command.threadId} is a persistent control chat and cannot be settled`,
+          }),
+        );
+      }
+      if (thread.isSideChat === true) {
+        return yield* Effect.fail(
+          new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: `thread ${command.threadId} is a side chat and cannot be settled until it is promoted`,
           }),
         );
       }
@@ -816,8 +932,8 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: "Side chats belonging to agents cannot be promoted to standalone threads.",
         });
       }
-      const restoresDeletedSideChat =
-        thread.deletedAt !== null && thread.isSideChat === true && command.isSideChat === false;
+      const promotesSideChat = thread.isSideChat === true && command.isSideChat === false;
+      const restoresDeletedSideChat = thread.deletedAt !== null && promotesSideChat;
       if (thread.deletedAt !== null && !restoresDeletedSideChat) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
@@ -831,7 +947,15 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           ? thread.branch
           : command.branch;
       const occurredAt = yield* nowIso;
-      return {
+      const previousTitles =
+        command.title !== undefined
+          ? recordPreviousThreadTitle({
+              currentTitle: thread.title,
+              nextTitle: command.title,
+              previousTitles: thread.previousTitles,
+            })
+          : undefined;
+      const metaUpdatedEvent: Omit<OrchestrationEvent, "sequence"> = {
         ...(yield* withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
@@ -842,6 +966,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         payload: {
           threadId: command.threadId,
           ...(command.title !== undefined ? { title: command.title } : {}),
+          ...(previousTitles !== undefined && previousTitles.length > 0 ? { previousTitles } : {}),
           ...(command.isSideChat !== undefined ? { isSideChat: command.isSideChat } : {}),
           ...(command.modelSelection !== undefined
             ? { modelSelection: command.modelSelection }
@@ -851,6 +976,47 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           updatedAt: occurredAt,
         },
       };
+      if (!promotesSideChat) {
+        return metaUpdatedEvent;
+      }
+      // Promoting a side chat is an explicit user action to pull it into the
+      // Active thread list. Side chats are exempt from settlement while nested,
+      // so pin settledOverride to "active" (and wake any stale snooze) rather
+      // than letting an older last-turn timestamp auto-settle it immediately.
+      const promotionEvents: Array<Omit<OrchestrationEvent, "sequence">> = [metaUpdatedEvent];
+      if (thread.settledOverride !== "active") {
+        promotionEvents.push({
+          ...(yield* withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt,
+            commandId: command.commandId,
+          })),
+          type: "thread.unsettled",
+          payload: {
+            threadId: command.threadId,
+            reason: "user",
+            updatedAt: occurredAt,
+          },
+        });
+      }
+      if (thread.snoozedUntil != null) {
+        promotionEvents.push({
+          ...(yield* withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt,
+            commandId: command.commandId,
+          })),
+          type: "thread.unsnoozed",
+          payload: {
+            threadId: command.threadId,
+            reason: "user",
+            updatedAt: occurredAt,
+          },
+        });
+      }
+      return promotionEvents;
     }
 
     case "thread.runtime-mode.set": {
@@ -900,38 +1066,19 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.queued-message.remove": {
-      const thread = yield* requireThreadNotDeleted({
+      yield* requireThreadNotDeleted({
         command,
         readModel,
         threadId: command.threadId,
       });
-      // Only a delivery that is actually in flight is off limits: an executing
-      // obligation on a thread whose provider session is running a turn.
-      const delivering =
-        (thread.pendingWork?.state === "executing" || thread.pendingWork?.state === "claimed") &&
-        thread.session?.status === "running" &&
-        thread.session.activeTurnId != null;
-      if (delivering) {
-        return yield* new OrchestrationCommandInvariantError({
-          commandType: command.type,
-          detail: "Work is being delivered. Wait for it to settle before changing the queue.",
-        });
-      }
       if (!isHeldMessageId(command.messageId)) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: "Only a queued message can be removed from the queue.",
         });
       }
-      // Deliberately no "is it still queued?" check. The command read model
-      // boots with empty message lists and only learns messages from events
-      // seen since startup, so any held message created before the last
-      // restart looked absent and the remove produced no events — which the
-      // engine reports as an invariant failure. That is exactly the queued
-      // message a user goes back to cancel. Removing something already gone
-      // is a no-op downstream (the projection only cancels an obligation that
-      // is still live), so the honest behaviour is to accept it and record the
-      // removal, which is also what tells every client to drop the row.
+      // The engine checks this message's durable delivery state in the
+      // transaction. The command read model can omit messages from before startup.
       return {
         ...(yield* withEventBase({
           aggregateKind: "thread",
@@ -953,6 +1100,63 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           },
         },
       };
+    }
+
+    case "thread.message.erase": {
+      const thread = yield* requireThreadNotDeleted({
+        command,
+        readModel,
+        threadId: command.threadId,
+      });
+      // Always stop any live turn or queued/retrying send before erasing so the
+      // user never has to click Stop first, and so a pending obligation created
+      // after server boot (which `readModel.pendingWork` does not track) cannot
+      // race the transcript scrub. Only attach `turnId` when a turn is actually
+      // running so an already-completed turn keeps its status.
+      const activeTurnId =
+        thread.session?.status === "running" && thread.session.activeTurnId !== null
+          ? thread.session.activeTurnId
+          : undefined;
+      // No "does the message exist?" check: the command read model boots with
+      // empty message lists (see the queued-message remove above). The reactor
+      // re-reads durable state and does nothing for a message that is gone.
+      return [
+        {
+          ...(yield* withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "thread.turn-interrupt-requested",
+          payload: {
+            threadId: command.threadId,
+            ...(activeTurnId !== undefined ? { turnId: activeTurnId } : {}),
+            createdAt: command.createdAt,
+          },
+        },
+        {
+          ...(yield* withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          type: "thread.activity-appended",
+          payload: {
+            threadId: command.threadId,
+            activity: {
+              id: EventId.make(messageErasedActivityId(command.messageId)),
+              kind: MESSAGE_ERASED_ACTIVITY_KIND,
+              tone: "info",
+              summary: "Message deleted",
+              payload: { messageId: command.messageId },
+              turnId: null,
+              createdAt: command.createdAt,
+            },
+          },
+        },
+      ];
     }
 
     case "thread.queued-message.send-now": {
@@ -989,11 +1193,40 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.turn.start": {
-      const targetThread = yield* requireThreadNotDeleted({
+      const storageCleanup = isProjectStorageCleanupMessageId(command.message.messageId);
+      const requireTarget = storageCleanup ? requireThreadNotArchived : requireThreadNotDeleted;
+      const targetThread = yield* requireTarget({
         readModel,
         command,
         threadId: command.threadId,
       });
+      if (
+        storageCleanup &&
+        (targetThread.settledOverride === "settled" ||
+          (targetThread.snoozedUntil && targetThread.snoozedUntil > command.createdAt) ||
+          waitingProposedPlan(targetThread.proposedPlans) !== null)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "This chat is paused or waiting on a plan decision.",
+        });
+      }
+      // A start meant only for work in progress (moving a working chat to
+      // another model) is refused once that turn is over. The client decided
+      // from a snapshot; by the time the command lands the chat may have
+      // stopped, and starting it then would resume a stopped chat. Refusing,
+      // rather than quietly recording nothing, lets the client report that the
+      // chat was changed but not moved.
+      if (
+        command.expectedActiveTurnId !== undefined &&
+        (targetThread.session?.status !== "running" ||
+          targetThread.session.activeTurnId !== command.expectedActiveTurnId)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "This chat is no longer working on the turn this was meant for.",
+        });
+      }
       const expectedResume = command.expectedResumeSource;
       if (
         expectedResume !== undefined &&
@@ -1043,6 +1276,8 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       const sentByPerson =
         command.message.inputOrigin !== "agent-loop" &&
         expectedResume === undefined &&
+        // Moving a working chat to another model is not an answer to its plan.
+        command.expectedActiveTurnId === undefined &&
         !isResumePrompt(command.message.text) &&
         command.message.delegationId === undefined &&
         (command.message.senderThreadId === undefined ||
@@ -1127,7 +1362,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       // A snooze clears the same way — sending a message to a snoozed
       // thread is the user re-engaging, so the return ticket is spent.
       const lifecycleResetEvents: Array<Omit<OrchestrationEvent, "sequence">> = [];
-      if (targetThread.settledOverride !== null) {
+      if (!storageCleanup && targetThread.settledOverride !== null) {
         lifecycleResetEvents.push({
           ...(yield* withEventBase({
             aggregateKind: "thread",
@@ -1143,7 +1378,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           },
         });
       }
-      if (targetThread.snoozedUntil != null) {
+      if (!storageCleanup && targetThread.snoozedUntil != null) {
         lifecycleResetEvents.push({
           ...(yield* withEventBase({
             aggregateKind: "thread",
@@ -1614,6 +1849,37 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           turnId: command.turnId ?? null,
           streaming: false,
           ...(command.historicalReplay ? { historicalReplay: true as const } : {}),
+          createdAt: command.createdAt,
+          updatedAt: command.createdAt,
+        },
+      };
+    }
+
+    case "thread.message.reply.post": {
+      yield* requireThreadNotDeleted({
+        readModel,
+        command,
+        threadId: command.threadId,
+      });
+      // No turn: a reply can land mid-turn or after one, and turn-sensitive
+      // consumers (Agent mode, turn completion, Spark summaries) all guard on a
+      // non-null turnId, so none of them reads it as a turn's final reply.
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "thread.message-sent",
+        payload: {
+          threadId: command.threadId,
+          messageId: command.messageId,
+          role: "assistant",
+          text: command.text,
+          replyTo: command.replyTo,
+          turnId: null,
+          streaming: false,
           createdAt: command.createdAt,
           updatedAt: command.createdAt,
         },

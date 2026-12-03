@@ -199,6 +199,39 @@ describe("composer push-to-talk action", () => {
     expect(markup).toContain('disabled="" aria-label="Send message"');
   });
 
+  it("keeps Send enabled as Resume conversation when an existing thread has an empty composer", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onEmptyResumeClick = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          actions({
+            hasSendableContent: false,
+            promptHasText: false,
+            canSendEmptyResume: true,
+            onEmptyResumeClick,
+          }),
+        );
+      });
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Resume conversation"]',
+      );
+      expect(button).not.toBeNull();
+      expect(button?.disabled).toBe(false);
+      expect(button?.type).toBe("button");
+      expect(button?.title).toBe("Resume conversation");
+
+      await act(async () => button?.click());
+      expect(onEmptyResumeClick).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("keeps the microphone enabled beside Stop while the agent is working", () => {
     const markup = renderActions({
       isRunning: true,

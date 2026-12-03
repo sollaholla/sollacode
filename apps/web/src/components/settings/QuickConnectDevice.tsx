@@ -94,6 +94,8 @@ export function QuickConnectDevice({
   const initialSessionIdsRef = useRef(new Set<string>());
   const activeLinkRef = useRef<QuickPairingLink | null>(null);
   const requestGenerationRef = useRef(0);
+  const confirmGenerationRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const releaseLink = useCallback(() => {
     requestGenerationRef.current += 1;
@@ -102,7 +104,14 @@ export function QuickConnectDevice({
     if (link) void revokeServerPairingLink(link.id).catch(() => undefined);
   }, []);
 
-  useEffect(() => releaseLink, [releaseLink]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      confirmGenerationRef.current += 1;
+      releaseLink();
+    };
+  }, [releaseLink]);
 
   const { copyToClipboard } = useCopyToClipboard<"link">({
     onCopy: () => {
@@ -163,24 +172,29 @@ export function QuickConnectDevice({
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      if (
-        nextOpen &&
-        !confirmSensitiveReveal(
-          "Reveal a one-time device connection link and QR code? Anyone who scans it may be able to connect to Solla Code.",
-        )
-      ) {
+      const confirmGeneration = ++confirmGenerationRef.current;
+      if (!nextOpen) {
+        setOpen(false);
+        releaseLink();
+        setState({ status: "idle" });
         return;
       }
-      setOpen(nextOpen);
-      if (nextOpen) {
+      void confirmSensitiveReveal(
+        "Reveal a one-time device connection link and QR code? Anyone who scans it may be able to connect to Solla Code.",
+      ).then((confirmed) => {
+        if (
+          !confirmed ||
+          !mountedRef.current ||
+          confirmGeneration !== confirmGenerationRef.current
+        ) {
+          return;
+        }
+        setOpen(true);
         initialSessionIdsRef.current = new Set(
           clientSessions.map((clientSession) => clientSession.sessionId),
         );
         void createLink();
-        return;
-      }
-      releaseLink();
-      setState({ status: "idle" });
+      });
     },
     [clientSessions, createLink, releaseLink],
   );

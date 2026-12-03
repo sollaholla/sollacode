@@ -45,6 +45,35 @@ it.layer(NodeServices.layer)("CodexDriver", (it) => {
         args: ["update"],
         lockKey: "codex-standalone",
       });
+      // Uninstalling takes the launcher and the installer's own folder, and
+      // nothing beside it: sign-in and sessions live in `.codex` itself.
+      const standalone = NodeFS.realpathSync(
+        NodePath.join(root, ".codex", "packages", "standalone"),
+      );
+      expect(capabilities.uninstall).toEqual({
+        kind: "files",
+        lockKey: `standalone:${NodeFS.realpathSync(releaseBinary)}`,
+        entries: [
+          { path: NodePath.join(localBinDir, "codex"), type: "file" },
+          { path: standalone, type: "directory" },
+        ],
+      });
     }),
   );
+
+  it("does not treat a Codex binary anywhere else as a standalone install", () => {
+    for (const realCommandPath of [
+      "/Users/me/src/codex/target/release/codex",
+      "/Users/me/.codex/packages/standalone/releases/0.1.0/bin/other",
+      "/Users/me/.codex/packages/standalone/codex",
+    ]) {
+      expect(
+        CodexProviderMaintenance.resolve({
+          binaryPath: realCommandPath,
+          resolvedCommandPath: realCommandPath,
+          realCommandPath,
+        }).uninstall,
+      ).toEqual({ kind: "manual", path: realCommandPath });
+    }
+  });
 });

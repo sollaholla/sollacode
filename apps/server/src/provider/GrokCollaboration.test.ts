@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../browserControlPolicy.ts";
+import { SYSTEM_PROMPT_MEMORY_POLICY, WORKSPACE_STORAGE_POLICY } from "./workspaceStoragePolicy.ts";
 import {
   buildGrokCollaborationInstructions,
   grokCollaborationPromptBlock,
@@ -18,6 +19,8 @@ describe("buildGrokCollaborationInstructions", () => {
     expect(agent).toContain("Default Mode");
     for (const instructions of [plan, defaultMode, agent]) {
       expect(instructions).toContain(T3_BROWSER_CONTROL_POLICY);
+      expect(instructions).toContain(WORKSPACE_STORAGE_POLICY);
+      expect(instructions).toContain(SYSTEM_PROMPT_MEMORY_POLICY);
       expect(instructions).toContain("selection-required");
       expect(instructions).toContain("preview_close");
     }

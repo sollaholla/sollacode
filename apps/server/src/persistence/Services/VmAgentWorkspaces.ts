@@ -9,6 +9,8 @@ import type {
   VmAgentId,
   VmAgentNotificationId,
   VmAgentAttentionSnapshot,
+  VmAgentAttentionItem,
+  VmAgentInboxCursor,
   VmAgentNotificationKind,
   VmAgentNotificationPreferences,
   VmAgentTask,
@@ -142,6 +144,9 @@ export interface VmAgentWorkspaceStoreShape {
     VmAgentAttentionSnapshot,
     ProjectionRepositoryError
   >;
+  readonly inboxPage: (
+    before: VmAgentInboxCursor,
+  ) => Effect.Effect<ReadonlyArray<VmAgentAttentionItem>, ProjectionRepositoryError>;
   readonly getTask: (
     vmAgentId: VmAgentId,
     taskId: VmAgentTaskId,
@@ -204,6 +209,15 @@ export interface VmAgentWorkspaceStoreShape {
     readonly notificationId: VmAgentNotificationId;
     readonly readAt?: IsoDateTime | null;
     readonly archivedAt?: IsoDateTime | null;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Archive (and mark read) every alert of one agent created at or before
+   * `through` that is not archived yet, in one statement.
+   */
+  readonly archiveNotificationsThrough: (input: {
+    readonly vmAgentId: VmAgentId;
+    readonly through: IsoDateTime;
+    readonly archivedAt: IsoDateTime;
   }) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Delete archived notifications whose archivedAt predates the cutoff. */
   readonly purgeExpiredArchivedNotifications: (input: {

@@ -54,7 +54,9 @@ function Stop-ExactAppProcesses {
     }
   }
 
-  $forcedDeadline = (Get-Date).AddSeconds(15)
+  # A force-killed Electron main process can take well over 15s to go on a
+  # busy machine (seen 2026-11-23); giving up early only left the box stopped.
+  $forcedDeadline = (Get-Date).AddSeconds(60)
   do {
     Start-Sleep -Milliseconds 250
     $remaining = @(Get-AppProcesses)
@@ -243,10 +245,49 @@ if ($installerSha -ne $ExpectedSha256.ToLowerInvariant()) {
   throw "Windows installer SHA-256 mismatch: $installerSha"
 }
 
-Stop-ExactAppProcesses
-$installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait
-if ($installerProcess.ExitCode -ne 0) {
-  throw "Windows installer exited with code $($installerProcess.ExitCode)"
+# A failed update must not leave the machine without Solla Code. Stopping the
+# app and then failing (processes slow to exit, an installer error) used to
+# end the release with nothing running until someone relaunched it by hand.
+function Restore-InstalledApp {
+  $settleDeadline = (Get-Date).AddSeconds(60)
+  do {
+    if ((Get-LocalHttpStatus) -eq 200) {
+      return
+    }
+    Start-Sleep -Milliseconds 500
+  } while (@(Get-AppProcesses).Count -gt 0 -and (Get-Date) -lt $settleDeadline)
+  if (@(Get-AppProcesses).Count -gt 0) {
+    return
+  }
+  if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
+    return
+  }
+  $restoreTask = $null
+  try {
+    $restoreTask = Start-InteractiveAppTask
+    $restoreDeadline = (Get-Date).AddSeconds(120)
+    do {
+      Start-Sleep -Milliseconds 500
+      $restoreState = Get-ReadyState
+    } while (-not $restoreState.Ready -and (Get-Date) -lt $restoreDeadline)
+  } catch {
+    Write-Warning "Could not relaunch the installed Solla Code: $($_.Exception.Message)"
+  } finally {
+    if ($null -ne $restoreTask) {
+      Remove-InteractiveAppTask -Task $restoreTask
+    }
+  }
+}
+
+try {
+  Stop-ExactAppProcesses
+  $installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait
+  if ($installerProcess.ExitCode -ne 0) {
+    throw "Windows installer exited with code $($installerProcess.ExitCode)"
+  }
+} catch {
+  Restore-InstalledApp
+  throw
 }
 
 # A silent NSIS install should not launch the app, but older installer settings
@@ -261,6 +302,72 @@ if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
 $installedVersion = (Get-Item -LiteralPath $appExecutable).VersionInfo.ProductVersion
 if ($installedVersion -ne $ExpectedVersion -and $installedVersion -ne "$ExpectedVersion.0") {
   throw "Installed Solla Code version is $installedVersion; expected $ExpectedVersion"
+}
+
+function Sync-SollaElevationService {
+  $serviceName = 'SollaElevationService'
+  $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+  if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    return 'skipped-not-admin'
+  }
+  $appDir = Split-Path -Parent $appExecutable
+  $sourcePath = Join-Path $appDir 'resources\windows-elevation-service\SollaElevationService.cs'
+  if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+    return 'source-missing'
+  }
+  $fwDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+  $cscPath = Join-Path $fwDir 'csc.exe'
+  $wpfDir = Join-Path $fwDir 'WPF'
+  if (-not (Test-Path -LiteralPath $cscPath -PathType Leaf)) {
+    return 'csc-missing'
+  }
+  $targetDir = Join-Path $env:ProgramData 'Solla Code\windows-elevation-service'
+  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+  $binaryPath = Join-Path $targetDir 'SollaElevationService.exe'
+  $stagedPath = Join-Path $targetDir 'SollaElevationService.staging.exe'
+
+  & $cscPath /nologo /target:exe /optimize+ /platform:x64 `
+    /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+    "/r:$wpfDir\UIAutomationClient.dll" "/r:$wpfDir\UIAutomationTypes.dll" "/r:$wpfDir\WindowsBase.dll" `
+    "/out:$stagedPath" $sourcePath | Out-Null
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedPath -PathType Leaf)) {
+    throw "Failed to compile SollaElevationService.cs (exit $LASTEXITCODE)."
+  }
+
+  $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+  if ($null -ne $existing) {
+    if ($existing.Status -ne 'Stopped') {
+      & sc.exe stop $serviceName | Out-Null
+      $stopDeadline = (Get-Date).AddSeconds(10)
+      do {
+        Start-Sleep -Milliseconds 150
+        $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+      } while ($null -ne $existing -and $existing.Status -ne 'Stopped' -and (Get-Date) -lt $stopDeadline)
+    }
+    & sc.exe delete $serviceName | Out-Null
+    Start-Sleep -Milliseconds 300
+  }
+
+  Move-Item -LiteralPath $stagedPath -Destination $binaryPath -Force
+  $null = New-Service -Name $serviceName -BinaryPathName "`"$binaryPath`"" -DisplayName 'Solla Code Elevation Service' -StartupType Automatic
+  Start-Service -Name $serviceName
+  $startDeadline = (Get-Date).AddSeconds(10)
+  do {
+    Start-Sleep -Milliseconds 200
+    $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+  } while (($null -eq $svc -or $svc.Status -ne 'Running') -and (Get-Date) -lt $startDeadline)
+  if ($null -eq $svc -or $svc.Status -ne 'Running') {
+    throw "$serviceName did not enter Running state."
+  }
+  return 'running'
+}
+
+$elevationServiceStatus = 'skipped'
+try {
+  $elevationServiceStatus = Sync-SollaElevationService
+} catch {
+  $elevationServiceStatus = "error: $($_.Exception.Message)"
+  Write-Warning "Could not sync SollaElevationService: $($_.Exception.Message)"
 }
 
 $interactiveTask = $null
@@ -313,6 +420,7 @@ if ($consecutiveStableChecks -lt 6) {
   ExplorerSessionIds = @($stableState.ExplorerSessionIds)
   ListenerProcessId = [int]$stableState.ListenerProcessIds[0]
   HttpStatus = $stableState.HttpStatus
+  ElevationService = $elevationServiceStatus
   AutoResume = $true
   Stable = $true
 } | ConvertTo-Json -Compress

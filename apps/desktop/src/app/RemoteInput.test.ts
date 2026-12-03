@@ -12,6 +12,7 @@ import {
   RemoteInputController,
   remoteInputCommand,
   remoteInputScriptSource,
+  type RemoteInputPipeSession,
 } from "./RemoteInput.ts";
 
 describe("RemoteInput", () => {
@@ -640,5 +641,82 @@ describe("macOS remote input script framework imports", () => {
     // than throwing on every event.
     assert.include(source, "CGDisplayBounds");
     assert.include(source, "CGMainDisplayID");
+  });
+});
+
+describe("Windows elevated remote input pipe transport", () => {
+  it("routes input and cursor polls through the elevated SYSTEM pipe and tracks secureDesktopActive", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let onLineHandler: ((line: string) => void) | null = null;
+    let onCloseHandler: (() => void) | null = null;
+    let closed = false;
+    let secureDesktop = false;
+
+    const session: RemoteInputPipeSession = {
+      writeLine: (line) => {
+        const command = JSON.parse(line) as { readonly id: number; readonly kind: string };
+        sent.push(command);
+        queueMicrotask(() => {
+          if (command.kind === "cursor") {
+            onLineHandler?.(
+              JSON.stringify({
+                id: command.id,
+                ok: true,
+                locked: false,
+                cursor: "pointer",
+                secureDesktopActive: secureDesktop,
+              }),
+            );
+            return;
+          }
+          onLineHandler?.(
+            JSON.stringify({
+              id: command.id,
+              ok: true,
+              secureDesktopActive: secureDesktop,
+            }),
+          );
+        });
+      },
+      onLine: (handler) => {
+        onLineHandler = handler;
+      },
+      onClose: (handler) => {
+        onCloseHandler = handler;
+      },
+      close: () => {
+        closed = true;
+        onCloseHandler?.();
+      },
+    };
+
+    const controller = new RemoteInputController("win32", {
+      connectElevatedPipe: async () => session,
+    });
+
+    const clickResult = await controller.send({
+      type: "pointer",
+      action: "down",
+      button: "left",
+      x: 0.4,
+      y: 0.6,
+    });
+    assert.deepEqual(clickResult, { delivered: true, secureDesktopActive: false });
+    assert.isFalse(controller.isSecureDesktopActive);
+
+    secureDesktop = true;
+    const state = await controller.readHostState();
+    assert.deepEqual(state, {
+      locked: false,
+      cursor: "pointer",
+      secureDesktopActive: true,
+    });
+    assert.isTrue(controller.isSecureDesktopActive);
+
+    await controller.dispose();
+    assert.isTrue(closed);
+    assert.isFalse(controller.isSecureDesktopActive);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2]?.kind, "reset");
   });
 });

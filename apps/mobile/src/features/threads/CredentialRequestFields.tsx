@@ -6,6 +6,7 @@ import {
   CREDENTIAL_REQUEST_QUESTION_ID,
   credentialProvidedAnswers,
   credentialRequestSiteName,
+  credentialUsernameAnswers,
   type CredentialRequest,
 } from "@t3tools/shared/credentialRequest";
 import { useState } from "react";
@@ -19,17 +20,170 @@ import { useAtomCommand } from "../../state/use-atom-command";
 const FIELD_CLASS =
   "min-h-[50px] rounded-2xl border border-neutral-200 bg-white px-3.5 py-3 font-sans text-base text-neutral-950 dark:border-white/8 dark:bg-neutral-950/70 dark:text-neutral-50";
 
-/**
- * Collects a login for the site an agent is signing in to. The secret goes
- * straight to the host's desktop vault; the thread only ever gets the id of the
- * entry it became.
- */
-export function CredentialRequestFields(props: {
-  readonly request: CredentialRequest & { readonly mode: "password" | "code" };
+type FieldsProps = {
   readonly environmentId: EnvironmentId;
   readonly disabled: boolean;
   readonly onProvided: (answers: Record<string, string>) => void;
+};
+
+/** A checkbox-style toggle row, as the card draws them. */
+function ToggleRow(props: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
 }) {
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.checked }}
+      disabled={props.disabled}
+      className="flex-row items-center gap-2 py-1"
+      onPress={props.onToggle}
+    >
+      <View
+        className={cn(
+          "size-5 items-center justify-center rounded-md border",
+          props.checked ? "border-blue-500 bg-blue-500" : "border-neutral-300 dark:border-white/20",
+        )}
+      >
+        {props.checked ? <Text className="font-t3-bold text-xs text-white">✓</Text> : null}
+      </View>
+      <Text className="font-sans text-sm text-neutral-700 dark:text-neutral-300">
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * Collects a login for the site an agent is signing in to. The secret goes
+ * straight to the host's desktop vault; the thread only ever gets the id of the
+ * entry it became. A username-only request reaches the agent in plain text
+ * unless the person turns on Protected, which files it like a code.
+ */
+export function CredentialRequestFields(
+  props: FieldsProps & {
+    readonly request: CredentialRequest & { readonly mode: "password" | "code" | "username" };
+  },
+) {
+  if (props.request.mode === "username") return <UsernameFields {...props} />;
+  return <SecretFields {...props} request={{ ...props.request, mode: props.request.mode }} />;
+}
+
+function UsernameFields(
+  props: FieldsProps & {
+    readonly request: Extract<CredentialRequest, { readonly origin: string }>;
+  },
+) {
+  const saveCredential = useAtomCommand(previewEnvironment.saveCredential, {
+    reportFailure: false,
+  });
+  const [username, setUsername] = useState(props.request.usernameHint ?? "");
+  const [protect, setProtect] = useState(false);
+  const [save, setSave] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const site = credentialRequestSiteName(props.request.origin);
+  const value = username.trim();
+  const protectedInput = credentialRequestSaveInput({
+    origin: props.request.origin,
+    kind: "username",
+    username: "",
+    secret: value,
+    save,
+  });
+  const canSubmit =
+    value.length > 0 && !saving && !props.disabled && (!protect || protectedInput !== null);
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    if (!protect) {
+      props.onProvided(credentialUsernameAnswers(value));
+      return;
+    }
+    if (protectedInput === null) return;
+    setSaving(true);
+    setError(null);
+    const result = await saveCredential({
+      environmentId: props.environmentId,
+      input: protectedInput,
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      const cause = squashAtomCommandFailure(result);
+      setError(cause instanceof Error ? cause.message : "The username could not be stored.");
+      return;
+    }
+    setUsername("");
+    props.onProvided(credentialProvidedAnswers({ credentialId: result.value.id, saved: save }));
+  };
+
+  return (
+    <View className="gap-2">
+      <Text className="font-t3-bold text-sm text-amber-700 dark:text-amber-300">
+        This is for username only. Do not enter your password here.
+      </Text>
+      <TextInput
+        accessibilityLabel={`Username for ${site}`}
+        autoCapitalize="none"
+        autoComplete="off"
+        autoCorrect={false}
+        editable={!saving && !props.disabled}
+        placeholder="Username or email"
+        secureTextEntry={protect}
+        value={username}
+        onChangeText={setUsername}
+        className={FIELD_CLASS}
+      />
+      <ToggleRow
+        label="Protected"
+        checked={protect}
+        disabled={saving || props.disabled}
+        onToggle={() => setProtect((current) => !current)}
+      />
+      {protect ? (
+        <ToggleRow
+          label={`Save for ${site}`}
+          checked={save}
+          disabled={saving || props.disabled}
+          onToggle={() => setSave((current) => !current)}
+        />
+      ) : null}
+      <Text className="font-sans text-xs text-neutral-500">
+        {protect
+          ? save
+            ? "Stored encrypted on your computer and filled only on this exact site. The agent never sees it."
+            : "Kept encrypted in memory for up to an hour for this sign-in, then forgotten. The agent never sees it."
+          : "The agent reads your username in the chat. Turn on Protected to keep it encrypted instead."}
+      </Text>
+      {error ? (
+        <Text accessibilityRole="alert" className="font-sans text-sm text-red-600">
+          {error}
+        </Text>
+      ) : null}
+      <Pressable
+        className={cn(
+          "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
+          canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+        )}
+        disabled={!canSubmit}
+        onPress={() => void submit()}
+      >
+        <Text className="font-t3-extrabold text-sm text-white">
+          {saving ? "Storing…" : "Continue"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function SecretFields(
+  props: FieldsProps & {
+    readonly request: CredentialRequest & { readonly mode: "password" | "code" };
+  },
+) {
   const saveCredential = useAtomCommand(previewEnvironment.saveCredential, {
     reportFailure: false,
   });
@@ -91,25 +245,12 @@ export function CredentialRequestFields(props: {
         onChangeText={setSecret}
         className={FIELD_CLASS}
       />
-      <Pressable
-        accessibilityRole="switch"
-        accessibilityState={{ checked: save }}
+      <ToggleRow
+        label={`Save for ${site}`}
+        checked={save}
         disabled={saving || props.disabled}
-        className="flex-row items-center gap-2 py-1"
-        onPress={() => setSave((current) => !current)}
-      >
-        <View
-          className={cn(
-            "size-5 items-center justify-center rounded-md border",
-            save ? "border-blue-500 bg-blue-500" : "border-neutral-300 dark:border-white/20",
-          )}
-        >
-          {save ? <Text className="font-t3-bold text-xs text-white">✓</Text> : null}
-        </View>
-        <Text className="font-sans text-sm text-neutral-700 dark:text-neutral-300">
-          Save for {site}
-        </Text>
-      </Pressable>
+        onToggle={() => setSave((current) => !current)}
+      />
       <Text className="font-sans text-xs text-neutral-500">
         {save
           ? "Stored encrypted on your computer and filled only on this exact site. The agent never sees it."

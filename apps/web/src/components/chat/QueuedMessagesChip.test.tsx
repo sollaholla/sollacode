@@ -29,6 +29,23 @@ describe("QueuedMessagesChip", () => {
     expect(markup).toContain("text-destructive");
   });
 
+  it("shows a loading spinner on the rail chip while a queued message is force-sending", () => {
+    const markup = renderToStaticMarkup(
+      <QueuedMessagesChip
+        count={1}
+        failedCount={0}
+        sendingCount={1}
+        status="Stopping current work to send…"
+      >
+        {() => null}
+      </QueuedMessagesChip>,
+    );
+
+    expect(markup).toContain('aria-busy="true"');
+    expect(markup).toContain("animate-spin");
+    expect(markup).toContain('title="1 queued message · Stopping current work to send…"');
+  });
+
   it("explains what is waiting and why above the messages", () => {
     const markup = renderToStaticMarkup(
       <QueuedMessagesDetails summary="1 queued message" status="Waiting for usage budget">

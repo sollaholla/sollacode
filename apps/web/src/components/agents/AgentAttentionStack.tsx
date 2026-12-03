@@ -1,5 +1,7 @@
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import * as Cause from "effect/Cause";
 import {
   BellIcon,
@@ -26,12 +28,13 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import ChatMarkdown from "~/components/ChatMarkdown";
+import { NotificationPreview } from "~/components/NotificationPreview";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { vmAgentEnvironment } from "~/state/vmAgents";
 
-import type { InlineAgentAttention } from "./agentNotifications";
+import type { AgentAlertSummary, InlineAgentAttention } from "./agentNotifications";
 import { focusComposerWhenReady } from "./agentAttentionFollowUp";
 import { attachWaitingOnYou } from "./waitingOnYouAttachment";
 
@@ -43,21 +46,26 @@ const commandError = (cause: Cause.Cause<unknown>, fallback: string) => {
 };
 
 /**
- * The agent's compact attention surface at the live end of Chat. The newest
- * card stays visible and one more opens on hover/focus, using the same stacked
- * behavior as composer connection warnings without pinning a banner across
- * the entire top of the workspace.
+ * The compact stack above an agent's messages. A card selected from
+ * the bell can use the same controls as an automatic alert or request.
  */
 export function AgentAttentionStack(props: {
   readonly environmentId: EnvironmentId;
   readonly attention: InlineAgentAttention;
+  /** Every alert still waiting, not just the one card on screen. */
+  readonly alertSummary?: AgentAlertSummary | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly onRevealChat: () => void;
+  readonly highlighted?: boolean;
+  readonly onHighlightedDismiss?: () => void;
 }) {
   const markRead = useAtomCommand(vmAgentEnvironment.markNotificationRead, {
     reportFailure: false,
   });
   const updateNotification = useAtomCommand(vmAgentEnvironment.updateNotification, {
+    reportFailure: false,
+  });
+  const dismissAllNotifications = useAtomCommand(vmAgentEnvironment.dismissAllNotifications, {
     reportFailure: false,
   });
   const resolveBlocker = useAtomCommand(vmAgentEnvironment.resolveBlocker, {
@@ -131,7 +139,7 @@ export function AgentAttentionStack(props: {
     attachWaitingOnYou(scopedThreadKey(props.threadRef), {
       vmAgentId: item.blocker.vmAgentId,
       blockerId: item.blocker.blockerId,
-      title: item.blocker.title,
+      title: stripAgentStopToken(item.blocker.title) || "Waiting on you",
     });
     cancelPendingFollowUpRef.current?.();
     cancelPendingFollowUpRef.current = focusComposerWhenReady(() => composerRef?.current ?? null);
@@ -193,6 +201,29 @@ export function AgentAttentionStack(props: {
         ...current,
         [item.id]: commandError(result.cause, "This alert could not be dismissed."),
       }));
+    } else if (result._tag === "Success") {
+      props.onHighlightedDismiss?.();
+    }
+    setBusy(null);
+  };
+
+  const alertCount = props.alertSummary?.count ?? 0;
+  const alertsThrough = props.alertSummary?.through ?? null;
+  const dismissAll = async (
+    item: Extract<(typeof props.attention.items)[number], { readonly kind: "notification" }>,
+  ) => {
+    if (busy !== null || alertsThrough === null) return;
+    setBusy({ id: item.id, action: "dismiss-all" });
+    setErrors((current) => ({ ...current, [item.id]: "" }));
+    const result = await dismissAllNotifications({
+      environmentId: props.environmentId,
+      input: { vmAgentId: item.notification.vmAgentId, through: alertsThrough },
+    });
+    if (result._tag === "Failure") {
+      setErrors((current) => ({
+        ...current,
+        [item.id]: commandError(result.cause, "These alerts could not be dismissed."),
+      }));
     }
     setBusy(null);
   };
@@ -206,39 +237,70 @@ export function AgentAttentionStack(props: {
       ) : null;
     const error = errors[item.id];
     if (item.kind === "notification") {
+      const notificationTitle =
+        notificationDisplayText(stripAgentStopToken(item.notification.title)) || "Agent update";
+      const notificationBody = stripAgentStopToken(item.notification.body);
       return {
         id: item.id,
         variant: "info",
+        ...(props.highlighted ? { className: "border-primary/35 bg-primary/7" } : {}),
         icon: <BellIcon />,
         title: (
           <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate">{item.notification.title}</span>
+            <span className="min-w-0 flex-1 truncate">{notificationTitle}</span>
+            {alertCount > 1 ? (
+              <span
+                data-agent-alert-count="true"
+                className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums"
+              >
+                {alertCount}
+                {props.alertSummary?.capped ? "+" : ""} alerts
+              </span>
+            ) : null}
             {hiddenLabel}
           </span>
         ),
         description: (
           <AttentionDescription
-            text={item.notification.body}
-            title={item.notification.title}
+            text={notificationBody}
+            title={notificationTitle}
             error={error || null}
           />
         ),
         actions: (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            disabled={busy !== null}
-            aria-label="Dismiss agent alert"
-            title="Dismiss"
-            onClick={() => void dismissNotification(item)}
-          >
-            <XIcon />
-          </Button>
+          <>
+            {alertCount > 1 ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={busy !== null}
+                aria-label={`Dismiss all ${alertCount} agent alerts`}
+                onClick={() => void dismissAll(item)}
+              >
+                {busy?.action === "dismiss-all" ? "Dismissing…" : "Dismiss all"}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              disabled={busy !== null}
+              aria-label="Dismiss agent alert"
+              title="Dismiss"
+              onClick={() => void dismissNotification(item)}
+            >
+              <XIcon />
+            </Button>
+          </>
         ),
       };
     }
     const blockerBusy = busy?.id === item.id ? busy.action : null;
+    const blockerTitle =
+      notificationDisplayText(stripAgentStopToken(item.blocker.title)) || "Waiting on you";
+    const blockerDetail = stripAgentStopToken(item.blocker.detail);
     return {
       id: item.id,
       variant: "warning",
@@ -247,12 +309,12 @@ export function AgentAttentionStack(props: {
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate">
             <span className="mr-1.5 text-warning">Waiting on you</span>
-            <span>{item.blocker.title}</span>
+            <span>{blockerTitle}</span>
           </span>
           {hiddenLabel}
         </span>
       ),
-      description: <AttentionDescription text={item.blocker.detail} error={error || null} />,
+      description: <AttentionDescription text={blockerDetail} error={error || null} />,
       // Icon-only: the card already carries a title and a detail paragraph, and
       // three labelled buttons crowded them out. The label survives as the
       // tooltip and as the accessible name, so nothing is lost to a screen
@@ -291,13 +353,18 @@ export function AgentAttentionStack(props: {
     };
   });
 
-  // No horizontal margin: the stack's own measure is `width: 100%`, and the
-  // timeline wraps this notice in an `overflow-x-clip` column of the same
-  // max-width, so `mx-1` pushed the card 0.5rem past the right edge and the
-  // dismiss button rendered half clipped (reported 2026-09-02).
   return (
-    <div data-agent-attention-stack="true">
-      <ComposerBannerStack className="my-3" items={cards} onExpandedChange={setExpanded} />
+    <div
+      data-agent-attention-stack="true"
+      role={props.highlighted ? "region" : undefined}
+      aria-label={props.highlighted ? "Selected notification" : undefined}
+      className={
+        props.highlighted
+          ? "animate-in fade-in slide-in-from-top-1 duration-150 motion-reduce:animate-none"
+          : undefined
+      }
+    >
+      <ComposerBannerStack className="my-2" items={cards} onExpandedChange={setExpanded} />
     </div>
   );
 }
@@ -337,19 +404,7 @@ function AttentionAction(props: {
   );
 }
 
-/**
- * The card shows three lines; the notification is often much longer than that.
- *
- * Truncating was the whole story before — the rest of the message existed only
- * in a `title` tooltip, which a phone has no way to show at all, so on the
- * device most likely to receive a notification the text was simply gone. It is
- * also written as markdown by the model, so the preview showed raw `**bold**`
- * rather than bold.
- *
- * Tapping now opens the full text, scrollable and rendered. The preview stays
- * plain: markdown in three clamped lines reflows and shifts the card, and the
- * point of the preview is to be skimmed, not read.
- */
+/** Open the full Markdown in a scrollable dialog when the preview is abbreviated. */
 function AttentionDescription(props: {
   readonly text: string;
   readonly error: string | null;
@@ -357,10 +412,8 @@ function AttentionDescription(props: {
 }) {
   const [expanded, setExpanded] = useState(false);
   const text = props.text.trim();
-  // Roughly what survives three clamped lines on a phone. The affordance is
-  // only worth showing when there is something behind it: offering "Show more"
-  // on a message that already fits reads as a broken link.
   const canExpand = text.length > 160 || text.includes("\n");
+  const preview = <NotificationPreview text={text} inChat />;
 
   return (
     <>
@@ -375,13 +428,13 @@ function AttentionDescription(props: {
             setExpanded(true);
           }}
         >
-          <p className="line-clamp-3 whitespace-pre-wrap break-words">{text}</p>
+          {preview}
           <span className="mt-0.5 inline-block text-xs text-muted-foreground underline underline-offset-2">
             Show more
           </span>
         </button>
       ) : (
-        <p className="line-clamp-3 whitespace-pre-wrap break-words">{text}</p>
+        preview
       )}
       {props.error ? <p className="text-xs text-destructive">{props.error}</p> : null}
       <Dialog open={expanded} onOpenChange={setExpanded}>
@@ -393,7 +446,11 @@ function AttentionDescription(props: {
             <DialogTitle>{props.title ?? "Notification"}</DialogTitle>
           </DialogHeader>
           <DialogPanel>
-            <ChatMarkdown text={text} cwd={undefined} isStreaming={false} />
+            <ChatMarkdown
+              text={notificationDisplayText(text)}
+              cwd={undefined}
+              isStreaming={false}
+            />
           </DialogPanel>
         </DialogPopup>
       </Dialog>

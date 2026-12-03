@@ -21,6 +21,7 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { AUTO_EFFORT_VALUE } from "@t3tools/shared/autoEffort";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   query as claudeQuery,
@@ -35,6 +36,7 @@ import {
   buildBooleanOptionDescriptor,
   buildSelectOptionDescriptor,
   buildServerProvider,
+  type CommandResult,
   DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseGenericCliVersion,
@@ -42,9 +44,11 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "../providerSnapshot.ts";
+import { claudeRateLimitsHaveWindows } from "../Drivers/ClaudeAccountUsage.ts";
 import { resolveClaudeSdkExecutablePath } from "../Drivers/ClaudeExecutable.ts";
 import { makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
-import { discoverClaudeSkills } from "../Drivers/ClaudeSkills.ts";
+import { discoverClaudeSkills, discoverSollaClaudeSkills } from "../Drivers/ClaudeSkills.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 
 /**
  * Capabilities for a hand-typed Claude model id. Every current Claude model
@@ -72,12 +76,28 @@ const DEFAULT_CLAUDE_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabili
   ],
 });
 
+/**
+ * Auto effort: a level picked per message, see `@t3tools/shared/autoEffort`.
+ *
+ * Offered only on the models where Claude Code carries an effort change inside
+ * the conversation (Fable 5.2, Fable 5.1 and Opus 5.5, as of 2.1.322). That is
+ * what lets the level change without discarding the prompt cache; on Opus 5
+ * and older every change would rewrite the cached conversation.
+ */
+const AUTO_EFFORT_OPTION = {
+  value: AUTO_EFFORT_VALUE,
+  label: "Auto",
+  description: "Picks a level for each message; the agent can ask for more or less",
+} as const;
+
 const CLAUDE_PRESENTATION = {
   displayName: "Claude",
   showInteractionModeToggle: true,
 } as const;
 // Claude Code 2.1.280 added Opus 5.5 and moved the `opus` alias to it.
 const MINIMUM_CLAUDE_OPUS_5_5_VERSION = "2.1.280";
+// Claude Code 2.1.321 added `claude-fable-5-2`.
+const MINIMUM_CLAUDE_FABLE_5_2_VERSION = "2.1.321";
 // Claude Code 2.1.257 added `claude-fable-5-1` as the default Fable model.
 const MINIMUM_CLAUDE_FABLE_5_1_VERSION = "2.1.257";
 const MINIMUM_CLAUDE_OPUS_5_VERSION = "2.1.219";
@@ -86,6 +106,39 @@ const MINIMUM_CLAUDE_OPUS_4_8_VERSION = "2.1.154";
 const MINIMUM_CLAUDE_OPUS_4_7_VERSION = "2.1.111";
 
 const BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
+  {
+    slug: "claude-fable-5-2",
+    name: "Claude Fable 5.2",
+    isCustom: false,
+    capabilities: createModelCapabilities({
+      optionDescriptors: [
+        buildSelectOptionDescriptor({
+          id: "effort",
+          label: "Reasoning",
+          options: [
+            AUTO_EFFORT_OPTION,
+            { value: "low", label: "Low" },
+            { value: "medium", label: "Medium" },
+            { value: "high", label: "High", isDefault: true },
+            { value: "xhigh", label: "Extra High" },
+            { value: "max", label: "Max" },
+            { value: "ultracode", label: "Ultracode" },
+            { value: "ultrathink", label: "Ultrathink" },
+          ],
+          promptInjectedValues: ["ultrathink"],
+        }),
+        buildSelectOptionDescriptor({
+          id: "contextWindow",
+          label: "Context Window",
+          // Claude Code selects the 1M variant explicitly (`claude-fable-5-2[1m]`).
+          options: [
+            { value: "200k", label: "200k" },
+            { value: "1m", label: "1M", isDefault: true },
+          ],
+        }),
+      ],
+    }),
+  },
   {
     slug: "claude-fable-5-1",
     name: "Claude Fable 5.1",
@@ -96,6 +149,7 @@ const BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
           id: "effort",
           label: "Reasoning",
           options: [
+            AUTO_EFFORT_OPTION,
             { value: "low", label: "Low" },
             { value: "medium", label: "Medium" },
             { value: "high", label: "High", isDefault: true },
@@ -163,6 +217,7 @@ const BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
           id: "effort",
           label: "Reasoning",
           options: [
+            AUTO_EFFORT_OPTION,
             { value: "low", label: "Low" },
             { value: "medium", label: "Medium", isDefault: true },
             { value: "high", label: "High" },
@@ -413,6 +468,10 @@ function supportsClaudeOpus55(version: string | null | undefined): boolean {
   return version ? compareSemverVersions(version, MINIMUM_CLAUDE_OPUS_5_5_VERSION) >= 0 : false;
 }
 
+function supportsClaudeFable52(version: string | null | undefined): boolean {
+  return version ? compareSemverVersions(version, MINIMUM_CLAUDE_FABLE_5_2_VERSION) >= 0 : false;
+}
+
 function supportsClaudeFable51(version: string | null | undefined): boolean {
   return version ? compareSemverVersions(version, MINIMUM_CLAUDE_FABLE_5_1_VERSION) >= 0 : false;
 }
@@ -439,6 +498,9 @@ function getBuiltInClaudeModelsForVersion(
   return BUILT_IN_MODELS.filter((model) => {
     if (model.slug === "claude-opus-5-5") {
       return supportsClaudeOpus55(version);
+    }
+    if (model.slug === "claude-fable-5-2") {
+      return supportsClaudeFable52(version);
     }
     if (model.slug === "claude-fable-5-1") {
       return supportsClaudeFable51(version);
@@ -530,6 +592,11 @@ function formatClaudeOpus55UpgradeMessage(version: string | null): string {
   return `Claude Code ${versionLabel} is too old for Claude Opus 5.5. Upgrade to v${MINIMUM_CLAUDE_OPUS_5_5_VERSION} or newer to access it.`;
 }
 
+function formatClaudeFable52UpgradeMessage(version: string | null): string {
+  const versionLabel = version ? `v${version}` : "the installed version";
+  return `Claude Code ${versionLabel} is too old for Claude Fable 5.2. Upgrade to v${MINIMUM_CLAUDE_FABLE_5_2_VERSION} or newer to access it.`;
+}
+
 function formatClaudeFable51UpgradeMessage(version: string | null): string {
   const versionLabel = version ? `v${version}` : "the installed version";
   return `Claude Code ${versionLabel} is too old for Claude Fable 5.1. Upgrade to v${MINIMUM_CLAUDE_FABLE_5_1_VERSION} or newer to access it.`;
@@ -590,7 +657,9 @@ export function normalizeClaudeCliEffort(
   effort: string | null | undefined,
   model: string | null | undefined,
 ): string | undefined {
-  if (!effort || effort === "ultrathink") {
+  // Auto has no CLI value: a session on it sets its level per message, and
+  // one-off generations fall back to the CLI's own default.
+  if (!effort || effort === "ultrathink" || effort === AUTO_EFFORT_VALUE) {
     return undefined;
   }
   if (effort === "ultracode") {
@@ -603,6 +672,7 @@ export function normalizeClaudeCliEffort(
   }
   if (
     effort === "xhigh" &&
+    model !== "claude-fable-5-2" &&
     model !== "claude-fable-5-1" &&
     model !== "claude-fable-5" &&
     model !== "claude-opus-5-5" &&
@@ -620,6 +690,10 @@ export function normalizeClaudeCliEffort(
 
 export function isClaudeUltracodeEffort(effort: string | null | undefined): boolean {
   return effort === "ultracode";
+}
+
+export function isClaudeAutoEffort(effort: string | null | undefined): boolean {
+  return effort === AUTO_EFFORT_VALUE;
 }
 
 export function resolveClaudeContextWindow(
@@ -777,6 +851,8 @@ function apiProviderAuthMetadata(
 // account info. The previous 8s budget expired mid-init, so the probe returned
 // `undefined` and left the provider unverified and unselectable in the picker.
 const CAPABILITIES_PROBE_TIMEOUT_MS = 25_000;
+/** The CLI's usage read alone took 15-31 s in a 2026-11 measurement. */
+const CAPABILITIES_PROBE_WITH_USAGE_TIMEOUT_MS = 60_000;
 
 /**
  * Keep workspace-scoped command discovery intact while isolating the periodic
@@ -953,7 +1029,16 @@ const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
+  options?: {
+    /**
+     * Also ask the CLI for account usage. Its usage read scans local session
+     * history (15-30 s) and hits the per-account rate-limited usage endpoint,
+     * so the driver reads usage directly and only asks the CLI when it cannot.
+     */
+    readonly includeUsage?: boolean;
+  },
 ) => {
+  const includeUsage = options?.includeUsage === true;
   const abort = new AbortController();
   return Effect.gen(function* () {
     const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
@@ -977,9 +1062,9 @@ const probeClaudeCapabilities = (
         }),
       });
       const init = await q.initializationResult();
-      const usage = await q
-        .usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()
-        .catch(() => undefined);
+      const usage = includeUsage
+        ? await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET().catch(() => undefined)
+        : undefined;
       const account = init.account as
         | {
             readonly email?: string;
@@ -997,7 +1082,9 @@ const probeClaudeCapabilities = (
         apiProvider: account?.apiProvider,
         slashCommands: parseClaudeInitializationCommands(init.commands),
         models: mergeClaudeDiscoveredModels([], init.models),
-        ...(usage
+        // A refused read (`rate_limits: { error }`) is no reading at all; it
+        // must not replace the last real one.
+        ...(usage && claudeRateLimitsHaveWindows(usage.rate_limits)
           ? {
               accountUsage: {
                 rate_limits_available: usage.rate_limits_available,
@@ -1016,7 +1103,9 @@ const probeClaudeCapabilities = (
         if (!abort.signal.aborted) abort.abort();
       }),
     ),
-    Effect.timeoutOption(CAPABILITIES_PROBE_TIMEOUT_MS),
+    Effect.timeoutOption(
+      includeUsage ? CAPABILITIES_PROBE_WITH_USAGE_TIMEOUT_MS : CAPABILITIES_PROBE_TIMEOUT_MS,
+    ),
     Effect.result,
     Effect.map((result) => {
       if (Result.isFailure(result)) return undefined;
@@ -1025,20 +1114,55 @@ const probeClaudeCapabilities = (
   );
 };
 
+const CLAUDE_VERSION_PROBE_ATTEMPTS = 2;
+
 const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   claudeSettings: ClaudeSettings,
   args: ReadonlyArray<string>,
   environment?: NodeJS.ProcessEnv,
 ) {
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
+  const probeEnvironment: NodeJS.ProcessEnv = {
+    ...claudeEnvironment,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+    FORCE_CODE_TERMINAL: undefined,
+    CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
+  };
   const spawnCommand = yield* resolveSpawnCommand(claudeSettings.binaryPath, args, {
-    env: claudeEnvironment,
+    env: probeEnvironment,
   });
   const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-    env: claudeEnvironment,
+    env: probeEnvironment,
     shell: spawnCommand.shell,
   });
   return yield* spawnAndCollect(claudeSettings.binaryPath, command);
+});
+
+/**
+ * Probes `claude --version` with one automatic retry on timeout so concurrent
+ * multi-account startup load does not mark an installed binary unavailable.
+ */
+const probeClaudeVersion = Effect.fn("probeClaudeVersion")(function* (
+  claudeSettings: ClaudeSettings,
+  resolvedEnvironment: NodeJS.ProcessEnv,
+) {
+  for (let attempt = 1; attempt <= CLAUDE_VERSION_PROBE_ATTEMPTS; attempt += 1) {
+    const probe = yield* runClaudeCommand(claudeSettings, ["--version"], resolvedEnvironment).pipe(
+      Effect.timeoutOption(DEFAULT_TIMEOUT_MS),
+      Effect.result,
+    );
+    if (Result.isFailure(probe) || Option.isSome(probe.success)) {
+      return probe;
+    }
+    if (attempt < CLAUDE_VERSION_PROBE_ATTEMPTS) {
+      yield* Effect.logWarning("Claude Agent CLI version probe timed out; retrying once.", {
+        attempt,
+      });
+    }
+  }
+  return Result.succeed(Option.none<CommandResult>());
 });
 
 export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(function* (
@@ -1077,11 +1201,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  const versionProbe = yield* runClaudeCommand(
-    claudeSettings,
-    ["--version"],
-    resolvedEnvironment,
-  ).pipe(Effect.timeoutOption(DEFAULT_TIMEOUT_MS), Effect.result);
+  const versionProbe = yield* probeClaudeVersion(claudeSettings, resolvedEnvironment);
 
   if (Result.isFailure(versionProbe)) {
     const error = versionProbe.failure;
@@ -1145,19 +1265,21 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  const versionUpgradeMessage = supportsClaudeOpus55(parsedVersion)
+  const versionUpgradeMessage = supportsClaudeFable52(parsedVersion)
     ? undefined
-    : supportsClaudeFable51(parsedVersion)
-      ? formatClaudeOpus55UpgradeMessage(parsedVersion)
-      : supportsClaudeOpus5(parsedVersion)
-        ? formatClaudeFable51UpgradeMessage(parsedVersion)
-        : supportsClaudeFable5(parsedVersion)
-          ? formatClaudeOpus5UpgradeMessage(parsedVersion)
-          : supportsClaudeOpus48(parsedVersion)
-            ? formatClaudeFable5UpgradeMessage(parsedVersion)
-            : supportsClaudeOpus47(parsedVersion)
-              ? formatClaudeOpus48UpgradeMessage(parsedVersion)
-              : formatClaudeOpus47UpgradeMessage(parsedVersion);
+    : supportsClaudeOpus55(parsedVersion)
+      ? formatClaudeFable52UpgradeMessage(parsedVersion)
+      : supportsClaudeFable51(parsedVersion)
+        ? formatClaudeOpus55UpgradeMessage(parsedVersion)
+        : supportsClaudeOpus5(parsedVersion)
+          ? formatClaudeFable51UpgradeMessage(parsedVersion)
+          : supportsClaudeFable5(parsedVersion)
+            ? formatClaudeOpus5UpgradeMessage(parsedVersion)
+            : supportsClaudeOpus48(parsedVersion)
+              ? formatClaudeFable5UpgradeMessage(parsedVersion)
+              : supportsClaudeOpus47(parsedVersion)
+                ? formatClaudeOpus48UpgradeMessage(parsedVersion)
+                : formatClaudeOpus47UpgradeMessage(parsedVersion);
 
   const capabilities = resolveCapabilities
     ? yield* resolveCapabilities(claudeSettings).pipe(Effect.orElseSucceed(() => undefined))
@@ -1172,7 +1294,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     claudeSettings.customModels,
     DEFAULT_CLAUDE_MODEL_CAPABILITIES,
   );
-  const skills = yield* discoverClaudeSkills(claudeSettings, cwd, resolvedEnvironment);
+  // Solla's plugin skills join the picker while sessions load them.
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+  const sollaSkillsOn = Option.isSome(serverSettings)
+    ? yield* serverSettings.value.getSettings.pipe(
+        Effect.map((current) => current.sollaSkills),
+        Effect.orElseSucceed(() => true),
+      )
+    : false;
+  const skills = [
+    ...(yield* discoverClaudeSkills(claudeSettings, cwd, resolvedEnvironment)),
+    ...(sollaSkillsOn ? yield* discoverSollaClaudeSkills() : []),
+  ];
   const slashCommands = capabilities?.slashCommands ?? [];
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
 

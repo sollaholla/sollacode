@@ -5,7 +5,9 @@ import {
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
 import type { TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import { extractTrailingInterruptedTasksNotice } from "@t3tools/shared/interruptedTasksNotice";
+import { parseEditedMessage } from "@t3tools/shared/messageEdit";
 import { withoutShownProposedPlanBlocks } from "@t3tools/shared/proposedPlans";
+import { SOLLA_TOOLS_UPDATED_ACTIVITY_KIND } from "@t3tools/shared/sollaToolUpdate";
 import * as Equal from "effect/Equal";
 import {
   formatDuration,
@@ -209,7 +211,16 @@ type MessagesTimelineRowContent =
    * run of calls it was reasoning about, the way every other provider's
    * reasoning splits a tool-call chain.
    */
-  | { kind: "thought"; id: string; createdAt: string; text: string }
+  | {
+      kind: "thought";
+      id: string;
+      createdAt: string;
+      text: string;
+      /** The model's own working, drawn as one line until opened. */
+      folded: boolean;
+      /** Whether a folded thought is open. */
+      expanded: boolean;
+    }
   | {
       kind: "work-toggle";
       id: string;
@@ -224,9 +235,19 @@ type MessagesTimelineRowContent =
       kind: "turn-fold";
       id: string;
       createdAt: string;
+      /** The turn the row is keyed by: the first of `turnIds`. */
       turnId: TurnId;
+      /**
+       * Every turn the row stands for. More than one when folded turns with
+       * nothing drawn between them were merged; opening the row opens them all.
+       */
+      turnIds: readonly TurnId[];
       label: string;
       expanded: boolean;
+      /** How long the row's turns worked, when known. */
+      elapsedMs: number | null;
+      /** A plain "Worked for…" fold, which may merge with its neighbours. */
+      mergeable: boolean;
     }
   | {
       kind: "message";
@@ -254,6 +275,14 @@ type MessagesTimelineRowContent =
       label: string;
       detail: string | null;
     }
+  | {
+      kind: "solla-tool-update";
+      id: string;
+      createdAt: string;
+      label: string;
+      toolNames: ReadonlyArray<string>;
+      prompt: string;
+    }
   /**
    * A long silence, then the user came back. Drawn like a provider transition
    * because it means the same sort of thing: what follows is a fresh start,
@@ -274,6 +303,13 @@ function isProviderTransitionWorkEntry(entry: WorkLogEntry): boolean {
   return (
     entry.sourceActivityKind === "provider.handoff.completed" ||
     entry.sourceActivityKind === "thread.settings.applied"
+  );
+}
+
+function isSollaToolUpdateWorkEntry(entry: WorkLogEntry): boolean {
+  return (
+    entry.sourceActivityKind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
+    entry.sollaToolUpdate !== undefined
   );
 }
 
@@ -464,6 +500,92 @@ interface TurnFold {
   createdAt: string;
   hiddenEntryIds: ReadonlySet<string>;
   label: string;
+  elapsedMs: number | null;
+  /** Its label is the plain "Worked for…", not one that says how the turn ended. */
+  plain: boolean;
+}
+
+const workedLabel = (elapsedMs: number | null) =>
+  elapsedMs !== null ? `Worked for ${formatDuration(elapsedMs)}` : "Worked";
+
+/**
+ * Folded turns with nothing drawn between them read as one row: three turns
+ * that each left only a "Worked for…" line are one stretch of work to the
+ * person reading, not three — both when folded and when expanded together.
+ * Only plain folds merge; one that says the person stopped it, or that it
+ * ended unexpectedly, keeps its own line. The merged row keeps the first
+ * turn's id, so it stays the same row as turns join it.
+ */
+function mergeAdjacentTurnFolds(
+  rows: MessagesTimelineRow[],
+  foldOwnersByRowId: ReadonlyMap<string, ReadonlySet<TurnId>>,
+): MessagesTimelineRow[] {
+  const merged: MessagesTimelineRow[] = [];
+  let activeExpandedFoldIndex: number | null = null;
+  let activeExpandedTurnIds = new Set<TurnId>();
+  for (const row of rows) {
+    const previous = merged.at(-1);
+    if (
+      row.kind === "turn-fold" &&
+      previous?.kind === "turn-fold" &&
+      row.mergeable &&
+      previous.mergeable &&
+      !row.expanded &&
+      !previous.expanded
+    ) {
+      const elapsedMs =
+        previous.elapsedMs !== null && row.elapsedMs !== null
+          ? previous.elapsedMs + row.elapsedMs
+          : null;
+      merged[merged.length - 1] = {
+        ...previous,
+        turnIds: [...previous.turnIds, ...row.turnIds],
+        elapsedMs,
+        label: workedLabel(elapsedMs),
+      };
+      activeExpandedFoldIndex = null;
+      activeExpandedTurnIds.clear();
+      continue;
+    }
+    if (row.kind === "turn-fold" && row.mergeable && row.expanded) {
+      if (activeExpandedFoldIndex !== null) {
+        const anchor = merged[activeExpandedFoldIndex];
+        if (anchor?.kind === "turn-fold" && anchor.mergeable && anchor.expanded) {
+          const elapsedMs =
+            anchor.elapsedMs !== null && row.elapsedMs !== null
+              ? anchor.elapsedMs + row.elapsedMs
+              : null;
+          for (const turnId of row.turnIds) {
+            activeExpandedTurnIds.add(turnId);
+          }
+          merged[activeExpandedFoldIndex] = {
+            ...anchor,
+            turnIds: [...anchor.turnIds, ...row.turnIds],
+            elapsedMs,
+            label: workedLabel(elapsedMs),
+          };
+          continue;
+        }
+      }
+      activeExpandedFoldIndex = merged.length;
+      activeExpandedTurnIds = new Set(row.turnIds);
+      merged.push(row);
+      continue;
+    }
+    if (activeExpandedFoldIndex !== null) {
+      const owners = foldOwnersByRowId.get(row.id);
+      const ownedByActiveExpandedFold =
+        owners !== undefined &&
+        owners.size > 0 &&
+        [...owners].every((turnId) => activeExpandedTurnIds.has(turnId));
+      if (!ownedByActiveExpandedFold) {
+        activeExpandedFoldIndex = null;
+        activeExpandedTurnIds.clear();
+      }
+    }
+    merged.push(row);
+  }
+  return merged;
 }
 
 /**
@@ -501,6 +623,28 @@ function deriveUnsettledTurnId(
 }
 
 /**
+ * Markers that record what the person did to the queue or the turn. They
+ * decide a fold's label and whether it stays open, but draw no row: the
+ * label, and the person's own message right below, already say it, and a
+ * line per send or cancel was reported as clutter (2026-11-19).
+ */
+const WORK_LOG_MARKER_KINDS: ReadonlySet<string> = new Set([
+  "turn.follow-up",
+  "queue.message-send-now",
+  "queue.message-removed",
+]);
+
+/** Whether a turn ended because the person's own message took its place. */
+function endedForThePersonsMessage(entries: ReadonlyArray<TimelineEntry>): boolean {
+  return entries.some(
+    (entry) =>
+      entry.kind === "work" &&
+      (entry.entry.sourceActivityKind === "turn.follow-up" ||
+        entry.entry.sourceActivityKind === "queue.message-send-now"),
+  );
+}
+
+/**
  * Settled turns fold their commentary and tool activity behind a
  * "Worked for ..." row anchored at the turn's first foldable entry; the
  * terminal assistant message or terminal runtime error stays visible below
@@ -511,6 +655,8 @@ function deriveTurnFolds(input: {
   terminalAssistantMessageIds: ReadonlySet<string>;
   latestTurn: TimelineLatestTurn | null;
   unsettledTurnId: TurnId | null;
+  /** The thread is working, or about to: a turn is running or a send is being started. */
+  threadIsWorking: boolean;
 }): ReadonlyMap<string, TurnFold> {
   interface TurnGroup {
     entries: Array<TimelineEntry>;
@@ -537,7 +683,7 @@ function deriveTurnFolds(input: {
       entry.kind === "message" && entry.message.role === "assistant"
         ? (entry.message.turnId ?? null)
         : entry.kind === "work"
-          ? isProviderTransitionWorkEntry(entry.entry)
+          ? isProviderTransitionWorkEntry(entry.entry) || isSollaToolUpdateWorkEntry(entry.entry)
             ? null
             : (entry.entry.turnId ?? null)
           : null;
@@ -572,9 +718,31 @@ function deriveTurnFolds(input: {
     }
   }
 
+  // A turn the person cut short to say something (a follow-up to a provider
+  // that can't be steered, or Send now) is still the work they are watching:
+  // the next turn carries straight on from it. Folding it the moment the
+  // message goes out hid everything on screen behind "Continued with your
+  // follow-up" (reported 2026-11-19). It stays open until the work that
+  // replaced it settles, and then folds like any other turn. Derived from the
+  // timeline rather than remembered, so a reload or a second device agrees.
+  const openForReplacementTurnIds = new Set<TurnId>();
+  if (input.threadIsWorking || input.unsettledTurnId !== null) {
+    const turnIds = [...groupsByTurnId.keys()];
+    for (let index = turnIds.length - 1; index >= 0; index -= 1) {
+      const turnId = turnIds[index]!;
+      if (turnId === input.unsettledTurnId) {
+        continue;
+      }
+      if (!endedForThePersonsMessage(groupsByTurnId.get(turnId)!.entries)) {
+        break;
+      }
+      openForReplacementTurnIds.add(turnId);
+    }
+  }
+
   const foldsByAnchorEntryId = new Map<string, TurnFold>();
   for (const [turnId, group] of groupsByTurnId) {
-    if (turnId === input.unsettledTurnId) {
+    if (turnId === input.unsettledTurnId || openForReplacementTurnIds.has(turnId)) {
       continue;
     }
     if (group.hasStreamingMessage) {
@@ -623,10 +791,7 @@ function deriveTurnFolds(input: {
     const continuedWithFollowUp = group.entries.some(
       (entry) => entry.kind === "work" && entry.entry.sourceActivityKind === "turn.follow-up",
     );
-    // A turn that Send now ended was interrupted, so it takes the same
-    // interrupted state as Stop -- but the person did not press Stop, and
-    // telling them they did misreads their own action back to them.
-    const stoppedToSendQueued = group.entries.some(
+    const pausedForQueuedMessage = group.entries.some(
       (entry) =>
         entry.kind === "work" && entry.entry.sourceActivityKind === "queue.message-send-now",
     );
@@ -634,10 +799,10 @@ function deriveTurnFolds(input: {
       ? duration
         ? `Continued with your follow-up after ${duration}`
         : "Continued with your follow-up"
-      : stoppedToSendQueued
+      : pausedForQueuedMessage
         ? duration
-          ? `Stopped after ${duration} to send your queued message`
-          : "Stopped to send your queued message"
+          ? `Paused for your queued message after ${duration}`
+          : "Paused for your queued message"
         : isLatestInterruptedTurn
           ? duration
             ? `You stopped after ${duration}`
@@ -646,9 +811,7 @@ function deriveTurnFolds(input: {
             ? duration
               ? `Response ended unexpectedly after ${duration}`
               : "Response ended unexpectedly"
-            : duration
-              ? `Worked for ${duration}`
-              : "Worked";
+            : workedLabel(elapsedMs);
 
     foldsByAnchorEntryId.set(firstEntry.id, {
       turnId,
@@ -656,6 +819,12 @@ function deriveTurnFolds(input: {
       createdAt: firstEntry.createdAt,
       hiddenEntryIds,
       label,
+      elapsedMs,
+      plain:
+        !continuedWithFollowUp &&
+        !pausedForQueuedMessage &&
+        !isLatestInterruptedTurn &&
+        !isLatestIncompleteTurn,
     });
   }
   return foldsByAnchorEntryId;
@@ -669,6 +838,8 @@ export function deriveMessagesTimelineRows(input: {
   runningTurnId?: TurnId | null;
   expandedTurnIds?: ReadonlySet<TurnId>;
   expandedWorkGroupIds?: ReadonlySet<string>;
+  /** Folded thoughts the person opened, by row id. */
+  expandedThoughtIds?: ReadonlySet<string>;
   isWorking: boolean;
   /** Agent/startup auto-resume gap: turn settled but a continuation will start. */
   pendingContinuation?: boolean;
@@ -723,15 +894,32 @@ export function deriveMessagesTimelineRows(input: {
     terminalAssistantMessageIds,
     latestTurn: input.latestTurn ?? null,
     unsettledTurnId,
+    threadIsWorking: input.isWorking,
   });
   const collapsedEntryIds = new Set<string>();
+  const foldOwnerByEntryId = new Map<string, TurnId>();
   for (const fold of foldsByAnchorEntryId.values()) {
-    if (!input.expandedTurnIds?.has(fold.turnId)) {
-      for (const entryId of fold.hiddenEntryIds) {
+    for (const entryId of fold.hiddenEntryIds) {
+      foldOwnerByEntryId.set(entryId, fold.turnId);
+      if (!input.expandedTurnIds?.has(fold.turnId)) {
         collapsedEntryIds.add(entryId);
       }
     }
   }
+  const foldOwnersByRowId = new Map<string, ReadonlySet<TurnId>>();
+  const collectWorkFoldOwners = (
+    entries: ReadonlyArray<Extract<TimelineEntry, { kind: "work" }>>,
+  ): ReadonlySet<TurnId> | null => {
+    const owners = new Set<TurnId>();
+    for (const item of entries) {
+      const owner = foldOwnerByEntryId.get(item.id);
+      if (!owner) {
+        return null;
+      }
+      owners.add(owner);
+    }
+    return owners.size > 0 ? owners : null;
+  };
 
   // Only a user's message may open a conversation. Keying off any entry would
   // split a turn in half whenever an agent worked quietly for longer than the
@@ -770,8 +958,11 @@ export function deriveMessagesTimelineRows(input: {
         id: `turn-fold:${turnFold.turnId}`,
         createdAt: turnFold.createdAt,
         turnId: turnFold.turnId,
+        turnIds: [turnFold.turnId],
         label: turnFold.label,
         expanded: input.expandedTurnIds?.has(turnFold.turnId) ?? false,
+        elapsedMs: turnFold.elapsedMs,
+        mergeable: turnFold.plain,
       });
     }
 
@@ -791,20 +982,41 @@ export function deriveMessagesTimelineRows(input: {
         });
         continue;
       }
+      if (isSollaToolUpdateWorkEntry(timelineEntry.entry)) {
+        const update = timelineEntry.entry.sollaToolUpdate!;
+        nextRows.push({
+          kind: "solla-tool-update",
+          id: timelineEntry.id,
+          createdAt: timelineEntry.createdAt,
+          label: update.label,
+          toolNames: update.toolNames,
+          prompt: update.prompt,
+        });
+        continue;
+      }
       if (workLogEntryIsThought(timelineEntry.entry)) {
         const thoughtText = (timelineEntry.entry.detail ?? "").trim();
         if (thoughtText.length === 0) {
           continue;
+        }
+        const folded = timelineEntry.entry.folded === true;
+        const thoughtOwner = foldOwnerByEntryId.get(timelineEntry.id);
+        if (thoughtOwner) {
+          foldOwnersByRowId.set(timelineEntry.id, new Set([thoughtOwner]));
         }
         nextRows.push({
           kind: "thought",
           id: timelineEntry.id,
           createdAt: timelineEntry.createdAt,
           text: thoughtText,
+          folded,
+          expanded: folded && (input.expandedThoughtIds?.has(timelineEntry.id) ?? false),
         });
         continue;
       }
-      const groupedEntries = [timelineEntry.entry];
+      const groupedTimelineEntries: Array<Extract<TimelineEntry, { kind: "work" }>> = [
+        timelineEntry,
+      ];
       let cursor = index + 1;
       while (cursor < input.timelineEntries.length) {
         const nextEntry = input.timelineEntries[cursor];
@@ -812,20 +1024,33 @@ export function deriveMessagesTimelineRows(input: {
           !nextEntry ||
           nextEntry.kind !== "work" ||
           isProviderTransitionWorkEntry(nextEntry.entry) ||
+          isSollaToolUpdateWorkEntry(nextEntry.entry) ||
           workLogEntryIsThought(nextEntry.entry) ||
           collapsedEntryIds.has(nextEntry.id) ||
           foldsByAnchorEntryId.has(nextEntry.id)
         ) {
           break;
         }
-        groupedEntries.push(nextEntry.entry);
+        if (!settingsUpdates.matchedActivityIds.has(nextEntry.entry.id)) {
+          groupedTimelineEntries.push(nextEntry);
+        }
         cursor += 1;
       }
-      const visibleGroupedEntries = groupedEntries.filter(
-        (entry) => !workEntryIndicatesToolNeutralStatus(entry),
+      const visibleGroupedTimelineEntries = groupedTimelineEntries.filter(
+        (item) =>
+          !workEntryIndicatesToolNeutralStatus(item.entry) &&
+          !(
+            item.entry.sourceActivityKind !== undefined &&
+            WORK_LOG_MARKER_KINDS.has(item.entry.sourceActivityKind)
+          ),
       );
-      if (visibleGroupedEntries.length > 0) {
-        if (visibleGroupedEntries.length <= MAX_VISIBLE_WORK_LOG_ENTRIES) {
+      if (visibleGroupedTimelineEntries.length > 0) {
+        const visibleGroupedEntries = visibleGroupedTimelineEntries.map((item) => item.entry);
+        if (visibleGroupedTimelineEntries.length <= MAX_VISIBLE_WORK_LOG_ENTRIES) {
+          const groupOwners = collectWorkFoldOwners(visibleGroupedTimelineEntries);
+          if (groupOwners) {
+            foldOwnersByRowId.set(timelineEntry.id, groupOwners);
+          }
           nextRows.push({
             kind: "work",
             id: timelineEntry.id,
@@ -835,28 +1060,48 @@ export function deriveMessagesTimelineRows(input: {
         } else {
           const groupId = `work-group:${timelineEntry.id}`;
           const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
-          const hiddenEntries = visibleGroupedEntries.slice(0, -MAX_VISIBLE_WORK_LOG_ENTRIES);
-          const visibleEntries = visibleGroupedEntries.slice(-MAX_VISIBLE_WORK_LOG_ENTRIES);
-          const renderedEntries = expanded ? [...hiddenEntries, ...visibleEntries] : visibleEntries;
+          const hiddenTimelineEntries = visibleGroupedTimelineEntries.slice(
+            0,
+            -MAX_VISIBLE_WORK_LOG_ENTRIES,
+          );
+          const visibleTimelineEntries = visibleGroupedTimelineEntries.slice(
+            -MAX_VISIBLE_WORK_LOG_ENTRIES,
+          );
+          const renderedTimelineEntries = expanded
+            ? [...hiddenTimelineEntries, ...visibleTimelineEntries]
+            : visibleTimelineEntries;
+          const hiddenEntries = hiddenTimelineEntries.map((item) => item.entry);
+          const groupIsAllTools = visibleGroupedEntries.every((entry) =>
+            workLogEntryIsToolLike(entry),
+          );
 
-          for (const workEntry of renderedEntries) {
+          for (const item of renderedTimelineEntries) {
+            const owner = foldOwnerByEntryId.get(item.id);
+            if (owner) {
+              foldOwnersByRowId.set(item.entry.id, new Set([owner]));
+            }
             nextRows.push({
               kind: "work",
-              id: workEntry.id,
-              createdAt: workEntry.createdAt,
-              groupedEntries: [workEntry],
+              id: item.entry.id,
+              createdAt: item.entry.createdAt,
+              groupedEntries: [item.entry],
             });
           }
 
+          const toggleId = `work-toggle:${timelineEntry.id}`;
+          const groupOwners = collectWorkFoldOwners(visibleGroupedTimelineEntries);
+          if (groupOwners) {
+            foldOwnersByRowId.set(toggleId, groupOwners);
+          }
           nextRows.push({
             kind: "work-toggle",
-            id: `work-toggle:${timelineEntry.id}`,
+            id: toggleId,
             createdAt: timelineEntry.createdAt,
             groupId,
             hiddenCount: hiddenEntries.length,
             images: collectWorkLogImages(hiddenEntries),
             expanded,
-            onlyToolEntries: visibleGroupedEntries.every((entry) => workLogEntryIsToolLike(entry)),
+            onlyToolEntries: groupIsAllTools,
           });
         }
       }
@@ -897,6 +1142,11 @@ export function deriveMessagesTimelineRows(input: {
       terminalAssistantMessageIds.has(timelineEntry.message.id) &&
       !assistantTurnStillInProgress;
 
+    const messageOwner = foldOwnerByEntryId.get(timelineEntry.id);
+    if (messageOwner) {
+      foldOwnersByRowId.set(timelineEntry.id, new Set([messageOwner]));
+    }
+
     nextRows.push({
       kind: "message",
       id: timelineEntry.id,
@@ -931,7 +1181,7 @@ export function deriveMessagesTimelineRows(input: {
     });
   }
 
-  return nextRows;
+  return mergeAdjacentTurnFolds(nextRows, foldOwnersByRowId);
 }
 
 /** Whether two sets hold the same values in the same order. */
@@ -1013,7 +1263,12 @@ export function deriveTimelineMinimapItems(
 function minimapUserPreview(message: ChatMessage): string | null {
   let preview = minimapUserPreviewByMessage.get(message);
   if (preview === undefined) {
-    preview = compactMinimapPreview(extractTrailingInterruptedTasksNotice(message.text).promptText);
+    const parsedEdit = parseEditedMessage(message);
+    preview = compactMinimapPreview(
+      parsedEdit !== null
+        ? `Edited: ${parsedEdit.editedText}`
+        : extractTrailingInterruptedTasksNotice(message.text).promptText,
+    );
     minimapUserPreviewByMessage.set(message, preview);
   }
   return preview;
@@ -1096,7 +1351,13 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "turn-fold": {
       const bf = b as typeof a;
-      return a.createdAt === bf.createdAt && a.label === bf.label && a.expanded === bf.expanded;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.label === bf.label &&
+        a.expanded === bf.expanded &&
+        a.turnIds.length === bf.turnIds.length &&
+        a.turnIds.every((turnId, index) => turnId === bf.turnIds[index])
+      );
     }
 
     case "proposed-plan":
@@ -1110,12 +1371,28 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.createdAt === bp.createdAt && a.label === bp.label && a.detail === bp.detail;
     }
 
+    case "solla-tool-update": {
+      const bs = b as typeof a;
+      return (
+        a.createdAt === bs.createdAt &&
+        a.label === bs.label &&
+        a.prompt === bs.prompt &&
+        a.toolNames.length === bs.toolNames.length &&
+        a.toolNames.every((name, index) => name === bs.toolNames[index])
+      );
+    }
+
     case "conversation-boundary":
       return a.createdAt === (b as typeof a).createdAt;
 
     case "thought": {
       const bt = b as typeof a;
-      return a.createdAt === bt.createdAt && a.text === bt.text;
+      return (
+        a.createdAt === bt.createdAt &&
+        a.text === bt.text &&
+        a.folded === bt.folded &&
+        a.expanded === bt.expanded
+      );
     }
 
     case "work-toggle": {
@@ -1179,6 +1456,7 @@ export function isWorkCardRow(row: MessagesTimelineRow): boolean {
     case "turn-fold":
     case "proposed-plan":
     case "provider-transition":
+    case "solla-tool-update":
     case "conversation-boundary":
       return false;
     default:
@@ -1202,20 +1480,21 @@ export function deriveWorkCardEdges(
 ): ReadonlyMap<string, WorkCardEdge> {
   const edges = new Map<string, WorkCardEdge>();
   let segmentStart = -1;
+  let segmentEnd = -1;
 
-  const close = (endIndex: number) => {
+  const close = () => {
     if (segmentStart < 0) return;
     const first = rows[segmentStart];
-    const last = rows[endIndex];
+    const last = rows[segmentEnd];
     if (first === undefined || last === undefined) {
       segmentStart = -1;
       return;
     }
-    if (endIndex === segmentStart) {
+    if (segmentEnd === segmentStart) {
       edges.set(first.id, "solo");
     } else {
       edges.set(first.id, "start");
-      for (let index = segmentStart + 1; index < endIndex; index += 1) {
+      for (let index = segmentStart + 1; index < segmentEnd; index += 1) {
         const middle = rows[index];
         if (middle !== undefined) edges.set(middle.id, "middle");
       }
@@ -1224,15 +1503,18 @@ export function deriveWorkCardEdges(
     segmentStart = -1;
   };
 
+  // A settings separator connects surrounding work. Leave it outside the
+  // card until both sides have work rows, so it cannot open an empty card.
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     if (row !== undefined && isWorkCardRow(row)) {
       if (segmentStart < 0) segmentStart = index;
-    } else {
-      close(index - 1);
+      segmentEnd = index;
+    } else if (row?.kind !== "message" || row.settingsUpdateCompleted === undefined) {
+      close();
     }
   }
-  close(rows.length - 1);
+  close();
   return edges;
 }
 

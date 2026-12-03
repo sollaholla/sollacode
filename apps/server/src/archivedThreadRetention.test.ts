@@ -6,7 +6,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
-import { deleteArchivedThreads, purgeExpiredArchivedThreads } from "./archivedThreadRetention.ts";
+import {
+  deleteArchivedThreads,
+  purgeExpiredArchivedThreads,
+  purgeOrphanedHiddenThreads,
+} from "./archivedThreadRetention.ts";
 import { OrchestrationCommandInvariantError } from "./orchestration/Errors.ts";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine.ts";
 import * as NodeSqliteClient from "./persistence/NodeSqliteClient.ts";
@@ -90,10 +94,9 @@ it.effect(
 it.effect("deletes the archived chats it is given, and carries on past a refused one", () =>
   Effect.gen(function* () {
     const commands: OrchestrationCommand[] = [];
-    const result = yield* deleteArchivedThreads(
-      ["a-old", "b-refused", "c-shown"],
-      "2026-10-12T19:39:23.880Z",
-    ).pipe(
+    const result = yield* deleteArchivedThreads(["a-old", "b-refused", "c-shown"], {
+      archivedBefore: "2026-10-12T19:39:23.880Z",
+    }).pipe(
       Effect.provide(
         Layer.mock(OrchestrationEngineService)({
           dispatch: (command) =>
@@ -119,4 +122,75 @@ it.effect("deletes the archived chats it is given, and carries on past a refused
       ["a-old@2026-10-12T19:39:23.880Z", "c-shown@2026-10-12T19:39:23.880Z"],
     );
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "stops and deletes orphaned side chats, legacy builder threads, and deleted-agent threads",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      archived_at TEXT,
+      deleted_at TEXT,
+      is_side_chat INTEGER NOT NULL DEFAULT 0,
+      side_chat_parent_thread_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`;
+      yield* sql`CREATE TABLE vm_agents (
+      vm_agent_id TEXT PRIMARY KEY,
+      thread_id TEXT
+    )`;
+      yield* sql`INSERT INTO vm_agents VALUES ('agent-1', 'live-agent-thread')`;
+      const oldTs = "2026-11-01T00:00:00.000Z";
+      const freshTs = "2026-12-01T11:59:00.000Z";
+      yield* sql`INSERT INTO projection_threads VALUES
+      ('solla-orchestrator', 'solla-orchestrator', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('agent-builder:primary', 'solla-agents', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('agent-builder:legacy-1', 'solla-agents', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('live-agent-thread', 'solla-agents', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('deleted-agent-thread', 'solla-agents', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('fresh-agent-thread', 'solla-agents', NULL, NULL, 0, NULL, ${freshTs}, ${freshTs}),
+      ('active-parent', 'project-1', NULL, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('archived-parent', 'project-1', ${oldTs}, NULL, 0, NULL, ${oldTs}, ${oldTs}),
+      ('live-side-chat', 'project-1', NULL, NULL, 1, 'active-parent', ${oldTs}, ${oldTs}),
+      ('orphan-missing-parent', 'project-1', NULL, NULL, 1, 'deleted-parent', ${oldTs}, ${oldTs}),
+      ('orphan-archived-parent', 'project-1', NULL, NULL, 1, 'archived-parent', ${oldTs}, ${oldTs})
+    `;
+
+      const commands: OrchestrationCommand[] = [];
+      const count = yield* purgeOrphanedHiddenThreads(
+        DateTime.makeUnsafe("2026-12-01T12:00:00.000Z"),
+      ).pipe(
+        Effect.provide(
+          Layer.mock(OrchestrationEngineService)({
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return { sequence: commands.length };
+              }),
+          }),
+        ),
+      );
+
+      assert.strictEqual(count, 4);
+      const deletedIds = commands
+        .filter((command) => command.type === "thread.delete")
+        .map((command) => command.threadId)
+        .toSorted();
+      const stoppedIds = commands
+        .filter((command) => command.type === "thread.session.stop")
+        .map((command) => command.threadId)
+        .toSorted();
+      const expected = [
+        "agent-builder:legacy-1",
+        "deleted-agent-thread",
+        "orphan-archived-parent",
+        "orphan-missing-parent",
+      ];
+      assert.deepStrictEqual(deletedIds, expected);
+      assert.deepStrictEqual(stoppedIds, expected);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeSqliteClient.layerMemory()))),
 );

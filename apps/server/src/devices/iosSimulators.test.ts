@@ -155,6 +155,79 @@ describe("iOS simulators", () => {
     expect(simulatorCatalog({}).detail).toMatch(/Xcode/u);
   });
 
+  it("includes foldable iPhone Duo simulators from newer iOS runtimes", () => {
+    const ios27 = "com.apple.CoreSimulator.SimRuntime.iOS-27-1";
+    const duoType = {
+      identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+      name: "iPhone Duo",
+      productFamily: "iPhone",
+    };
+    const foldableList: SimctlList = {
+      runtimes: [
+        {
+          identifier: ios27,
+          name: "iOS 27.1",
+          version: "27.1",
+          platform: "iOS",
+          isAvailable: true,
+          supportedDeviceTypes: [
+            duoType,
+            {
+              identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo-Custom",
+              name: "iPhone Duo Custom",
+            },
+          ],
+        },
+      ],
+      devices: {
+        [ios27]: [
+          {
+            udid: "DUO-1",
+            name: "iPhone Duo",
+            state: "Booted",
+            isAvailable: true,
+            deviceTypeIdentifier: duoType.identifier,
+          },
+        ],
+      },
+    };
+
+    expect(parseSimulators(foldableList)).toEqual([
+      {
+        platform: "ios",
+        id: "DUO-1",
+        name: "iPhone Duo",
+        model: "iPhone Duo",
+        system: "iOS 27.1",
+        kind: "phone",
+        state: "on",
+      },
+    ]);
+    expect(simulatorCatalog(foldableList)).toEqual({
+      platform: "ios",
+      models: [
+        {
+          id: duoType.identifier,
+          name: "iPhone Duo",
+          kind: "phone",
+        },
+        {
+          id: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo-Custom",
+          name: "iPhone Duo Custom",
+          kind: "phone",
+        },
+      ],
+      systems: [
+        {
+          id: ios27,
+          name: "iOS 27.1",
+          modelIds: [duoType.identifier, "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo-Custom"],
+        },
+      ],
+      detail: null,
+    });
+  });
+
   it("reads serve-sim's state file and builds the viewer URL", () => {
     const state = parseServeSimServerState(
       JSON.stringify({ pid: 12, port: 3201, device: "A-B", url: "http://127.0.0.1:3201" }),

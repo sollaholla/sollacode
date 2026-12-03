@@ -1,5 +1,11 @@
+import {
+  type ComposerReference,
+  composerReferenceHref,
+  composerReferenceLabel,
+} from "./composerReferences.ts";
+
 export type ComposerTriggerKind = "path" | "slash-command" | "slash-model" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default";
+export type ComposerSlashCommand = "model" | "plan" | "default" | "noslop";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -38,6 +44,14 @@ function encodeMarkdownLinkDestination(path: string): string {
 export function serializeComposerFileLink(path: string): string {
   const label = escapeMarkdownLinkLabel(composerFileLinkBasename(path));
   return `[${label}](${encodeMarkdownLinkDestination(path)})`;
+}
+
+/** A chat, project, or environment mention: `[Title](solla://chat/<id>)`. */
+export function serializeComposerReferenceLink(
+  title: string,
+  reference: ComposerReference,
+): string {
+  return `[${escapeMarkdownLinkLabel(composerReferenceLabel(title))}](${composerReferenceHref(reference)})`;
 }
 
 function clampCursor(text: string, cursor: number): number {
@@ -126,7 +140,7 @@ export function detectComposerTrigger(
 
 export function parseStandaloneComposerSlashCommand(
   text: string,
-): Exclude<ComposerSlashCommand, "model"> | null {
+): Exclude<ComposerSlashCommand, "model" | "noslop"> | null {
   const match = /^\/(plan|default)\s*$/i.exec(text.trim());
   if (!match) {
     return null;

@@ -264,6 +264,15 @@ export const setThreadInteractionMode: (input: SetThreadInteractionModeInput) =>
     });
   });
 
+export type EraseMessageInput = CommandInput<"thread.message.erase">;
+/** Deletes one message for good; the server refuses while the chat is working. */
+export const eraseMessage: (input: EraseMessageInput) => CommandEffect = Effect.fn(
+  "EnvironmentCommands.eraseMessage",
+)(function* (input) {
+  const metadata = yield* timestampedCommandMetadata(input);
+  return yield* dispatch({ ...input, ...metadata, type: "thread.message.erase" });
+});
+
 export type RemoveQueuedMessageInput = CommandInput<"thread.queued-message.remove">;
 export const removeQueuedMessage: (input: RemoveQueuedMessageInput) => CommandEffect = Effect.fn(
   "EnvironmentCommands.removeQueuedMessage",

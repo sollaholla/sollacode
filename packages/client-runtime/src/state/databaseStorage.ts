@@ -1,4 +1,10 @@
-import type { DatabaseCompactionResult, DatabaseStorageStatus } from "@t3tools/contracts";
+import {
+  CHAT_HISTORY_MAX_DAYS,
+  type ChatHistoryCleanupPreview,
+  type ChatHistoryCleanupResult,
+  type DatabaseCompactionResult,
+  type DatabaseStorageStatus,
+} from "@t3tools/contracts";
 
 /**
  * Wording for Settings → Storage's database row, shared by web and mobile so
@@ -18,6 +24,43 @@ export function formatStorageBytes(bytes: number): string {
     if (value < 1000) break;
   }
   return `${value.toFixed(value < 100 ? 1 : 0)} ${unit}`;
+}
+
+export function parseChatHistoryDays(value: string): number | null {
+  if (!/^\d+$/u.test(value.trim())) return null;
+  const days = Number(value);
+  return days >= 1 && days <= CHAT_HISTORY_MAX_DAYS ? days : null;
+}
+
+function chatCountLabel(count: number): string {
+  return `${count.toLocaleString()} ${count === 1 ? "chat" : "chats"}`;
+}
+
+export function describeChatHistoryPreview(preview: ChatHistoryCleanupPreview): string {
+  return preview.chatCount === 0
+    ? "No eligible chats. This cleanup would free 0 B."
+    : `${chatCountLabel(preview.chatCount)} · ${chatHistorySavings(preview)}`;
+}
+
+function chatHistorySavings(preview: ChatHistoryCleanupPreview): string {
+  const images =
+    preview.estimatedAttachmentBytes === 0
+      ? ""
+      : ` About ${formatStorageBytes(preview.estimatedAttachmentBytes)} in saved images freed by deletion.`;
+  return `About ${formatStorageBytes(preview.estimatedDatabaseBytes)} of database space recoverable after compaction.${images}`;
+}
+
+export function chatHistoryCleanupConfirmation(preview: ChatHistoryCleanupPreview): string {
+  return `Permanently delete ${chatCountLabel(preview.chatCount)} and any saved images they own? ${chatHistorySavings(preview)}`;
+}
+
+export function describeChatHistoryResult(result: ChatHistoryCleanupResult): string {
+  const deleted = `${chatCountLabel(result.deletedCount)} deleted.`;
+  const kept =
+    result.skippedCount === 0
+      ? ""
+      : ` ${chatCountLabel(result.skippedCount)} kept because they changed or could no longer be removed.`;
+  return `${deleted}${kept}`;
 }
 
 /** "about 4 minutes", rounded up; a start that takes long should not surprise. */

@@ -1,3 +1,4 @@
+import { MESSAGE_ERASED_ACTIVITY_KIND, erasedMessageId } from "@t3tools/shared/messageErase";
 import { repairMuseActivityChronology } from "./repairMuseActivityChronology.ts";
 import { repairPromotedAgentSideChats } from "./repairPromotedAgentSideChats.ts";
 import {
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { toolCallIdOfToolActivityPayload } from "../toolRawOutputTrim.ts";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -31,6 +33,14 @@ import {
   browserTabCleanupSourceTurnId,
   isBrowserTabCleanupMessageId,
 } from "@t3tools/shared/browserTabCleanup";
+import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import {
+  extractResponseApprovalPrompt,
+  hasResponseWaitingOnPerson,
+  isResponseRequestNudgeMessageId,
+} from "@t3tools/shared/responseApprovalPrompt";
+import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
+import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 
 import { toPersistenceSqlError, type ProjectionRepositoryError } from "../../persistence/Errors.ts";
 import { refreshProjectionThreadBackgroundTasks } from "../../persistence/BackgroundTaskProjection.ts";
@@ -38,9 +48,12 @@ import { refreshProjectionThreadPendingWork } from "../../persistence/PendingWor
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ProjectionPendingApprovalRepository } from "../../persistence/Services/ProjectionPendingApprovals.ts";
 import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNKNOWN_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
   STOPPED_BEFORE_SEND_REASON,
+  SYNTHETIC_DISPATCH_ADMITTED_REASON,
   ThreadWorkObligationRepository,
 } from "../../persistence/Services/ThreadWorkObligations.ts";
 import { ProjectionProjectRepository } from "../../persistence/Services/ProjectionProjects.ts";
@@ -61,6 +74,8 @@ import {
   ProjectionTurnRepository,
 } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProjectionThreadRepository } from "../../persistence/Services/ProjectionThreads.ts";
+import { ActivityFullOutputRepository } from "../../persistence/Services/ActivityFullOutputs.ts";
+import { ActivityFullOutputRepositoryLive } from "../../persistence/Layers/ActivityFullOutputs.ts";
 import { ProjectionPendingApprovalRepositoryLive } from "../../persistence/Layers/ProjectionPendingApprovals.ts";
 import { ProjectionProjectRepositoryLive } from "../../persistence/Layers/ProjectionProjects.ts";
 import { ProjectionStateRepositoryLive } from "../../persistence/Layers/ProjectionState.ts";
@@ -78,7 +93,7 @@ import {
 } from "../Services/ProjectionPipeline.ts";
 import {
   attachmentRelativePath,
-  parseThreadSegmentFromAttachmentId,
+  ownedChatImagePath,
   toSafeThreadAttachmentSegment,
 } from "../../attachmentStore.ts";
 import {
@@ -87,6 +102,7 @@ import {
   agentContinuationSourceTurnId,
   agentLoopSignedOffSinceUserIntent,
   isAgentAutoResumeMessageId,
+  isControlOnlyAgentTurn,
   isVmAgentTaskPromptMessageId,
   KILLED_BACKGROUND_TASK_RESUME_MAX_AGE_MS,
   startupResumeSourceTurnId,
@@ -343,14 +359,8 @@ function collectThreadAttachmentRelativePaths(
   const relativePaths = new Set<string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
-      if (attachment.type !== "image") {
-        continue;
-      }
-      const attachmentThreadSegment = parseThreadSegmentFromAttachmentId(attachment.id);
-      if (!attachmentThreadSegment || attachmentThreadSegment !== threadSegment) {
-        continue;
-      }
-      relativePaths.add(attachmentRelativePath(attachment));
+      const relativePath = ownedChatImagePath(threadSegment, attachment);
+      if (relativePath !== null) relativePaths.add(relativePath);
     }
   }
   return relativePaths;
@@ -419,6 +429,8 @@ const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function*
   );
 });
 
+const encodeTurnIdListJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(TurnId)));
+
 const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjectionPipeline")(
   function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -429,6 +441,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
     const projectionThreadMessageRepository = yield* ProjectionThreadMessageRepository;
     const projectionThreadProposedPlanRepository = yield* ProjectionThreadProposedPlanRepository;
     const projectionThreadActivityRepository = yield* ProjectionThreadActivityRepository;
+    const activityFullOutputRepository = yield* ActivityFullOutputRepository;
     const projectionThreadSessionRepository = yield* ProjectionThreadSessionRepository;
     const projectionTurnRepository = yield* ProjectionTurnRepository;
     const projectionPendingApprovalRepository = yield* ProjectionPendingApprovalRepository;
@@ -451,16 +464,28 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         readonly threadId: ThreadId;
         readonly messageId: MessageId;
         readonly turnId: TurnId;
+        readonly lineageTurnIds?: ReadonlyArray<TurnId>;
       }) {
+        const absorbedTurnIdsJson = encodeTurnIdListJson(
+          input.lineageTurnIds !== undefined && input.lineageTurnIds.length > 0
+            ? input.lineageTurnIds
+            : [input.turnId],
+        );
         const rows = yield* sql<{
           readonly sequence: number;
+          readonly interactionMode: string | null;
           readonly hasLaterRealUserTurn: number;
+          readonly hasLaterUserInterrupt: number;
         }>`
           SELECT
             source.sequence AS sequence,
+            json_extract(source.payload_json, '$.interactionMode') AS "interactionMode",
             EXISTS (
               SELECT 1
-              FROM orchestration_events AS later
+              -- Pin the migration 072 partial expression index so cold-boot
+              -- backfill answers later-turn checks from the index without
+              -- scanning orchestration_events payload pages.
+              FROM orchestration_events AS later INDEXED BY idx_orch_events_turn_start_message
               WHERE later.aggregate_kind = 'thread'
                 AND later.stream_id = source.stream_id
                 AND later.event_type = 'thread.turn-start-requested'
@@ -495,10 +520,18 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
                     AND absorbed.kind = 'message.delivered'
                     AND json_extract(absorbed.payload_json, '$.messageId') =
                       json_extract(later.payload_json, '$.messageId')
-                    AND absorbed.turn_id = ${input.turnId}
+                    AND absorbed.turn_id IN (SELECT value FROM json_each(${absorbedTurnIdsJson}))
                 )
-            ) AS "hasLaterRealUserTurn"
-          FROM orchestration_events AS source
+            ) AS "hasLaterRealUserTurn",
+            EXISTS (
+              SELECT 1
+              FROM orchestration_events AS interrupted
+              WHERE interrupted.aggregate_kind = 'thread'
+                AND interrupted.stream_id = source.stream_id
+                AND interrupted.event_type = 'thread.turn-interrupt-requested'
+                AND interrupted.sequence > source.sequence
+            ) AS "hasLaterUserInterrupt"
+          FROM orchestration_events AS source INDEXED BY idx_orch_events_turn_start_message
           WHERE source.aggregate_kind = 'thread'
             AND source.stream_id = ${input.threadId}
             AND source.event_type = 'thread.turn-start-requested'
@@ -513,8 +546,92 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           ? null
           : {
               sequence: row.sequence,
+              interactionMode: row.interactionMode,
               hasLaterRealUserTurn: row.hasLaterRealUserTurn === 1,
+              hasLaterUserInterrupt: row.hasLaterUserInterrupt === 1,
             };
+      },
+    );
+
+    /**
+     * Resolve the causal user message for a projected turn.
+     *
+     * Normal user- or continuation-launched turns carry `pendingMessageId`.
+     * Provider-initiated reactive turns (for example, Antigravity or Claude
+     * waking up autonomously when a background task or subagent finishes) have
+     * `pendingMessageId = null`, so they inherit causality from the most recent
+     * prior bound turn on the same thread. Threads with no prior bound turn
+     * still fail closed.
+     */
+    const resolveTurnCausalSource = Effect.fn("ProjectionPipeline.resolveTurnCausalSource")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly turnId: TurnId;
+        readonly pendingMessageId: MessageId | null;
+      }) {
+        if (input.pendingMessageId !== null) {
+          return {
+            sourceMessageId: input.pendingMessageId,
+            lineageTurnIds: [input.turnId] as ReadonlyArray<TurnId>,
+            isReactiveTurn: false,
+          } as const;
+        }
+        const rows = yield* sql<{
+          readonly currentRowId: number;
+          readonly priorRowId: number | null;
+          readonly priorPendingMessageId: string | null;
+        }>`
+          SELECT
+            current_turn.row_id AS "currentRowId",
+            prior_turn.row_id AS "priorRowId",
+            prior_turn.pending_message_id AS "priorPendingMessageId"
+          FROM projection_turns AS current_turn
+          LEFT JOIN projection_turns AS prior_turn
+            ON prior_turn.row_id = (
+              SELECT candidate.row_id
+              FROM projection_turns AS candidate
+              WHERE candidate.thread_id = current_turn.thread_id
+                AND candidate.turn_id IS NOT NULL
+                AND candidate.turn_id <> current_turn.turn_id
+                AND candidate.pending_message_id IS NOT NULL
+                AND candidate.row_id < current_turn.row_id
+              ORDER BY candidate.row_id DESC
+              LIMIT 1
+            )
+          WHERE current_turn.thread_id = ${input.threadId}
+            AND current_turn.turn_id = ${input.turnId}
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            toPersistenceSqlError("ProjectionPipeline.resolveTurnCausalSource:query"),
+          ),
+        );
+        const match = rows[0];
+        if (
+          match === undefined ||
+          match.priorRowId === null ||
+          match.priorPendingMessageId === null
+        ) {
+          return null;
+        }
+        const lineageRows = yield* sql<{ readonly turnId: string }>`
+          SELECT turn_id AS "turnId"
+          FROM projection_turns
+          WHERE thread_id = ${input.threadId}
+            AND turn_id IS NOT NULL
+            AND row_id >= ${match.priorRowId}
+            AND row_id <= ${match.currentRowId}
+        `.pipe(
+          Effect.mapError(
+            toPersistenceSqlError("ProjectionPipeline.resolveTurnCausalSource:lineage"),
+          ),
+        );
+        const lineageTurnIds = lineageRows.map((row) => TurnId.make(row.turnId));
+        return {
+          sourceMessageId: MessageId.make(match.priorPendingMessageId),
+          lineageTurnIds: lineageTurnIds.length > 0 ? lineageTurnIds : [input.turnId],
+          isReactiveTurn: true,
+        } as const;
       },
     );
 
@@ -917,9 +1034,20 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           if (Option.isNone(existingRow)) {
             return;
           }
+          const nextPreviousTitles =
+            event.payload.previousTitles !== undefined
+              ? event.payload.previousTitles
+              : event.payload.title !== undefined
+                ? recordPreviousThreadTitle({
+                    currentTitle: existingRow.value.title,
+                    nextTitle: event.payload.title,
+                    previousTitles: existingRow.value.previousTitles,
+                  })
+                : existingRow.value.previousTitles;
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
             ...(event.payload.title !== undefined ? { title: event.payload.title } : {}),
+            ...(nextPreviousTitles !== undefined ? { previousTitles: nextPreviousTitles } : {}),
             ...(event.payload.isSideChat !== undefined
               ? { isSideChat: event.payload.isSideChat }
               : {}),
@@ -1193,6 +1321,59 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
       "applyThreadMessagesProjection",
     )(function* (event, attachmentSideEffects) {
       switch (event.type) {
+        case "thread.activity-appended": {
+          if (event.payload.activity.kind !== MESSAGE_ERASED_ACTIVITY_KIND) return;
+          const messageId = erasedMessageId(event.payload.activity.payload);
+          if (messageId === null) return;
+          // Recorded with the event, so the scrub that follows survives a restart.
+          yield* sql`
+            INSERT OR IGNORE INTO message_erasures (message_id, thread_id, requested_at)
+            VALUES (${messageId}, ${event.payload.threadId}, ${event.payload.activity.createdAt})
+          `.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.messageErasure:record")),
+          );
+          const existing = yield* projectionThreadMessageRepository.getByMessageId({
+            messageId: MessageId.make(messageId),
+          });
+          if (Option.isNone(existing) || existing.value.threadId !== event.payload.threadId) {
+            return;
+          }
+          // The freed page is zeroed, so the text does not stay in the file.
+          const secureDelete = yield* sql<{ readonly secure_delete: number }>`
+            PRAGMA secure_delete
+          `.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.messageErasure:pragma")),
+          );
+          yield* sql`PRAGMA secure_delete = ON`.pipe(
+            Effect.mapError(toPersistenceSqlError("ProjectionPipeline.messageErasure:pragma")),
+          );
+          yield* projectionThreadMessageRepository
+            .deleteByMessageId({
+              threadId: event.payload.threadId,
+              messageId: MessageId.make(messageId),
+            })
+            .pipe(
+              Effect.ensuring(
+                (secureDelete[0]?.secure_delete === 1
+                  ? sql`PRAGMA secure_delete = ON`
+                  : sql`PRAGMA secure_delete = OFF`
+                ).pipe(Effect.ignore),
+              ),
+            );
+          // Its pictures and files go with it.
+          const removedPaths = collectThreadAttachmentRelativePaths(event.payload.threadId, [
+            existing.value,
+          ]);
+          if (removedPaths.size > 0) {
+            const pruned =
+              attachmentSideEffects.prunedThreadRelativePaths.get(event.payload.threadId) ??
+              new Set<string>();
+            for (const path of removedPaths) pruned.add(path);
+            attachmentSideEffects.prunedThreadRelativePaths.set(event.payload.threadId, pruned);
+          }
+          return;
+        }
+
         case "thread.forked": {
           if (event.payload.isSideChat === true) return;
           const sourceRows = yield* projectionThreadMessageRepository.listByThreadId({
@@ -1272,6 +1453,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             ...(event.payload.voiceTranscript === true || previousMessage?.voiceTranscript === true
               ? { voiceTranscript: true }
               : {}),
+            ...(event.payload.replyTo !== undefined
+              ? { replyTo: event.payload.replyTo }
+              : previousMessage?.replyTo !== undefined
+                ? { replyTo: previousMessage.replyTo }
+                : {}),
             ...(nextAttachments !== undefined ? { attachments: [...nextAttachments] } : {}),
             isStreaming: event.payload.streaming,
             createdAt: previousMessage?.createdAt ?? event.payload.createdAt,
@@ -1427,6 +1613,17 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               }),
             { concurrency: 1 },
           );
+          yield* activityFullOutputRepository.copyForFork({
+            sourceThreadId: event.payload.sourceThreadId,
+            targetThreadId: event.payload.threadId,
+            activityIdPairs: sourceRows.map((activity) => ({
+              sourceActivityId: activity.activityId,
+              targetActivityId: forkedProjectionActivityId(
+                event.payload.threadId,
+                activity.activityId,
+              ),
+            })),
+          });
           return;
         }
 
@@ -1495,6 +1692,10 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* Effect.forEach(keptRows, (row) => projectionThreadActivityRepository.upsert(row), {
             concurrency: 1,
           }).pipe(Effect.asVoid);
+          yield* activityFullOutputRepository.retainActivityIds({
+            threadId: event.payload.threadId,
+            activityIds: keptRows.map((row) => row.activityId),
+          });
           return;
         }
 
@@ -1735,32 +1936,25 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               sourceTurnId: activeTurnWorkSourceId(MessageId.make(id)),
               kind: "active-turn-recovery",
             });
-            // A row Stop parked is already `cancelled`, but it is NOT done
-            // with: the snapshot still reports its message as "queued" so the
-            // person can re-send it, which means Remove is the only way they
-            // can ever get rid of it. Gating this on the live states alone made
-            // Remove a silent no-op on exactly those rows -- the message stayed
-            // in the panel forever, and (before the release-loop fix in
-            // ProviderCommandReactor) kept tearing down every new turn with
-            // nothing the person could click to stop it. Discarding a parked
-            // row is the whole point of Remove, so let it through.
-            const parkedByStop =
-              Option.isSome(owner) &&
-              owner.value.state === "cancelled" &&
-              owner.value.blockedReason === STOPPED_BEFORE_SEND_REASON;
+            if (Option.isNone(owner)) return;
+            const { state, blockedReason } = owner.value;
+            // Stop and waiting behind another turn both leave an unsent message in the queue.
             if (
-              Option.isSome(owner) &&
-              (["pending", "sleeping", "claimed"].includes(owner.value.state) || parkedByStop)
+              ["pending", "sleeping", "claimed", "blocked-authentication"].includes(state) ||
+              (state === "cancelled" && blockedReason === STOPPED_BEFORE_SEND_REASON) ||
+              (state === "executing" &&
+                blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON)
             ) {
               yield* threadWorkObligationRepository.transition({
                 obligationId: owner.value.obligationId,
-                expectedState: owner.value.state,
+                expectedState: state,
                 expectedAttempt: owner.value.attempt,
+                expectedBlockedReason: blockedReason,
                 state: "cancelled",
                 nextAttemptAt: null,
                 claimedAt: null,
                 leaseExpiresAt: null,
-                blockedReason: "queued message removed",
+                blockedReason: QUEUED_MESSAGE_REMOVED_REASON,
                 updatedAt: activity.createdAt,
               });
             }
@@ -2015,10 +2209,17 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           // turn adopts the FIFO head; an already-bound turn merely cleans up
           // a duplicate placeholder for its own immutable source message.
           const pendingTurnStart = yield* Effect.gen(function* () {
+            // The previous provider can still emit a reactive turn during handoff.
+            // It cannot claim a request reserved for the incoming provider.
+            const providerInstanceId = event.payload.session.providerInstanceId;
+            const pendingInput = {
+              threadId: event.payload.threadId,
+              ...(providerInstanceId != null ? { providerInstanceId } : {}),
+            };
             if (Option.isNone(existingTurn)) {
-              return yield* projectionTurnRepository.getOldestPendingTurnStartByThreadId({
-                threadId: event.payload.threadId,
-              });
+              return yield* projectionTurnRepository.getOldestPendingTurnStartByThreadId(
+                pendingInput,
+              );
             }
             if (existingTurn.value.pendingMessageId !== null) {
               return yield* projectionTurnRepository.getPendingTurnStart({
@@ -2027,9 +2228,8 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               });
             }
 
-            const candidate = yield* projectionTurnRepository.getOldestPendingTurnStartByThreadId({
-              threadId: event.payload.threadId,
-            });
+            const candidate =
+              yield* projectionTurnRepository.getOldestPendingTurnStartByThreadId(pendingInput);
             if (Option.isNone(candidate)) return candidate;
             const turnBeganAt = existingTurn.value.startedAt ?? existingTurn.value.requestedAt;
             return candidate.value.requestedAt <= turnBeganAt ? candidate : Option.none();
@@ -2465,6 +2665,111 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
     });
 
     /**
+     * Cancel un-dispatched `agent-continuation` rows from older turns once a
+     * newer provider turn has started or settled (for example, a reactive
+     * wakeup turn after a background task finishes). Those older rows can never
+     * legally dispatch (`latestTurn.turnId !== sourceTurnId`), and leaving them
+     * `sleeping` both wastes retries and blocks the newer turn's own
+     * continuation from being claimed.
+     */
+    const cancelSupersededAgentContinuations = Effect.fn("cancelSupersededAgentContinuations")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly activeTurnId: TurnId;
+        readonly occurredAt: string;
+      }) {
+        const staleRows = yield* sql<{
+          readonly obligationId: string;
+          readonly state: "pending" | "sleeping" | "claimed" | "executing";
+          readonly attempt: number;
+          readonly blockedReason: string | null;
+        }>`
+          SELECT
+            work.obligation_id AS "obligationId",
+            work.state AS state,
+            work.attempt AS attempt,
+            work.blocked_reason AS "blockedReason"
+          FROM thread_work_obligations AS work
+          WHERE work.thread_id = ${input.threadId}
+            AND work.kind = 'agent-continuation'
+            AND (
+              work.state IN ('pending', 'sleeping', 'claimed')
+              OR (
+                work.state = 'executing'
+                AND work.blocked_reason IS NOT ${SYNTHETIC_DISPATCH_ADMITTED_REASON}
+              )
+            )
+            AND work.source_turn_id <> ${input.activeTurnId}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM projection_thread_messages AS dispatched
+              WHERE dispatched.thread_id = work.thread_id
+                AND dispatched.message_id =
+                  'agent-auto-resume-message:' || work.thread_id || ':' || work.source_turn_id
+            )
+        `.pipe(
+          Effect.mapError(
+            toPersistenceSqlError("ProjectionPipeline.cancelSupersededAgentContinuations:query"),
+          ),
+        );
+        for (const row of staleRows) {
+          yield* threadWorkObligationRepository
+            .transition({
+              obligationId: row.obligationId,
+              expectedState: row.state,
+              expectedAttempt: row.attempt,
+              ...(row.state === "executing" ? { expectedBlockedReason: row.blockedReason } : {}),
+              state: "cancelled",
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: "superseded by newer turn",
+              updatedAt: input.occurredAt,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("could not cancel superseded agent continuation", {
+                  threadId: input.threadId,
+                  activeTurnId: input.activeTurnId,
+                  obligationId: row.obligationId,
+                  cause,
+                }),
+              ),
+            );
+        }
+      },
+    );
+
+    const isSettingsOnlyTurn = Effect.fn("ProjectionPipeline.isSettingsOnlyTurn")(
+      function* (input: {
+        readonly threadId: ThreadId;
+        readonly turnId: TurnId;
+        readonly sourceMessageId: MessageId;
+        readonly sourceText: string;
+        readonly messages: ReadonlyArray<ProjectionThreadMessage>;
+      }) {
+        const activities = yield* sql<{ readonly kind: string; readonly messageId: string | null }>`
+        SELECT kind, CASE WHEN kind = 'message.delivered' THEN
+          json_extract(payload_json, '$.messageId') END AS "messageId"
+        FROM projection_thread_activities
+        WHERE turn_id = ${input.turnId} AND thread_id = ${input.threadId}
+          AND (kind = 'message.delivered' OR kind GLOB 'tool.*' OR kind GLOB 'task.*')
+      `.pipe(Effect.mapError(toPersistenceSqlError("ProjectionPipeline.isSettingsOnlyTurn:query")));
+        return isControlOnlyAgentTurn({
+          activities: activities.map(({ kind, messageId }) => ({
+            kind,
+            turnId: input.turnId,
+            payload: { messageId },
+          })),
+          sourceTurnId: input.turnId,
+          sourceUserMessageId: input.sourceMessageId,
+          sourceUserMessageText: input.sourceText,
+          messages: input.messages,
+        });
+      },
+    );
+
+    /**
      * The Agent continuation gate, evaluated only from projected state so
      * every trigger — the turn-settling session-set, or an assistant segment
      * that finalizes after it — reaches the same verdict. The turn is judged
@@ -2519,16 +2824,30 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           return;
         }
 
-        // A concrete source and its exact start event are required here. The
-        // live projector is processing that same durable log, so either one
-        // missing means projection catch-up is incomplete and must fail closed.
-        if (turn.value.pendingMessageId === null) return;
+        // A concrete causal source and its exact start event are required here.
+        // Normal turns carry `pendingMessageId`; provider-initiated reactive
+        // turns inherit causality from the most recent prior bound turn on this
+        // thread. If neither exists, projection catch-up is incomplete or the
+        // turn is orphaned and must fail closed.
+        const causalSource = yield* resolveTurnCausalSource({
+          threadId: input.threadId,
+          turnId: thread.value.latestTurnId,
+          pendingMessageId: turn.value.pendingMessageId,
+        });
+        if (causalSource === null) return;
         const sourceCausality = yield* getTurnStartCausality({
           threadId: input.threadId,
-          messageId: turn.value.pendingMessageId,
+          messageId: causalSource.sourceMessageId,
           turnId: thread.value.latestTurnId,
+          lineageTurnIds: causalSource.lineageTurnIds,
         });
         if (sourceCausality === null || sourceCausality.hasLaterRealUserTurn) return;
+        if (
+          causalSource.isReactiveTurn &&
+          (sourceCausality.interactionMode !== "agent" || sourceCausality.hasLaterUserInterrupt)
+        ) {
+          return;
+        }
 
         const messages = yield* projectionThreadMessageRepository.listByThreadId({
           threadId: input.threadId,
@@ -2556,17 +2875,35 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         if (finalized[0]?.historicalReplay === 1) return;
 
         if (isProviderAuthenticationFailure(assistantMessage.text)) return;
+        if (
+          hasResponseWaitingOnPerson(assistantMessage.text) ||
+          extractResponseApprovalPrompt(assistantMessage.text) !== null
+        ) {
+          return;
+        }
         // A later fragment on the same turn must not hide an earlier AGENT_STOP.
         if (agentLoopSignedOffSinceUserIntent(messages)) return;
         if (!shouldAgentContinueAfterReply(assistantMessage.text)) return;
 
         const sourceMessage = messages.find(
-          (message) => message.messageId === turn.value.pendingMessageId,
+          (message) => message.messageId === causalSource.sourceMessageId,
         );
+        if (sourceMessage === undefined || sourceMessage.role !== "user") {
+          return;
+        }
+        if (isResponseRequestNudgeMessageId(String(sourceMessage.messageId))) {
+          return;
+        }
         if (
-          sourceMessage === undefined ||
-          sourceMessage.role !== "user" ||
-          sourceMessage.text.startsWith("Settings updated:")
+          !causalSource.isReactiveTurn &&
+          sourceMessage.text.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) &&
+          (yield* isSettingsOnlyTurn({
+            threadId: input.threadId,
+            turnId: turn.value.turnId,
+            sourceMessageId: sourceMessage.messageId,
+            sourceText: sourceMessage.text,
+            messages,
+          }))
         ) {
           return;
         }
@@ -2580,6 +2917,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
         // B's assistant row as belonging to D: housekeeping must never hide
         // B's later AGENT_STOP.
         if (
+          !causalSource.isReactiveTurn &&
           sourceMessage !== undefined &&
           isBrowserTabCleanupMessageId(String(sourceMessage.messageId))
         ) {
@@ -2602,11 +2940,17 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             substantiveAssistantMessage === undefined ||
             substantiveAssistantMessage.isStreaming ||
             isProviderAuthenticationFailure(substantiveAssistantMessage.text) ||
+            hasResponseWaitingOnPerson(substantiveAssistantMessage.text) ||
             !shouldAgentContinueAfterReply(substantiveAssistantMessage.text)
           ) {
             return;
           }
         }
+        yield* cancelSupersededAgentContinuations({
+          threadId: input.threadId,
+          activeTurnId: turn.value.turnId,
+          occurredAt: input.occurredAt,
+        });
         const kind = "agent-continuation" as const;
         const providerInstanceId =
           session.value.providerInstanceId ?? thread.value.modelSelection.instanceId;
@@ -2718,12 +3062,14 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           // messages: those deliver FIFO once the thread frees up, exactly as
           // the "Sent" indicator promised. Cancelling them here meant every
           // follow-up send silently destroyed the one before it.
-          yield* threadWorkObligationRepository.cancelByThread({
-            threadId: event.payload.threadId,
-            updatedAt: event.occurredAt,
-            blockedReason: "superseded by user turn",
-            mode: "user-supersede",
-          });
+          if (!isProjectStorageCleanupMessageId(event.payload.messageId)) {
+            yield* threadWorkObligationRepository.cancelByThread({
+              threadId: event.payload.threadId,
+              updatedAt: event.occurredAt,
+              blockedReason: "superseded by user turn",
+              mode: "user-supersede",
+            });
+          }
 
           const thread = yield* projectionThreadRepository.getById({
             threadId: event.payload.threadId,
@@ -2821,7 +3167,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
 
       if (
         event.type === "thread.activity-appended" &&
-        event.payload.activity.kind === "queue.message-removed"
+        (event.payload.activity.kind === "queue.message-removed" ||
+          (event.payload.activity.kind === "message.delivered" &&
+            event.payload.activity.turnId != null))
       ) {
         yield* maybeEnqueueAgentContinuation({
           threadId: event.payload.threadId,
@@ -2864,16 +3212,30 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           threadId: event.payload.threadId,
           turnId: event.payload.turnId,
         });
-        if (Option.isNone(sourceTurn) || sourceTurn.value.pendingMessageId === null) return;
+        if (Option.isNone(sourceTurn)) return;
+        const causalSource = yield* resolveTurnCausalSource({
+          threadId: event.payload.threadId,
+          turnId: event.payload.turnId,
+          pendingMessageId: sourceTurn.value.pendingMessageId,
+        });
+        if (causalSource === null) return;
         const sourceCausality = yield* getTurnStartCausality({
           threadId: event.payload.threadId,
-          messageId: sourceTurn.value.pendingMessageId,
+          messageId: causalSource.sourceMessageId,
           turnId: event.payload.turnId,
+          lineageTurnIds: causalSource.lineageTurnIds,
         });
         // Authentication recovery replays the failed source turn. If newer
         // user intent already exists, that newer turn owns recovery instead;
         // replacing it with an auth replay would run stale work after login.
-        if (sourceCausality === null || sourceCausality.hasLaterRealUserTurn) return;
+        if (
+          sourceCausality === null ||
+          sourceCausality.hasLaterRealUserTurn ||
+          (causalSource.isReactiveTurn &&
+            (sourceCausality.interactionMode !== "agent" || sourceCausality.hasLaterUserInterrupt))
+        ) {
+          return;
+        }
         const thread = yield* projectionThreadRepository.getById({
           threadId: event.payload.threadId,
         });
@@ -2937,6 +3299,19 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             transition: "paused",
           });
         }
+        return;
+      }
+
+      if (
+        event.type === "thread.session-set" &&
+        event.payload.session.status === "running" &&
+        event.payload.session.activeTurnId !== null
+      ) {
+        yield* cancelSupersededAgentContinuations({
+          threadId: event.payload.threadId,
+          activeTurnId: event.payload.session.activeTurnId,
+          occurredAt: event.occurredAt,
+        });
         return;
       }
 
@@ -3846,26 +4221,88 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             (row.turnState === "incomplete" ||
               row.turnState === "error" ||
               diedBeforeProducingOutput);
-          const hasLaterRealUserTurn =
+          const bootCausality =
             mayPauseForAuthentication || mayContinueAgent || mayResumeAtStartup
-              ? yield* laterRealUserTurnExists({
-                  threadId: row.threadId,
-                  turnId: row.turnId,
-                  pendingMessageId: row.pendingMessageId,
-                })
-              : 1;
-          const isAuthenticationPause = mayPauseForAuthentication && hasLaterRealUserTurn === 0;
+              ? row.pendingMessageId !== null
+                ? {
+                    hasCausalSource: true,
+                    hasLaterRealUserTurn: yield* laterRealUserTurnExists({
+                      threadId: row.threadId,
+                      turnId: row.turnId,
+                      pendingMessageId: row.pendingMessageId,
+                    }),
+                    reactiveInteractionModeOk: true,
+                    reactiveInterrupted: false,
+                  }
+                : yield* Effect.gen(function* () {
+                    const causalSource = yield* resolveTurnCausalSource({
+                      threadId: ThreadId.make(row.threadId),
+                      turnId: TurnId.make(row.turnId),
+                      pendingMessageId: null,
+                    });
+                    if (causalSource === null) {
+                      return {
+                        hasCausalSource: false,
+                        hasLaterRealUserTurn: yield* laterRealUserTurnExists({
+                          threadId: row.threadId,
+                          turnId: row.turnId,
+                          pendingMessageId: null,
+                        }),
+                        reactiveInteractionModeOk: false,
+                        reactiveInterrupted: false,
+                      };
+                    }
+                    const causality = yield* getTurnStartCausality({
+                      threadId: ThreadId.make(row.threadId),
+                      messageId: causalSource.sourceMessageId,
+                      turnId: TurnId.make(row.turnId),
+                      lineageTurnIds: causalSource.lineageTurnIds,
+                    });
+                    if (causality === null) {
+                      return {
+                        hasCausalSource: false,
+                        hasLaterRealUserTurn: 1,
+                        reactiveInteractionModeOk: false,
+                        reactiveInterrupted: true,
+                      };
+                    }
+                    return {
+                      hasCausalSource: true,
+                      hasLaterRealUserTurn: causality.hasLaterRealUserTurn ? 1 : 0,
+                      reactiveInteractionModeOk: causality.interactionMode === "agent",
+                      reactiveInterrupted: causality.hasLaterUserInterrupt,
+                    };
+                  })
+              : {
+                  hasCausalSource: false,
+                  hasLaterRealUserTurn: 1,
+                  reactiveInteractionModeOk: false,
+                  reactiveInterrupted: true,
+                };
+          const hasLaterRealUserTurn = bootCausality.hasLaterRealUserTurn;
+          const isAuthenticationPause =
+            mayPauseForAuthentication &&
+            bootCausality.hasCausalSource &&
+            hasLaterRealUserTurn === 0 &&
+            bootCausality.reactiveInteractionModeOk &&
+            !bootCausality.reactiveInterrupted;
           const isAgentContinuation =
             mayContinueAgent &&
+            bootCausality.hasCausalSource &&
             hasLaterRealUserTurn === 0 &&
+            bootCausality.reactiveInteractionModeOk &&
+            !bootCausality.reactiveInterrupted &&
             // Cleanup continuation is decided transactionally while the live
             // projection still has the substantive predecessor available.
             // Boot recovery intentionally fails closed here: synthesizing a
             // missing continuation from housekeeping alone can resurrect an
             // Agent loop whose substantive turn ended with AGENT_STOP.
             !isBrowserTabCleanupMessageId(row.sourceMessageId ?? "") &&
-            !row.sourceMessageText?.startsWith("Settings updated:") &&
+            !isProjectStorageCleanupMessageId(row.sourceMessageId ?? "") &&
+            !isResponseRequestNudgeMessageId(row.sourceMessageId ?? "") &&
             row.assistantText !== null &&
+            !hasResponseWaitingOnPerson(row.assistantText) &&
+            extractResponseApprovalPrompt(row.assistantText) === null &&
             shouldAgentContinueAfterReply(row.assistantText);
           // A turn the process died inside of — a crash, a deploy, a kill —
           // lands as "incomplete"/"error" without an auth failure. It matches
@@ -3892,6 +4329,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             !authenticationFailure &&
             !isAgentContinuation &&
             hasLaterRealUserTurn === 0 &&
+            !bootCausality.reactiveInterrupted &&
             row.sessionFailureKind !== "local-control-timeout" &&
             (row.turnState === "incomplete" ||
               row.turnState === "error" ||
@@ -3907,6 +4345,20 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             const messages = yield* projectionThreadMessageRepository.listByThreadId({
               threadId: ThreadId.make(row.threadId),
             });
+            if (
+              isAgentContinuation &&
+              row.sourceMessageText?.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) &&
+              row.pendingMessageId !== null &&
+              (yield* isSettingsOnlyTurn({
+                threadId: ThreadId.make(row.threadId),
+                turnId: TurnId.make(row.turnId),
+                sourceMessageId: MessageId.make(row.pendingMessageId),
+                sourceText: row.sourceMessageText,
+                messages,
+              }))
+            ) {
+              continue;
+            }
             // Pointer-only AGENT_STOP checks miss a later fragment on the same
             // turn, and a Mac `--auto-resume` install then shows "Auto-resuming
             // thread…" on a chat that just signed off.
@@ -4262,6 +4714,7 @@ export const OrchestrationProjectionPipelineLive = Layer.effect(
   Layer.provideMerge(ProjectionThreadMessageRepositoryLive),
   Layer.provideMerge(ProjectionThreadProposedPlanRepositoryLive),
   Layer.provideMerge(ProjectionThreadActivityRepositoryLive),
+  Layer.provideMerge(ActivityFullOutputRepositoryLive),
   Layer.provideMerge(ProjectionThreadSessionRepositoryLive),
   Layer.provideMerge(ProjectionTurnRepositoryLive),
   Layer.provideMerge(ProjectionPendingApprovalRepositoryLive),

@@ -1,5 +1,16 @@
 import { WebPushLive, WebPushTransport } from "./notifications/WebPush.ts";
 import { WebPushReactorLive } from "./notifications/WebPushReactor.ts";
+import { SparkPushLive } from "./spark/SparkPush.ts";
+import { SparkReplyReactorLive } from "./spark/SparkReplyReactor.ts";
+import { sparkRouteLayer } from "./spark/SparkRoutes.ts";
+import { SparkServiceLive } from "./spark/SparkService.ts";
+import { SparkInboxLive } from "./spark/SparkInbox.ts";
+import { SparkSummariesLive } from "./spark/SparkSummaries.ts";
+import { FollowUpSuggestionsLive } from "./composer/FollowUpSuggestions.ts";
+import * as PreviewControlNotices from "./preview/ControlNotices.ts";
+import * as SpawnedChatNotices from "./spawnedChats/SpawnedChatNotices.ts";
+import * as PreviewControlRelease from "./preview/ControlRelease.ts";
+import * as PreviewDownloadAttention from "./preview/DownloadAttention.ts";
 import * as PreviewExpiry from "./preview/Expiry.ts";
 import { OrchestratorLiveLayer } from "./orchestrator/OrchestratorLive.ts";
 import * as ThreadHistoryQuery from "./mcp/toolkits/history/ThreadHistoryQuery.ts";
@@ -7,6 +18,12 @@ import { VoiceLookupsLayer } from "./voice/VoiceLookups.ts";
 import * as AgentCalls from "./vm/AgentCalls.ts";
 import { AgentCallLiveLayer } from "./vm/AgentCallLive.ts";
 import { AgentCallReactorLive } from "./vm/AgentCallReactor.ts";
+import * as AgentMessages from "./messages/AgentMessages.ts";
+import { remoteMessagesRouteLayer } from "./messages/remoteMessagesRoute.ts";
+import { remoteMessagesHistoryLayer } from "./messages/RemoteMessagesHistory.ts";
+import * as AgentContacts from "./messages/ContactsHost.ts";
+import { AppUpdateResumeLive } from "./appUpdate/AppUpdateResume.ts";
+import { AgentModeAutoAnswersLive } from "./agentMode/AgentModeAnswerReactor.ts";
 import { EnvironmentHttpApi } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,6 +37,7 @@ import { answerRequestsWhileStarting } from "./httpStartupResponder.ts";
 import * as HttpResponseCompression from "./httpCompression/HttpResponseCompression.ts";
 import {
   otlpTracesProxyRouteLayer,
+  webPageLifecycleRouteLayer,
   orchestratorRealtimeTokenRouteLayer,
   orchestratorLiveRouteLayer,
   orchestratorRunCommandRouteLayer,
@@ -27,6 +45,7 @@ import {
   orchestratorLookupRouteLayer,
   assetRouteLayer,
   fileViewRouteLayer,
+  linkPreviewRouteLayer,
   serverEnvironmentHttpApiLayer,
   staticAndDevRouteLayer,
   browserApiCorsLayer,
@@ -38,6 +57,7 @@ import { mediaChannelRouteLayer, websocketRpcRouteLayer } from "./ws.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import { layerConfig as SqlitePersistenceLayerLive } from "./persistence/Layers/Sqlite.ts";
 import * as DatabaseCompaction from "./persistence/DatabaseCompaction.ts";
+import * as ChatHistoryCleanup from "./persistence/ChatHistoryCleanup.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { ProviderSessionDirectoryLive } from "./provider/Layers/ProviderSessionDirectory.ts";
@@ -64,6 +84,8 @@ import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DesktopAppUpdater from "./mcp/toolkits/appUpdate/DesktopAppUpdater.ts";
 import * as MediaRelay from "./media/MediaRelay.ts";
 import * as RemoteControlBroker from "./remoteControl/RemoteControlBroker.ts";
+import * as HostApprovalBroker from "./hostApproval/HostApprovalBroker.ts";
+import * as HostApprovalAskpass from "./hostApproval/sudoAskpass.ts";
 import * as TabAudioRelay from "./preview/TabAudioRelay.ts";
 import * as RemoteFrameRelay from "./preview/RemoteFrameRelay.ts";
 import * as PreviewMediaBroker from "./preview/PreviewMediaBroker.ts";
@@ -81,6 +103,7 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import { ActivityFullOutputCompressionLive } from "./orchestration/Layers/ActivityFullOutputCompression.ts";
 import { ActivityPayloadCompactionLive } from "./orchestration/Layers/ActivityPayloadCompaction.ts";
 import { OrchestrationReactorLive } from "./orchestration/Layers/OrchestrationReactor.ts";
 import { RuntimeReceiptBusLive } from "./orchestration/Layers/RuntimeReceiptBus.ts";
@@ -89,6 +112,9 @@ import { ThreadSubscriptionRegistryLive } from "./orchestration/Layers/ThreadSub
 import { ProviderRuntimeIngestionLive } from "./orchestration/Layers/ProviderRuntimeIngestion.ts";
 import { ProviderCommandReactorLive } from "./orchestration/Layers/ProviderCommandReactor.ts";
 import { CheckpointReactorLive } from "./orchestration/Layers/CheckpointReactor.ts";
+import { MessageEraseReactorLive } from "./orchestration/Layers/MessageEraseReactor.ts";
+import { ProjectCheckReactorLive } from "./orchestration/Layers/ProjectCheckReactor.ts";
+import { ResponseApprovalReactorLive } from "./orchestration/Layers/ResponseApprovalReactor.ts";
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -97,6 +123,9 @@ import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as CodeGitService from "./code/CodeGitService.ts";
+import * as CodeLspService from "./code/CodeLspService.ts";
+import * as CodeDebugService from "./code/CodeDebugService.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
@@ -123,15 +152,18 @@ import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClien
 import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts";
 import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinary.ts";
 import * as HostVitalsMonitor from "./hostVitals/HostVitalsMonitor.ts";
+import * as AppUpdateService from "./appUpdate/AppUpdateService.ts";
 import * as DeviceManager from "./devices/DeviceManager.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import { relayRouteLayer } from "./relay/relayRoute.ts";
 import { remoteConsultRouteLayer } from "./mcp/toolkits/consult/remoteRoute.ts";
+import { usageResetNoticeRouteLayer } from "./provider/usageResetNotice.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import * as ProjectFolderRemoval from "./project/ProjectFolderRemoval.ts";
 import * as ProjectFolderUsage from "./project/ProjectFolderUsage.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { OrchestrationLayerLive } from "./orchestration/runtimeLayer.ts";
+import { IdleCompactionServiceLive } from "./orchestration/IdleCompactionService.ts";
 import { PausedThreadResumerLive } from "./orchestration/PausedThreadResumer.ts";
 import { ThreadWorkObligationRepositoryLive } from "./persistence/Layers/ThreadWorkObligations.ts";
 import {
@@ -259,7 +291,11 @@ const ReactorLayerLive = Layer.empty.pipe(
   Layer.provideMerge(ProviderCommandReactorWithActionApprovalLive),
   Layer.provideMerge(CheckpointReactorLive),
   Layer.provideMerge(ThreadDeletionReactorLive.pipe(Layer.provide(ThreadArtifactLayerLive))),
+  Layer.provideMerge(MessageEraseReactorLive),
+  Layer.provideMerge(ProjectCheckReactorLive),
+  Layer.provideMerge(ResponseApprovalReactorLive),
   Layer.provideMerge(PausedThreadResumerLive),
+  Layer.provideMerge(IdleCompactionServiceLive),
   Layer.provideMerge(RuntimeReceiptBusLive),
   // Provided last so both the runtime ingestion (which feeds it usage reports
   // and token counts) and the command reactor (which gates work on it) resolve
@@ -377,12 +413,7 @@ const VmAgentPersistenceLayerLive = Layer.mergeAll(
 
 const VmManagerLayerLive = VmManager.VmManagerLive;
 
-// The workspace consults the live projection (the agent chat's interaction
-// mode) to decide task auto-approval, so it needs the orchestration read side
-// the same way the collaboration layer below does.
-const VmAgentWorkspaceLayerLive = VmAgentWorkspace.VmAgentWorkspaceLive.pipe(
-  Layer.provide(OrchestrationLayerLive),
-);
+const VmAgentWorkspaceLayerLive = VmAgentWorkspace.VmAgentWorkspaceLive;
 
 const VmAgentCollaborationLayerLive = VmAgentCollaborationLive.pipe(
   Layer.provide(OrchestrationLayerLive),
@@ -414,10 +445,17 @@ const WorkspaceFileSystemLayerLive = WorkspaceFileSystem.layer.pipe(
   Layer.provide(WorkspaceEntriesLayerLive),
 );
 
+const CodeIdeLayerLive = Layer.mergeAll(
+  CodeGitService.layer.pipe(Layer.provide(VcsProcess.layer), Layer.provide(WorkspacePaths.layer)),
+  CodeLspService.layer.pipe(Layer.provide(WorkspacePaths.layer)),
+  CodeDebugService.layer.pipe(Layer.provide(WorkspacePaths.layer)),
+);
+
 const WorkspaceLayerLive = Layer.mergeAll(
   WorkspacePaths.layer,
   WorkspaceEntriesLayerLive,
   WorkspaceFileSystemLayerLive,
+  CodeIdeLayerLive,
 );
 
 const ProjectFaviconResolverLayerLive = ProjectFaviconResolver.layer.pipe(
@@ -438,7 +476,7 @@ const ProviderRuntimeLayerLive = ProviderSessionReaperLive.pipe(
 
 const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // Core Services
-  Layer.provideMerge(ServerSettingsLayerLive),
+  Layer.provideMerge(Layer.merge(ServerSettingsLayerLive, HostApprovalAskpass.layer)),
   Layer.provideMerge(CheckpointingLayerLive),
   Layer.provideMerge(SourceControlProviderRegistryLayerLive),
   Layer.provideMerge(GitLayerLive),
@@ -472,13 +510,16 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(RepositoryIdentityResolver.layer),
   Layer.provideMerge(ServerEnvironment.layer),
   Layer.provideMerge(AuthLayerLive),
-  Layer.provideMerge(ServerSecretStore.layer),
+  Layer.provideMerge(Layer.merge(ServerSecretStore.layer, AgentContacts.layer)),
 );
 
+// Spark phones: device registry and notification hook for paired phones.
+const SparkPushLayerLive = SparkPushLive.pipe(Layer.provide(PersistenceLayerLive));
 const WebPushLayerLive = WebPushLive.pipe(
   Layer.provide(WebPushTransport.layer),
   Layer.provide(PersistenceLayerLive),
   Layer.provide(ServerSecretStore.layer),
+  Layer.provideMerge(SparkPushLayerLive),
 );
 const WebPushRuntimeLive = WebPushReactorLive.pipe(
   Layer.provideMerge(RuntimeCoreDependenciesLive),
@@ -493,8 +534,32 @@ const AgentCallsLayerLive = AgentCalls.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provide(VmAgentPersistenceLayerLive),
 );
-const AgentCallRuntimeLive = AgentCallReactorLive.pipe(
+// Agent Messages: hears texts on a Mac the moment they land and hands each to
+// the agent the user authorized its sender for (see messages/AgentMessages.ts).
+const AgentMessagesLayerLive = AgentMessages.layer.pipe(
+  Layer.provide(VmAgentPersistenceLayerLive),
+  Layer.provide(remoteMessagesHistoryLayer),
+);
+const AgentCallRuntimeLive = Layer.mergeAll(
+  AgentCallReactorLive,
+  AppUpdateResumeLive,
+  SparkReplyReactorLive,
+  // A stopped chat lets go of its browser tabs (needs projections and tabs),
+  // except a tab whose agent waits to be told the person handed it back.
+  PreviewControlRelease.layer.pipe(Layer.provide(PreviewControlNotices.layer)),
+  // A download held for an answer rings the chat's agent and pushes to devices.
+  PreviewDownloadAttention.layer,
+  // A chat started with project_chat reports back to the chat that started it.
+  SpawnedChatNotices.layer,
+).pipe(
+  Layer.provideMerge(SparkSummariesLive),
+  Layer.provideMerge(SparkInboxLive),
+  Layer.provideMerge(SparkServiceLive),
+  // Agent mode's question countdowns; Spark and the WebSocket read them.
+  Layer.provideMerge(AgentModeAutoAnswersLive),
+  Layer.provideMerge(FollowUpSuggestionsLive),
   Layer.provideMerge(AgentCallsLayerLive),
+  Layer.provideMerge(AgentMessagesLayerLive),
   Layer.provideMerge(WebPushRuntimeLive),
 );
 
@@ -503,12 +568,14 @@ const RuntimeDependenciesLive = AgentCallRuntimeLive.pipe(
   Layer.provideMerge(BackgroundLayerLive),
   Layer.provideMerge(ResourceDiagnosticsLayerLive),
   Layer.provideMerge(HostVitalsMonitor.layer),
+  Layer.provideMerge(AppUpdateService.layer.pipe(Layer.provide(DesktopAppUpdater.layer))),
   Layer.provideMerge(DeviceManager.layer),
   Layer.provideMerge(RelayedEnvironments.layer.pipe(Layer.provide(ServerSettingsLayerLive))),
   Layer.provideMerge(ImageThumbnails.layer),
   Layer.provideMerge(ProjectFolderUsage.layer.pipe(Layer.provide(PersistenceLayerLive))),
   Layer.provideMerge(ProjectFolderRemoval.layer.pipe(Layer.provide(ProcessRunner.layer))),
   Layer.provideMerge(DatabaseCompaction.layer.pipe(Layer.provide(PersistenceLayerLive))),
+  Layer.provideMerge(ChatHistoryCleanup.layer.pipe(Layer.provide(PersistenceLayerLive))),
   Layer.provideMerge(TraceDiagnostics.layer),
   Layer.provideMerge(AnalyticsService.layer),
   Layer.provideMerge(ExternalLauncher.layer),
@@ -529,6 +596,7 @@ export const makeRoutesLayer = Layer.mergeAll(
       Layer.provide(environmentAuthenticatedAuthLayer),
     ),
     otlpTracesProxyRouteLayer,
+    webPageLifecycleRouteLayer,
     orchestratorRealtimeTokenRouteLayer,
     orchestratorLiveRouteLayer,
     orchestratorLookupRouteLayer,
@@ -536,11 +604,19 @@ export const makeRoutesLayer = Layer.mergeAll(
     agentCallRouteLayer,
     assetRouteLayer,
     fileViewRouteLayer,
+    linkPreviewRouteLayer,
     staticAndDevRouteLayer,
     websocketRpcRouteLayer,
     mediaChannelRouteLayer,
     relayRouteLayer,
     remoteConsultRouteLayer,
+    remoteMessagesRouteLayer.pipe(
+      HttpRouter.provideRequest(VmAgentPersistenceLayerLive),
+      HttpRouter.provideRequest(remoteMessagesHistoryLayer),
+    ),
+    usageResetNoticeRouteLayer,
+    sparkRouteLayer,
+    HostApprovalAskpass.hostApprovalAskpassRouteLayer,
   ),
   McpHttpServer.layer.pipe(
     Layer.provide(McpSessionRegistry.layer),
@@ -564,6 +640,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   Layer.provide(MediaRelay.layer),
   Layer.provide(TabAudioRelay.layer),
   Layer.provide(RemoteFrameRelay.layer),
+  Layer.provide(HostApprovalBroker.layer),
   Layer.provide(ServerSelfUpdate.layer),
   Layer.provide(browserApiCorsLayer),
   Layer.provide(httpCompressionLayer),
@@ -667,6 +744,7 @@ export const makeServerLayer = Layer.unwrap(
         development: config.devUrl !== undefined,
       }),
       ActivityPayloadCompactionLive,
+      ActivityFullOutputCompressionLive,
     );
 
     return serverApplicationLayer.pipe(

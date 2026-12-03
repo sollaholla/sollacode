@@ -20,6 +20,7 @@ import { resolveThreadStatusPill, type ThreadStatusPill } from "./Sidebar.logic"
 import type { SidebarThreadSummary } from "../types";
 import { formatWorktreePathForDisplay } from "../worktreeCleanup";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { useHeldDownloadThreadKeys } from "~/previewStateStore";
 
 export interface PrStatusIndicator {
   label: string;
@@ -292,10 +293,12 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     gitStatus: gitStatus.data,
   });
   const prStatus = prStatusIndicator(pr, gitStatus.data?.sourceControlProvider);
+  const hasHeldDownloads = useHeldDownloadThreadKeys().has(scopedThreadKey(threadRef));
   const threadStatus = resolveThreadStatusPill({
     thread: {
       ...thread,
       lastVisitedAt,
+      hasHeldDownloads,
     },
   });
 

@@ -18,6 +18,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { describeProviderUninstallPlan } from "./providerMaintenance.ts";
 import type { ServerProviderShape } from "./Services/ServerProvider.ts";
 
 interface ProviderSnapshotState {
@@ -82,9 +83,20 @@ export const PROVIDER_USAGE_DRIFT_CHASE_MAX_MS = 60 * 60_000;
  */
 export function providerUsageIsDrifting(provider: ServerProvider, nowMs: number): boolean {
   if (!provider.enabled) return false;
-  if (provider.auth.status !== "authenticated") return false;
   const usageState = provider.accountUsageStatus?.state;
   if (usageState === "unsupported") return false;
+  // A transient startup or CLI probe timeout (e.g. `claude --version` or
+  // `agy --print /usage` before auth could be confirmed) should chase at the
+  // fast cadence rather than sitting on "Unavailable" for a full 5-15 minute
+  // refresh interval.
+  if (provider.auth.status === "unknown") {
+    return (
+      provider.installed &&
+      (usageState === "error" ||
+        (provider.status === "error" && provider.availability !== "unavailable"))
+    );
+  }
+  if (provider.auth.status !== "authenticated") return false;
   // No status and no reading at all: nothing here claims usage exists, so
   // this is a provider that does not report it rather than one that is late.
   if (usageState === undefined && provider.accountUsage === undefined) return false;
@@ -226,13 +238,31 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     usageDriftSince: null,
   });
   const settingsRef = yield* Ref.make(initialSettings);
+  // How the CLI would be removed, as of the last probe. Probes and their
+  // enrichment build the version advisory from the capabilities this instance
+  // was created with, which go stale the moment the CLI is installed or
+  // removed; this is re-read from the host on every probe and laid over them.
+  const uninstallPlanRef = yield* Ref.make(
+    describeProviderUninstallPlan(input.maintenanceCapabilities.uninstall),
+  );
+  const withCurrentUninstallPlan = (snapshot: ServerProvider) =>
+    Ref.get(uninstallPlanRef).pipe(
+      Effect.map((plan): ServerProvider => {
+        const uninstall = snapshot.installed ? plan : null;
+        return snapshot.versionAdvisory === undefined ||
+          Equal.equals(snapshot.versionAdvisory.uninstall, uninstall)
+          ? snapshot
+          : { ...snapshot, versionAdvisory: { ...snapshot.versionAdvisory, uninstall } };
+      }),
+    );
   const enrichmentFiberRef = yield* Ref.make<Fiber.Fiber<void, unknown> | null>(null);
   const scope = yield* Effect.scope;
 
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
-    nextSnapshot: ServerProvider,
+    enrichedSnapshot: ServerProvider,
   ) {
+    const nextSnapshot = yield* withCurrentUninstallPlan(enrichedSnapshot);
     const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
       if (state.enrichmentGeneration !== generation || Equal.equals(state.snapshot, nextSnapshot)) {
         return [null, state] as const;
@@ -288,7 +318,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       return yield* Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot));
     }
 
-    const checkedSnapshot = yield* input.checkProvider;
+    const refreshCapabilities = input.maintenanceCapabilities.refresh;
+    if (refreshCapabilities) {
+      yield* Ref.set(
+        uninstallPlanRef,
+        describeProviderUninstallPlan((yield* refreshCapabilities).uninstall),
+      );
+    }
+    const checkedSnapshot = yield* withCurrentUninstallPlan(yield* input.checkProvider);
     const checkedAtMs = yield* Clock.currentTimeMillis;
     const applied = yield* Ref.modify(snapshotStateRef, (state) => {
       const stabilized = stabilizeProviderSnapshot({

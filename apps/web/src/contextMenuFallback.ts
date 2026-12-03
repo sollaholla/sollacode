@@ -181,18 +181,50 @@ export function showContextMenuFallback<T extends string>(
       inner.style.cssText =
         "max-height:calc(100vh - 0.5rem);min-width:0;max-width:24rem;overflow-x:hidden;overflow-y:auto;padding:0.25rem;";
 
+      let hasInsertedDestructiveSeparator = false;
+      let hasVisibleItem = false;
+      let lastAppendedWasSeparator = false;
+
+      const appendSeparator = () => {
+        if (!hasVisibleItem || lastAppendedWasSeparator) {
+          return;
+        }
+        const separator = document.createElement("div");
+        separator.setAttribute("role", "separator");
+        separator.className = "my-1 -mx-1 h-px bg-border/60";
+        separator.style.cssText =
+          "height:1px;margin:0.25rem -0.25rem;background:color-mix(in srgb, var(--border) 60%, transparent);";
+        inner.appendChild(separator);
+        lastAppendedWasSeparator = true;
+      };
+
       for (const item of entries) {
         if (item.header === true) {
+          if (item.separatorBefore === true) {
+            appendSeparator();
+          }
           const header = document.createElement("div");
           header.className = "px-2 py-1.5 font-medium text-muted-foreground text-xs";
           header.textContent = item.label;
           inner.appendChild(header);
+          hasVisibleItem = true;
+          lastAppendedWasSeparator = false;
           continue;
         }
 
         const hasChildren = Array.isArray(item.children) && item.children.length > 0;
         const isLeafDestructive =
           !hasChildren && (item.destructive === true || item.id === ("delete" as T));
+        const needsDestructiveSeparator = isLeafDestructive && !hasInsertedDestructiveSeparator;
+
+        if (item.separatorBefore === true || needsDestructiveSeparator) {
+          appendSeparator();
+        }
+        if (needsDestructiveSeparator) {
+          hasInsertedDestructiveSeparator = true;
+        }
+        hasVisibleItem = true;
+        lastAppendedWasSeparator = false;
 
         const button = document.createElement("button");
         button.type = "button";

@@ -17,6 +17,7 @@ export const REMOTE_CONTROL_ACTIVATE_HOST_CHANNEL = "desktop:remote-control-acti
 export const REMOTE_CONTROL_SEND_INPUT_CHANNEL = "desktop:remote-control-send-input";
 export const REMOTE_CONTROL_RESET_INPUT_CHANNEL = "desktop:remote-control-reset-input";
 export const REMOTE_CONTROL_POINTER_LOCK_CHANNEL = "desktop:remote-control-pointer-lock";
+export const REMOTE_CONTROL_COPY_SELECTION_CHANNEL = "desktop:remote-control-copy-selection";
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";
 export const GET_WINDOW_FULLSCREEN_STATE_CHANNEL = "desktop:get-window-fullscreen-state";
 export const WINDOW_FULLSCREEN_STATE_CHANNEL = "desktop:window-fullscreen-state";
@@ -60,6 +61,8 @@ export const GET_WSL_STATE_CHANNEL = "desktop:get-wsl-state";
 export const SET_WSL_BACKEND_ENABLED_CHANNEL = "desktop:set-wsl-backend-enabled";
 export const SET_WSL_DISTRO_CHANNEL = "desktop:set-wsl-distro";
 export const SET_WSL_ONLY_CHANNEL = "desktop:set-wsl-only";
+export const GET_LAUNCH_AT_STARTUP_STATE_CHANNEL = "desktop:get-launch-at-startup-state";
+export const SET_LAUNCH_AT_STARTUP_ENABLED_CHANNEL = "desktop:set-launch-at-startup-enabled";
 export const SSH_PASSWORD_PROMPT_CANCELLED_RESULT = "ssh-password-prompt-cancelled";
 export const PREVIEW_CREATE_TAB_CHANNEL = "desktop:preview-create-tab";
 export const PREVIEW_CLOSE_TAB_CHANNEL = "desktop:preview-close-tab";
@@ -76,6 +79,8 @@ export const PREVIEW_RESET_ZOOM_CHANNEL = "desktop:preview-reset-zoom";
 export const PREVIEW_HARD_RELOAD_CHANNEL = "desktop:preview-hard-reload";
 export const PREVIEW_SET_COLOR_SCHEME_CHANNEL = "desktop:preview-set-color-scheme";
 export const PREVIEW_OPEN_DEVTOOLS_CHANNEL = "desktop:preview-open-devtools";
+export const PREVIEW_TOGGLE_DEVTOOLS_CHANNEL = "desktop:preview-toggle-devtools";
+export const PREVIEW_CLEAR_DIAGNOSTICS_CHANNEL = "desktop:preview-clear-diagnostics";
 export const PREVIEW_CLEAR_COOKIES_CHANNEL = "desktop:preview-clear-cookies";
 export const PREVIEW_CLEAR_CACHE_CHANNEL = "desktop:preview-clear-cache";
 export const PREVIEW_GET_CONFIG_CHANNEL = "desktop:preview-get-config";
@@ -96,6 +101,7 @@ export const PREVIEW_ACCOUNTS_ANSWER_PROMPT_CHANNEL = "desktop:preview-accounts-
 export const PREVIEW_ACCOUNTS_EVENT_CHANNEL = "desktop:preview-accounts-event";
 export const PREVIEW_RECONCILE_PROFILES_CHANNEL = "desktop:preview-reconcile-profiles";
 export const PREVIEW_ANSWER_DOWNLOAD_APPROVAL_CHANNEL = "desktop:preview-answer-download-approval";
+export const PREVIEW_SET_TAB_CONTROLLER_CHANNEL = "desktop:preview-set-tab-controller";
 export const PREVIEW_FORGET_DOWNLOAD_DOMAINS_CHANNEL = "desktop:preview-forget-download-domains";
 export const PREVIEW_COPY_ARTIFACT_CHANNEL = "desktop:preview-copy-artifact";
 export const PREVIEW_PICTURE_IN_PICTURE_OPEN_CHANNEL = "desktop:preview-pip-open";
@@ -152,3 +158,15 @@ export const ORCHESTRATOR_BUBBLE_SET_INTERACTIVE_CHANNEL =
 export const ORCHESTRATOR_BUBBLE_TOGGLE_VOICE_CHANNEL = "desktop:orchestrator-bubble-toggle-voice";
 /** Main-process → main-window push. The bubble cannot host a voice session. */
 export const ORCHESTRATOR_VOICE_TOGGLE_CHANNEL = "desktop:orchestrator-voice-toggle";
+export const HOST_ELEVATION_GET_STATUS_CHANNEL = "desktop:host-elevation-get-status";
+export const HOST_ELEVATION_INSTALL_WINDOWS_SERVICE_CHANNEL =
+  "desktop:host-elevation-install-windows-service";
+export const HOST_ELEVATION_UNINSTALL_WINDOWS_SERVICE_CHANNEL =
+  "desktop:host-elevation-uninstall-windows-service";
+export const HOST_ELEVATION_POLL_PROMPT_CHANNEL = "desktop:host-elevation-poll-prompt";
+export const HOST_ELEVATION_APPLY_RESPONSE_CHANNEL = "desktop:host-elevation-apply-response";
+export const HOST_ELEVATION_SET_PASSKEY_APPROVAL_REQUIRED_CHANNEL =
+  "desktop:host-elevation-set-passkey-approval-required";
+export const HOST_ELEVATION_PASSKEY_REQUESTED_CHANNEL = "desktop:host-elevation-passkey-requested";
+export const HOST_ELEVATION_RESOLVE_PASSKEY_VERIFICATION_CHANNEL =
+  "desktop:host-elevation-resolve-passkey-verification";

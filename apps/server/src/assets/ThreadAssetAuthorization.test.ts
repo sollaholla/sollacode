@@ -117,6 +117,34 @@ describe("activityAuthorizesExternalImagePath", () => {
     ).toBe(false);
   });
 
+  it("authorizes the exact image Antigravity read, as stored raw or already read", () => {
+    const raw = {
+      itemType: "dynamic_tool_call",
+      title: "read_file",
+      data: { name: "read_file", arguments: { Path: "/tmp/render/out.png" } },
+    };
+    const normalized = {
+      itemType: "image_view",
+      title: "Read image",
+      data: {
+        name: "read_file",
+        arguments: { Path: "/tmp/render/out.png" },
+        kind: "read",
+        path: "/tmp/render/out.png",
+      },
+    };
+    for (const payload of [raw, normalized]) {
+      const activity = makeImageActivity({ summary: "read_file", payload });
+      expect(activityAuthorizesExternalImagePath(activity, "/tmp/render/out.png")).toBe(true);
+      expect(activityAuthorizesExternalImagePath(activity, "/tmp/render/other.png")).toBe(false);
+    }
+    // A text read names no image, whatever is asked for.
+    const text = makeImageActivity({
+      payload: { data: { name: "read_file", arguments: { Path: "/tmp/render/notes.txt" } } },
+    });
+    expect(activityAuthorizesExternalImagePath(text, "/tmp/render/out.png")).toBe(false);
+  });
+
   it("does not authorize a sibling path or an unrelated tool activity", () => {
     expect(
       activityAuthorizesExternalImagePath(

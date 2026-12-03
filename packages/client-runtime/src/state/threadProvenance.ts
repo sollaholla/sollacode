@@ -15,6 +15,47 @@ import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import type { VmAgentRegistryView } from "./vmAgents.ts";
 
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const graphemes =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/**
+ * The monogram for a chat title: its first letter or digit, upper-cased. A
+ * title made only of symbols falls back to its first grapheme (an emoji stays
+ * whole); an empty title has no monogram.
+ */
+export function senderAvatarMonogram(title: string | undefined): string | null {
+  const trimmed = title?.trim() ?? "";
+  if (trimmed.length === 0) return null;
+  let first: string | null = null;
+  for (const { segment } of graphemes?.segment(trimmed) ??
+    Array.from(trimmed, (segment) => ({ segment }))) {
+    first ??= segment;
+    if (LETTER_OR_DIGIT.test(segment)) return segment.toLocaleUpperCase();
+  }
+  return first;
+}
+
+/**
+ * OKLCH hues a sender can be given: teal through orchid. Gold, amber and red
+ * are left out on purpose. Gold is the user's own bubble, amber the
+ * interrupted-tasks chip, and red an error, so a sender tinted with any of
+ * them would read as one of those.
+ */
+export const SENDER_AVATAR_HUES = [165, 190, 215, 240, 262, 284, 306, 328] as const;
+
+/** A stable palette hue for a sender, from an FNV-1a hash of its thread id. */
+export function senderAvatarHue(senderThreadId: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < senderThreadId.length; index += 1) {
+    hash ^= senderThreadId.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return SENDER_AVATAR_HUES[(hash >>> 0) % SENDER_AVATAR_HUES.length] ?? 240;
+}
+
 /** Side-chat hops followed from a creating chat up to the chat that owns it. */
 const MAX_CREATOR_HOPS = 8;
 

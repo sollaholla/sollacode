@@ -13,6 +13,7 @@ import {
   REMOTE_HOLD_MAX_MS,
   remoteContextMenuItems,
   remoteSearchUrl,
+  resolveRemotePressKey,
   type RemoteBrowserTouchGesture,
   type RemoteKeyboardEntry,
 } from "./remoteBrowserInput";
@@ -156,6 +157,27 @@ describe("remote keyboard queue", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("resolveRemotePressKey", () => {
+  const forwarded = new Set(["Enter", "Backspace", "Tab"]);
+
+  it("normalizes Space variants to the named Space key", () => {
+    expect(resolveRemotePressKey(" ", forwarded)).toBe("Space");
+    expect(resolveRemotePressKey("Spacebar", forwarded)).toBe("Space");
+    expect(resolveRemotePressKey("Space", forwarded)).toBe("Space");
+  });
+
+  it("forwards named keys and single printable characters while dropping modifiers and control whitespace", () => {
+    expect(resolveRemotePressKey("Enter", forwarded)).toBe("Enter");
+    expect(resolveRemotePressKey("a", forwarded)).toBe("a");
+    expect(resolveRemotePressKey("@", forwarded)).toBe("@");
+    expect(resolveRemotePressKey("Shift", forwarded)).toBeNull();
+    expect(resolveRemotePressKey("Dead", forwarded)).toBeNull();
+    expect(resolveRemotePressKey("", forwarded)).toBeNull();
+    expect(resolveRemotePressKey("\t", forwarded)).toBeNull();
+    expect(resolveRemotePressKey("\n", forwarded)).toBeNull();
   });
 });
 

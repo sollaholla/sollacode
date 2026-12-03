@@ -7,7 +7,7 @@ import {
   ThreadId,
   type ThreadArtifactSummary,
 } from "@t3tools/contracts";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -23,11 +23,24 @@ vi.mock("~/assets/assetUrls", () => ({
   useAssetUrl: () => null,
 }));
 
+vi.mock("~/components/ui/menu", () => ({
+  MenuItem: (props: {
+    readonly children?: ReactNode;
+    readonly disabled?: boolean;
+    readonly onClick?: () => void;
+  }) => (
+    <button type="button" disabled={props.disabled} onClick={props.onClick}>
+      {props.children}
+    </button>
+  ),
+  MenuSeparator: () => <hr />,
+}));
+
 vi.mock("~/state/threadArtifacts", () => ({
   threadArtifactEnvironment: { list: () => Symbol.for("artifact-list-query") },
 }));
 
-import { ThreadArtifactDeepLinkOpener } from "./ThreadArtifactShelf";
+import { ThreadArtifactDeepLinkOpener, ThreadArtifactMenu } from "./ThreadArtifactShelf";
 
 const threadRef = {
   environmentId: EnvironmentId.make("environment-1"),
@@ -119,6 +132,89 @@ it("waits for the artifact snapshot and reopens the same link after closing", as
     await render(null);
     await render(summary.artifact.artifactId);
     expect(onOpen).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers New artifact in empty and populated menus and labels pending and revising items", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onOpen = vi.fn();
+  const onRequestNew = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    mocks.listResult = AsyncResult.success({ threadId: threadRef.threadId, artifacts: [] });
+    await act(async () => {
+      root.render(
+        <ThreadArtifactMenu
+          threadRef={threadRef}
+          activeArtifactId={null}
+          onOpen={onOpen}
+          onRequestNew={onRequestNew}
+        />,
+      );
+    });
+    const newButton = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("New artifact…"),
+    );
+    expect(newButton).toBeTruthy();
+    act(() => newButton?.click());
+    expect(onRequestNew).toHaveBeenCalledTimes(1);
+
+    const pending: ThreadArtifactSummary = {
+      artifact: {
+        ...artifactSummary({
+          id: "wip-artifact",
+          title: "Recent email chart",
+          updatedAt: "2026-10-07T15:01:00.000Z",
+        }).artifact,
+        currentRevision: 0,
+        pendingRequest: {
+          kind: "create",
+          prompt: "Chart of recent emails",
+          requestedTitle: null,
+          requestedAt: "2026-10-07T15:01:00.000Z",
+        },
+      },
+      revision: null,
+      entryResource: null,
+      iconResource: null,
+    };
+    const revisingBase = artifactSummary({
+      id: "rev-artifact",
+      title: "Metrics dashboard",
+      updatedAt: "2026-10-07T15:00:00.000Z",
+    });
+    const revising: ThreadArtifactSummary = {
+      ...revisingBase,
+      artifact: {
+        ...revisingBase.artifact,
+        pendingRequest: {
+          kind: "revise",
+          prompt: "Add trendline",
+          requestedTitle: null,
+          requestedAt: "2026-10-07T15:02:00.000Z",
+        },
+      },
+    };
+    mocks.listResult = AsyncResult.success({
+      threadId: threadRef.threadId,
+      artifacts: [pending, revising],
+    });
+    await act(async () => {
+      root.render(
+        <ThreadArtifactMenu
+          threadRef={threadRef}
+          activeArtifactId={null}
+          onOpen={onOpen}
+          onRequestNew={onRequestNew}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Work in progress");
+    expect(container.textContent).toContain("Revising · revision 1");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

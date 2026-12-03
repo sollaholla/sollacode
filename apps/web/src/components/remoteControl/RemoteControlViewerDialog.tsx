@@ -14,6 +14,7 @@ import { readPreparedConnection } from "~/state/session";
 import { RemoteClickMarkers, useRemoteClickFeedback } from "../preview/RemoteClickMarkers";
 
 import { TOUCH_PRESS_MARKER_DELAY_MS } from "@t3tools/client-runtime/preview/click-feedback";
+import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
 import { createTouchActionMenu, TOUCH_TAP_GRACE_MS, type TouchMenuState } from "./touchActionMenu";
 import { TouchActionRadialMenu } from "./TouchActionRadialMenu";
 
@@ -28,6 +29,8 @@ import type {
   RemoteControlVideoChunk,
 } from "@t3tools/contracts";
 import {
+  ClipboardPasteIcon,
+  CopyIcon,
   Gamepad2Icon,
   KeyboardIcon,
   MaximizeIcon,
@@ -48,6 +51,10 @@ import {
 } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
+import { isElectron } from "~/env";
+import { useMacosDesktopTrafficLightsInset } from "~/hooks/useMacosDesktopTrafficLightsInset";
+import { cn } from "~/lib/utils";
+import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "~/workspaceTitlebar";
 import {
   INITIAL_EVENT_CURSOR,
   takeUnseenEvents,
@@ -70,6 +77,14 @@ import { Spinner } from "../ui/spinner";
 import { RemoteViewRegionLayer } from "../remoteView/RemoteViewRegionLayer";
 import { remoteViewVisibleRegion } from "../remoteView/remoteViewTransform";
 import { RemoteViewZoomReadout, useRemoteViewZoom } from "../remoteView/RemoteViewZoom";
+import {
+  announceArrivingCopy,
+  announceClipboardRead,
+  copyArrivingText,
+  readThisDeviceClipboard,
+  remotePasteSteps,
+} from "../remoteView/remoteClipboard";
+import { toastManager } from "../ui/toast";
 import {
   controllerPlatform,
   objectContainContentRect,
@@ -106,6 +121,12 @@ import {
  * a session that merely fell back to JPEG never trips it.
  */
 const FIRST_FRAME_SLOW_MS = 12_000;
+/** Longest `text` input the remote-control contract accepts. */
+const REMOTE_CONTROL_TEXT_MAX_CHARS = 256;
+/** Longest paste typed on a remote computer, which types it a key at a time. */
+const REMOTE_CONTROL_PASTE_MAX_CHARS = 2_000;
+/** The host waits up to a second for its clipboard; this allows for the trip both ways. */
+const REMOTE_CONTROL_COPY_TIMEOUT_MS = 8_000;
 
 function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0]): string {
   const cause = squashAtomCommandFailure(result);
@@ -126,6 +147,7 @@ export function RemoteControlViewerDialog(props: {
   const { environmentId, environmentLabel, open, onOpenChange } = props;
   const environment = useEnvironment(environmentId);
   const pageVisible = usePreviewPageVisible();
+  const needsMacosTrafficLightsInset = useMacosDesktopTrafficLightsInset();
   const [mediaCodecs, setMediaCodecs] = useState<ReadonlyArray<string>>([]);
   const [mediaDisabled, setMediaDisabled] = useState(false);
   const frameCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -243,6 +265,8 @@ export function RemoteControlViewerDialog(props: {
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const inputSequenceRef = useRef(0);
+  /** Copy receipts awaited, by `${sessionId}:${sequence}`; null when none will come. */
+  const copyReceiptsRef = useRef(new Map<string, (text: string | null) => void>());
   const pressedKeysRef = useRef(new Map<string, string>());
   const [touchMenu, setTouchMenu] = useState<TouchMenuState | null>(null);
   const touchCallbacksRef = useRef<Parameters<typeof createTouchActionMenu>[0] | null>(null);
@@ -430,7 +454,15 @@ export function RemoteControlViewerDialog(props: {
     watchCursorRef.current = unseen.cursor;
     const applyWatchEvent = (event: RemoteControlControllerStreamEvent): void => {
       if (event.type === "input-acknowledged") {
-        clickFeedback.settle(`${event.sessionId}:${event.sequence}`, event.applied);
+        const key = `${event.sessionId}:${event.sequence}`;
+        const copied = copyReceiptsRef.current.get(key);
+        if (copied) {
+          copyReceiptsRef.current.delete(key);
+          // Not applied means the host copied nothing (or could not press keys).
+          copied(event.applied ? (event.clipboardText ?? "") : "");
+          return;
+        }
+        clickFeedback.settle(key, event.applied);
         return;
       }
       if (event.type === "video-chunk") {
@@ -478,15 +510,23 @@ export function RemoteControlViewerDialog(props: {
     if (watch.error) setError(watch.error);
   }, [watch.error]);
 
+  /**
+   * Sends one input. A copy's text comes back on its receipt, to `onCopied`
+   * (null when no receipt will come).
+   */
   const dispatchInput = useCallback(
-    async (input: RemoteControlInput) => {
+    async (input: RemoteControlInput, onCopied?: (text: string | null) => void) => {
       const currentSession = sessionRef.current;
-      if (currentSession?.status !== "approved") return;
+      if (currentSession?.status !== "approved") {
+        onCopied?.(null);
+        return;
+      }
       const sequence = inputSequenceRef.current++;
-      const acknowledge = input.type === "pointer" && input.action === "down";
-      const clickId = acknowledge
-        ? clickFeedback.submit(input, `${currentSession.sessionId}:${sequence}`)
-        : null;
+      const isCopy = input.type === "copy-selection";
+      const acknowledge = (input.type === "pointer" && input.action === "down") || isCopy;
+      const receiptKey = `${currentSession.sessionId}:${sequence}`;
+      const clickId = acknowledge && !isCopy ? clickFeedback.submit(input, receiptKey) : null;
+      if (isCopy) copyReceiptsRef.current.set(receiptKey, onCopied ?? (() => undefined));
       const outcome = await sendInputCommand({
         environmentId,
         input: {
@@ -498,6 +538,8 @@ export function RemoteControlViewerDialog(props: {
       });
       if (outcome._tag === "Failure") {
         if (clickId !== null) clickFeedback.settle(clickId, false);
+        copyReceiptsRef.current.get(receiptKey)?.(null);
+        copyReceiptsRef.current.delete(receiptKey);
         throw new Error(failureMessage(outcome));
       }
       // Recovery is only observable here, so a stale error must not outlive
@@ -704,6 +746,76 @@ export function RemoteControlViewerDialog(props: {
   const canPointer = isApproved && session?.grantedCapabilities.includes("pointer") === true;
   const canKeyboard = isApproved && session?.grantedCapabilities.includes("keyboard") === true;
   const canControl = canPointer || canKeyboard;
+
+  /**
+   * Types this device's clipboard on the remote computer, line by line with
+   * Enter between, as a touch keyboard's text would arrive. Read inside the
+   * tap: Safari offers its clipboard only to a gesture.
+   */
+  const pasteIntoRemote = useCallback(async () => {
+    const read = await readThisDeviceClipboard();
+    if (read._tag !== "Text") {
+      announceClipboardRead(read);
+      return;
+    }
+    if (zoomViewAdjustingRef.current) return;
+    const [text = ""] = splitTextRuns(read.text, REMOTE_CONTROL_PASTE_MAX_CHARS);
+    for (const step of remotePasteSteps(text, REMOTE_CONTROL_TEXT_MAX_CHARS)) {
+      if (step.kind === "text") {
+        enqueueInput({ type: "text", text: step.text });
+        continue;
+      }
+      enqueueInput({ type: "key", action: "down", code: "Enter", key: "Enter", repeat: false });
+      enqueueInput({ type: "key", action: "up", code: "Enter", key: "Enter", repeat: false });
+    }
+    if (text.length < read.text.length) {
+      toastManager.add({
+        type: "info",
+        title: `Pasted the first ${text.length.toLocaleString()} characters`,
+        description: "Typing on the remote computer is slow, so long pastes are cut short.",
+      });
+    }
+  }, [enqueueInput]);
+
+  /**
+   * Copies what is selected on the remote computer onto this device. The
+   * clipboard write starts inside the tap (Safari's rule); the host's answer
+   * fills it, or nothing does within the wait.
+   */
+  const copyFromRemote = () => {
+    if (zoomViewAdjustingRef.current) return;
+    const text = new Promise<string | null>((resolve) => {
+      const timer = window.setTimeout(() => {
+        toastManager.add({ type: "error", title: "The remote computer did not answer the copy" });
+        resolve(null);
+      }, REMOTE_CONTROL_COPY_TIMEOUT_MS);
+      const finish = (value: string | null) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      };
+      dispatchInput({ type: "copy-selection" }, finish).catch((cause: unknown) => {
+        finish(null);
+        toastManager.add({
+          type: "error",
+          title: "Could not copy from the remote computer",
+          ...(cause instanceof Error ? { description: cause.message } : {}),
+        });
+      });
+    });
+    void copyArrivingText(text).then((outcome) =>
+      announceArrivingCopy(outcome, "on the remote computer"),
+    );
+  };
+
+  // Receipts never come once the session is gone; nobody should wait on them.
+  useEffect(() => {
+    const receipts = copyReceiptsRef.current;
+    return () => {
+      for (const settle of receipts.values()) settle(null);
+      receipts.clear();
+    };
+  }, [session?.sessionId]);
+
   useEffect(() => {
     if (!canPointer) releasePressedInputs();
   }, [canPointer, releasePressedInputs]);
@@ -1337,7 +1449,19 @@ export function RemoteControlViewerDialog(props: {
           className={
             pseudoFullScreen
               ? "hidden"
-              : "flex-row items-center justify-between gap-2 max-sm:p-3 sm:gap-4"
+              : cn(
+                  "flex-row items-center justify-between gap-2 p-0 pb-3 max-sm:pb-3 sm:gap-4",
+                  "pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]",
+                  "pl-[max(0.75rem,env(safe-area-inset-left))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]",
+                  "pr-[max(0.75rem,env(safe-area-inset-right))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]",
+                  isElectron &&
+                    "drag-region wco:pl-[max(1.5rem,calc(env(titlebar-area-x,0px)+1rem))] wco:pr-[max(1.5rem,calc(100vw-env(titlebar-area-width,100vw)-env(titlebar-area-x,0px)+1rem))]",
+                )
+          }
+          style={
+            !pseudoFullScreen && needsMacosTrafficLightsInset
+              ? { paddingLeft: MACOS_TRAFFIC_LIGHTS_LEFT_INSET, paddingTop: "0.875rem" }
+              : undefined
           }
         >
           <div className="min-w-0 space-y-1">
@@ -1355,12 +1479,12 @@ export function RemoteControlViewerDialog(props: {
                   : "Remote viewing session"}
             </DialogDescription>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 [-webkit-app-region:no-drag]">
             {isApproved && displays.length > 1 ? (
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground [-webkit-app-region:no-drag]">
                 <span className="sr-only">Monitor</span>
                 <select
-                  className="h-8 max-w-28 rounded-md border border-input bg-background px-2 text-xs text-foreground sm:max-w-none"
+                  className="h-8 max-w-28 rounded-md border border-input bg-background px-2 text-xs text-foreground [-webkit-app-region:no-drag] sm:max-w-none"
                   value={activeDisplayId ?? ""}
                   aria-label="Monitor to view"
                   onChange={(event) => {
@@ -1380,11 +1504,16 @@ export function RemoteControlViewerDialog(props: {
                 </select>
               </label>
             ) : null}
-            <Button size="sm" variant="outline" onClick={() => void close()}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="[-webkit-app-region:no-drag]"
+              onClick={() => void close()}
+            >
               {isApproved ? (
-                <>
+                <span>
                   Stop<span className="max-sm:hidden"> and close</span>
-                </>
+                </span>
               ) : (
                 "Close"
               )}
@@ -1841,6 +1970,46 @@ export function RemoteControlViewerDialog(props: {
                     >
                       <KeyboardIcon className="size-3.5" />
                       <span className="sr-only sm:not-sr-only">Keyboard</span>
+                    </button>
+                  ) : null}
+                  {canKeyboard ? (
+                    <button
+                      type="button"
+                      aria-label="Copy what is selected on the remote computer to this device"
+                      title="Copy"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-xs text-white hover:bg-black/85"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        copyFromRemote();
+                      }}
+                      onPointerDown={(event) => {
+                        event.stopPropagation();
+                        // Keeps an open on-screen keyboard open.
+                        event.preventDefault();
+                      }}
+                    >
+                      <CopyIcon className="size-3.5" />
+                      <span className="sr-only sm:not-sr-only">Copy</span>
+                    </button>
+                  ) : null}
+                  {canKeyboard ? (
+                    <button
+                      type="button"
+                      aria-label="Paste this device's clipboard on the remote computer"
+                      title="Paste"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-xs text-white hover:bg-black/85"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void pasteIntoRemote();
+                      }}
+                      onPointerDown={(event) => {
+                        event.stopPropagation();
+                        // Keeps an open on-screen keyboard open.
+                        event.preventDefault();
+                      }}
+                    >
+                      <ClipboardPasteIcon className="size-3.5" />
+                      <span className="sr-only sm:not-sr-only">Paste</span>
                     </button>
                   ) : null}
                   {canControl ? (

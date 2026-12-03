@@ -73,7 +73,8 @@ export class OrchestratorBubbleWindow extends Context.Service<
 
 const { logInfo, logWarning } = makeComponentLogger("orchestrator-bubble");
 
-/** A saved spot is only trusted while the orb still lands on a live display. */
+type BubbleArea = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
+
 /** Cursor minus grab offset, rounded — Electron rejects float positions. */
 export function resolveBubbleDragPosition(
   cursor: OrchestratorBubblePosition,
@@ -85,18 +86,50 @@ export function resolveBubbleDragPosition(
   };
 }
 
+/**
+ * The window position that keeps the orb whole inside `area`.
+ *
+ * Judged on the orb, not the window: the window is mostly transparent
+ * padding around the orb at its centre, so the window itself must be allowed
+ * past the edge for the orb to reach it (on macOS that needs
+ * `enableLargerThanScreen`, or the top stops the orb half a window below the
+ * menu bar).
+ */
+export function clampBubbleToArea(
+  position: OrchestratorBubblePosition,
+  area: BubbleArea,
+): OrchestratorBubblePosition {
+  const centerX = position.x + BUBBLE_WINDOW_SIZE / 2;
+  const centerY = position.y + BUBBLE_WINDOW_SIZE / 2;
+  // An area narrower than the orb would invert these bounds; clamp the span
+  // first so the centre stays inside it either way.
+  const spanX = Math.max(0, area.width - BUBBLE_ORB_MAX_RADIUS * 2);
+  const spanY = Math.max(0, area.height - BUBBLE_ORB_MAX_RADIUS * 2);
+  const clampedX = Math.min(
+    Math.max(centerX, area.x + BUBBLE_ORB_MAX_RADIUS),
+    area.x + BUBBLE_ORB_MAX_RADIUS + spanX,
+  );
+  const clampedY = Math.min(
+    Math.max(centerY, area.y + BUBBLE_ORB_MAX_RADIUS),
+    area.y + BUBBLE_ORB_MAX_RADIUS + spanY,
+  );
+  return {
+    x: Math.round(clampedX - BUBBLE_WINDOW_SIZE / 2),
+    y: Math.round(clampedY - BUBBLE_WINDOW_SIZE / 2),
+  };
+}
+
+/**
+ * Where a saved spot should open, or null when the orb's centre is on no live
+ * display. `displays` are work areas (no menu bar or Dock). A spot partly off
+ * its display is nudged back on rather than discarded, so a moved monitor or
+ * a smaller window from an older release does not fling the orb to a corner.
+ */
 export function resolveInitialBubblePosition(
   persisted: OrchestratorBubblePosition | null,
-  displays: ReadonlyArray<Pick<Electron.Rectangle, "x" | "y" | "width" | "height">>,
+  displays: ReadonlyArray<BubbleArea>,
 ): OrchestratorBubblePosition | null {
   if (persisted === null) return null;
-  // Judged on the orb, not the window: the window is mostly transparent
-  // padding, so asking whether *it* fits would accept a spot that puts the orb
-  // itself over the screen edge. Positions saved under the older, smaller
-  // window sit half a window further up-left than they now read, so rather
-  // than discarding them (which would fling every existing orb back to the
-  // default corner) the centre is nudged just far enough to sit fully on the
-  // display it is already on.
   const centerX = persisted.x + BUBBLE_WINDOW_SIZE / 2;
   const centerY = persisted.y + BUBBLE_WINDOW_SIZE / 2;
   const display = displays.find(
@@ -106,23 +139,16 @@ export function resolveInitialBubblePosition(
       centerY >= candidate.y &&
       centerY <= candidate.y + candidate.height,
   );
-  if (display === undefined) return null;
-  // A display narrower than the orb would invert these bounds; clamp the span
-  // first so the centre stays inside it either way.
-  const spanX = Math.max(0, display.width - BUBBLE_ORB_MAX_RADIUS * 2);
-  const spanY = Math.max(0, display.height - BUBBLE_ORB_MAX_RADIUS * 2);
-  const clampedX = Math.min(
-    Math.max(centerX, display.x + BUBBLE_ORB_MAX_RADIUS),
-    display.x + BUBBLE_ORB_MAX_RADIUS + spanX,
-  );
-  const clampedY = Math.min(
-    Math.max(centerY, display.y + BUBBLE_ORB_MAX_RADIUS),
-    display.y + BUBBLE_ORB_MAX_RADIUS + spanY,
-  );
-  return {
-    x: Math.round(clampedX - BUBBLE_WINDOW_SIZE / 2),
-    y: Math.round(clampedY - BUBBLE_WINDOW_SIZE / 2),
-  };
+  return display === undefined ? null : clampBubbleToArea(persisted, display);
+}
+
+/** The usable area of the display under `point`, or null when Electron cannot say. */
+function workAreaAt(point: OrchestratorBubblePosition): BubbleArea | null {
+  try {
+    return Electron.screen.getDisplayNearestPoint(point).workArea;
+  } catch {
+    return null;
+  }
 }
 
 export const make = Effect.gen(function* () {
@@ -190,7 +216,7 @@ export const make = Effect.gen(function* () {
     const persistedSettings = yield* desktopSettings.get;
     const displays = yield* Effect.sync(() => {
       try {
-        return Electron.screen.getAllDisplays().map((display) => display.bounds);
+        return Electron.screen.getAllDisplays().map((display) => display.workArea);
       } catch {
         return [];
       }
@@ -221,6 +247,9 @@ export const make = Effect.gen(function* () {
         // on unfocusable transparent windows, so the orb cannot be dragged.
         focusable: environment.platform !== "darwin",
         acceptFirstMouse: true,
+        // macOS keeps a window's top below the menu bar; the orb sits half a
+        // window below the top, so without this it could not be dragged up.
+        enableLargerThanScreen: true,
         backgroundColor: "#00000000",
         ...(environment.platform === "darwin" ? { type: "panel" as const } : {}),
         webPreferences: {
@@ -285,7 +314,24 @@ export const make = Effect.gen(function* () {
     });
 
     yield* Ref.set(windowRef, Option.some(bubble));
+    // A monitor unplugged or rescaled under the orb would strand it off
+    // screen; pull it back onto the display nearest its centre.
+    const keepOnScreen = () => {
+      if (bubble.isDestroyed()) return;
+      const [x = 0, y = 0] = bubble.getPosition();
+      const area = workAreaAt({
+        x: x + BUBBLE_WINDOW_SIZE / 2,
+        y: y + BUBBLE_WINDOW_SIZE / 2,
+      });
+      if (area === null) return;
+      const next = clampBubbleToArea({ x, y }, area);
+      if (next.x !== x || next.y !== y) bubble.setPosition(next.x, next.y, false);
+    };
+    Electron.screen.on("display-removed", keepOnScreen);
+    Electron.screen.on("display-metrics-changed", keepOnScreen);
     bubble.once("closed", () => {
+      Electron.screen.removeListener("display-removed", keepOnScreen);
+      Electron.screen.removeListener("display-metrics-changed", keepOnScreen);
       // Clearing only if the ref still points at this window keeps a
       // close-then-recreate race from destroying the fresh window's handle.
       void runPromise(
@@ -358,11 +404,15 @@ export const make = Effect.gen(function* () {
             onSome: (window) =>
               Effect.gen(function* () {
                 const grab = yield* Ref.get(dragGrabRef);
-                const next = Option.match(grab, {
+                const cursor = Electron.screen.getCursorScreenPoint();
+                const requested = Option.match(grab, {
                   onNone: () => ({ x: Math.round(position.x), y: Math.round(position.y) }),
-                  onSome: (offset) =>
-                    resolveBubbleDragPosition(Electron.screen.getCursorScreenPoint(), offset),
+                  onSome: (offset) => resolveBubbleDragPosition(cursor, offset),
                 });
+                // Kept on the display the cursor is on, so the orb can reach
+                // every edge of it but never leave it.
+                const area = workAreaAt(cursor);
+                const next = area === null ? requested : clampBubbleToArea(requested, area);
                 window.setPosition(next.x, next.y, false);
               }),
           }),

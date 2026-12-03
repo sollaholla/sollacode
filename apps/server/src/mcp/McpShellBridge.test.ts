@@ -8,7 +8,11 @@ import * as NodeUtil from "node:util";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { appendMcpShellBridgeInstructions } from "./McpProviderSession.ts";
 import { describe, expect, it } from "vite-plus/test";
-import { createMcpShellBridge, removeMcpShellBridge } from "./McpShellBridge.ts";
+import {
+  createMcpShellBridge,
+  mcpShellBridgePath,
+  removeMcpShellBridge,
+} from "./McpShellBridge.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 describe("provider-independent MCP shell bridge", () => {
@@ -42,6 +46,7 @@ describe("provider-independent MCP shell bridge", () => {
               protocolVersion: "2025-03-26",
               capabilities: { tools: {} },
               serverInfo: { name: "test", version: "1" },
+              instructions: "Use thread_artifact for thread previews.",
             }
           : message.method === "tools/list"
             ? {
@@ -84,9 +89,13 @@ describe("provider-independent MCP shell bridge", () => {
         };
         const instructions = await createMcpShellBridge(config, dir, "linux");
         expect(instructions).not.toContain(`Bearer ${thread}-thread`);
+        expect(instructions).toContain("thread_artifact");
         expect(instructions).toContain("describe thread_history_query");
-        const file = NodePath.join(dir, "mcp-tools", `${thread}.cjs`);
+        const file = NodePath.join(dir, "mcp-tools", `thread-${thread}.cjs`);
+        expect(instructions).toContain(file);
         expect((await NodeFSP.stat(file)).mode & 0o777).toBe(0o600);
+        const serverInstructions = await exec(process.execPath, [file, "instructions"]);
+        expect(serverInstructions.stdout.trim()).toBe("Use thread_artifact for thread previews.");
         const list = await exec(process.execPath, [file, "list"]);
         expect(JSON.parse(list.stdout)[0].name).toBe("thread_history_query");
         const result = await exec(process.execPath, [file, "call", "thread_history_query", "{}"]);
@@ -101,6 +110,28 @@ describe("provider-independent MCP shell bridge", () => {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps one helper path per thread across sessions", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-mcp-bridge-path-"));
+    try {
+      const config = (session: string) => ({
+        environmentId: EnvironmentId.make("test"),
+        threadId: ThreadId.make("delegation-worker:abc"),
+        providerInstanceId: ProviderInstanceId.make("new-provider"),
+        providerSessionId: session,
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorizationHeader: `Bearer ${session}`,
+      });
+      const first = await createMcpShellBridge(config("session-1"), dir, "linux");
+      const second = await createMcpShellBridge(config("session-2"), dir, "linux");
+      expect(second).toBe(first);
+      expect(mcpShellBridgePath(config("session-2"), dir)).toBe(
+        NodePath.join(dir, "mcp-tools", "thread-delegation-worker_abc.cjs"),
+      );
+    } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }
   });

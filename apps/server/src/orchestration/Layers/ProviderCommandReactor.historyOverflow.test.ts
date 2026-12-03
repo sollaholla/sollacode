@@ -6,7 +6,7 @@ import {
   freshSessionOverflowed,
   PROVIDER_HISTORY_COMPACTED_ACTIVITY_KIND,
   PROVIDER_HISTORY_RESET_ACTIVITY_KIND,
-} from "./ProviderCommandReactor.ts";
+} from "./ProviderCommandReactor.logic.ts";
 
 const at = (second: number) => `2026-09-22T23:26:${String(second).padStart(2, "0")}.000Z`;
 const reset = (second: number) => ({

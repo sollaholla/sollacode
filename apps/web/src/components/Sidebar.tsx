@@ -24,9 +24,19 @@ import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
 import { useKnownTerminalSessions } from "../state/terminalSessions";
 import { deriveWorkingTerminalActivity } from "../terminalActivity";
 import { ProjectFavicon } from "./ProjectFavicon";
+import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import { useAtomValue } from "@effect/atom-react";
 import { autoAnimate } from "@formkit/auto-animate";
-import React, { useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
+import React, {
+  startTransition,
+  useCallback,
+  useEffect,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { navigateAfterMobileSidebarClose } from "./ui/sidebarState";
 import { useShallow } from "zustand/react/shallow";
 import {
   DndContext,
@@ -80,6 +90,7 @@ import { isTerminalFocused } from "../lib/terminalFocus";
 import { isMacPlatform } from "../lib/utils";
 import {
   readThreadShell,
+  readThreadShells,
   useProject,
   useListedProjects,
   useThreadShells,
@@ -168,6 +179,7 @@ import {
   isContextMenuPointerDown,
   isSidebarListedThread,
   isTrailingDoubleClick,
+  joinContextMenuGroups,
   resolveProjectStatusIndicator,
   resolveThreadRowClassName,
   resolveThreadStatusPill,
@@ -183,6 +195,18 @@ import { OrchestratorSidebarEntry } from "./orchestrator/OrchestratorSidebarEntr
 import { AgentStackSidebarEntry } from "./agents/AgentStackSidebarEntry";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsMobile } from "~/hooks/useMediaQuery";
+import {
+  useScrollResilientRowPress,
+  type RowPressActivationEvent,
+} from "../hooks/useScrollResilientRowPress";
+import { useTouchLongPress } from "../hooks/useTouchLongPress";
+import { deriveWorkingSideChatsByParent } from "../sideChat";
+import { useStartupResumeStore } from "../startupResumeStore";
+import {
+  buildSingleThreadReadMenuItems,
+  collectCompletedCheckmarkTargets,
+  resolveThreadReadVisitedAt,
+} from "./sidebarReadState";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { exportThreadJson } from "../threadExportAction";
@@ -199,6 +223,7 @@ import {
   type SidebarProjectGroupMember,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
+import { useHeldDownloadThreadKeys } from "~/previewStateStore";
 const SIDEBAR_SORT_LABELS: Record<SidebarProjectSortOrder, string> = {
   updated_at: "Last user message",
   created_at: "Created at",
@@ -312,7 +337,7 @@ interface SidebarThreadRowProps {
   setConfirmingArchiveThreadKey: React.Dispatch<React.SetStateAction<string | null>>;
   confirmArchiveButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   handleThreadClick: (
-    event: React.MouseEvent,
+    event: RowPressActivationEvent,
     threadRef: ScopedThreadRef,
     orderedProjectThreadKeys: readonly string[],
   ) => void;
@@ -321,6 +346,7 @@ interface SidebarThreadRowProps {
   handleThreadContextMenu: (
     threadRef: ScopedThreadRef,
     position: { x: number; y: number },
+    hasCompletedCheckmark: boolean,
   ) => Promise<void>;
   clearSelection: () => void;
   commitRename: (
@@ -439,10 +465,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
   const isThreadRunning =
     thread.session?.status === "running" && thread.session.activeTurnId != null;
+  const hasHeldDownloads = useHeldDownloadThreadKeys().has(scopedThreadKey(threadRef));
   const threadStatus = resolveThreadStatusPill({
     thread: {
       ...thread,
       lastVisitedAt,
+      hasHeldDownloads,
     },
   });
   const pr = resolveThreadPr({
@@ -478,11 +506,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     },
     [clearConfirmingArchive],
   );
-  const handleRowClick = useCallback(
-    (event: React.MouseEvent) => {
+  const handleRowActivate = useCallback(
+    (event: RowPressActivationEvent) => {
       handleThreadClick(event, threadRef, orderedProjectThreadKeys);
     },
     [handleThreadClick, orderedProjectThreadKeys, threadRef],
+  );
+  const scrollResilientPress = useScrollResilientRowPress({
+    disabled: renamingThreadKey === threadKey,
+    onFallbackActivate: handleRowActivate,
+  });
+  const handleRowClick = useCallback(
+    (event: React.MouseEvent) => {
+      if (scrollResilientPress.consumeNativeClick(event)) return;
+      handleRowActivate(event);
+    },
+    [handleRowActivate, scrollResilientPress],
   );
   const handleRowDoubleClick = useCallback(
     (event: React.MouseEvent) => {
@@ -510,18 +549,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     },
     [navigateToThread, threadRef],
   );
-  const handleRowContextMenu = useCallback(
-    (event: React.MouseEvent) => {
-      event.preventDefault();
+  const hasCompletedCheckmark = threadStatus?.label === "Completed";
+  const openRowContextMenuAt = useCallback(
+    (position: { x: number; y: number }) => {
       const hasSelection = useThreadSelectionStore.getState().hasSelection();
       if (hasSelection && isSelected) {
         void (async () => {
-          const result = await settlePromise(() =>
-            handleMultiSelectContextMenu({
-              x: event.clientX,
-              y: event.clientY,
-            }),
-          );
+          const result = await settlePromise(() => handleMultiSelectContextMenu(position));
           if (result._tag === "Failure") {
             const error = squashAtomCommandFailure(result);
             toastManager.add(
@@ -541,10 +575,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       }
       void (async () => {
         const result = await settlePromise(() =>
-          handleThreadContextMenu(threadRef, {
-            x: event.clientX,
-            y: event.clientY,
-          }),
+          handleThreadContextMenu(threadRef, position, hasCompletedCheckmark),
         );
         if (result._tag === "Failure") {
           const error = squashAtomCommandFailure(result);
@@ -558,7 +589,40 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       })();
     },
-    [clearSelection, handleMultiSelectContextMenu, handleThreadContextMenu, isSelected, threadRef],
+    [
+      clearSelection,
+      handleMultiSelectContextMenu,
+      handleThreadContextMenu,
+      hasCompletedCheckmark,
+      isSelected,
+      threadRef,
+    ],
+  );
+  const longPress = useTouchLongPress((point) => {
+    scrollResilientPress.cancel();
+    openRowContextMenuAt(point);
+  });
+  const handleRowContextMenu = useCallback(
+    (event: React.MouseEvent) => {
+      event.preventDefault();
+      scrollResilientPress.cancel();
+      if (longPress.claimContextMenu()) return;
+      openRowContextMenuAt({ x: event.clientX, y: event.clientY });
+    },
+    [longPress, openRowContextMenuAt, scrollResilientPress],
+  );
+  const handleRowPointerDown = useCallback(
+    (event: React.PointerEvent) => {
+      if (
+        renamingThreadKey === threadKey ||
+        (event.target instanceof Element && event.target.closest("input, textarea"))
+      ) {
+        return;
+      }
+      scrollResilientPress.onPointerDown(event);
+      longPress.onPointerDown(event);
+    },
+    [longPress, renamingThreadKey, scrollResilientPress, threadKey],
   );
   const handlePrClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -674,11 +738,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         className={`${resolveThreadRowClassName({
           isActive,
           isSelected,
-        })} relative isolate`}
+        })} relative isolate select-none [-webkit-touch-callout:none]`}
         onClick={handleRowClick}
+        onClickCapture={longPress.onClickCapture}
         onDoubleClick={handleRowDoubleClick}
         onKeyDown={handleRowKeyDown}
         onContextMenu={handleRowContextMenu}
+        onPointerDown={handleRowPointerDown}
+        onPointerMove={longPress.onPointerMove}
+        onPointerUp={longPress.onPointerUp}
+        onPointerCancel={longPress.onPointerCancel}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
           {prStatus && (
@@ -725,7 +794,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 }
               />
               <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
-                {thread.title}
+                <div>{thread.title}</div>
+                {formatPreviousThreadTitlesTooltip(thread.previousTitles) ? (
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    {formatPreviousThreadTitlesTooltip(thread.previousTitles)}
+                  </div>
+                ) : null}
               </TooltipPopup>
             </Tooltip>
           )}
@@ -911,7 +985,7 @@ interface SidebarProjectThreadListProps {
   confirmArchiveButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   attachThreadListAutoAnimateRef: (node: HTMLElement | null) => void;
   handleThreadClick: (
-    event: React.MouseEvent,
+    event: RowPressActivationEvent,
     threadRef: ScopedThreadRef,
     orderedProjectThreadKeys: readonly string[],
   ) => void;
@@ -920,6 +994,7 @@ interface SidebarProjectThreadListProps {
   handleThreadContextMenu: (
     threadRef: ScopedThreadRef,
     position: { x: number; y: number },
+    hasCompletedCheckmark: boolean,
   ) => Promise<void>;
   clearSelection: () => void;
   commitRename: (
@@ -1128,7 +1203,26 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   );
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
+  const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
+  const markThreadsVisited = useUiStateStore((state) => state.markThreadsVisited);
   const markThreadUnread = useUiStateStore((state) => state.markThreadUnread);
+  const agentStackEnabled = useClientSettings((settings) => settings.agentStackEnabled);
+  const collectAllCompletedCheckmarkTargets = useCallback(() => {
+    const allThreads = readThreadShells();
+    const startupResumePendingByThreadKey =
+      useStartupResumeStore.getState().pendingStartedAtByThreadKey;
+    return collectCompletedCheckmarkTargets({
+      threads: allThreads,
+      threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+      workingSideChatsByParent: deriveWorkingSideChatsByParent(
+        allThreads,
+        startupResumePendingByThreadKey,
+      ),
+      startupResumePendingByThreadKey,
+      sidebarV2Enabled: false,
+      includeAgents: agentStackEnabled,
+    });
+  }, [agentStackEnabled]);
   const setProjectExpanded = useUiStateStore((state) => state.setProjectExpanded);
   const toggleThreadSelection = useThreadSelectionStore((state) => state.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((state) => state.rangeSelectTo);
@@ -1253,6 +1347,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     return counts;
   }, [memberProjectByScopedKey, project.memberProjects, projectThreads]);
 
+  const heldDownloadThreadKeys = useHeldDownloadThreadKeys();
   const { projectStatus, visibleProjectThreads, orderedProjectThreadKeys } = useMemo(() => {
     const lastVisitedAtByThreadKey = new Map(
       projectThreads.map((thread, index) => [
@@ -1268,6 +1363,9 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         thread: {
           ...thread,
           ...(lastVisitedAt !== null && lastVisitedAt !== undefined ? { lastVisitedAt } : {}),
+          hasHeldDownloads: heldDownloadThreadKeys.has(
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+          ),
         },
       });
     };
@@ -1285,7 +1383,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       projectStatus,
       visibleProjectThreads,
     };
-  }, [projectThreads, threadLastVisitedAts, threadSortOrder]);
+  }, [heldDownloadThreadKeys, projectThreads, threadLastVisitedAts, threadSortOrder]);
   const pinnedCollapsedThread = useMemo(() => {
     const activeThreadKey = activeRouteThreadKey ?? undefined;
     if (!activeThreadKey || projectExpanded) {
@@ -1320,6 +1418,9 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         thread: {
           ...thread,
           ...(lastVisitedAt !== null && lastVisitedAt !== undefined ? { lastVisitedAt } : {}),
+          hasHeldDownloads: heldDownloadThreadKeys.has(
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+          ),
         },
       });
     };
@@ -1352,6 +1453,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       shouldShowThreadPanel: projectExpanded || pinnedCollapsedThread !== null,
     };
   }, [
+    heldDownloadThreadKeys,
     isThreadListExpanded,
     pinnedCollapsedThread,
     projectExpanded,
@@ -1716,12 +1818,16 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         clearSelection();
       }
       setSelectionAnchor(scopedThreadKey(threadRef));
-      if (isMobile) {
-        setOpenMobile(false);
-      }
-      void router.navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          });
+        },
       });
     },
     [clearSelection, isMobile, router, setOpenMobile, setSelectionAnchor],
@@ -1729,7 +1835,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const handleThreadClick = useCallback(
     (
-      event: React.MouseEvent,
+      event: RowPressActivationEvent,
       threadRef: ScopedThreadRef,
       orderedProjectThreadKeys: readonly string[],
     ) => {
@@ -1762,12 +1868,16 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         clearSelection();
       }
       setSelectionAnchor(threadKey);
-      if (isMobile) {
-        setOpenMobile(false);
-      }
-      void router.navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          });
+        },
       });
     },
     [
@@ -1797,10 +1907,33 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         ({ thread }) => thread.session?.status === "running" && thread.session.activeTurnId != null,
       );
 
+      const allCompletedTargets = collectAllCompletedCheckmarkTargets();
+      const selectedKeySet = new Set(threadKeys);
+      const selectedCompletedEntries = allCompletedTargets.filter((entry) =>
+        selectedKeySet.has(entry.threadId),
+      );
+
       const clicked = await api.contextMenu.show(
-        buildMultiSelectThreadContextMenuItems({ count, hasRunningThread }),
+        buildMultiSelectThreadContextMenuItems({
+          count,
+          hasRunningThread,
+          unreadCompletedCount: selectedCompletedEntries.length,
+          hasAnyCompleted: allCompletedTargets.length > 0,
+        }),
         position,
       );
+
+      if (clicked === "mark-read") {
+        markThreadsVisited(selectedCompletedEntries);
+        clearSelection();
+        return;
+      }
+
+      if (clicked === "mark-all-read") {
+        markThreadsVisited(allCompletedTargets);
+        clearSelection();
+        return;
+      }
 
       if (clicked === "mark-unread") {
         for (const { threadKey, thread } of selectedThreadEntries) {
@@ -1889,7 +2022,9 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       appSettingsConfirmThreadDelete,
       archiveThread,
       clearSelection,
+      collectAllCompletedCheckmarkTargets,
       deleteThread,
+      markThreadsVisited,
       markThreadUnread,
       removeFromSelection,
     ],
@@ -1897,26 +2032,30 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const createThreadForProjectMember = useCallback(
     (member: SidebarProjectGroupMember) => {
-      if (isMobile) {
-        setOpenMobile(false);
-      }
-      void (async () => {
-        // No options: branch, worktree, and env mode come from the user's
-        // configured defaults, never from the currently viewed thread.
-        const result = await settlePromise(() =>
-          handleNewThread(scopeProjectRef(member.environmentId, member.id)),
-        );
-        if (result._tag === "Failure") {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Could not create thread",
-              description: error instanceof Error ? error.message : "An error occurred.",
-            }),
-          );
-        }
-      })();
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void (async () => {
+            // No options: branch, worktree, and env mode come from the user's
+            // configured defaults, never from the currently viewed thread.
+            const result = await settlePromise(() =>
+              handleNewThread(scopeProjectRef(member.environmentId, member.id)),
+            );
+            if (result._tag === "Failure") {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Could not create thread",
+                  description: error instanceof Error ? error.message : "An error occurred.",
+                }),
+              );
+            }
+          })();
+        },
+      });
     },
     [handleNewThread, isMobile, setOpenMobile],
   );
@@ -2126,7 +2265,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   ]);
 
   const handleThreadContextMenu = useCallback(
-    async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
+    async (
+      threadRef: ScopedThreadRef,
+      position: { x: number; y: number },
+      hasCompletedCheckmark: boolean,
+    ) => {
       const api = readLocalApi();
       if (!api) return;
       const threadKey = scopedThreadKey(threadRef);
@@ -2139,20 +2282,30 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         thread.worktreePath ?? threadProject?.workspaceRoot ?? project.workspaceRoot ?? null;
       const supportsSideChats =
         serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSideChats === true;
+      const allCompletedTargets = collectAllCompletedCheckmarkTargets();
+      const readMenuItems = buildSingleThreadReadMenuItems({
+        isTargetCompleted: hasCompletedCheckmark,
+        hasAnyCompleted: hasCompletedCheckmark || allCompletedTargets.length > 0,
+        includeMarkUnread: true,
+      });
       const clicked = await api.contextMenu.show(
-        [
-          ...(thread.branch
-            ? [{ id: "new-thread-on-branch", label: `New thread on ${thread.branch}` }]
-            : []),
-          ...(supportsSideChats ? [{ id: "side-chat", label: "Open side chat" }] : []),
-          { id: "fork", label: "Fork conversation" },
-          { id: "rename", label: "Rename thread" },
-          { id: "mark-unread", label: "Mark unread" },
-          { id: "copy-path", label: "Copy Path" },
-          { id: "copy-thread-id", label: "Copy Thread ID" },
-          { id: "export-json", label: "Export conversation as JSON" },
-          { id: "delete", label: "Delete", destructive: true, icon: "trash" },
-        ],
+        joinContextMenuGroups([
+          readMenuItems,
+          [
+            { id: "rename", label: "Rename thread" },
+            ...(supportsSideChats ? [{ id: "side-chat", label: "Open side chat" }] : []),
+            { id: "fork", label: "Fork conversation" },
+            ...(thread.branch
+              ? [{ id: "new-thread-on-branch", label: `New thread on ${thread.branch}` }]
+              : []),
+          ],
+          [
+            { id: "copy-path", label: "Copy path" },
+            { id: "copy-thread-id", label: "Copy thread ID" },
+            { id: "export-json", label: "Export conversation as JSON" },
+          ],
+          [{ id: "delete", label: "Delete", destructive: true, icon: "trash" }],
+        ]),
         position,
       );
 
@@ -2215,6 +2368,22 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         return;
       }
 
+      if (clicked === "mark-read") {
+        markThreadVisited(threadKey, resolveThreadReadVisitedAt(thread));
+        return;
+      }
+      if (clicked === "mark-all-read") {
+        const entries =
+          hasCompletedCheckmark &&
+          !allCompletedTargets.some((entry) => entry.threadId === threadKey)
+            ? [
+                ...allCompletedTargets,
+                { threadId: threadKey, visitedAt: resolveThreadReadVisitedAt(thread) },
+              ]
+            : allCompletedTargets;
+        markThreadsVisited(entries);
+        return;
+      }
       if (clicked === "mark-unread") {
         markThreadUnread(threadKey, thread.latestTurn?.completedAt);
         return;
@@ -2277,12 +2446,15 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     },
     [
       appSettingsConfirmThreadDelete,
+      collectAllCompletedCheckmarkTargets,
       copyPathToClipboard,
       copyThreadIdToClipboard,
       deleteThread,
       forkThread,
       handleNewThread,
+      markThreadsVisited,
       markThreadUnread,
+      markThreadVisited,
       memberProjectByScopedKey,
       project.workspaceRoot,
       serverConfigs,
@@ -3237,12 +3409,16 @@ export default function Sidebar() {
         clearSelection();
       }
       setSelectionAnchor(scopedThreadKey(threadRef));
-      if (isMobile) {
-        setOpenMobile(false);
-      }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          });
+        },
       });
     },
     [clearSelection, isMobile, navigate, setOpenMobile, setSelectionAnchor],

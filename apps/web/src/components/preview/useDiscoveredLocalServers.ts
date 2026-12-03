@@ -79,6 +79,12 @@ export function mergeServers(input: {
         processName: server.processName ?? existing.processName,
         pid: server.pid ?? existing.pid,
         terminal: server.terminal ?? existing.terminal,
+        label: server.label ?? null,
+        project: server.project ?? null,
+        command: server.command ?? null,
+        stoppable: server.stoppable ?? false,
+        ...(server.kind ? { kind: server.kind } : {}),
+        ...(server.startedByThreadId ? { startedByThreadId: server.startedByThreadId } : {}),
         listening: true,
       });
       continue;

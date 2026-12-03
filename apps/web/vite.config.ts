@@ -6,6 +6,7 @@ import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/te
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import pkg from "./package.json" with { type: "json" };
+import { precompressAssets } from "./buildPerformance";
 
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
@@ -132,6 +133,29 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
+const VENDOR_CHUNK_GROUPS = [
+  {
+    name: "vendor-react",
+    test: /node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(?:react|react-dom|scheduler)[\\/]/,
+    priority: 30,
+  },
+  {
+    name: "vendor-effect",
+    test: /node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?effect[\\/]/,
+    priority: 20,
+  },
+  {
+    name: "vendor-ui",
+    test: /node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?@(?:base-ui|floating-ui)[\\/]/,
+    priority: 20,
+  },
+  {
+    name: "vendor-router",
+    test: /node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?@tanstack[\\/]/,
+    priority: 20,
+  },
+];
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -146,6 +170,7 @@ export default defineConfig(() => {
         presets: [reactCompilerPreset()],
       }),
       tailwindcss(),
+      precompressAssets(),
     ],
     optimizeDeps: {
       include: [
@@ -220,6 +245,16 @@ export default defineConfig(() => {
       outDir: "dist",
       emptyOutDir: true,
       sourcemap: buildSourcemap,
+      rolldownOptions: {
+        output: {
+          // Libraries every chat loads get chunks of their own. A release then
+          // changes only the app's chunks, so a phone keeps these cached instead
+          // of downloading them again with every update.
+          codeSplitting: {
+            groups: VENDOR_CHUNK_GROUPS,
+          },
+        },
+      },
     },
     test: {
       projects: [defineProject(unitTestProject)],

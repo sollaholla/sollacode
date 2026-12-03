@@ -62,7 +62,10 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
     (input.kind === "passkey" && isPasskeySiteRefused(passkeySiteForUrl(origin) ?? ""));
   const mode: CredentialRequestMode = refused ? "person" : (input.kind ?? "password");
 
-  if ((mode === "password" || mode === "code") && input.retryAfterFailure !== true) {
+  if (
+    (mode === "password" || mode === "code" || mode === "username") &&
+    input.retryAfterFailure !== true
+  ) {
     const { credentials } = yield* invokeTargeted<PreviewAutomationCredentialListResult>(
       "credentialList",
       target,
@@ -75,7 +78,9 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
         mode,
         credentials: matching,
         message:
-          "A login for this site is already saved. Type its username with preview_type and fill it with preview_fill_credential. If the site rejects it, ask again with retryAfterFailure true.",
+          mode === "username"
+            ? "A protected username for this site is already saved. Fill the username box with preview_fill_credential; you never see it. If the site rejects it, ask again with retryAfterFailure true."
+            : "A login for this site is already saved. Type its username with preview_type and fill it with preview_fill_credential. If the site rejects it, ask again with retryAfterFailure true.",
       } satisfies CredentialRequestResult;
     }
   }

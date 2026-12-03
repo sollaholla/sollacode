@@ -18,12 +18,13 @@ const UNFINISHED_STATUS_CHECK_MESSAGES = [
   /^Checking .+ availability\.\.\.$/u,
   /^Could not verify .+ authentication status/u,
   /\btimed out\b/u,
+  /\bcould not finish\./u,
 ];
 
 export function isTransientProviderStatusCheck(status: ServerProvider | null): boolean {
   return (
     (status?.status === "warning" &&
-      status.auth.status === "unknown" &&
+      status.auth.status !== "unauthenticated" &&
       UNFINISHED_STATUS_CHECK_MESSAGES.some((pattern) => pattern.test(status.message ?? ""))) ||
     (status?.status === "warning" &&
       status.auth.status === "authenticated" &&

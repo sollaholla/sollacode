@@ -4,12 +4,19 @@ const normalizedHeaderValue = (value: unknown): string | null => {
   return null;
 };
 
+const headerValueMatchesChallenge = (value: unknown): boolean => {
+  if (Array.isArray(value)) {
+    return value.some((item) => normalizedHeaderValue(item) === "challenge");
+  }
+  return normalizedHeaderValue(value) === "challenge";
+};
+
 export const isCfMitigatedChallenge = (headers: unknown): boolean => {
   if (typeof headers !== "object" || headers === null || Array.isArray(headers)) return false;
 
   for (const [name, value] of Object.entries(headers)) {
     if (name.toLowerCase() !== "cf-mitigated") continue;
-    return normalizedHeaderValue(value) === "challenge";
+    return headerValueMatchesChallenge(value);
   }
 
   return false;

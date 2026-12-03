@@ -48,7 +48,10 @@ The supervisor is the only retry owner.
 3. When online, the supervisor asks the broker for one prepared connection and
    asks the session factory for one RPC session.
 4. Transient failures retry forever with exponential backoff capped at 16
-   seconds.
+   seconds. A session that reached `connected` and stayed up for 10 seconds
+   (two heartbeats) resets the backoff, so a socket that drops after 10-30
+   seconds reconnects after 1 second rather than doubling the wait each time;
+   a session that closes sooner still escalates.
 5. Connectivity changes, application activation, credential changes, and
    explicit user retry interrupt the current wait and trigger a fresh attempt.
 6. Authentication or configuration failures remain blocked until an external
@@ -65,6 +68,13 @@ The supervisor is the only retry owner.
 
 The UI derives `available`, `offline`, `connecting`, `reconnecting`,
 `connected`, and `error` from supervisor state plus explicit data-sync state.
+The presentation atom records `lostConnectionAt`, when a connected
+environment last dropped, once per environment. Display-only status (sidebar
+and agent rows, a conversation's retained working rows) keeps reading a
+reconnecting environment as reachable until 3 seconds after that time
+(`apps/web/src/hooks/useConnectionLossShown.ts`), so a row mounted mid-outage
+agrees with the rest. Never-connected, offline, and failed environments show at
+once. Anything that gates an action reads the live phase.
 It does not infer connection health from cached data or the existence of a
 transport object. An environment becomes `connected` after the socket opens and
 the initial config RPC succeeds, proving that the server is responsive. Shell

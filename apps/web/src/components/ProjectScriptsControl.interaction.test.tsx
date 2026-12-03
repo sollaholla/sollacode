@@ -1,0 +1,97 @@
+// @vitest-environment happy-dom
+import { ThreadId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+import ProjectScriptsControl, { type ProjectActionAgentRequest } from "./ProjectScriptsControl";
+
+// happy-dom has no Element.getAnimations, and the dialog's ScrollArea calls it
+// from a timeout after the test ends. Module scope so it outlives teardown.
+if (typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
+const unusedAction = async () => AsyncResult.success(undefined);
+
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+const byText = (selector: string, text: string) => {
+  const element = [...document.querySelectorAll<HTMLElement>(selector)].find(
+    (candidate) => candidate.textContent?.trim() === text,
+  );
+  if (!element) throw new Error(`Missing ${selector}: ${text}`);
+  return element;
+};
+
+const openAddDialog = async (agentRequest?: ProjectActionAgentRequest) => {
+  await act(async () =>
+    root.render(
+      <ProjectScriptsControl
+        scripts={[]}
+        keybindings={[]}
+        onRunScript={vi.fn()}
+        onAddScript={unusedAction}
+        onUpdateScript={unusedAction}
+        onDeleteScript={unusedAction}
+        agentRequest={agentRequest}
+      />,
+    ),
+  );
+  const trigger = document.querySelector<HTMLElement>('[aria-label="Actions"]');
+  await act(async () => trigger?.click());
+  await act(async () => byText('[role="menuitem"]', "Add action").click());
+};
+
+it("asks the chosen chat's agent to set up the action from the AI tab", async () => {
+  const onAsk = vi.fn(async () => true);
+  const sideChat = ThreadId.make("thread-side");
+  await openAddDialog({
+    chats: [
+      { threadId: ThreadId.make("thread-main"), title: "This chat" },
+      { threadId: sideChat, title: "Docs side chat" },
+    ],
+    onAsk,
+  });
+  expect(byText('[role="tab"]', "Manual").getAttribute("aria-selected")).toBe("true");
+
+  await act(async () => byText('[role="tab"]', "AI").click());
+  const prompt = document.querySelector<HTMLTextAreaElement>("#action-agent-prompt");
+  expect(prompt).not.toBeNull();
+  expect(document.querySelector('[aria-label="Chat to ask"]')).not.toBeNull();
+
+  // An empty request is refused in place.
+  await act(async () => byText("button", "Ask agent").click());
+  expect(onAsk).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("Say what the action should do.");
+
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setValue?.call(prompt, "Make it so I can launch the docs site");
+    prompt!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => byText("button", "Ask agent").click());
+  expect(onAsk).toHaveBeenCalledWith({
+    request: "Make it so I can launch the docs site",
+    threadId: ThreadId.make("thread-main"),
+  });
+});
+
+it("shows only the manual form without a chat to ask", async () => {
+  await openAddDialog();
+  expect(document.querySelector('[role="tab"]')).toBeNull();
+  expect(document.querySelector("#script-name")).not.toBeNull();
+});

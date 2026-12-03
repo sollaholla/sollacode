@@ -20,6 +20,7 @@ import {
   RuntimeTaskId,
   TurnId,
 } from "@t3tools/contracts";
+import { readImageToolOutputPath } from "@t3tools/shared/filePreview";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, vi } from "@effect/vitest";
@@ -42,12 +43,17 @@ import { ProviderAdapterValidationError } from "../Errors.ts";
 import type { CodexAdapterShape } from "../Services/CodexAdapter.ts";
 import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.ts";
 import {
+  codexBackgroundImageViewEvent,
   type CodexSessionRuntimeOptions,
   type CodexSessionRuntimeSendTurnInput,
   type CodexSessionRuntimeShape,
   type CodexThreadSnapshot,
 } from "./CodexSessionRuntime.ts";
 import { makeCodexAdapter } from "./CodexAdapter.ts";
+import {
+  routeCodexBackgroundNotification,
+  type CodexBackgroundTask,
+} from "./CodexSubagentRouting.ts";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 // Test-local service tag so the rest of the file can keep using `yield* CodexAdapter`.
@@ -687,6 +693,58 @@ function startLifecycleRuntime() {
 }
 
 lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
+  it.effect("emits a completed child image view as a previewable item in the parent turn", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      const threadId = asThreadId("thread-1");
+      const rootTurnId = asTurnId("root-turn");
+      const path = "/tmp/evidence/side view.png";
+      const tasks = new Map<string, CodexBackgroundTask>();
+      const params = {
+        threadId: "native-child",
+        turnId: "native-child-turn",
+        item: { id: "image-1", type: "imageView" as const, path },
+      };
+      const started = { ...params, startedAtMs: 1_778_000_000_000 };
+      const completed = { ...params, completedAtMs: 1_778_000_000_001 };
+      const route = (method: string) =>
+        routeCodexBackgroundNotification({
+          rootProviderThreadId: "native-root",
+          rootTurnId,
+          method,
+          params,
+          tasks,
+        });
+
+      NodeAssert.equal(route("item/started")?.summary, "Running image view");
+      NodeAssert.equal(
+        codexBackgroundImageViewEvent({ method: "item/started", params: started }, threadId, tasks),
+        undefined,
+      );
+      // Child completions ordinarily carry no background-task status update.
+      NodeAssert.equal(route("item/completed"), null);
+      const preview = codexBackgroundImageViewEvent(
+        { method: "item/completed", params: completed },
+        threadId,
+        tasks,
+      );
+      NodeAssert.ok(preview);
+      const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+      yield* runtime.emit({
+        ...preview,
+        id: asEventId("child-image-completed"),
+        provider: ProviderDriverKind.make("codex"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      const event = Option.getOrThrow(yield* Fiber.join(firstEventFiber));
+      NodeAssert.equal(event.type, "item.completed");
+      NodeAssert.equal(event.threadId, threadId);
+      NodeAssert.equal(event.turnId, rootTurnId);
+      NodeAssert.equal(event.itemId, "codex-subagent:native-child:image-1");
+      NodeAssert.equal(readImageToolOutputPath(event.payload), path);
+    }),
+  );
+
   it.effect(
     "maps isolated child updates into the shared background task stream, not assistant content",
     () =>
@@ -1511,6 +1569,67 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
             sandbox_mode: "workspace-write",
           });
         }
+      }),
+  );
+
+  it.effect(
+    "preserves requestUserInput questions with free-text prompts or options lacking descriptions",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, runtime } = yield* startLifecycleRuntime();
+        const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+
+        yield* runtime.emit({
+          id: asEventId("evt-user-input-freetext"),
+          kind: "request",
+          provider: ProviderDriverKind.make("codex"),
+          threadId: asThreadId("thread-1"),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          method: "item/tool/requestUserInput",
+          requestId: ApprovalRequestId.make("req-user-input-2"),
+          payload: {
+            itemId: "item-user-input-2",
+            threadId: "thread-1",
+            turnId: "turn-1",
+            isBlocking: true,
+            questions: [
+              {
+                id: "release_name",
+                header: "",
+                question: "What should the release be named?",
+                options: null,
+              },
+              {
+                id: "channel",
+                header: "Channel",
+                question: "Which release channel?",
+                options: [{ label: "Stable", description: "" }],
+              },
+            ],
+          },
+        } satisfies ProviderEvent);
+
+        const firstEvent = yield* Fiber.join(firstEventFiber);
+        NodeAssert.equal(firstEvent._tag, "Some");
+        if (firstEvent._tag !== "Some" || firstEvent.value.type !== "user-input.requested") {
+          return NodeAssert.fail("expected user-input.requested");
+        }
+        NodeAssert.deepEqual(firstEvent.value.payload.questions, [
+          {
+            id: "release_name",
+            header: "Question",
+            question: "What should the release be named?",
+            options: [],
+            multiSelect: false,
+          },
+          {
+            id: "channel",
+            header: "Channel",
+            question: "Which release channel?",
+            options: [{ label: "Stable", description: "Stable" }],
+            multiSelect: false,
+          },
+        ]);
       }),
   );
 

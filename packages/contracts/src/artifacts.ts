@@ -27,6 +27,32 @@ export const ThreadArtifactKey = TrimmedNonEmptyString.check(
 ).pipe(Schema.brand("ThreadArtifactKey"));
 export type ThreadArtifactKey = typeof ThreadArtifactKey.Type;
 
+export const ThreadArtifactPendingRequestKind = Schema.Literals(["create", "revise"]);
+export type ThreadArtifactPendingRequestKind = typeof ThreadArtifactPendingRequestKind.Type;
+
+export const ThreadArtifactPendingRequest = Schema.Struct({
+  kind: ThreadArtifactPendingRequestKind,
+  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  requestedTitle: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(160))),
+  requestedAt: IsoDateTime,
+});
+export type ThreadArtifactPendingRequest = typeof ThreadArtifactPendingRequest.Type;
+
+export const ThreadArtifactEntryResource = Schema.TaggedStruct("artifact-revision", {
+  threadId: ThreadId,
+  artifactId: ThreadArtifactId,
+  revision: PositiveInt,
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+});
+export type ThreadArtifactEntryResource = typeof ThreadArtifactEntryResource.Type;
+
+export const ThreadArtifactIconResource = Schema.TaggedStruct("artifact-icon", {
+  threadId: ThreadId,
+  artifactId: ThreadArtifactId,
+  revision: PositiveInt,
+});
+export type ThreadArtifactIconResource = typeof ThreadArtifactIconResource.Type;
+
 export const ThreadArtifactRevision = Schema.Struct({
   artifactId: ThreadArtifactId,
   revision: PositiveInt,
@@ -46,7 +72,10 @@ export const ThreadArtifact = Schema.Struct({
   title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
   description: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2_000))),
   kind: ThreadArtifactKind,
-  currentRevision: PositiveInt,
+  /** `0` while a newly requested artifact is work-in-progress before revision 1 is published. */
+  currentRevision: NonNegativeInt,
+  /** Present while the agent is working on an initial publish or requested revision. */
+  pendingRequest: Schema.optional(Schema.NullOr(ThreadArtifactPendingRequest)),
   archivedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -55,18 +84,9 @@ export type ThreadArtifact = typeof ThreadArtifact.Type;
 
 export const ThreadArtifactSummary = Schema.Struct({
   artifact: ThreadArtifact,
-  revision: ThreadArtifactRevision,
-  entryResource: Schema.TaggedStruct("artifact-revision", {
-    threadId: ThreadId,
-    artifactId: ThreadArtifactId,
-    revision: PositiveInt,
-    path: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
-  }),
-  iconResource: Schema.TaggedStruct("artifact-icon", {
-    threadId: ThreadId,
-    artifactId: ThreadArtifactId,
-    revision: PositiveInt,
-  }),
+  revision: Schema.NullOr(ThreadArtifactRevision),
+  entryResource: Schema.NullOr(ThreadArtifactEntryResource),
+  iconResource: Schema.NullOr(ThreadArtifactIconResource),
 });
 export type ThreadArtifactSummary = typeof ThreadArtifactSummary.Type;
 
@@ -88,6 +108,28 @@ export const ThreadArtifactGetInput = Schema.Struct({
 });
 export type ThreadArtifactGetInput = typeof ThreadArtifactGetInput.Type;
 
+export const ThreadArtifactRequestInput = Schema.Struct({
+  threadId: ThreadId,
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  title: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+});
+export type ThreadArtifactRequestInput = typeof ThreadArtifactRequestInput.Type;
+
+export const ThreadArtifactRequestRevisionInput = Schema.Struct({
+  threadId: ThreadId,
+  artifactId: ThreadArtifactId,
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  title: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+});
+export type ThreadArtifactRequestRevisionInput = typeof ThreadArtifactRequestRevisionInput.Type;
+
+export const ThreadArtifactCancelRequestResult = Schema.Struct({
+  threadId: ThreadId,
+  artifactId: ThreadArtifactId,
+  removedArtifact: Schema.Boolean,
+});
+export type ThreadArtifactCancelRequestResult = typeof ThreadArtifactCancelRequestResult.Type;
+
 export const ThreadArtifactArchiveInput = ThreadArtifactGetInput;
 export type ThreadArtifactArchiveInput = typeof ThreadArtifactArchiveInput.Type;
 
@@ -99,10 +141,10 @@ export type ThreadArtifactDeleteResult = typeof ThreadArtifactDeleteResult.Type;
 
 export const ThreadArtifactDetail = Schema.Struct({
   artifact: ThreadArtifact,
-  revision: ThreadArtifactRevision,
+  revision: Schema.NullOr(ThreadArtifactRevision),
   revisions: Schema.Array(ThreadArtifactRevision),
-  entryResource: ThreadArtifactSummary.fields.entryResource,
-  iconResource: ThreadArtifactSummary.fields.iconResource,
+  entryResource: Schema.NullOr(ThreadArtifactEntryResource),
+  iconResource: Schema.NullOr(ThreadArtifactIconResource),
 });
 export type ThreadArtifactDetail = typeof ThreadArtifactDetail.Type;
 

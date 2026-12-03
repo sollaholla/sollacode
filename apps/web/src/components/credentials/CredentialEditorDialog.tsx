@@ -122,9 +122,10 @@ function CredentialEditorForm(props: {
             aria-labelledby={kindLabelId}
             className="gap-2"
             value={draft.kind}
-            onValueChange={(value) =>
-              setDraft((current) => ({ ...current, kind: value === "code" ? "code" : "password" }))
-            }
+            onValueChange={(value) => {
+              const option = CREDENTIAL_KINDS.find((candidate) => candidate.kind === value);
+              if (option) setDraft((current) => ({ ...current, kind: option.kind }));
+            }}
           >
             {CREDENTIAL_KINDS.map((option) => (
               <Label key={option.kind} className="items-start gap-2.5 font-normal">
@@ -143,7 +144,13 @@ function CredentialEditorForm(props: {
             autoComplete="off"
             value={draft.label}
             onChange={update("label")}
-            placeholder={draft.kind === "code" ? "Rent payment PIN" : "Work GitHub"}
+            placeholder={
+              draft.kind === "code"
+                ? "Rent payment PIN"
+                : draft.kind === "username"
+                  ? "Work payroll user ID"
+                  : "Work GitHub"
+            }
             maxLength={128}
           />
         </Label>

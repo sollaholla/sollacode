@@ -1,22 +1,22 @@
-import { useAtomValue } from "@effect/atom-react";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useAtomSet } from "@effect/atom-react";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { notificationForAgentCallRequest } from "@t3tools/client-runtime/state/thread-notifications";
 import {
-  type AgentCall,
   AgentCallId,
   type AgentCallStatus,
   EnvironmentId,
-  ORCHESTRATOR_THREAD_TITLE,
+  ORCHESTRATOR_THREAD_ID,
 } from "@t3tools/contracts";
 import { isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
-import * as Option from "effect/Option";
-import { AsyncResult } from "effect/unstable/reactivity";
 import * as Haptics from "expo-haptics";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text } from "../../components/AppText";
 import { useThemeColor } from "../../lib/useThemeColor";
+import { useThreadShell } from "../../state/entities";
+import { mobileNotificationHighlightAtom } from "../../state/threadNotifications";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 import { EnvironmentWebScreen } from "../orchestrator/OrchestratorRouteScreen";
@@ -39,32 +39,13 @@ import {
 } from "./agentCallModel";
 import { useAppActive } from "./useAppActive";
 import { usePlaceAgentCall } from "./usePlaceAgentCall";
+import { useAgentCalls, useAgentName } from "./agentCallData";
 
 type AgentCallRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly callId: string;
+  readonly answer?: boolean;
 }>;
-
-/** The host's open and recently ended calls, from its call stream. */
-function useAgentCalls(environmentId: EnvironmentId): ReadonlyArray<AgentCall> | null {
-  const callsAtom = useMemo(
-    () => vmAgentEnvironment.calls({ environmentId, input: {} }),
-    [environmentId],
-  );
-  return Option.getOrNull(AsyncResult.value(useAtomValue(callsAtom)))?.calls ?? null;
-}
-
-function useAgentName(environmentId: EnvironmentId, vmAgentId: string | null): string | null {
-  const agentsAtom = useMemo(
-    () => vmAgentEnvironment.agents({ environmentId, input: {} }),
-    [environmentId],
-  );
-  const latest = Option.getOrNull(AsyncResult.value(useAtomValue(agentsAtom)));
-  // The orchestrator calls as itself and is never in the agent registry.
-  if (isOrchestratorCaller(vmAgentId)) return ORCHESTRATOR_THREAD_TITLE;
-  if (vmAgentId === null || latest?.type !== "snapshot") return null;
-  return latest.agents.find((agent) => agent.vmAgentId === vmAgentId)?.name ?? null;
-}
 
 /** Closing the screen hangs up a call this phone holds (see the leave effect). */
 function CloseCallHeaderButton() {
@@ -110,6 +91,8 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
   const calls = useAgentCalls(environmentId);
   const appActive = useAppActive();
   const endCall = useAtomCommand(vmAgentEnvironment.endCall, { reportFailure: false });
+  const declineCall = useAtomCommand(vmAgentEnvironment.declineCall, { reportFailure: false });
+  const highlightNotification = useAtomSet(mobileNotificationHighlightAtom);
   const { place: callBack, placing: placingAgent } = usePlaceAgentCall();
   const placing = placingAgent !== null;
 
@@ -119,13 +102,22 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
       placedHere: callsPlacedHere.has(agentCallKey(environmentId, openedCallId)),
     }),
   );
-  const onPageMessage = useCallback((data: string) => {
-    const message = parseAgentCallNativeMessage(data);
-    if (message !== null) setHold((current) => applyAgentCallNativeMessage(current, message));
-  }, []);
-
   const call = calls?.find((candidate) => candidate.callId === hold.callId) ?? null;
   const agentName = useAgentName(environmentId, call?.vmAgentId ?? null);
+  const requestTarget = call?.requestTarget;
+  const requestThread = useThreadShell(
+    requestTarget?.kind === "input"
+      ? {
+          environmentId,
+          threadId: requestTarget.threadId,
+        }
+      : null,
+  );
+  const parentId =
+    requestThread?.isSideChat && requestThread.sideChatParentThreadId !== requestThread.id
+      ? requestThread.sideChatParentThreadId
+      : null;
+  const parent = useThreadShell(parentId ? { environmentId, threadId: parentId } : null);
   const status = call?.status ?? null;
   const heldHere = isCallHeldHere(hold, hold.callId, status);
   const answeredHere = hold.heldEver.has(hold.callId);
@@ -133,6 +125,70 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
   const transferring = hold.transfer?.fromCallId === hold.callId;
 
   const leavingRef = useRef(false);
+  const onPageMessage = useCallback(
+    (data: string) => {
+      const message = parseAgentCallNativeMessage(data);
+      if (message === null) return;
+      if (message.event !== "open-request") {
+        setHold((current) => applyAgentCallNativeMessage(current, message));
+        return;
+      }
+      if (leavingRef.current || call?.callId !== message.callId || call.direction !== "incoming")
+        return;
+      // The WebView names the call only. The host's call record supplies the target.
+      leavingRef.current = true;
+      void declineCall({ environmentId, input: { callId: call.callId } });
+      if (requestTarget?.kind === "blocker") {
+        navigation.dispatch(
+          StackActions.replace("Agent", {
+            environmentId,
+            agentId: call.vmAgentId,
+            blockerId: requestTarget.blockerId,
+          }),
+        );
+        return;
+      }
+      if (requestTarget?.kind === "input") {
+        highlightNotification(
+          notificationForAgentCallRequest(environmentId, call, agentName ?? "Your agent"),
+        );
+        const liveParent = parent?.archivedAt === null ? parent : null;
+        navigation.dispatch(
+          StackActions.replace("Thread", {
+            environmentId,
+            threadId: liveParent?.id ?? requestTarget.threadId,
+            ...(liveParent ? { sideChatId: requestTarget.threadId } : {}),
+          }),
+        );
+        return;
+      }
+      if (isOrchestratorCaller(call.vmAgentId)) {
+        navigation.dispatch(
+          StackActions.replace("Thread", {
+            environmentId,
+            threadId: ORCHESTRATOR_THREAD_ID,
+          }),
+        );
+        return;
+      }
+      navigation.dispatch(
+        StackActions.replace("Agent", {
+          environmentId,
+          agentId: call.vmAgentId,
+        }),
+      );
+    },
+    [
+      agentName,
+      call,
+      declineCall,
+      environmentId,
+      highlightNotification,
+      navigation,
+      parent,
+      requestTarget,
+    ],
+  );
   const close = useCallback(() => {
     if (leavingRef.current) return;
     leavingRef.current = true;
@@ -171,7 +227,9 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
 
   const ringDirection = call?.direction ?? null;
   const ringExpiresAt = call?.expiresAt ?? null;
+  const quietRing = call?.composerThreadId !== undefined;
   useEffect(() => {
+    if (quietRing) return;
     const stopAfterMs = ringRemainingMs({
       call:
         ringDirection === null || status === null
@@ -189,7 +247,7 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
       },
       { stopAfterMs },
     );
-  }, [answeredHere, appActive, failed, ringDirection, ringExpiresAt, status]);
+  }, [answeredHere, appActive, failed, quietRing, ringDirection, ringExpiresAt, status]);
 
   // However the screen goes (the close button, Android back, or closing
   // itself), a call this phone holds must not stay "active" on the host with
@@ -234,7 +292,7 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
 
   // The page that opened stays loaded when the page moves on to another call:
   // reloading it would drop that call's voice.
-  const page = agentCallPage(environmentId, openedCallId);
+  const page = agentCallPage(environmentId, openedCallId, route.params.answer);
   return (
     <View className="flex-1 bg-screen">
       {hold.failure !== null ? (

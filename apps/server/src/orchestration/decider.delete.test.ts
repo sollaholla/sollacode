@@ -183,6 +183,28 @@ it.layer(NodeServices.layer)("decider deletion flows", (it) => {
     }),
   );
 
+  it.effect("archiving an archived thread again changes nothing and is not an error", () =>
+    Effect.gen(function* () {
+      const seeded = yield* seedReadModel;
+      const readModel = {
+        ...seeded,
+        threads: seeded.threads.map((thread) => ({
+          ...thread,
+          archivedAt: "2026-01-02T00:00:00.000Z",
+        })),
+      };
+      const events = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.archive",
+          commandId: asCommandId("cmd-archive-again"),
+          threadId: asThreadId("thread-delete-1"),
+        },
+        readModel,
+      });
+      expect(Array.isArray(events) ? events : [events]).toHaveLength(0);
+    }),
+  );
+
   it.effect("rejects promotion of agent side chats, including deleted ones", () =>
     Effect.gen(function* () {
       const seeded = yield* seedReadModel;
@@ -288,6 +310,26 @@ it.layer(NodeServices.layer)("decider deletion flows", (it) => {
       }
 
       expect(normalizeDeleteEvent(forcedResult)).toEqual(normalizeDeleteEvent(sequentialEvents));
+
+      const withSideChat = {
+        ...readModel,
+        threads: readModel.threads.map((thread) =>
+          thread.id === asThreadId("thread-delete-2")
+            ? {
+                ...thread,
+                isSideChat: true,
+                sideChatParentThreadId: asThreadId("thread-delete-1"),
+              }
+            : thread,
+        ),
+      };
+      const deletionWithSideChat = yield* decideOrchestrationCommand({
+        command: projectDeleteCommand,
+        readModel: withSideChat,
+      });
+      expect(normalizeDeleteEvent(deletionWithSideChat)).toEqual(
+        normalizeDeleteEvent(forcedResult),
+      );
     }),
   );
 
@@ -350,26 +392,33 @@ it.layer(NodeServices.layer)("decider deletion flows", (it) => {
         );
         expect(turnError.message).toContain("already deleted");
 
-        const promoted = singleEventOfType(
-          yield* decideOrchestrationCommand({
-            command: {
-              type: "thread.meta.update",
-              commandId: asCommandId("cmd-deleted-side-chat-promote"),
-              threadId: sideChatId,
-              isSideChat: false,
-            },
-            readModel: deletedReadModel,
-          }),
-          "thread.meta-updated",
-        );
-        const restoredReadModel = yield* projectEvent(deletedReadModel, {
-          ...promoted,
-          sequence: 6,
+        const promotedEvents = yield* decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: asCommandId("cmd-deleted-side-chat-promote"),
+            threadId: sideChatId,
+            isSideChat: false,
+          },
+          readModel: deletedReadModel,
         });
+        const events = Array.isArray(promotedEvents) ? promotedEvents : [promotedEvents];
+        expect(events.map((event) => event.type)).toEqual([
+          "thread.meta-updated",
+          "thread.unsettled",
+        ]);
+        let restoredReadModel = deletedReadModel;
+        for (const [index, event] of events.entries()) {
+          restoredReadModel = yield* projectEvent(restoredReadModel, {
+            ...event,
+            sequence: 6 + index,
+          });
+        }
         expect(restoredReadModel.threads.find((thread) => thread.id === sideChatId)).toMatchObject({
           isSideChat: false,
           sideChatParentThreadId: null,
           deletedAt: null,
+          settledOverride: "active",
+          settledAt: null,
         });
       }),
   );

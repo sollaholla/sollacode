@@ -2,6 +2,7 @@ import type {
   AssetCreateUrlResult,
   AssetResource,
   EnvironmentId,
+  EventId,
   PreviewOpenInput,
   PreviewSessionSnapshot,
   ScopedThreadRef,
@@ -38,23 +39,26 @@ export type OpenPreviewMutation<E = unknown> = (input: {
 
 export async function openUrlInPreview<E>(input: {
   readonly threadRef: ScopedThreadRef;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
   readonly url: string;
   readonly openPreview: OpenPreviewMutation<E>;
 }): Promise<AtomCommandResult<void, E>> {
+  const targetRef = input.panelThreadRef ?? input.threadRef;
   const result = await input.openPreview({
-    environmentId: input.threadRef.environmentId,
-    input: { threadId: input.threadRef.threadId, url: input.url },
+    environmentId: targetRef.environmentId,
+    input: { threadId: targetRef.threadId, url: input.url },
   });
   return mapAtomCommandResult(result, (snapshot) => {
-    applyPreviewServerSnapshot(input.threadRef, snapshot);
-    rememberPreviewUrl(input.threadRef, input.url);
-    useRightPanelStore.getState().openBrowser(input.threadRef, snapshot.tabId);
+    applyPreviewServerSnapshot(targetRef, snapshot);
+    rememberPreviewUrl(targetRef, input.url);
+    useRightPanelStore.getState().openBrowser(targetRef, snapshot.tabId);
   });
 }
 
-export async function openFileInPreview<AssetError, PreviewError>(input: {
+async function openAssetResourceInPreview<AssetError, PreviewError>(input: {
   readonly threadRef: ScopedThreadRef;
-  readonly filePath: string;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
+  readonly resource: AssetResource;
   readonly httpBaseUrl: string;
   readonly createAssetUrl: (input: {
     readonly environmentId: EnvironmentId;
@@ -74,11 +78,7 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
   const assetResult = await input.createAssetUrl({
     environmentId: input.threadRef.environmentId,
     input: {
-      resource: {
-        _tag: "workspace-file",
-        threadId: input.threadRef.threadId,
-        path: input.filePath,
-      },
+      resource: input.resource,
     },
   });
   if (assetResult._tag === "Failure") {
@@ -92,7 +92,60 @@ export async function openFileInPreview<AssetError, PreviewError>(input: {
   }
   return openUrlInPreview({
     threadRef: input.threadRef,
+    panelThreadRef: input.panelThreadRef,
     url: assetUrl,
+    openPreview: input.openPreview,
+  });
+}
+
+export async function openFileInPreview<AssetError, PreviewError>(input: {
+  readonly threadRef: ScopedThreadRef;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
+  readonly filePath: string;
+  readonly httpBaseUrl: string;
+  readonly createAssetUrl: (input: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly resource: AssetResource };
+  }) => Promise<AtomCommandResult<AssetCreateUrlResult, AssetError>>;
+  readonly openPreview: OpenPreviewMutation<PreviewError>;
+}): Promise<AtomCommandResult<void, AssetError | PreviewError | BrowserPreviewUnavailableError>> {
+  return openAssetResourceInPreview({
+    threadRef: input.threadRef,
+    panelThreadRef: input.panelThreadRef,
+    resource: {
+      _tag: "workspace-file",
+      threadId: input.threadRef.threadId,
+      path: input.filePath,
+    },
+    httpBaseUrl: input.httpBaseUrl,
+    createAssetUrl: input.createAssetUrl,
+    openPreview: input.openPreview,
+  });
+}
+
+export async function openThreadFileInPreview<AssetError, PreviewError>(input: {
+  readonly threadRef: ScopedThreadRef;
+  readonly panelThreadRef?: ScopedThreadRef | undefined;
+  readonly filePath: string;
+  readonly sourceActivityId?: EventId | undefined;
+  readonly httpBaseUrl: string;
+  readonly createAssetUrl: (input: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly resource: AssetResource };
+  }) => Promise<AtomCommandResult<AssetCreateUrlResult, AssetError>>;
+  readonly openPreview: OpenPreviewMutation<PreviewError>;
+}): Promise<AtomCommandResult<void, AssetError | PreviewError | BrowserPreviewUnavailableError>> {
+  return openAssetResourceInPreview({
+    threadRef: input.threadRef,
+    panelThreadRef: input.panelThreadRef,
+    resource: {
+      _tag: "thread-file",
+      threadId: input.threadRef.threadId,
+      path: input.filePath,
+      ...(input.sourceActivityId ? { sourceActivityId: input.sourceActivityId } : {}),
+    },
+    httpBaseUrl: input.httpBaseUrl,
+    createAssetUrl: input.createAssetUrl,
     openPreview: input.openPreview,
   });
 }

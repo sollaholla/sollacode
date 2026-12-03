@@ -8,6 +8,8 @@ import {
   resolvePendingUserInputAnswer,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
+  ASK_FEWER_QUESTIONS_NOTE,
+  withAskFewerQuestionsNote,
 } from "./pendingUserInput";
 
 const singleSelectQuestion = {
@@ -245,6 +247,24 @@ describe("pending user input question progress", () => {
       resolvedAnswer: ["Server", "Web"],
       canAdvance: true,
       isComplete: true,
+    });
+  });
+});
+
+describe("withAskFewerQuestionsNote", () => {
+  const questions = [
+    { id: "first", header: "A", question: "A?", options: [], multiSelect: false },
+    { id: "last", header: "B", question: "B?", options: [], multiSelect: true },
+  ] as never;
+
+  it("adds the note once, to the last answer", () => {
+    expect(withAskFewerQuestionsNote(questions, { first: "Yes", last: ["Red", "Blue"] })).toEqual({
+      first: "Yes",
+      last: ["Red", "Blue", ASK_FEWER_QUESTIONS_NOTE],
+    });
+    const single = [questions[0]] as never;
+    expect(withAskFewerQuestionsNote(single, { first: "Yes" })).toEqual({
+      first: `Yes\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
     });
   });
 });

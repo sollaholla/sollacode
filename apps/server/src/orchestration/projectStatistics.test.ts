@@ -202,6 +202,365 @@ describe("assembleProjectStatistics", () => {
   });
 });
 
+describe("advanced usage analytics", () => {
+  const baseThread = rows.threads[0]!;
+
+  it("classifies spend by app category, separates direct and estimated cache, and tracks ADE injections", () => {
+    const result = assembleProjectStatistics({
+      rows: {
+        projectIds: ["project-app", "solla-agents", "solla-orchestrator", "project-cleanup"],
+        projectWorkspaceRoots: {
+          "project-app": "/Users/me/code/acme",
+          "solla-agents": "/Users/me/.solla/agents",
+          "solla-orchestrator": "/Users/me/.solla/orchestrator",
+          "project-cleanup": "/Users/me/.solla/maintenance/storage-cleanup",
+        },
+        threads: [
+          { ...baseThread, threadId: "main-chat", projectId: "project-app" },
+          {
+            ...baseThread,
+            threadId: "side-chat",
+            projectId: "project-app",
+            sideChatParentThreadId: "main-chat",
+          },
+          { ...baseThread, threadId: "agent-main", projectId: "solla-agents" },
+          { ...baseThread, threadId: "orch-main", projectId: "solla-orchestrator" },
+          { ...baseThread, threadId: "cleanup-1", projectId: "project-cleanup" },
+        ],
+        agents: [{ threadId: "agent-main", name: "Acme Engineer" }],
+        usage: [
+          // Measured ADE injection on main project chat
+          usage({
+            threadId: "main-chat",
+            day: "2026-10-11",
+            turns: 2,
+            inputTokens: 2_000,
+            cachedInputTokens: 8_000,
+            cacheWriteTokens: 1_000,
+            outputTokens: 500,
+            costUsd: 0.4,
+            adeMeasuredTurns: 2,
+            adeSessionPolicies: 1_700,
+            adeAgentContext: 0,
+            adeHostTools: 0,
+            adeAutomatedPrompts: 0,
+          }),
+          // Automated project-check turn in the same project
+          usage({
+            threadId: "main-chat",
+            day: "2026-10-11",
+            turns: 1,
+            inputTokens: 500,
+            cachedInputTokens: 2_500,
+            outputTokens: 200,
+            isAutomated: 1,
+            adeMeasuredTurns: 1,
+            adeSessionPolicies: 850,
+            adeAutomatedPrompts: 150,
+          }),
+          // Side chat usage
+          usage({
+            threadId: "side-chat",
+            day: "2026-10-11",
+            turns: 1,
+            inputTokens: 1_000,
+            cachedInputTokens: 3_000,
+            outputTokens: 300,
+            adeMeasuredTurns: 1,
+            adeSessionPolicies: 850,
+            adeAgentContext: 300,
+          }),
+          // Agent usage
+          usage({
+            threadId: "agent-main",
+            day: "2026-10-11",
+            turns: 1,
+            inputTokens: 1_500,
+            cachedInputTokens: 4_500,
+            outputTokens: 400,
+            adeMeasuredTurns: 1,
+            adeSessionPolicies: 850,
+            adeAgentContext: 400,
+          }),
+          // Orchestrator usage
+          usage({
+            threadId: "orch-main",
+            day: "2026-10-11",
+            turns: 1,
+            inputTokens: 800,
+            cachedInputTokens: 1_200,
+            outputTokens: 150,
+            adeMeasuredTurns: 1,
+            adeSessionPolicies: 850,
+            adeHostTools: 180,
+          }),
+        ],
+        // Unmeasured turns on a non-reporting provider -> estimated tokens & cache
+        unmeasuredTurns: [
+          {
+            threadId: "cleanup-1",
+            day: "2026-10-11",
+            isAutomated: 0,
+            turns: 3,
+            userChars: 2_400,
+            assistantChars: 3_600,
+          },
+        ],
+      },
+      attachmentBytes: () => 0,
+      nowEpochMs: now,
+    });
+
+    const analytics = result.analytics?.last30Days;
+    expect(analytics).toBeDefined();
+    expect(analytics?.cache.source).toBe("mixed");
+    expect(analytics?.cache.reportedTurns).toBe(6);
+    expect(analytics?.cache.estimatedTurns).toBe(3);
+    expect(analytics?.cache.directCachedInputTokens).toBe(19_200);
+    expect(analytics?.cache.directCacheWriteTokens).toBe(1_000);
+    expect(analytics?.cache.estimatedCachedInputTokens).toBeGreaterThan(0);
+    expect(analytics?.cache.estimatedCacheWriteTokens).toBeGreaterThan(0);
+
+    // Every app category appears in the mutually exclusive breakdown
+    const categoryKeys = analytics?.byCategory.map((entry) => entry.category);
+    expect(categoryKeys).toContain("projectChats");
+    expect(categoryKeys).toContain("sideChats");
+    expect(categoryKeys).toContain("agents");
+    expect(categoryKeys).toContain("orchestrator");
+    expect(categoryKeys).toContain("automated");
+
+    // ADE injection sums measured + estimated cleanly
+    expect(analytics?.adeInjection.source).toBe("mixed");
+    expect(analytics?.adeInjection.sessionPolicies).toBeGreaterThan(0);
+    expect(analytics?.adeInjection.agentAndSideChatContext).toBeGreaterThanOrEqual(700);
+    expect(analytics?.adeInjection.hostToolsHints).toBeGreaterThan(0);
+    expect(analytics?.adeInjection.automatedPrompts).toBeGreaterThanOrEqual(150);
+
+    // Per-project analytics on project-app keeps direct source when all its turns reported
+    const appProject = result.projects.find((entry) => entry.projectId === "project-app");
+    expect(appProject?.analytics?.last30Days.cache.source).toBe("direct");
+    expect(appProject?.analytics?.last30Days.adeInjection.source).toBe("measured");
+    expect(appProject?.analytics?.last30Days.byCategory.map((c) => c.category)).toEqual([
+      "projectChats",
+      "sideChats",
+      "automated",
+    ]);
+  });
+
+  it("reports pure estimated cache source when no provider usage was recorded", () => {
+    const result = assembleProjectStatistics({
+      rows: {
+        projectIds: ["project-est"],
+        threads: [{ ...baseThread, threadId: "t-est", projectId: "project-est" }],
+        usage: [],
+        unmeasuredTurns: [
+          {
+            threadId: "t-est",
+            day: "2026-10-11",
+            isAutomated: 0,
+            turns: 4,
+            userChars: 4_000,
+            assistantChars: 8_000,
+          },
+        ],
+      },
+      attachmentBytes: () => 0,
+      nowEpochMs: now,
+    });
+
+    const window = result.analytics?.last30Days;
+    expect(window?.cache.source).toBe("estimated");
+    expect(window?.cache.reportedTurns).toBe(0);
+    expect(window?.cache.estimatedTurns).toBe(4);
+    expect(window?.cache.estimatedCachedInputTokens).toBeGreaterThan(0);
+    expect(window?.adeInjection.source).toBe("estimated");
+    expect(window?.byCategory).toHaveLength(1);
+    expect(window?.byCategory[0]?.category).toBe("projectChats");
+    expect(window?.byCategory[0]?.estimatedTokens).toBeGreaterThan(0);
+  });
+
+  it("splits estimated cache out of reported inputTokens for non-cache-reporting drivers without inflating totals", () => {
+    const result = assembleProjectStatistics({
+      rows: {
+        projectIds: ["project-cursor"],
+        threads: [{ ...baseThread, threadId: "t-cursor", projectId: "project-cursor" }],
+        usage: [
+          {
+            threadId: "t-cursor",
+            day: "2026-10-11",
+            provider: "cursor",
+            providerInstanceId: "cursor",
+            turns: 3,
+            inputTokens: 10_000,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 2_000,
+            reasoningTokens: 0,
+            costUsd: 0.1,
+            isAutomated: 0,
+            adeMeasuredTurns: 0,
+            adeSessionPolicies: 0,
+            adeAgentContext: 0,
+            adeHostTools: 0,
+            adeAutomatedPrompts: 0,
+            unmeasuredAutomatedChars: 0,
+          },
+        ],
+        unmeasuredTurns: [],
+      },
+      attachmentBytes: () => 0,
+      nowEpochMs: now,
+    });
+
+    const window = result.analytics?.last30Days;
+    expect(window?.cache.source).toBe("mixed");
+    expect(window?.cache.reportedTurns).toBe(3);
+    expect(window?.cache.estimatedTurns).toBe(0);
+    // 60% estimated cache split out of 10,000 reported inputTokens -> 4,000 fresh + 6,000 est cached = 10,000 total input
+    expect(window?.cache.directInputTokens).toBe(4_000);
+    expect(window?.cache.estimatedCachedInputTokens).toBe(6_000);
+    expect(window?.cache.directOutputTokens).toBe(2_000);
+    // Category estimatedTokens remains 0 so project/category totals stay at exact 12,000 reported tokens
+    expect(window?.byCategory[0]?.estimatedTokens).toBe(0);
+  });
+
+  it("populates per-provider cache, ADE injection, and category breakdowns across reported and unmeasured turns", () => {
+    const result = assembleProjectStatistics({
+      rows: {
+        projectIds: ["project-multi"],
+        threads: [
+          { ...baseThread, threadId: "t-claude", projectId: "project-multi" },
+          { ...baseThread, threadId: "t-codex", projectId: "project-multi" },
+          { ...baseThread, threadId: "t-agy", projectId: "project-multi" },
+        ],
+        usage: [
+          usage({
+            threadId: "t-claude",
+            day: "2026-10-11",
+            provider: "claudeAgent",
+            providerInstanceId: "claudeAgent",
+            turns: 2,
+            inputTokens: 1_000,
+            cachedInputTokens: 9_000,
+            cacheWriteTokens: 500,
+            outputTokens: 500,
+            costUsd: 0.25,
+            adeMeasuredTurns: 2,
+            adeSessionPolicies: 1_200,
+          }),
+          usage({
+            threadId: "t-codex",
+            day: "2026-10-11",
+            provider: "codex",
+            providerInstanceId: "codex",
+            turns: 2,
+            inputTokens: 4_000,
+            cachedInputTokens: 1_000,
+            outputTokens: 600,
+            adeMeasuredTurns: 2,
+            adeSessionPolicies: 800,
+          }),
+        ],
+        unmeasuredTurns: [
+          {
+            threadId: "t-agy",
+            day: "2026-10-11",
+            providerHint: "antigravity:work",
+            isAutomated: 0,
+            turns: 3,
+            userChars: 2_000,
+            assistantChars: 4_000,
+          },
+        ],
+      },
+      attachmentBytes: () => 0,
+      nowEpochMs: now,
+    });
+
+    const envByProvider = result.analytics?.last30Days.byProvider ?? [];
+    expect(envByProvider.map((entry) => entry.provider)).toEqual([
+      "claudeAgent",
+      "codex",
+      "antigravity",
+    ]);
+
+    const claude = envByProvider.find((entry) => entry.provider === "claudeAgent")!;
+    expect(claude.cache.directCachedInputTokens).toBe(9_000);
+    expect(claude.cache.directInputTokens).toBe(1_000);
+    expect(claude.cache.source).toBe("direct");
+    expect(claude.adeInjection.sessionPolicies).toBe(1_200);
+    expect(claude.byCategory[0]?.category).toBe("projectChats");
+
+    const codex = envByProvider.find((entry) => entry.provider === "codex")!;
+    expect(codex.cache.directCachedInputTokens).toBe(1_000);
+    expect(codex.cache.directInputTokens).toBe(4_000);
+    expect(codex.adeInjection.sessionPolicies).toBe(800);
+
+    const agy = envByProvider.find((entry) => entry.provider === "antigravity")!;
+    expect(agy.cache.source).toBe("estimated");
+    expect(agy.cache.estimatedTurns).toBe(3);
+    expect(agy.cache.estimatedCachedInputTokens).toBeGreaterThan(0);
+
+    // Per-project analytics carries the exact same per-provider breakdown.
+    const projectByProvider = result.projects[0]?.analytics?.last30Days.byProvider ?? [];
+    expect(projectByProvider.map((entry) => entry.provider)).toEqual([
+      "claudeAgent",
+      "codex",
+      "antigravity",
+    ]);
+  });
+
+  it("uses a cache-reporting provider's observed direct cache ratio when estimating its unmeasured turns", () => {
+    const result = assembleProjectStatistics({
+      rows: {
+        projectIds: ["project-agy"],
+        threads: [
+          { ...baseThread, threadId: "t-measured", projectId: "project-agy" },
+          { ...baseThread, threadId: "t-unmeasured", projectId: "project-agy" },
+        ],
+        usage: [
+          usage({
+            threadId: "t-measured",
+            day: "2026-10-11",
+            provider: "antigravity",
+            providerInstanceId: "antigravity",
+            turns: 10,
+            inputTokens: 40_000,
+            cachedInputTokens: 960_000,
+            outputTokens: 10_000,
+          }),
+        ],
+        unmeasuredTurns: [
+          {
+            threadId: "t-unmeasured",
+            day: "2026-10-11",
+            providerHint: "antigravity",
+            isAutomated: 0,
+            turns: 20,
+            userChars: 4_000,
+            assistantChars: 40_000,
+          },
+        ],
+      },
+      attachmentBytes: () => 0,
+      nowEpochMs: now,
+    });
+
+    const agy = result.analytics?.last30Days.byProvider?.find(
+      (entry) => entry.provider === "antigravity",
+    );
+    expect(agy).toBeDefined();
+    const estTotalInput =
+      (agy?.cache.estimatedInputTokens ?? 0) +
+      (agy?.cache.estimatedCachedInputTokens ?? 0) +
+      (agy?.cache.estimatedCacheWriteTokens ?? 0);
+    const estHitRate =
+      estTotalInput > 0 ? (agy?.cache.estimatedCachedInputTokens ?? 0) / estTotalInput : 0;
+    // Observed direct ratio is 96%, so estimated multi-turn cache reuse stays well above the 75% fallback.
+    expect(estHitRate).toBeGreaterThan(0.85);
+  });
+});
+
 describe("attachmentBytesByThreadSegment", () => {
   it("groups stored files by the thread segment their names start with", () => {
     expect(

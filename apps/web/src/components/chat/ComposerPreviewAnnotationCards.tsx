@@ -3,7 +3,12 @@ import { Frame, MousePointerClick, Paintbrush, PenLine, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { ComposerImageAttachment } from "~/composerDraftStore";
-import { formatElementContextLabel, normalizeElementContextSelection } from "~/lib/elementContext";
+import { resolveWorkspaceRelativeFilePath } from "~/filePathDisplay";
+import {
+  formatElementContextLabel,
+  formatElementContextSourceLabel,
+  normalizeElementContextSelection,
+} from "~/lib/elementContext";
 import { cn } from "~/lib/utils";
 
 interface ComposerPreviewAnnotationCardsProps {
@@ -11,6 +16,8 @@ interface ComposerPreviewAnnotationCardsProps {
   images: ReadonlyArray<ComposerImageAttachment>;
   onRemove: (annotationId: string) => void;
   onExpandImage: (imageId: string) => void;
+  workspaceRoot?: string | null | undefined;
+  onOpenSourceFile?: ((relativePath: string, line?: number) => void) | undefined;
   className?: string;
 }
 
@@ -31,6 +38,8 @@ export function ComposerPreviewAnnotationCards({
   images,
   onRemove,
   onExpandImage,
+  workspaceRoot,
+  onOpenSourceFile,
   className,
 }: ComposerPreviewAnnotationCardsProps) {
   if (annotations.length === 0) return null;
@@ -42,7 +51,23 @@ export function ComposerPreviewAnnotationCards({
         const image = imagesById.get(annotation.id);
         const elementLabels = annotation.elements.flatMap((target) => {
           const context = normalizeElementContextSelection(target.element);
-          return context ? [{ id: target.id, label: formatElementContextLabel(context) }] : [];
+          if (!context) return [];
+          const resolvedSource =
+            context.source?.fileName && workspaceRoot && onOpenSourceFile
+              ? resolveWorkspaceRelativeFilePath(context.source.fileName, workspaceRoot)
+              : null;
+          const lineNumber = context.source?.lineNumber ?? resolvedSource?.line ?? null;
+          const sourceLabel = formatElementContextSourceLabel(context);
+          return [
+            {
+              id: target.id,
+              label: formatElementContextLabel(context),
+              sourceLabel,
+              openTarget: resolvedSource
+                ? { relativePath: resolvedSource.relativePath, line: lineNumber ?? undefined }
+                : null,
+            },
+          ];
         });
         return (
           <section
@@ -81,14 +106,30 @@ export function ComposerPreviewAnnotationCards({
               >
                 {elementLabels.length > 0 ? (
                   <div className="flex min-w-0 items-center gap-1">
-                    {elementLabels.slice(0, 2).map(({ id, label }) => (
-                      <span
-                        key={id}
-                        className="max-w-40 truncate font-mono text-[10px] text-foreground/65"
-                      >
-                        {label}
-                      </span>
-                    ))}
+                    {elementLabels.slice(0, 2).map(({ id, label, sourceLabel, openTarget }) =>
+                      openTarget && onOpenSourceFile ? (
+                        <button
+                          key={id}
+                          type="button"
+                          data-open-element-source={openTarget.relativePath}
+                          title={`Open ${openTarget.relativePath}${openTarget.line ? `:${openTarget.line}` : ""}`}
+                          className="max-w-44 cursor-pointer truncate font-mono text-[10px] text-foreground/75 underline-offset-2 hover:text-foreground hover:underline"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenSourceFile(openTarget.relativePath, openTarget.line);
+                          }}
+                        >
+                          {sourceLabel ? `${label} (${sourceLabel})` : label}
+                        </button>
+                      ) : (
+                        <span
+                          key={id}
+                          className="max-w-40 truncate font-mono text-[10px] text-foreground/65"
+                        >
+                          {label}
+                        </span>
+                      ),
+                    )}
                     {elementLabels.length > 2 ? (
                       <span className="text-[10px] text-muted-foreground">
                         +{elementLabels.length - 2}

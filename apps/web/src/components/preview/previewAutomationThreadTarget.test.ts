@@ -304,4 +304,61 @@ describe("resolvePreviewAutomationThreadTarget agent isolation", () => {
       tabId: undefined,
     });
   });
+
+  it("ignores broker-filled simulator reuse hints (tabIdExplicit: false) while keeping explicit simulator targeting", () => {
+    const simTab: PreviewSessionSnapshot = {
+      ...snapshot("tab-sim"),
+      simulator: {
+        platform: "ios",
+        deviceId: "SIM-1",
+        deviceName: "iPhone 17 Pro",
+        deviceKind: "phone",
+      },
+    };
+    const browserTab = snapshot("tab-web");
+    const combinedState: ThreadPreviewState = {
+      ...state("tab-web"),
+      sessions: { [simTab.tabId]: simTab, [browserTab.tabId]: browserTab },
+      hostedSessions: { [simTab.tabId]: simTab, [browserTab.tabId]: browserTab },
+    };
+    const previewByThreadKey = { [scopedThreadKey(requestThreadRef)]: combinedState };
+    const presentationsByRuntimeTabId = {
+      [previewRuntimeTabId(requestThreadRef, combinedState.serverEpoch, "tab-sim")]: presentation({
+        updatedAt: 2,
+      }),
+      [previewRuntimeTabId(requestThreadRef, combinedState.serverEpoch, "tab-web")]: presentation({
+        updatedAt: 1,
+      }),
+    };
+
+    // Implicit broker hint pointing to a simulator tab must fall through to the visible browser tab.
+    expect(
+      resolvePreviewAutomationThreadTarget({
+        environmentId,
+        requestThreadRef,
+        requestedTabId: PreviewTabId.make("tab-sim"),
+        tabIdExplicit: false,
+        previewByThreadKey,
+        presentationsByRuntimeTabId,
+      }),
+    ).toEqual({
+      threadRef: requestThreadRef,
+      tabId: PreviewTabId.make("tab-web"),
+    });
+
+    // Explicit caller tabId (e.g. remote viewer streaming) still targets the simulator tab.
+    expect(
+      resolvePreviewAutomationThreadTarget({
+        environmentId,
+        requestThreadRef,
+        requestedTabId: PreviewTabId.make("tab-sim"),
+        tabIdExplicit: true,
+        previewByThreadKey,
+        presentationsByRuntimeTabId,
+      }),
+    ).toEqual({
+      threadRef: requestThreadRef,
+      tabId: PreviewTabId.make("tab-sim"),
+    });
+  });
 });

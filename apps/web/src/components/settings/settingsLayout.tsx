@@ -30,15 +30,19 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <section {...sectionProps} className={cn("space-y-3", className)}>
-      <div className="flex min-h-8 items-center justify-between gap-4 px-3 sm:px-4">
-        <h2 className="flex items-center gap-2 text-lg font-semibold tracking-[-0.025em] text-foreground">
+    <section {...sectionProps} className={cn("space-y-2.5", className)}>
+      <div className="flex min-h-7 items-center justify-between gap-4 px-1">
+        <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-foreground [&>svg]:size-4 [&>svg]:text-gold-600 dark:[&>svg]:text-gold-400">
           {icon}
           {title}
         </h2>
-        <div className="flex min-h-7 min-w-7 items-center justify-end">{headerAction}</div>
+        {headerAction ? (
+          <div className="flex min-h-7 items-center justify-end">{headerAction}</div>
+        ) : null}
       </div>
-      <div className="relative space-y-1 overflow-visible text-foreground">{children}</div>
+      <div className="settings-section-body relative overflow-visible text-foreground">
+        {children}
+      </div>
     </section>
   );
 }
@@ -65,24 +69,24 @@ export function SettingsRow({
       // Search deep-links land on this id; rows with JSX titles pass one explicitly.
       id={typeof title === "string" ? settingsRowAnchor(title) : undefined}
       {...rowProps}
-      className={cn(
-        "settings-row rounded-xl px-3 sm:px-4",
-        children ? "pt-3 pb-1" : "py-3",
-        className,
-      )}
+      className={cn("settings-row px-3.5 sm:px-4", children ? "pt-3 pb-2" : "py-3", className)}
     >
-      <div className="flex flex-col gap-3 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)] sm:items-center sm:gap-8">
-        <div className="min-w-0 flex-1 space-y-1">
+      <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)] sm:items-center sm:gap-6">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex min-h-5 items-center gap-1.5">
-            <h3 className="text-sm font-medium tracking-[-0.005em] text-foreground">{title}</h3>
-            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
-              {resetAction}
-            </span>
+            <h3 className="text-[13.5px] font-medium leading-snug tracking-[-0.005em] text-foreground">
+              {title}
+            </h3>
+            {resetAction ? (
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                {resetAction}
+              </span>
+            ) : null}
           </div>
-          <p className="max-w-xl text-[13px] leading-[1.45] text-muted-foreground/80">
+          <p className="max-w-xl text-[12.5px] leading-[1.45] text-muted-foreground">
             {description}
           </p>
-          {status ? <div className="pt-0.5 text-xs text-muted-foreground">{status}</div> : null}
+          {status ? <div className="pt-1 text-xs text-muted-foreground">{status}</div> : null}
         </div>
         {control ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -127,8 +131,8 @@ export function SettingsPageContainer({
   className?: string;
 }) {
   return (
-    <div className="settings-page-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto px-4 pt-10 pb-7 sm:px-8 sm:pt-12 sm:pb-10">
-      <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-12", className)}>
+    <div className="settings-page-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto px-4 pt-5 pb-8 sm:px-7 sm:pt-6 sm:pb-10">
+      <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-7", className)}>
         {children}
       </div>
     </div>

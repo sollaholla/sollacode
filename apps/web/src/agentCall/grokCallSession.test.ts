@@ -138,7 +138,7 @@ describe("Grok call session", () => {
     const opened = await f.start();
     expect(f.calls[0]).toEqual({
       path: AGENT_CALL_GROK_SESSION_PATH,
-      body: { callId: "call-1", history: [] },
+      body: { callId: "call-1", history: [], attemptId: expect.any(String) },
     });
     expect(opened).toEqual({
       value: "xai-secret",

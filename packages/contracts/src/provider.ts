@@ -128,6 +128,19 @@ export const ProviderSendTurnInput = Schema.Struct({
   isSideChat: Schema.optionalKey(Schema.Boolean),
   autoCompactionThresholdPercentage: Schema.optional(AutoCompactionThresholdPercentage),
   tokenOptimizerEnabled: Schema.optional(Schema.Boolean),
+  /**
+   * The start of the message as it was written, before any text Solla puts
+   * around it (agent rules, side-chat context, host tool instructions, a
+   * handoff digest). For judging the message, never for sending: `input` is
+   * what the provider receives.
+   */
+  messageText: Schema.optional(Schema.String),
+  /**
+   * Compact the session's history before this message is delivered, because
+   * its prompt cache has lapsed and the history is large. Claude only; other
+   * adapters ignore it.
+   */
+  compactBeforeSend: Schema.optional(Schema.Boolean),
 });
 export type ProviderSendTurnInput = typeof ProviderSendTurnInput.Type;
 

@@ -145,5 +145,11 @@ describe("host status text", () => {
     expect(isSameHostStatus(status, { state: "interrupted", reason: "capture-interrupted" })).toBe(
       false,
     );
+    expect(
+      isSameHostStatus(
+        { state: "interrupted", reason: "secure-desktop" },
+        { state: "interrupted", reason: "secure-desktop", secureDesktopPrompt: true },
+      ),
+    ).toBe(false);
   });
 });

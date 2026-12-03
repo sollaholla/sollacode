@@ -1,3 +1,4 @@
+import { DESKTOP_PERMISSIONS_ONBOARDING_VERSION } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { DesktopPermissionsSnapshotSchema } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -63,9 +64,12 @@ describe("desktop permissions IPC", () => {
         .pipe(Effect.flatMap(decodePermissionsSnapshot));
       const settings = yield* DesktopAppSettings.DesktopAppSettings;
 
-      assert.equal(snapshot.onboardingVersion, 1);
+      assert.equal(snapshot.onboardingVersion, DESKTOP_PERMISSIONS_ONBOARDING_VERSION);
       assert.isFalse(snapshot.onboardingRequired);
-      assert.equal((yield* settings.get).permissionSetupVersion, 1);
+      assert.equal(
+        (yield* settings.get).permissionSetupVersion,
+        DESKTOP_PERMISSIONS_ONBOARDING_VERSION,
+      );
     }).pipe(Effect.provide(unsupportedPlatformLayer)),
   );
 

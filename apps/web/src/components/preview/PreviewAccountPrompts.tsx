@@ -133,6 +133,52 @@ export function PreviewAccountPrompts(props: {
           case "use-account":
             return <UseAccountPrompt key={prompt.id} prompt={prompt} />;
           case "fill-saved":
+            if (prompt.choices && prompt.choices.length > 1) {
+              return (
+                <PromptBar
+                  key={prompt.id}
+                  icon={<KeyRoundIcon />}
+                  title="Choose a saved login to fill"
+                  detail={siteOf(prompt.origin)}
+                >
+                  <div className="flex w-full flex-col gap-1">
+                    {prompt.choices.map((choice) => {
+                      const host = siteOf(prompt.origin).toLowerCase();
+                      const label = choice.label?.trim() ?? "";
+                      const showLabel =
+                        label.length > 0 &&
+                        label.toLowerCase() !== host &&
+                        label.toLowerCase() !== choice.username.trim().toLowerCase();
+                      const display = showLabel
+                        ? choice.username
+                          ? `${label} · ${choice.username}`
+                          : label
+                        : choice.username || label || "Saved login";
+                      return (
+                        <Button
+                          key={choice.promptId}
+                          size="sm"
+                          variant="outline"
+                          className="h-7 w-full justify-between px-2 text-xs"
+                          onClick={() => answer(choice.promptId, "accept")}
+                        >
+                          <span className="min-w-0 truncate">{display}</span>
+                          <span className="shrink-0 text-primary">Fill</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={compact}
+                    onClick={() => answer(prompt.id, "dismiss")}
+                  >
+                    Not now
+                  </Button>
+                </PromptBar>
+              );
+            }
             return (
               <PromptBar
                 key={prompt.id}

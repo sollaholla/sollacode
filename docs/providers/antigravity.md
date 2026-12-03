@@ -6,10 +6,14 @@ The driver reads the executable version and available models from the installed 
 
 ## Supported behavior
 
-- Text prompts, streamed assistant output, and tool activity.
-- Native conversation resume across turns using the CLI's conversation ID.
-- Plan and build interaction modes, with full-access permission bypass only when the thread explicitly selects full access.
-- Turn interruption and session shutdown. Solla owns the spawned child and forces termination after a two-second graceful shutdown window.
+- Text prompts, streamed assistant output, native image attachments, and tool activity.
+- Persistent `agy acp --stdio` sessions across consecutive turns, skipping per-turn startup overhead and keeping the CLI's workspace, subagents, background tasks, and conversation warm.
+- In-session model, effort (`low`, `medium`, `high`, `xhigh`), and mode (`plan`, `auto`, `accept-edits`, `default`) switching via ACP `session/set_config_option` / `session/set_model` without restarting the process.
+- Native mid-turn live steering via concurrent `session/prompt` and in-process turn cancellation via `session/cancel`, both keeping the `agy acp` server alive so AGY does not restart or inject server-restart notices into Gemini's context.
+- Background task tracking across `run_command` (`local_bash`), `schedule` timers/crons (`local_monitor`), `run_workflow` (`local_agent`), and `invoke_subagent` (`local_agent`), including live subagent tool/token progress, post-turn reactive wakeups surfaced as synthetic turns, session reaper protection via `activeBackgroundTaskCount`, and per-task Stop (targeted POSIX process-group kill for background commands; warm in-process `session/cancel` fallback for timers, workflows, and subagents).
+- Interactive tool approvals via ACP `session/request_permission` when not in full-access mode, with `--dangerously-skip-permissions` only when the thread explicitly selects full access.
+- Native conversation resume via ACP `session/resume` (without history replay) when recovering after an unexpected exit, changing working directory or access mode, or resuming across restarts.
+- Session shutdown via ACP `session/close` followed by graceful `stdin` closure, settling interrupted turns even under a caller timeout and escalating to forced termination only when a child ignores cancellation or graceful shutdown.
 
 ## Accounts and effort
 
@@ -27,11 +31,31 @@ The account runner and grouped model selection have focused fixture tests agains
 
 ## Transport limits
 
-The current headless adapter does not support image attachments, live steering, per-task stop, provider-native fork or rollback, interactive approval replies, or auxiliary text generation. The driver advertises these limits through capabilities instead of claiming unsupported operations work.
+The ACP adapter does not support provider-native fork or rollback or structured user-input prompts. Auxiliary text generation (suggested follow-ups, Spark summaries, commit/PR writing, thread titles, voice correction, and plan refresh) runs through `agy` `stream-json` with `--disable-slash-commands`, `--json-schema`, and stdin NDJSON prompts (defaulting to `gemini-3.8-flash-low`, with POSIX `--log-file /dev/stderr` 429 fail-fast). The driver advertises these capabilities directly.
 
-Follow-ups wait for the active turn to finish because AGY cannot accept live steering. On macOS and Linux, Solla captures AGY's native diagnostic stream and ends the turn when Google explicitly rejects a model request with `RESOURCE_EXHAUSTED (429)`, instead of leaving the client showing Working throughout AGY's hidden retries. This detection does not infer rejection from a quota percentage. Windows does not yet redirect the native log and can still wait for AGY's terminal result. The prompt identifies the project directory explicitly because native command tools otherwise default to AGY's scratch directory. Delivery is acknowledged only after AGY's `user_input` receipt supplies the native conversation cursor.
+Solla passes attached images to AGY as native ACP image blocks (`type: "image"`). Mid-turn replies steer the running turn over the same `agy acp` session via concurrent `session/prompt`, and Stop cancels in-process via `session/cancel` without killing the process. On macOS and Linux, Solla captures AGY's native diagnostic stream (`--log-file /dev/stderr`) and ends the turn when Google explicitly rejects a model request with `RESOURCE_EXHAUSTED (429)`, instead of leaving the client showing Working throughout AGY's hidden retries. This detection does not infer rejection from a quota percentage. Windows does not yet redirect the native log and can still wait for AGY's terminal result. The prompt identifies the project directory explicitly because native command tools otherwise default to AGY's scratch directory.
 
-Solla does not currently inject its thread-scoped MCP tools into `agy`. Existing CLI MCP configuration remains under the CLI's own control. Workflows requiring Solla's agent workspace, collaboration, or artifact MCP tools should use a provider with that integration.
+`agy` has no MCP connection to Solla. It reaches Solla's thread-scoped tools through the private shell client every non-native adapter is given (see [Providers](../architecture/providers.md)), by running it with `run_command`. Existing CLI MCP configuration remains under the CLI's own control.
+
+## Tool activity
+
+`packages/shared/src/antigravityTools.ts` is the one place that knows AGY's tool shapes: its tool names, the PascalCase argument keys, and the report it wraps around output (`Created At`, `Completed At`, `Command exited with code N.`, `Command output:`, and a truncation notice for long output). The runtime mapper uses it to record a command as `command_execution` with its command line and clean output, an edit as `file_change` with its path, a raster image read (`read_file` or `view_file`) as `image_view` so every client previews the picture inline, and a call to the shell client as `mcp_tool_call` titled `t3-code · <tool>` with the tool's reply read out of its JSON envelope. A command counts as one call when, read with a small quote-aware shell splitter, it does exactly one thing besides `cd`, `mkdir -p` and the client's own `describe`/`list`; a reply that was piped or redirected is kept as the filter printed it. Anything else (several calls, other commands alongside, `||`, here-documents, command substitution) stays a command. Measured against 76 stored helper commands on 2026-11-19, 41 read as a single call and the rest were scripts. Clients and snapshot projection run rows stored by older builds through the same function. It is idempotent and returns anything it does not recognise unchanged.
+
+### Thinking
+
+The stream carries reply text and tool calls but no thinking: the CLI's step struct has a `thinking` field, yet no frame sent one in any turn recorded after 0.1.917 started reading it. The thinking is in the transcript the CLI keeps beside each conversation, `<home>/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript_full.jsonl`: one JSON line per finished step, appended as the turn runs, where a `PLANNER_RESPONSE` line holds that step's `thinking` (verified against 1.5.12; step numbers match the stream's `step_index`).
+
+The adapter notes the file's size before a turn starts, reads what is appended once a second and once more as the turn ends, and publishes each thought as a folded reasoning row. Reads are bounded to 1 MiB, only complete lines are parsed, and a line longer than a read is stepped past. A thought carries its step's own start time, so it sits above what the step went on to say and do. The stream reader stays in place for a CLI build that does send thinking, and a step is never published twice.
+
+### Live command output
+
+The stream reports a command when it starts and again when it ends, and nothing in between. Once a command outlives the CLI's short wait, AGY writes its output as it arrives to `<home>/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/tasks/task-<step index>.log` (verified against 1.5.12: the number is the step's `step_index`). While a `run_command` step is active the adapter checks that file once a second and republishes the command's row with the last lines when they change, at most every two seconds in the command's first minute and every five after.
+
+- The path is built from the conversation id and step index Solla holds, never from text the CLI printed. The id must be a plain token and the index a non-negative integer.
+- Each read takes at most the last 8 KB; the published tail is at most 14 lines and 2,000 characters, with colour codes removed.
+- The running row keeps one event id and timestamp, so every update replaces it. The tail travels in `data.output` with `data.live: true`, because stored `detail` is cut to 180 characters.
+- Nothing live is published after the step's `DONE` frame or once the turn is interrupted.
+- A command that never gets a log (a short one, or a CLI that moves the file) simply has no live output.
 
 The integration was exercised against `agy` 1.1.24 with `gemini-3.8-flash-low`. Two real turns through the production web client retained conversation context and returned the session to ready after each turn. The adapter also has a separate opt-in live resume test. These checks ran on macOS; they do not establish Windows runtime behavior or replace verification of a new packaged release.
 

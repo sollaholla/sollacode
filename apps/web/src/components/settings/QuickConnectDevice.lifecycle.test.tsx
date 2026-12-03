@@ -5,12 +5,18 @@ import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { AuthPairingCredentialResult } from "@t3tools/contracts";
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), revoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  revoke: vi.fn(),
+  confirmSensitiveReveal: vi.fn<() => Promise<boolean>>(),
+}));
 vi.mock("../../environments/primary", () => ({
   createServerPairingCredential: mocks.create,
   revokeServerPairingLink: mocks.revoke,
 }));
-vi.mock("./RedactedSensitiveText", () => ({ confirmSensitiveReveal: () => true }));
+vi.mock("./RedactedSensitiveText", () => ({
+  confirmSensitiveReveal: mocks.confirmSensitiveReveal,
+}));
 import { QuickConnectDevice } from "./QuickConnectDevice";
 
 let root: Root;
@@ -37,6 +43,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.create.mockReset();
   mocks.revoke.mockReset().mockResolvedValue(undefined);
+  mocks.confirmSensitiveReveal.mockReset().mockResolvedValue(true);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -57,6 +64,34 @@ afterEach(async () => {
 });
 
 describe("QuickConnectDevice link lifecycle", () => {
+  it("waits for confirmation before opening the QR dialog or creating a pairing link", async () => {
+    let resolveConfirm!: (confirmed: boolean) => void;
+    mocks.confirmSensitiveReveal.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve;
+      }),
+    );
+    mocks.create.mockResolvedValueOnce(credential());
+
+    await click("Show QR code");
+    expect(mocks.confirmSensitiveReveal).toHaveBeenCalledTimes(1);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Connect another device");
+
+    await act(async () => resolveConfirm(true));
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Connect another device");
+    expect(document.querySelector("textarea")?.value).toContain("secret-first");
+  });
+
+  it("stays closed and creates no link when confirmation is declined", async () => {
+    mocks.confirmSensitiveReveal.mockResolvedValueOnce(false);
+    await click("Show QR code");
+    expect(mocks.confirmSensitiveReveal).toHaveBeenCalledTimes(1);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Connect another device");
+  });
+
   it("replaces an expired QR with a clear recovery action", async () => {
     mocks.create.mockResolvedValueOnce(credential()).mockResolvedValueOnce(credential("second"));
     await click("Show QR code");

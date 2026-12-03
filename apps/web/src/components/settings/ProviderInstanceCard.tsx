@@ -27,6 +27,15 @@ import {
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { normalizeProviderAccentColor } from "../../providerInstances";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -48,6 +57,7 @@ import {
   describeProviderStatus,
   describeProviderUpdateOutcome,
   getProviderInstallPresentation,
+  getProviderUninstallPresentation,
   getProviderVersionAdvisoryPresentation,
   PROVIDER_STATUS_STYLES,
   getProviderSummary,
@@ -56,6 +66,7 @@ import {
 } from "./providerStatus";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
+import { ProviderUninstallSection } from "./ProviderUninstallSection";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -390,6 +401,15 @@ interface ProviderInstanceCardProps {
   readonly isUpdating?: boolean | undefined;
   readonly onRunInstall?: (() => void) | undefined;
   readonly isInstalling?: boolean | undefined;
+  /** Runs the uninstall the server planned; omitted where it cannot be offered. */
+  readonly onRunUninstall?: (() => void) | undefined;
+  readonly isUninstalling?: boolean | undefined;
+  /** The computer this provider's CLI is on, for the uninstall confirmation. */
+  readonly hostLabel?: string | null | undefined;
+  /** True when another account of this same provider driver already reports the CLI installed. */
+  readonly driverInstalled?: boolean | undefined;
+  /** Total configured accounts sharing this provider driver on this host. */
+  readonly sharedAccountCount?: number | undefined;
   /** Account-scoped usage details, revealed by the Usage toggle. */
   readonly usage?: ReactNode | undefined;
   /** Compact usage figure shown in the header row next to the Usage toggle. */
@@ -441,6 +461,11 @@ export function ProviderInstanceCard({
   isUpdating = false,
   onRunInstall,
   isInstalling = false,
+  onRunUninstall,
+  isUninstalling = false,
+  hostLabel,
+  driverInstalled = false,
+  sharedAccountCount = 1,
   usage,
   usageBadge,
   apiKeyAccounts,
@@ -497,18 +522,23 @@ export function ProviderInstanceCard({
     .map(([label]) => label);
   const updateOutcome = describeProviderUpdateOutcome(liveProvider?.updateState);
   const updateCommand = versionAdvisory?.updateCommand ?? null;
-  const installOffer = getProviderInstallPresentation(liveProvider);
+  const installOffer = getProviderInstallPresentation(liveProvider, { driverInstalled });
   const installOutcome = describeProviderUpdateOutcome(liveProvider?.installState);
+  const uninstallPlan = getProviderUninstallPresentation(liveProvider);
+  const uninstallOutcome = describeProviderUpdateOutcome(liveProvider?.uninstallState);
   const detailsId = `provider-instance-${instanceId}-details`;
   const usageId = `${detailsId}-usage`;
   // Usage starts folded: the header badge carries the headline number.
   const [usageOpen, setUsageOpen] = useState(false);
+  const [removeAccountConfirmOpen, setRemoveAccountConfirmOpen] = useState(false);
   const FallbackIconComponent = driverOption?.icon;
   const displayName =
     instance.displayName?.trim() ||
     liveProvider?.displayName?.trim() ||
     driverOption?.label ||
     String(instance.driver);
+  const cliName =
+    driverOption?.label || liveProvider?.displayName?.trim() || String(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const { copyToClipboard } = useCopyToClipboard<{ providerName: string }>({
     onCopy: ({ providerName }) => {
@@ -661,14 +691,14 @@ export function ProviderInstanceCard({
                   size="icon-xs"
                   variant="ghost"
                   className="size-5 rounded-sm p-0 text-muted-foreground hover:text-destructive"
-                  onClick={onDelete}
-                  aria-label={`Delete provider instance ${instanceId}`}
+                  onClick={() => setRemoveAccountConfirmOpen(true)}
+                  aria-label={`Remove ${displayName} account`}
                 >
                   <Trash2Icon className="size-3" />
                 </Button>
               }
             />
-            <TooltipPopup side="top">Delete instance</TooltipPopup>
+            <TooltipPopup side="top">Remove account</TooltipPopup>
           </Tooltip>
         </span>
       ) : null}
@@ -727,12 +757,7 @@ export function ProviderInstanceCard({
 
   return (
     <div
-      className={cn(
-        "rounded-xl transition-colors",
-        // An open card stacks six sections; without an edge it ran straight
-        // into the next provider's row four pixels below.
-        isExpanded ? "bg-muted/15 ring-1 ring-border/60" : "hover:bg-muted/20",
-      )}
+      className={cn("transition-colors", isExpanded ? "bg-muted/15" : "hover:bg-surface-hover/40")}
       data-expanded={isExpanded ? "true" : undefined}
     >
       <div className={ITEM_ROW_CLASSNAME}>
@@ -772,8 +797,8 @@ export function ProviderInstanceCard({
                           Install {displayName}
                         </p>
                         <p className="text-xs leading-snug text-muted-foreground">
-                          Solla Code runs this on the environment host. The CLI still needs its own
-                          sign-in afterwards.
+                          Solla Code runs this on the environment host and enables the provider once
+                          installed. The CLI still needs its own sign-in afterwards.
                         </p>
                       </div>
                       {installOutcome ? (
@@ -1106,9 +1131,71 @@ export function ProviderInstanceCard({
                 </p>
               </div>
             )}
+
+            {onDelete ? (
+              <div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">Remove account</div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Removes {displayName} from Solla Code. The {cliName} CLI and your other{" "}
+                      {cliName} accounts are kept.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => setRemoveAccountConfirmOpen(true)}
+                  >
+                    Remove account…
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {uninstallPlan && onRunUninstall ? (
+              <ProviderUninstallSection
+                displayName={displayName}
+                cliName={cliName}
+                sharedAccountCount={sharedAccountCount}
+                hostLabel={hostLabel ?? null}
+                plan={uninstallPlan}
+                outcome={uninstallOutcome}
+                isUninstalling={isUninstalling}
+                onRunUninstall={onRunUninstall}
+              />
+            ) : null}
           </div>
         </CollapsibleContent>
       </Collapsible>
+
+      {onDelete ? (
+        <AlertDialog open={removeAccountConfirmOpen} onOpenChange={setRemoveAccountConfirmOpen}>
+          <AlertDialogPopup>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Remove {displayName}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This removes the {displayName} account from Solla Code settings. The {cliName} CLI
+                on {hostLabel ?? "this computer"} and your other {cliName} accounts are kept.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setRemoveAccountConfirmOpen(false);
+                  onDelete();
+                }}
+              >
+                Remove account
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogPopup>
+        </AlertDialog>
+      ) : null}
     </div>
   );
 }

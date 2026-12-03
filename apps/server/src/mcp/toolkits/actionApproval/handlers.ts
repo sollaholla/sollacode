@@ -1,9 +1,9 @@
-import { isOrchestratorThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { actionApprovalFingerprint } from "@t3tools/shared/actionApproval";
 
+import { agentModeAnswersEnabled } from "../../../agentMode/agentModeSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ActionApprovalBroker from "./ActionApprovalBroker.ts";
@@ -40,6 +40,26 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
     });
   }
 
+  // Full access means the person already said yes to everything this chat
+  // does, whatever its interaction mode, so no card asks them again.
+  if (thread.value.runtimeMode === "full-access") {
+    return {
+      status: "approved" as const,
+      approvalMode: "full-access" as const,
+    };
+  }
+
+  // Agent mode stands in for the person on everything its chat does, including
+  // work another chat started or messaged into. This is decided here, on the
+  // server, so an approval never waits for a client to have the chat open.
+  // Only while the person lets Agent mode answer for them (Settings).
+  if (thread.value.interactionMode === "agent" && (yield* agentModeAnswersEnabled)) {
+    return {
+      status: "approved" as const,
+      approvalMode: "agent" as const,
+    };
+  }
+
   const getTurnTrigger = projection.getTurnTrigger;
   if (getTurnTrigger === undefined) {
     return yield* new ActionApprovalOperationFailedError({
@@ -54,23 +74,6 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
         }),
     ),
   );
-  // Agent mode stands in for the person only on work the person started. Work
-  // another chat started or joined (delegated work, or a workspace_consult
-  // message, even one steered into the person's running turn) asks the person.
-  // The orchestrator speaks for the person, and a side chat stands for its own
-  // family, so the trigger already resolves both to whoever they answer to.
-  const startedByAnotherChat = Option.match(trigger, {
-    onNone: () => false,
-    onSome: ({ senderThreadId, delegationId }) =>
-      delegationId !== null || (senderThreadId !== null && !isOrchestratorThreadId(senderThreadId)),
-  });
-
-  if (thread.value.interactionMode === "agent" && !startedByAnotherChat) {
-    return {
-      status: "approved" as const,
-      approvalMode: "agent" as const,
-    };
-  }
 
   const fingerprint = actionApprovalFingerprint(input);
   const broker = yield* ActionApprovalBroker.ActionApprovalBroker;

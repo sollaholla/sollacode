@@ -1,8 +1,10 @@
 import {
+  ApprovalRequestId,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
   agentCallRoutePath,
   type AgentCall,
+  type AgentCallRequestTarget,
   type EnvironmentId,
   type OrchestrationEvent,
   type ThreadId,
@@ -12,27 +14,33 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { WebPush, type PushAttention } from "../notifications/WebPush.ts";
+import { agentModeAnswersEvent } from "../agentMode/AgentModeAnswerReactor.ts";
 import { pushActionForEvent } from "../notifications/WebPushReactor.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
-import { isActionApprovalRequest, requestText } from "./AgentCallLive.ts";
+import { isActionApprovalRequest, requestText, voiceAnswerableRequest } from "./AgentCallLive.ts";
 import {
   AgentCalls,
   MISSED_CALL_NOTIFICATION_PREFIX,
+  type AgentCallInputTarget,
   type AgentCallRingReason,
   type AgentCallTransition,
 } from "./AgentCalls.ts";
 import { resolveOwningVmAgent } from "./owningAgent.ts";
+import { parseContactChangeRequest } from "@t3tools/shared/contactChangeRequest";
+import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPrompt";
 import { isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
-import { VmAgentWorkspace } from "./VmAgentWorkspace.ts";
+import { VmAgentWorkspace, type VmAgentBlockerEvent } from "./VmAgentWorkspace.ts";
 
 /** A request older than this is a replay (a restart, a reconnect), not something to ring for. */
 const LIVE_REQUEST_MAX_AGE_MS = 2 * 60_000;
+const decodeRequestId = Schema.decodeUnknownOption(Schema.Struct({ requestId: ApprovalRequestId }));
 
 const REASON_TEXT: Record<AgentCall["reason"], string> = {
   user: "Calling.",
@@ -48,7 +56,11 @@ export type AgentCallTrigger =
         readonly threadId: ThreadId;
         readonly key: string;
         readonly reason: AgentCallRingReason;
+        readonly inputTarget?: AgentCallInputTarget;
+        readonly requestTarget?: AgentCallRequestTarget;
         readonly topic: string;
+        /** The request's whole text, which the topic cuts short. */
+        readonly context: string;
         readonly createdAt: string;
       };
     }
@@ -66,15 +78,42 @@ export function agentCallTriggerForEvent(
   if (action === null || event.type !== "thread.activity-appended") return null;
   if ("cancel" in action) return { cancel: action.cancel };
   const { activity, threadId } = event.payload;
+  const responseApproval = parseResponseApprovalPrompt(activity.payload);
+  const reason =
+    activity.kind === "approval.requested" ||
+    isActionApprovalRequest(activity) ||
+    responseApproval !== null
+      ? "approval"
+      : "question";
+  const question =
+    reason === "question" && parseContactChangeRequest(activity.payload) === null
+      ? voiceAnswerableRequest(activity, null)
+      : null;
+  const requestId =
+    responseApproval || activity.kind === "user-input.requested"
+      ? (question?.requestId ?? Option.getOrNull(decodeRequestId(activity.payload))?.requestId)
+      : question?.requestId;
   return {
     ring: {
       threadId,
       key: action.publish.key,
-      reason:
-        activity.kind === "approval.requested" || isActionApprovalRequest(activity)
-          ? "approval"
-          : "question",
+      reason,
+      ...(question
+        ? {
+            inputTarget: { threadId, requestId: ApprovalRequestId.make(question.requestId) },
+          }
+        : {}),
+      ...(requestId
+        ? {
+            requestTarget: {
+              kind: "input",
+              threadId,
+              requestId: ApprovalRequestId.make(requestId),
+            },
+          }
+        : {}),
       topic: requestText(activity).slice(0, 500),
+      context: requestText(activity),
       createdAt: activity.createdAt,
     },
   };
@@ -112,7 +151,7 @@ export function agentCallPushActions(
   input: { readonly environmentId: EnvironmentId; readonly agentName: string },
 ): ReadonlyArray<{ readonly publish: PushAttention } | { readonly cancel: string }> {
   const { call, previous } = transition;
-  if (call.direction !== "incoming") return [];
+  if (call.direction !== "incoming" || call.composerThreadId !== undefined) return [];
   const key = `call:${call.callId}`;
   const body = call.topic ?? REASON_TEXT[call.reason];
   if (previous === null && call.status === "ringing")
@@ -199,6 +238,7 @@ export const AgentCallReactorLive = Layer.effectDiscard(
         if (
           call.direction === "incoming" &&
           call.status === "missed" &&
+          call.composerThreadId === undefined &&
           !isOrchestratorCaller(call.vmAgentId)
         ) {
           // The inbox keeps the missed call after the in-memory record is
@@ -230,23 +270,36 @@ export const AgentCallReactorLive = Layer.effectDiscard(
     );
 
     yield* Effect.acquireRelease(
-      workspace.subscribeBlockers((event) => {
-        const key = `blocker:${event.blocker.blockerId}`;
-        if (event.type === "resolved") return calls.cancelByKey(key);
-        if (!event.created) return Effect.void;
-        const detail = event.blocker.detail.trim();
-        return calls
-          .ring({
+      workspace.subscribeBlockers(
+        Effect.fn("AgentCalls.onBlocker")(function* (event: VmAgentBlockerEvent) {
+          const key = `blocker:${event.blocker.blockerId}`;
+          if (event.type === "resolved") return yield* calls.cancelByKey(key);
+          if (!event.created) return;
+          const agent = yield* agents
+            .getById(event.blocker.vmAgentId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const threadId = Option.getOrNull(agent)?.threadId;
+          const detail = event.blocker.detail.trim();
+          const reason = detail ? `${event.blocker.title} — ${detail}` : event.blocker.title;
+          yield* calls.ring({
             vmAgentId: event.blocker.vmAgentId,
             reason: "blocker",
-            topic: (detail ? `${event.blocker.title} — ${detail}` : event.blocker.title).slice(
-              0,
-              500,
-            ),
+            topic: reason.slice(0, 500),
+            context: reason,
             key,
-          })
-          .pipe(Effect.asVoid);
-      }),
+            ...(threadId
+              ? {
+                  requestTarget: {
+                    kind: "blocker",
+                    threadId,
+                    blockerId: event.blocker.blockerId,
+                    title: event.blocker.title,
+                  },
+                }
+              : {}),
+          });
+        }),
+      ),
       (unsubscribe) => Effect.sync(unsubscribe),
     );
 
@@ -257,6 +310,8 @@ export const AgentCallReactorLive = Layer.effectDiscard(
             const trigger = agentCallTriggerForEvent(event, environmentId);
             if (trigger === null) return;
             if ("cancel" in trigger) return yield* calls.cancelByKey(trigger.cancel);
+            // Agent mode answers this one itself; ringing would ask for nothing.
+            if (yield* agentModeAnswersEvent(event)) return;
             const now = DateTime.toEpochMillis(yield* DateTime.now);
             if (now - Date.parse(trigger.ring.createdAt) > LIVE_REQUEST_MAX_AGE_MS) return;
             const owner = yield* resolveOwningVmAgent({
@@ -267,9 +322,13 @@ export const AgentCallReactorLive = Layer.effectDiscard(
             if (Option.isNone(owner)) return;
             yield* calls.ring({
               vmAgentId: owner.value.vmAgentId,
+              threadId: trigger.ring.threadId,
               reason: trigger.ring.reason,
               topic: trigger.ring.topic,
+              context: trigger.ring.context,
               key: trigger.ring.key,
+              ...(trigger.ring.inputTarget ? { inputTarget: trigger.ring.inputTarget } : {}),
+              ...(trigger.ring.requestTarget ? { requestTarget: trigger.ring.requestTarget } : {}),
             });
           },
           Effect.ignoreCause({ log: true }),

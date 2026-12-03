@@ -5,12 +5,20 @@ import { TOUCH_TAP_GRACE_MS } from "../remoteControl/touchActionMenu";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId, type PreviewRemoteFrameEvent } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  PreviewRemoteInputAction,
+  ThreadId,
+  type PreviewRemoteFrameEvent,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import type { RemoteFrameDraw } from "@t3tools/client-runtime/preview/remote-frame-feed";
 import * as Cause from "effect/Cause";
 import { RemoteBrowserFrame } from "./RemoteBrowserFrame";
 import type { createRemotePreviewMedia } from "./remoteMedia/remotePreviewMedia";
 import { isPreviewFocused } from "~/lib/previewFocus";
+
+const decodeRemoteInputAction = Schema.decodeUnknownSync(PreviewRemoteInputAction);
 
 function deferred<A>() {
   let resolve!: (value: A) => void;
@@ -240,6 +248,54 @@ describe("remote browser frame availability", () => {
     }
   });
 
+  it("forwards physical Space presses as the named Space key and prevents local scrolling", async () => {
+    mocks.mediaSupported = true;
+    mocks.input.mockResolvedValue({ _tag: "Success", value: { deliveredAt: "now" } });
+    await render();
+    await act(async () => mocks.mediaOptions?.onPicture({ width: 1_600, height: 900 }));
+    const surface = container.querySelector('[role="application"]') as HTMLDivElement;
+    surface.focus();
+
+    const spaceEvent = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      surface.dispatchEvent(spaceEvent);
+    });
+    expect(spaceEvent.defaultPrevented).toBe(true);
+    expect(mocks.input).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ action: { kind: "press", key: "Space" } }),
+      }),
+    );
+    const dispatchedAction = (
+      mocks.input.mock.calls[0]?.[0] as { input: { action: unknown } } | undefined
+    )?.input.action;
+    expect(decodeRemoteInputAction(dispatchedAction)).toEqual({
+      kind: "press",
+      key: "Space",
+    });
+
+    mocks.input.mockClear();
+    const legacySpaceEvent = new KeyboardEvent("keydown", {
+      key: "Spacebar",
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      surface.dispatchEvent(legacySpaceEvent);
+    });
+    expect(legacySpaceEvent.defaultPrevented).toBe(true);
+    expect(mocks.input).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ action: { kind: "press", key: "Space" } }),
+      }),
+    );
+  });
+
   it("shows the tap immediately and removes only its dot when input is acknowledged, before recapture", async () => {
     const input = deferred<{ _tag: "Success"; value: { deliveredAt: string } }>();
     const recapture = deferred<ReturnType<typeof ready>>();
@@ -286,6 +342,54 @@ describe("remote browser frame availability", () => {
     // The next image is still unresolved: input receipt, not a frame timer, retired the dot.
     expect(container.querySelector("img")?.getAttribute("src")).toContain("page-frame");
     await act(async () => recapture.resolve(ready("after-click")));
+  });
+
+  it("sends no scroll while an agent drives the tab, so scrolling cannot take it over", async () => {
+    mocks.input.mockResolvedValue({ _tag: "Success", value: { deliveredAt: "now" } });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+    const renderControlled = (inputBlocked: boolean) =>
+      act(async () =>
+        root.render(
+          <RemoteBrowserFrame
+            threadRef={{
+              environmentId: EnvironmentId.make("env"),
+              threadId: ThreadId.make("thread"),
+            }}
+            tabId="tab-one"
+            visible
+            agentControl={inputBlocked ? "agent" : "none"}
+            inputBlocked={inputBlocked}
+          />,
+        ),
+      );
+    const wheel = () =>
+      act(async () => {
+        const surface = container.querySelector('[role="application"]')!;
+        const event = new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          deltaY: 120,
+          clientX: 400,
+          clientY: 300,
+        });
+        surface.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+    const scrolls = () =>
+      mocks.input.mock.calls.filter(
+        ([request]) =>
+          (request as { input: { action: { kind: string } } }).input.action.kind === "scroll",
+      );
+
+    await renderControlled(true);
+    await wheel();
+    expect(scrolls()).toHaveLength(0);
+
+    await renderControlled(false);
+    await wheel();
+    expect(scrolls()).toHaveLength(1);
   });
 
   describe("a touch that may be the start of a pinch", () => {

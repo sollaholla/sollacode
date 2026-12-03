@@ -133,6 +133,9 @@ const makeHarness = () => {
         deleteInputs.push(input);
         return input;
       }),
+    createPendingRequest: () => Effect.die("unused"),
+    createRevisionRequest: () => Effect.die("unused"),
+    cancelPendingRequest: () => Effect.die("unused"),
     subscribe: () => Stream.die("unused"),
     cleanupDeletedThread: () => Effect.die("unused"),
   });

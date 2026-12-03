@@ -9,6 +9,7 @@ import { memo } from "react";
 
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 import { isProviderAccountSwitchActive } from "./providerAccountSwitchState";
@@ -26,7 +27,8 @@ function statusTitle(state: ProviderAccountSwitchState): string {
     case "refreshing_account":
       return "Refreshing account";
     case "succeeded":
-      return "Account switched";
+      // A login that had no account before is a first sign-in, not a switch.
+      return state.previousAccountLabel ? "Account switched" : "Signed in";
     case "cancelled":
       return "Account switch cancelled";
     case "failed":
@@ -43,10 +45,22 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
   readonly onCancel: () => void;
   readonly onDismiss: () => void;
   readonly onOpenAuthLink: () => void;
+  /**
+   * Set when this device is not the host (a phone, another computer): the
+   * sign-in page opens here and the code it shows is pasted below, so the
+   * login never needs the host's screen.
+   */
+  readonly onOpenAuthLinkHere?: (() => void) | undefined;
   readonly onRetry: () => void;
   readonly onSubmitAuthCode: (code: string) => Promise<boolean>;
 }) {
   const active = isProviderAccountSwitchActive(props.state);
+  // Off the host, a login that takes a pasted code finishes on this device:
+  // open its page here, paste the code back. Others need the host's browser.
+  const opensHere =
+    props.onOpenAuthLinkHere !== undefined &&
+    props.state.status === "waiting_for_code" &&
+    props.state.authUrl !== null;
   const succeeded = props.state.status === "succeeded";
   const providerName =
     props.provider?.displayName?.trim() ||
@@ -101,59 +115,107 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             ) : null}
           </div>
           <div className="min-w-0 flex-1">
+            {/* Several Claude logins share one overlay; name the one signing in. */}
+            <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+              {providerName}
+            </p>
             <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
-            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-              {props.state.message ??
+            <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm leading-relaxed text-muted-foreground">
+              {opensHere ? (
+                "Open the sign-in page here, sign in, then paste the code it shows."
+              ) : props.state.status === "succeeded" && props.state.currentAccountLabel ? (
+                <>
+                  <span>Signed in as</span>
+                  <RedactedSensitiveText
+                    value={props.state.currentAccountLabel}
+                    ariaLabel={`Toggle ${providerName} account visibility`}
+                    revealTooltip="Click to reveal account"
+                    hideTooltip="Click to hide account"
+                    confirmationMessage={`Reveal the ${providerName} account? Make sure nobody else can see your screen.`}
+                  />
+                </>
+              ) : (
+                (props.state.message ??
                 (active
                   ? `Complete the ${providerName} login in your browser.`
-                  : "The account switch has finished.")}
+                  : "The account switch has finished."))
+              )}
             </p>
-            {props.state.status === "waiting_for_authentication" ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                Solla Code is checking the provider login status automatically.
-              </p>
-            ) : null}
-            {props.state.status === "waiting_for_code" ? (
-              <form
-                className="mt-3 space-y-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const form = event.currentTarget;
-                  const code = new FormData(form).get("authenticationCode");
-                  if (typeof code !== "string" || code.trim().length === 0) return;
-                  void props.onSubmitAuthCode(code).then((submitted) => {
-                    if (submitted) form.reset();
-                  });
-                }}
-              >
-                <Input
-                  nativeInput
-                  name="authenticationCode"
-                  aria-label={`${providerName} authentication code`}
-                  autoComplete="one-time-code"
-                  autoFocus
-                  disabled={props.submittingCode}
-                  placeholder="Paste authentication code"
-                  spellCheck={false}
-                />
-                <Button type="submit" size="sm" className="w-full" disabled={props.submittingCode}>
-                  {props.submittingCode ? "Submitting…" : "Continue sign-in"}
-                </Button>
-              </form>
-            ) : null}
-            {props.state.authUrl ? (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="mt-2 h-auto justify-start px-0 text-xs"
-                onClick={props.onOpenAuthLink}
-              >
-                Don’t see the browser? Open sign-in link
-                <ExternalLinkIcon className="size-3" aria-hidden />
-              </Button>
-            ) : null}
           </div>
+        </div>
+        {/* Full width under the heading, so a phone keeps the steps readable. */}
+        <div>
+          {props.state.status === "waiting_for_authentication" ? (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Solla Code is checking the provider login status automatically.
+            </p>
+          ) : null}
+          {opensHere ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-4 h-10 w-full gap-2 border-gold-500/40 text-sm sm:h-9"
+              onClick={props.onOpenAuthLinkHere}
+            >
+              <ExternalLinkIcon className="size-4 shrink-0" aria-hidden />
+              Open sign-in page
+            </Button>
+          ) : null}
+          {props.state.status === "waiting_for_code" ? (
+            <form
+              className="mt-3 space-y-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const code = new FormData(form).get("authenticationCode");
+                if (typeof code !== "string" || code.trim().length === 0) return;
+                void props.onSubmitAuthCode(code).then((submitted) => {
+                  if (submitted) form.reset();
+                });
+              }}
+            >
+              <Input
+                nativeInput
+                name="authenticationCode"
+                aria-label={`${providerName} authentication code`}
+                autoComplete="one-time-code"
+                // A phone keyboard would cover the step that comes first.
+                autoFocus={!opensHere}
+                disabled={props.submittingCode}
+                placeholder="Paste authentication code"
+                spellCheck={false}
+              />
+              <Button
+                type="submit"
+                className="h-10 w-full text-sm sm:h-9"
+                disabled={props.submittingCode}
+              >
+                {props.submittingCode ? "Submitting…" : "Continue sign-in"}
+              </Button>
+            </form>
+          ) : null}
+          {opensHere ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="mt-2 h-auto w-full justify-center px-0 text-xs text-muted-foreground"
+              onClick={props.onOpenAuthLink}
+            >
+              Open on the host instead
+            </Button>
+          ) : props.state.authUrl ? (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="mt-2 h-auto justify-start px-0 text-xs"
+              onClick={props.onOpenAuthLink}
+            >
+              Don’t see the browser? Open sign-in link
+              <ExternalLinkIcon className="size-3" aria-hidden />
+            </Button>
+          ) : null}
         </div>
 
         <div className="mt-5 flex justify-end gap-2">

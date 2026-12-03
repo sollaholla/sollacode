@@ -1,4 +1,5 @@
 import { TOUCH_PRESS_MARKER_DELAY_MS } from "@t3tools/client-runtime/preview/click-feedback";
+import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
 import { RemoteClickMarkers, useRemoteClickFeedback } from "./RemoteClickMarkers";
 import {
   PreviewTabId,
@@ -34,7 +35,7 @@ import {
 } from "@t3tools/client-runtime/preview/remote-frame-feed";
 import { isPublicWebPreviewUrl } from "@t3tools/shared/preview";
 import * as Cause from "effect/Cause";
-import { KeyboardIcon } from "lucide-react";
+import { ClipboardPasteIcon, CopyIcon, KeyboardIcon } from "lucide-react";
 import {
   useCallback,
   useContext,
@@ -43,6 +44,7 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -60,10 +62,18 @@ import {
   type TouchPoint,
 } from "../remoteControl/touchActionMenu";
 import { remoteViewVisibleRegion } from "../remoteView/remoteViewTransform";
+import {
+  announceArrivingCopy,
+  announceClipboardRead,
+  copyArrivingText,
+  copyTextNow,
+  readThisDeviceClipboard,
+} from "../remoteView/remoteClipboard";
 import { RemoteViewZoomReadout, useRemoteViewZoom } from "../remoteView/RemoteViewZoom";
 import { RemoteAgentCursor } from "./RemoteAgentCursor";
 import { RemoteBrowserContextMenu } from "./RemoteBrowserContextMenu";
 import { RemoteBrowserErrorChip } from "./RemoteBrowserErrorChip";
+import { RemoteSavedLoginPrompt } from "./RemoteSavedLoginPrompt";
 import { RemoteTabAudioButton, useRemoteTabAudio } from "./RemoteTabAudio";
 import { usePreviewPageVisible } from "./previewPageVisibility";
 import { createRemoteFramePainter, listenToRemoteFrames } from "./remoteFrames/remoteFrameCanvas";
@@ -73,9 +83,11 @@ import {
   attachRemoteKeyboardInput,
   createRemoteKeyboardQueue,
   remoteSearchUrl,
+  resolveRemotePressKey,
   type RemoteBrowserTouchGesture,
   type RemoteContextMenuItemId,
 } from "./remoteBrowserInput";
+import { normalizePreviewPressKey } from "@t3tools/shared/preview";
 
 /** How often the viewer polls for a snapshot when it cannot stream (older servers and desktops). */
 const LIVE_FRAME_INTERVAL_MS = 2_500;
@@ -115,31 +127,6 @@ interface ActiveGesture {
   firstMovedAt: number | null;
 }
 
-/** Copies on the viewer's own device, falling back to the legacy command on plain-HTTP origins. */
-function copyOnThisDevice(value: string): Promise<boolean> {
-  const legacyCopy = () => {
-    const area = document.createElement("textarea");
-    area.value = value;
-    area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.append(area);
-    area.select();
-    try {
-      return document.execCommand("copy");
-    } finally {
-      area.remove();
-    }
-  };
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(value).then(
-      () => true,
-      () => legacyCopy(),
-    );
-  }
-  return Promise.resolve(legacyCopy());
-}
-
 function commandError(cause: Cause.Cause<unknown>, fallback: string): string {
   const error = Cause.squash(cause);
   return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
@@ -153,6 +140,7 @@ interface RemoteFrameView {
   readonly url: string;
   readonly agentPointer: PreviewRemoteSnapshotResult["agentPointer"];
   readonly pendingDownloadApprovals: PreviewRemoteSnapshotResult["pendingDownloadApprovals"];
+  readonly savedLogins: PreviewRemoteSnapshotResult["savedLogins"];
 }
 
 /** Letterbox the canvas exactly like the fallback image, preserving input geometry. */
@@ -177,11 +165,21 @@ export function RemoteBrowserFrame(props: {
   readonly visible: boolean;
   /** Who the rendering desktop reports is driving this tab. */
   readonly agentControl: PreviewAgentControl;
+  /**
+   * An agent controls the tab: the caller covers the frame, and this stops
+   * the keyboard paths a cover cannot (a focused frame, an open keyboard).
+   */
+  readonly inputBlocked?: boolean;
+  /**
+   * Drawn over the page picture, inside its area: what sits at the bottom of
+   * the page stays clear of the control strip below it.
+   */
+  readonly pageOverlay?: ReactNode;
   readonly className?: string;
   /** Opens a URL in a new tab of the desktop browser; the page menu's "in new tab" items. */
   readonly onOpenInNewTab?: (url: string) => void;
 }) {
-  const { threadRef, tabId, visible, agentControl, onOpenInNewTab } = props;
+  const { threadRef, tabId, visible, agentControl, inputBlocked = false, onOpenInNewTab } = props;
   const { feedback: clickFeedback, markers: clickMarkers } = useRemoteClickFeedback(
     JSON.stringify([threadRef.environmentId, threadRef.threadId, tabId]),
   );
@@ -202,6 +200,14 @@ export function RemoteBrowserFrame(props: {
   tabAudioRef.current = tabAudio;
   const touchClient = useOnScreenKeyboard();
   const keyboardInputRef = useRef<HTMLInputElement | null>(null);
+  // An agent taking the tab closes the person's keyboard, so text they were
+  // typing cannot keep flowing into a page the agent now drives.
+  useEffect(() => {
+    if (inputBlocked) keyboardInputRef.current?.blur();
+  }, [inputBlocked]);
+  // Read by the native wheel listener, which outlives renders.
+  const inputBlockedRef = useRef(inputBlocked);
+  inputBlockedRef.current = inputBlocked;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const coordinatorRef = useRef(new RemotePreviewCommandCoordinator());
   // A phone renders the whole desktop page a few inches wide, where a link is
@@ -317,6 +323,7 @@ export function RemoteBrowserFrame(props: {
           url: streamState?.url ?? frame?.url ?? "",
           agentPointer: streamState?.agentPointer,
           pendingDownloadApprovals: streamState?.pendingDownloadApprovals,
+          savedLogins: streamState?.savedLogins,
         }
       : streamPicture !== null
         ? {
@@ -326,6 +333,7 @@ export function RemoteBrowserFrame(props: {
             url: streamState?.url ?? frame?.url ?? "",
             agentPointer: streamState?.agentPointer,
             pendingDownloadApprovals: streamState?.pendingDownloadApprovals,
+            savedLogins: streamState?.savedLogins,
           }
         : frame !== null
           ? {
@@ -335,6 +343,7 @@ export function RemoteBrowserFrame(props: {
               url: frame.url,
               agentPointer: frame.agentPointer,
               pendingDownloadApprovals: frame.pendingDownloadApprovals,
+              savedLogins: frame.savedLogins,
             }
           : null;
   const viewRef = useRef<RemoteFrameView | null>(view);
@@ -469,7 +478,7 @@ export function RemoteBrowserFrame(props: {
       dispatchInputRef.current(
         entry.kind === "text"
           ? { kind: "type", text: entry.text }
-          : { kind: "press", key: entry.key },
+          : { kind: "press", key: normalizePreviewPressKey(entry.key) },
       ),
     ),
   );
@@ -1017,6 +1026,10 @@ export function RemoteBrowserFrame(props: {
       // the viewer, not to the page they are looking at.
       event.preventDefault();
       if (zoomAdjustingRef.current) return;
+      // An agent drives the tab: the cover over the page swallows the wheel
+      // in React, but this native listener on the frame still hears it, and a
+      // person's scroll sent to the host used to take the tab from the agent.
+      if (inputBlockedRef.current) return;
       // Line and page deltas (Firefox's mouse wheel) become pixels.
       const scale =
         event.deltaMode === WheelEvent.DOM_DELTA_LINE
@@ -1040,21 +1053,25 @@ export function RemoteBrowserFrame(props: {
   }, [queueScroll, visible]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (inputBlocked) return;
     if (zoomAdjustingRef.current) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.target !== event.currentTarget) return;
-    if (FORWARDED_PRESS_KEYS.has(event.key) || event.key.length === 1) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const key = resolveRemotePressKey(event.key, FORWARDED_PRESS_KEYS);
+    if (key !== null) {
       event.preventDefault();
-      keyboardQueue.push({ kind: "key", key: event.key });
+      keyboardQueue.push({ kind: "key", key });
     }
   };
 
   const pasteText = (text: string) => {
-    keyboardQueue.push({ kind: "text", text: text.slice(0, PASTE_MAX_CHARS) });
+    const [head = ""] = splitTextRuns(text, PASTE_MAX_CHARS);
+    keyboardQueue.push({ kind: "text", text: head });
   };
 
   const copyWithNotice = async (value: string, what: string): Promise<boolean> => {
-    const copied = await copyOnThisDevice(value);
+    const copied = await copyTextNow(value);
     toastManager.add(
       copied
         ? { type: "success", title: `${what} copied` }
@@ -1064,20 +1081,19 @@ export function RemoteBrowserFrame(props: {
   };
 
   const pasteFromThisDevice = async () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
-      toastManager.add({
-        type: "error",
-        title: "This browser will not share its clipboard here",
-        description: "Open the keyboard and paste from it instead.",
-      });
-      return;
-    }
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text.length > 0) pasteText(text);
-    } catch {
-      toastManager.add({ type: "error", title: "Clipboard access was refused" });
-    }
+    const read = await readThisDeviceClipboard();
+    if (read._tag === "Text") pasteText(read.text);
+    else announceClipboardRead(read);
+  };
+
+  /** The strip's Copy: synchronous inside the tap, for Safari's sake. */
+  const copySelection = () => {
+    const selection = dispatchInputRef
+      .current({ kind: "readSelection" })
+      .then((result) => (result === null ? null : (result.selectionText ?? "")));
+    void copyArrivingText(selection).then((outcome) =>
+      announceArrivingCopy(outcome, "in the desktop tab"),
+    );
   };
 
   const handleContextMenuChoice = (item: RemoteContextMenuItemId) => {
@@ -1238,9 +1254,11 @@ export function RemoteBrowserFrame(props: {
         {view ? (
           <RemoteClickMarkers markers={clickMarkers} frame={view} style={zoomView.style} />
         ) : null}
-        {view?.pendingDownloadApprovals?.length ? (
-          <div className="absolute inset-x-3 top-3 space-y-2">
-            {view.pendingDownloadApprovals.map((approval) => (
+        {view &&
+        (Boolean(view.pendingDownloadApprovals?.length) ||
+          (!inputBlocked && Boolean(view.savedLogins?.length))) ? (
+          <div className="absolute inset-x-3 top-3 z-50 space-y-2">
+            {view.pendingDownloadApprovals?.map((approval) => (
               <div
                 key={approval.id}
                 className="rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs text-amber-100"
@@ -1273,8 +1291,15 @@ export function RemoteBrowserFrame(props: {
                 </div>
               </div>
             ))}
+            {!inputBlocked && view.savedLogins?.length ? (
+              <RemoteSavedLoginPrompt
+                logins={view.savedLogins}
+                onFill={(promptId) => void dispatchInput({ kind: "fillSavedLogin", promptId })}
+              />
+            ) : null}
           </div>
         ) : null}
+        {props.pageOverlay}
       </div>
       {contextMenu ? (
         <RemoteBrowserContextMenu
@@ -1336,9 +1361,32 @@ export function RemoteBrowserFrame(props: {
           </button>
         ) : null}
         <button
-          aria-label="Press Enter in the desktop tab"
-          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm"
+          aria-label="Copy the text selected in the desktop tab"
+          title="Copy"
+          className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-sm disabled:opacity-50"
           type="button"
+          disabled={inputBlocked}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={copySelection}
+        >
+          <CopyIcon className="size-4" />
+        </button>
+        <button
+          aria-label="Paste this device's clipboard into the desktop tab"
+          title="Paste"
+          className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-sm disabled:opacity-50"
+          type="button"
+          disabled={inputBlocked}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => void pasteFromThisDevice()}
+        >
+          <ClipboardPasteIcon className="size-4" />
+        </button>
+        <button
+          aria-label="Press Enter in the desktop tab"
+          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"
+          type="button"
+          disabled={inputBlocked}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => keyboardQueue.push({ kind: "key", key: "Enter" })}
         >
@@ -1346,8 +1394,9 @@ export function RemoteBrowserFrame(props: {
         </button>
         <button
           aria-label="Press Backspace in the desktop tab"
-          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm"
+          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"
           type="button"
+          disabled={inputBlocked}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => keyboardQueue.push({ kind: "key", key: "Backspace" })}
         >

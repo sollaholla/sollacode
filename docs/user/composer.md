@@ -13,6 +13,28 @@ attachments already in the composer.
 A quick tap still applies changes. Releasing a hold does not apply them, and moving your finger
 or starting a scroll cancels the hold.
 
+## Suggested follow-ups
+
+When an agent finishes a reply and the composer is empty, Solla Code drafts the message you would
+most likely send next and shows it above the editor. Press **Tab** with the cursor at the end of
+your draft or tap **Use suggestion** to put the text in the composer. Edit it or press Enter to send.
+
+- The draft is written in your style. It learns from messages you typed or dictated yourself in
+  this chat and in your other recent chats, never from agents or other chats.
+- Keep typing the same words and the rest stays visible; type something else and it disappears.
+- There is no draft while an agent is working, waiting on an approval or a question, or offering a
+  plan to implement.
+- Each reply costs at most one call to a fast model from the chat's own provider when available
+  (such as Gemini 3.8 Flash (Low) for Antigravity, Claude Haiku for Claude, or the fast OpenAI
+  model for Codex — honoring your **Utility AI model** when it uses that same provider instance,
+  and falling back to **Utility AI model** in Settings › Models otherwise), shared by every window
+  and device. Switching chats and back does not ask again.
+- Turn it off under **Settings › General › Threads › Suggest follow-ups**. Off means no drafts are
+  requested at all.
+- Safari's own grey word predictions inside the composer are turned off: they sat where the draft
+  shows, and one could stay behind after a message was sent. The keyboard's suggestion bar still
+  works.
+
 ## Add emoji
 
 The top of the composer shows a single emoji button. Open it to reveal five shortcuts ranked by how
@@ -39,6 +61,21 @@ and PNG representation before clearing the draft. If either staging or clipboard
 the source composer remains unchanged. Pasting into another application still provides the prompt
 text and first image, but Solla-specific multi-image transfer remains inside Solla Code.
 
+If you have prompts from the old stash, open **Saved prompts** to recover them into your draft.
+The button disappears once you have cleared the saved list.
+
+## Tag chats, projects, environments, and files (`@`)
+
+Type `@` in the composer (web, desktop, or mobile) to tag another chat, a project, a connected environment (computer), or a workspace file or folder. Space-free queries such as `@StudioMac` still match multi-word names like `Studio Mac`, and typing a path (`src/`, `main.ts`) puts files first.
+
+Selecting an entry inserts an inline chip that resolves to a `solla://` reference for the agent:
+
+- **Chats** (`solla://chat/<id>`) let the agent read or message that thread with `workspace_consult`.
+- **Projects** (`solla://project/<id>`) point the agent at that workspace and let it start a chat there.
+- **Environments** (`solla://environment/<id>`) target a specific computer (local or connected remote) so the agent can inspect its projects and chats or delegate work to that computer's Orchestrator.
+- **Files and folders** reference paths inside the current workspace.
+- **Browser tabs** can be previewed by hovering a result with a desktop pointer. Click the row to insert the reference.
+
 ## Reference local files
 
 In the desktop app, drag a file onto the conversation or composer, or copy it in Finder or File
@@ -59,7 +96,7 @@ never passed to the desktop's local file explorer.
 
 ## Provider slash commands
 
-Typing `/` at the start of a line lists commands. Some belong to Solla Code (`/model`, `/plan`, `/default`, `/refresh-plan`). The rest belong to the provider, such as Claude's `/compact` or `/review`, and are sent straight to the model. A provider runs a command only when the message starts with it; anything you type after the command goes with it as its input.
+Typing `/` at the start of a line lists commands. Some belong to Solla Code (`/model`, `/plan`, `/default`, `/refresh-plan`, `/action <what it should do>`, which asks the agent to save a [project action](./project-actions.md), and `/noslop`, which opens a configuration dialog for the reviewer role and review target — defaulting to using conversation context clues — before launching an autonomous perfectionist sub-agent audit loop until grade A with visual and unit-test verification and collapsing into a chip in the timeline; `/noslop <fields>` also still expands directly). The rest belong to the provider, such as Claude's `/compact` or `/review`, and are sent straight to the model. A provider runs a command only when the message starts with it; anything you type after the command goes with it as its input.
 
 When a message starts with a provider command, the command is link-coloured with a dotted underline, both in the composer and in the sent message. Tap or click it to see what it does and what input it takes. A `/word` anywhere else in the message, or one the provider does not recognise, stays plain text, because it will not run. This works in the web and desktop apps and in Safari on iPhone and iPad. The native mobile app does not colour commands yet.
 
@@ -139,11 +176,18 @@ surface containing the exact destination and proposed content. Choose **Approve*
 continue, or type corrections in the composer; the agent receives that feedback, revises the
 proposal, and asks again. The approval covers only the proposal shown in the card.
 
-In Agent mode these action-approval requests are approved automatically. Delegated work and turns
-that received a message from another chat show the card instead, and Agent mode approves that card
-too while the chat is open in an app; see
-[Messages between chats](./cross-thread-messages.md#approvals). Other interaction modes keep the
-explicit approval step. Sending the request pauses the agent until you answer; a second
+In Agent mode these action-approval requests are approved automatically, including in delegated
+work and turns another chat's message started. Questions the agent asks are answered with the
+recommended option 30 seconds after they are asked: the card shows the countdown ("Answering with
+the recommended choice in 0:27"), and it pauses while your pointer is over the card and for 15
+seconds after you last click in it, press a key, or type an answer in the composer (on a phone,
+after you last touch the card or type), as long as the window or app is in front. When you stop,
+it picks up where it left off, never with less than 10 seconds. Answering yourself stops
+it; switching the chat out of Agent mode or turning off **Settings › Agent mode answers for you**
+cancels it and the question just waits. The server keeps the countdown, so it works with the chat
+closed; after a restart, open questions get a fresh 30 seconds. A question that will be answered
+this way still notifies you, since the countdown is your chance to answer, but never calls you; see [Messages between chats](./cross-thread-messages.md#approvals). Sign-in requests
+still wait for you. Other interaction modes keep the explicit approval step. Sending the request pauses the agent until you answer; a second
 identical request reuses the same card instead of stacking another. Once you approve a proposal,
 the agent asking for the same proposal again during the same work goes ahead without another card;
 this holds even when other work started before you answered. That covers one
@@ -201,6 +245,20 @@ under a false live-turn identity.
 Provider switches and settings changes remain explicit turn replacements. Automated continuation
 prompts do not use the human steering lane.
 
+With Antigravity, a follow-up can interrupt the current turn and resume the conversation with your
+new message. The work you were watching stays open while the turn that replaced it runs, on every
+device and after a reload, and so does work that **Send now** cut short. When that work finishes,
+both fold as usual: the earlier one under **Continued with your follow-up**, the later one under
+**Worked for**. See [The work log](work-log.md) for reading a command's output, including while
+it runs.
+
+## Paste a chat's ID
+
+Pasting a chat's ID into the composer inserts that chat as a mention, the same badge the **@** menu
+adds, and the sent message shows it too. This works when the clipboard holds only the ID and the
+chat is known to this computer or to exactly one connected computer; any other text pastes as
+written.
+
 ## Send queued Grok messages
 
 Pressing Enter while Grok is already working adds the message to Grok's native prompt queue without
@@ -237,6 +295,42 @@ model supports it. This applies in the composer and model settings on web, deskt
 You can then select another effort, including Max; sending or reconnecting preserves that choice.
 Models without a High option keep their supported controls.
 
+### Auto reasoning effort
+
+Claude Fable 5.2, Fable 5.1 and Opus 5.5 offer **Auto** at the top of the Reasoning list. On Auto,
+each message runs at a level chosen for it instead of one level for the whole chat, so a status
+check does not cost what a debugging session does:
+
+| Message                                                           | Level      |
+| ----------------------------------------------------------------- | ---------- |
+| A status check, "thanks", "wait", or a request for a quick answer | Low        |
+| Ordinary work                                                     | Medium     |
+| Debugging, design, audits, long messages, error traces, plan mode | High       |
+| You ask for it in words ("think very hard", "take your time")     | Extra High |
+
+Auto never goes above Extra High. Max and Ultracode run only when you pick them yourself, and the
+agent's `set_effort` tool refuses them.
+
+"Go ahead", "yes" and the prompts Solla writes to resume or continue a chat carry on at the level
+of the work in hand. A status check is answered at Low without changing that level.
+
+The agent is told the chat is on Auto and may hold a different level for the work in hand with its
+`set_effort` tool, for example Extra High for a hard bug or Low for a mechanical batch. Its choice
+ends when you bring new work. A level never changes in the middle of a turn: the provider only
+accepts a change with the next message. A message you send into a running turn therefore runs at
+that turn's level.
+
+The choice is made by fixed rules on the server. It does not make a model call and your text is
+not sent anywhere to decide it.
+
+A level change is sent in the form that keeps the provider's cached copy of the conversation. If
+Solla ever sees that a change discarded it anyway, or the installed Claude Code cannot carry a
+level inside the conversation, it stops lowering the level while the cache is warm, and only
+raises it when a message needs more.
+
+Auto is not offered on other Claude models or other providers, where a level change would resend
+the whole conversation at full price. Picking any other level turns Auto off.
+
 A saved message is queued until the server admits its delivery. Web and desktop show
 **Queued for Codex** (or the selected provider), then **Starting Codex** only when
 startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
@@ -267,9 +361,19 @@ chip appears above the composer. On a weak connection, most messages go out befo
 does not flash on and off. Tap the chip to see each saved message, when it was saved, and its
 attachments. Once everything has gone, the chip reads **Sent** for a few seconds before it leaves.
 
+While a message waits, you can take it back:
+
+- **Cancel** removes it, and it never reaches the chat.
+- **Edit** removes it and puts its text and attachments back in the composer, after anything
+  you have already typed there.
+
+A message whose first try went out without an answer may already be in the chat, so it says so
+instead of offering Cancel or Edit. That clears once the connection is back. If you take back the
+last waiting message, the chip leaves without saying **Sent**.
+
 If the host refuses a saved message for another reason, the chip turns red and reads **Not sent**
-straight away. Tap it to see why and choose **Retry** or **Discard**. The mobile app shows the same
-refused-message card above the conversation.
+straight away. Tap it to see why and choose **Retry**, **Edit** or **Discard**. The mobile app
+shows the same refused-message card above the conversation, with Retry and Discard.
 
 ## Work duration
 
@@ -288,3 +392,33 @@ The AI receives the marked voice transcript and your additional text. Transcript
 the note in the draft. A three-minute transcription deadline stops the owned speech process
 before another note can start; a late result cannot send the timed-out recording.
 See [voice input](keybindings.md#push-to-talk) for host support and limits.
+
+## Quote and reply to messages
+
+Select text in any message and choose **Quote** from the context menu, or click the **Reply** button underneath any non-self message (an agent reply or a message from another chat) to insert a truncated markdown blockquote (`...` when longer than 240 characters) into the composer and focus the text box on the blank line below it.
+
+## Ship it deploy button
+
+When an agent finishes preparing a deployment or release and asks whether you want to ship it, it can display a glowing **Ship it** button above the composer alongside an optional one-line summary.
+
+- **Confirm before shipping:** Clicking or tapping **Ship it** opens a **Ready to ship?** confirmation dialog (_"Are you sure you want to ship this?"_) showing the summary and exact prompt before sending anything.
+- **Launch celebration & collapsed chip:** Confirming launches a one-shot rocket takeoff animation upward off the screen (honoring reduced-motion settings) and sends `"Ship it"` to the chat without modifying any draft already in your composer. The sent message renders on your side as a compact rocket chip you can click or tap to expand, across web, desktop, mobile, and Spark.
+- **Dismissible:** Select the **×** button on the bar to dismiss the prompt; dismissals persist across reloads and restarts, and sending any newer message in the chat clears it automatically.
+- **Agent mode auto-ships (on by default):** Under **Settings › General › Threads › Agent mode auto-ships** (and in Mobile **Settings**), Agent mode automatically approves Ship it deploy actions and plays the launch animation without pausing for confirmation. Turn it off if you want Agent mode to display the **Ship it** button and wait for you to confirm.
+
+## Reference artifacts and browser tabs
+
+Type `@` and search for a title to reference an artifact or browser tab from the current chat.
+On desktop and web, highlight a browser tab to see a current thumbnail before inserting it. In the
+native mobile app, tap the eye beside a browser result to preview it, then tap the result to insert
+the mention. The mention points to the specific artifact or tab, even if its title changes.
+
+On desktop and web, drop an image file or a displayed chat image into the composer to attach a copy.
+When you drag a work-log thumbnail, Solla uses the full-size image when it can read the original.
+The attachment appears immediately while the image loads. Use its remove button to cancel the drop.
+
+## Suggested replies
+
+On desktop and web, a suggested reply appears above your draft. You can scroll the suggestion
+and select draft text independently. Choose **Use suggestion** or press **Tab** with the caret at
+the end of your draft to insert the reply.

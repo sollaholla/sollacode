@@ -1,0 +1,146 @@
+// @vitest-environment happy-dom
+import { preloadPatchDiff } from "@pierre/diffs/ssr";
+import { expect, it, vi } from "vite-plus/test";
+
+import { contrastRatio, relativeLuminance } from "../theme/colorThemes";
+import { adjustDiffTokenContrast, syncDiffTokenContrast } from "./diffTokenContrast";
+
+it.each([
+  ["#6272a4", "#282a36"],
+  ["#6272a4", "#51383e"],
+  ["#6272a4", "#344c44"],
+  ["#6272a4", "#664147"],
+  ["#6272a4", "#3d6950"],
+  ["#b0a397", "#f7ebe7"],
+  ["#b0a397", "#edf6ed"],
+  ["#919191", "#777777"],
+])("corrects %s against %s to at least 4.5:1", (foreground, background) => {
+  expect(contrastRatio(foreground, background)).toBeLessThan(4.5);
+  const adjusted = adjustDiffTokenContrast(foreground, background)!;
+  expect(contrastRatio(adjusted, background)).toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(adjusted, background)).toBeLessThan(4.6);
+  if (foreground === "#6272a4") {
+    expect(relativeLuminance(adjusted)).toBeGreaterThan(relativeLuminance(foreground));
+    const red = Number.parseInt(adjusted.slice(1, 3), 16);
+    const blue = Number.parseInt(adjusted.slice(5, 7), 16);
+    expect(blue).toBeGreaterThan(red);
+  }
+});
+
+it("keeps readable syntax colors in light and dark themes", () => {
+  expect(adjustDiffTokenContrast("#ff79c6", "#282a36")).toBeNull();
+  expect(adjustDiffTokenContrast("#374578", "#edf6ed")).toBeNull();
+});
+
+it("updates rendered Dracula comments independently on context, changed rows, and word highlights", async () => {
+  const { prerenderedHTML } = await preloadPatchDiff({
+    patch: [
+      "diff --git a/Example.cs b/Example.cs",
+      "--- a/Example.cs",
+      "+++ b/Example.cs",
+      "@@ -1,3 +1,3 @@",
+      " /// <remarks>",
+      "-/// Old text calls <c>Printer.Default</c>.",
+      "+/// New text calls <c>Printer.Toggle</c>.",
+      " /// </remarks>",
+      "",
+    ].join("\n"),
+    options: { theme: "dracula", diffStyle: "unified", lineDiffType: "word-alt" },
+  });
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = prerenderedHTML;
+  document.body.append(host);
+
+  // happy-dom cannot paint the real stylesheet. Supply known rendered colors
+  // while retaining Pierre's actual row, highlight, and syntax-token markup.
+  const backgrounds = new Map([
+    ["context", "#282a36"],
+    ["change-deletion", "#51383e"],
+    ["change-addition", "#344c44"],
+  ]);
+  const wordBackgrounds = new Map([
+    ["change-deletion", "#664147"],
+    ["change-addition", "#3d6950"],
+  ]);
+  const computedStyle = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+    const lineType = element.getAttribute("data-line-type") ?? "";
+    const wordLineType = element
+      .closest("[data-diff-span]")
+      ?.closest("[data-line-type]")
+      ?.getAttribute("data-line-type");
+    return {
+      backgroundColor:
+        (wordLineType && wordBackgrounds.get(wordLineType)) ??
+        backgrounds.get(lineType) ??
+        "#282a36",
+    } as CSSStyleDeclaration;
+  });
+  let pixel = "#000000";
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    fillStyle: "",
+    fillRect(this: { fillStyle: string }) {
+      const color = this.fillStyle;
+      const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+      pixel = rgb
+        ? `#${rgb
+            .slice(1)
+            .map((channel) => Number(channel).toString(16).padStart(2, "0"))
+            .join("")}`
+        : color;
+    },
+    clearRect() {},
+    getImageData() {
+      const suffix = Number.parseInt(pixel.slice(1), 16);
+      return { data: [suffix >> 16, (suffix >> 8) & 255, suffix & 255, 255] };
+    },
+  } as unknown as CanvasRenderingContext2D);
+
+  const frames: FrameRequestCallback[] = [];
+  const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const cancelFrame = vi.spyOn(window, "cancelAnimationFrame");
+  try {
+    syncDiffTokenContrast(host, null, "mount");
+    syncDiffTokenContrast(host, null, "update");
+    expect(frames).toHaveLength(1);
+    frames[0]!(0);
+
+    const style = shadow.querySelector("style[data-diff-token-contrast]");
+    const css = style?.textContent ?? "";
+    for (const [lineType, background] of backgrounds) {
+      const adjusted = adjustDiffTokenContrast("#6272a4", background);
+      expect(css).toContain(
+        `[data-line-type=${lineType}] span:not([data-diff-span], [data-diff-span] *)[style=${CSS.escape(
+          "color:#6272A4",
+        )}]{color:${adjusted}!important}`,
+      );
+    }
+    for (const [lineType, background] of wordBackgrounds) {
+      const adjusted = adjustDiffTokenContrast("#6272a4", background);
+      expect(css).toContain(
+        `[data-line-type=${lineType}] span:is([data-diff-span], [data-diff-span] *)[style=${CSS.escape(
+          "color:#6272A4",
+        )}]{color:${adjusted}!important}`,
+      );
+    }
+    expect(css).not.toContain(`[data-line-type=context] span:is([data-diff-span]`);
+    expect(
+      css.split("\n").filter((rule) => rule.includes("[data-line-type=context]")),
+    ).toHaveLength(1);
+    expect(shadow.querySelector('span[style="color:#6272A4"]')).toBeTruthy();
+
+    syncDiffTokenContrast(host, null, "update");
+    syncDiffTokenContrast(host, null, "unmount");
+    expect(cancelFrame).toHaveBeenCalledWith(2);
+    expect(shadow.querySelector("style[data-diff-token-contrast]")).toBeNull();
+  } finally {
+    requestFrame.mockRestore();
+    cancelFrame.mockRestore();
+    computedStyle.mockRestore();
+    canvas.mockRestore();
+    host.remove();
+  }
+});

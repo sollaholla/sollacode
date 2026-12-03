@@ -1,14 +1,18 @@
 import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceImagePreviewPath,
+  isWorkspaceModelPreviewPath,
   isWorkspaceVideoPreviewPath,
-  readImageToolOutputPath,
 } from "@t3tools/shared/filePreview";
+import { extractReferencedLinks, type ReferencedLink } from "@t3tools/shared/referencedLinks";
+import { toolFileReferencePaths } from "@t3tools/shared/toolFileReferences";
+
+export type { ReferencedLink };
 
 export interface TurnFileReference {
   readonly path: string;
   readonly name: string;
-  readonly kind: "image" | "video" | "audio" | "document" | "file";
+  readonly kind: "image" | "video" | "audio" | "model" | "document" | "file";
   readonly sourceMessageId?: string;
   readonly sourceActivityId?: string;
 }
@@ -24,10 +28,15 @@ interface ActivityReferenceSource {
   readonly payload?: unknown;
 }
 
+const EXTRA_IMAGE_EXTENSION = /\.(?:bmp|heic|heif|tiff?)(?:[?#].*)?$/iu;
+const BARE_HOST_MEDIA_OR_PDF_PATH =
+  /(?<=^|[\s([<"'*_])(?:~[\\/]|\/(?!\/)|[A-Za-z]:[\\/])[^\s`"'<>()[\]{}|*]*?\.(?:avif|bmp|gif|glb|heic|heif|ico|jpe?g|pdf|png|svg|tiff?|webp)(?=$|[\s)\]>"'.,;:!?*_])/giu;
+
 function referenceKind(path: string): TurnFileReference["kind"] {
-  if (isWorkspaceImagePreviewPath(path)) return "image";
+  if (isWorkspaceImagePreviewPath(path) || EXTRA_IMAGE_EXTENSION.test(path)) return "image";
   if (isWorkspaceVideoPreviewPath(path)) return "video";
   if (isWorkspaceAudioPreviewPath(path)) return "audio";
+  if (isWorkspaceModelPreviewPath(path)) return "model";
   if (/\.(?:pdf|md|txt|csv|docx?|xlsx?|pptx?)(?:[?#].*)?$/iu.test(path)) return "document";
   return "file";
 }
@@ -58,12 +67,6 @@ function normalizeReference(value: string, cwd?: string): string | null {
   }
   return parts.join("/");
 }
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** One candidate a message or activity contributes, in the order it contributes it. */
 type SourceReference = readonly [turnId: string, reference: TurnFileReference];
 
@@ -129,7 +132,18 @@ function collectMessageReferences(
   for (const match of text.matchAll(/`([^`\n]+\.[a-z\d]{1,12}(?::\d+(?::\d+)?)?)`/giu)) {
     add(message.turnId, match[1]!, { sourceMessageId: message.id });
   }
+  for (const match of text.matchAll(BARE_HOST_MEDIA_OR_PDF_PATH)) {
+    add(message.turnId, match[0]!, { sourceMessageId: message.id });
+  }
   return references.length === 0 ? NO_SOURCE_REFERENCES : references;
+}
+
+/** Referenced web URLs in a finished assistant message, in order of appearance. */
+export function extractAssistantReferencedLinks(
+  text: string,
+  limit = 4,
+): ReadonlyArray<ReferencedLink> {
+  return extractReferencedLinks(text, limit);
 }
 
 function collectActivityReferences(
@@ -137,58 +151,9 @@ function collectActivityReferences(
   cwd: string | undefined,
 ): ReadonlyArray<SourceReference> {
   if (!activity.turnId) return NO_SOURCE_REFERENCES;
-  const payload = record(activity.payload);
-  if (!payload) return NO_SOURCE_REFERENCES;
   const { references, add } = sourceReferenceCollector(cwd);
-  const receiptPath = readImageToolOutputPath(payload);
-  if (receiptPath) add(activity.turnId, receiptPath, { sourceActivityId: activity.id });
-  const data = record(payload.data);
-  const item = record(data?.item);
-  const detail = typeof payload.detail === "string" ? payload.detail : "";
-  const invocation = /^\s*Read\s*:\s*(\{[^]*\})\s*$/iu.exec(detail);
-  let invocationInput: Record<string, unknown> | null = null;
-  if (invocation?.[1] && invocation[1].length <= 20_000) {
-    try {
-      invocationInput = record(JSON.parse(invocation[1]));
-    } catch {
-      /* Incomplete invocation. */
-    }
-  }
-  const isFileTool =
-    ["image_view", "image_generation", "file_read", "file_write"].includes(
-      String(payload.itemType),
-    ) ||
-    payload.requestKind === "file-read" ||
-    data?.kind === "read" ||
-    /^(?:read|read file|read image|view image|image view)$/iu.test(String(payload.title)) ||
-    invocationInput !== null;
-  if (isFileTool) {
-    for (const obj of [
-      payload,
-      record(payload.input),
-      record(payload.arguments),
-      record(payload.output),
-      data,
-      record(data?.rawInput),
-      item,
-      record(item?.input),
-      record(item?.arguments),
-      invocationInput,
-    ]) {
-      if (!obj) continue;
-      for (const key of [
-        "path",
-        "filePath",
-        "file_path",
-        "savedPath",
-        "saved_path",
-        "absolutePath",
-        "absolute_path",
-      ]) {
-        if (typeof obj[key] === "string")
-          add(activity.turnId, obj[key], { sourceActivityId: activity.id });
-      }
-    }
+  for (const path of toolFileReferencePaths(activity.payload)) {
+    add(activity.turnId, path, { sourceActivityId: activity.id });
   }
   return references.length === 0 ? NO_SOURCE_REFERENCES : references;
 }

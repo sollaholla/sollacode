@@ -1,8 +1,13 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import type { ClaudeSettings } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import { expandHomePath } from "../../pathExpansion.ts";
 
@@ -50,3 +55,159 @@ export const makeClaudeCapabilitiesCacheKey = Effect.fn("makeClaudeCapabilitiesC
     return `${config.binaryPath}\0${resolvedHomePath}\0${cwd ?? ""}`;
   },
 );
+
+export interface ClaudeHomeLayout {
+  readonly sharedConfigPath: string;
+  /** The folder holding this account's own login, when the instance has one. */
+  readonly shadowConfigPath: string | undefined;
+}
+
+// What a login must not take with it: conversations, so a thread can continue
+// on another account, and the person's own settings and skills. Everything
+// else in the folder, above all `.credentials.json` and `.claude.json`, stays
+// with the account.
+const SHARED_DIRECTORIES = [
+  "projects",
+  "sessions",
+  "session-env",
+  "shell-snapshots",
+  "file-history",
+  "todos",
+  "tasks",
+  "plans",
+  "skills",
+  "commands",
+  "agents",
+  "plugins",
+  "hooks",
+  "paste-cache",
+  "ide",
+] as const;
+const SHARED_FILES = ["settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"];
+
+export class ClaudeShadowHomeError extends Schema.TaggedErrorClass<ClaudeShadowHomeError>()(
+  "ClaudeShadowHomeError",
+  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/**
+ * Resolve where this instance's account lives. The shared folder follows the
+ * precedence the CLI itself uses: `homePath`, an ambient `CLAUDE_CONFIG_DIR`,
+ * then `~/.claude`.
+ */
+export const resolveClaudeHomeLayout = Effect.fn("resolveClaudeHomeLayout")(function* (
+  config: Pick<ClaudeSettings, "homePath" | "shadowHomePath">,
+  environment: NodeJS.ProcessEnv,
+): Effect.fn.Return<ClaudeHomeLayout, never, Path.Path> {
+  const path = yield* Path.Path;
+  const homePath = config.homePath.trim();
+  const ambientConfigPath = environment.CLAUDE_CONFIG_DIR?.trim() ?? "";
+  const sharedConfigPath =
+    homePath.length > 0
+      ? path.resolve(expandHomePath(homePath))
+      : ambientConfigPath.length > 0
+        ? path.resolve(ambientConfigPath)
+        : path.join(NodeOS.homedir(), ".claude");
+  const shadowHomePath = config.shadowHomePath.trim();
+  return {
+    sharedConfigPath,
+    shadowConfigPath:
+      shadowHomePath.length > 0 ? path.resolve(expandHomePath(shadowHomePath)) : undefined,
+  };
+});
+
+interface ResolvedShadowLayout {
+  readonly sharedConfigPath: string;
+  readonly shadowConfigPath: string;
+  readonly isWindows: boolean;
+}
+
+const lstatOrUndefined = (target: string) =>
+  NodeFSP.lstat(target).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return undefined;
+    throw cause;
+  });
+
+const isLinkedTo = async (link: string, target: string) =>
+  NodePath.resolve(NodePath.dirname(link), await NodeFSP.readlink(link)) === target;
+
+const createLink = (target: string, link: string, type: "dir" | "file" | "junction") =>
+  NodeFSP.symlink(target, link, type).catch((cause: NodeJS.ErrnoException) => {
+    // Another driver build for this instance linked it first.
+    if (cause.code !== "EEXIST") throw cause;
+  });
+
+async function linkSharedDirectory(name: string, layout: ResolvedShadowLayout) {
+  const target = NodePath.join(layout.sharedConfigPath, name);
+  const link = NodePath.join(layout.shadowConfigPath, name);
+  await NodeFSP.mkdir(target, { recursive: true });
+  const existing = await lstatOrUndefined(link);
+  if (existing?.isSymbolicLink()) {
+    if (await isLinkedTo(link, target)) return;
+    await NodeFSP.unlink(link);
+  } else if (existing !== undefined) {
+    const isEmptyDirectory = existing.isDirectory() && (await NodeFSP.readdir(link)).length === 0;
+    if (isEmptyDirectory) {
+      await NodeFSP.rmdir(link);
+    } else if (name === "projects") {
+      // Conversations stored here would be invisible to every other account.
+      throw new Error(`'${link}' already holds Claude conversations of its own.`);
+    } else {
+      return;
+    }
+  }
+  // Junctions need no special privilege on Windows; directory symlinks do.
+  await createLink(target, link, layout.isWindows ? "junction" : "dir");
+}
+
+async function linkSharedFile(name: string, layout: ResolvedShadowLayout) {
+  const target = NodePath.join(layout.sharedConfigPath, name);
+  const link = NodePath.join(layout.shadowConfigPath, name);
+  if ((await lstatOrUndefined(target)) === undefined) return;
+  if (layout.isWindows) {
+    // File symlinks need a privilege on Windows, so the account gets a copy.
+    await NodeFSP.copyFile(target, link);
+    return;
+  }
+  const existing = await lstatOrUndefined(link);
+  if (existing?.isSymbolicLink()) {
+    if (await isLinkedTo(link, target)) return;
+    await NodeFSP.unlink(link);
+  } else if (existing !== undefined) {
+    return;
+  }
+  await createLink(target, link, "file");
+}
+
+/** Create the account folder and link what its login shares with the others. */
+export const materializeClaudeShadowHome = Effect.fn("materializeClaudeShadowHome")(function* (
+  layout: ClaudeHomeLayout,
+): Effect.fn.Return<void, ClaudeShadowHomeError> {
+  const { sharedConfigPath, shadowConfigPath } = layout;
+  if (shadowConfigPath === undefined) return;
+  if (shadowConfigPath === sharedConfigPath) {
+    return yield* new ClaudeShadowHomeError({
+      detail: `Claude account folder '${shadowConfigPath}' must be different from the shared config folder.`,
+    });
+  }
+  const isWindows = (yield* HostProcessPlatform) === "win32";
+  const resolved = { sharedConfigPath, shadowConfigPath, isWindows };
+  yield* Effect.tryPromise({
+    try: async () => {
+      await NodeFSP.mkdir(shadowConfigPath, { recursive: true, mode: 0o700 });
+      for (const name of SHARED_DIRECTORIES) await linkSharedDirectory(name, resolved);
+      for (const name of SHARED_FILES) await linkSharedFile(name, resolved);
+    },
+    catch: (cause) =>
+      new ClaudeShadowHomeError({
+        detail: `Could not prepare Claude account folder '${shadowConfigPath}': ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      }),
+  });
+});

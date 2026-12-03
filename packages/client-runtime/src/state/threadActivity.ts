@@ -1,4 +1,53 @@
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ServerConfig,
+  ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  buildProviderOptionSelectionsFromDescriptors,
+  getProviderOptionDescriptors,
+} from "@t3tools/shared/model";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import {
+  classifyThreadPause,
+  isPausedFailedSession,
+  isUsageLockedError,
+  isUsageLockedPauseReason,
+  type ThreadPauseReason,
+} from "@t3tools/shared/threadPause";
+
+import { selectModelWithHighEffort } from "./modelSelection.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import { assignableProvider, providerAllowedForThread } from "./threadProviderAssignments.ts";
+
+function inputActivityRequestId(activity: { readonly payload: unknown }): string | null {
+  const payload = activity.payload;
+  return typeof payload === "object" &&
+    payload !== null &&
+    "requestId" in payload &&
+    typeof payload.requestId === "string"
+    ? payload.requestId
+    : null;
+}
+
+export function withoutRedundantAutoAnswerResolutions<
+  Activity extends { readonly kind: string; readonly payload: unknown },
+>(activities: readonly Activity[]): readonly Activity[] {
+  const answered = new Set<string>();
+  for (const activity of activities) {
+    if (activity.kind !== "user-input.auto-answered") continue;
+    const requestId = inputActivityRequestId(activity);
+    if (requestId !== null) answered.add(requestId);
+  }
+  if (answered.size === 0) return activities;
+  return activities.filter((activity) => {
+    if (activity.kind !== "user-input.resolved") return true;
+    const requestId = inputActivityRequestId(activity);
+    return requestId === null || !answered.has(requestId);
+  });
+}
 
 /** Generic reasoning receipts have no transcript body; the Working row owns that status. */
 export function isReasoningStatusPlaceholder(activity: {
@@ -46,40 +95,13 @@ export function isPausedProviderFailureActivity(activity: { readonly kind: strin
   );
 }
 
-/** What stopped a paused thread, as far as the provider's own words can tell. */
-export type ThreadPauseReason =
-  | "usage-limit"
-  | "out-of-credits"
-  | "access-refused"
-  | "signed-out"
-  | "model-unavailable"
-  | "provider-unavailable"
-  | "stopped";
-
-const THREAD_PAUSE_PATTERNS: ReadonlyArray<readonly [ThreadPauseReason, RegExp]> = [
-  [
-    "out-of-credits",
-    /\b402\b|payment required|billing|no credit|credit balance|balance exhausted/i,
-  ],
-  [
-    "usage-limit",
-    /usage limit|rate[- ]?limit|session limit|hit your|quota|resource_exhausted|\b429\b|too many requests/i,
-  ],
-  [
-    "signed-out",
-    /not logged in|please run \/login|not (?:signed|logged) in|oauth token has expired/i,
-  ],
-  ["access-refused", /\b40[13]\b|forbidden|unauthori[sz]ed|permission denied|access denied/i],
-  ["model-unavailable", /model (?:not found|is (?:no longer |not )available)|unknown model/i],
-  [
-    "provider-unavailable",
-    /\b5\d\d\b|overloaded|unavailable|timed? ?out|econn|socket|network|upstream|stalled/i,
-  ],
-];
-
-export function classifyThreadPause(lastError: string): ThreadPauseReason {
-  return THREAD_PAUSE_PATTERNS.find(([, pattern]) => pattern.test(lastError))?.[0] ?? "stopped";
-}
+export {
+  classifyThreadPause,
+  isPausedFailedSession,
+  isUsageLockedError,
+  isUsageLockedPauseReason,
+  type ThreadPauseReason,
+};
 
 /** One short line for the pause card. `provider` is the name the person knows it by. */
 export function describeThreadPause(reason: ThreadPauseReason, provider: string): string {
@@ -125,55 +147,321 @@ export function describeRunningBackgroundTasks(count: number): string {
 export function canResumeFailedThreadSession(
   thread:
     | {
-        readonly session?: {
-          readonly status: string;
-          readonly activeTurnId?: string | null;
-          readonly lastError?: string | null;
-        } | null;
+        readonly session?:
+          | {
+              readonly status: string;
+              readonly activeTurnId?: string | null | undefined;
+              readonly lastError?: string | null | undefined;
+            }
+          | null
+          | undefined;
         readonly pendingWork?: unknown;
       }
     | null
     | undefined,
 ): boolean {
-  return (
-    thread?.session != null &&
-    ["error", "stopped", "interrupted"].includes(thread.session.status) &&
-    thread.session.activeTurnId == null &&
-    Boolean(thread.session.lastError?.trim()) &&
-    thread.pendingWork == null
-  );
+  return isPausedFailedSession(thread);
 }
 
 /**
- * The other chats stopped on the same provider and model as a paused chat: the
- * ones the same fix brings back. A chat the person stopped has no error status
- * and is left alone.
+ * The other chats stopped on the same provider (and optionally model) as a
+ * paused chat: the ones the same fix brings back. A chat the person stopped
+ * has no `lastError` and is left alone, while a paused chat whose idle process
+ * was reaped keeps its `lastError` and is still included.
  */
 export function otherThreadsPausedOn<
   T extends {
     readonly id: string;
-    readonly archivedAt?: string | null;
+    readonly archivedAt?: string | null | undefined;
     readonly modelSelection: { readonly instanceId: string; readonly model: string };
-    readonly session?: {
-      readonly status: string;
-      readonly activeTurnId?: string | null;
-      readonly lastError?: string | null;
-    } | null;
+    readonly session?:
+      | {
+          readonly status: string;
+          readonly activeTurnId?: string | null | undefined;
+          readonly lastError?: string | null | undefined;
+          readonly providerInstanceId?: string | null | undefined;
+        }
+      | null
+      | undefined;
     readonly pendingWork?: unknown;
   },
 >(
   threads: ReadonlyArray<T>,
-  paused: { readonly threadId: string; readonly instanceId: string; readonly model: string },
+  paused: {
+    readonly threadId: string;
+    readonly instanceId: string;
+    readonly model?: string | null | undefined;
+  },
 ): ReadonlyArray<T> {
-  return threads.filter(
-    (thread) =>
-      thread.id !== paused.threadId &&
-      thread.session?.status === "error" &&
-      canResumeFailedThreadSession(thread) &&
-      (thread.archivedAt ?? null) === null &&
-      thread.modelSelection.instanceId === paused.instanceId &&
-      thread.modelSelection.model === paused.model,
+  return threads.filter((thread) => {
+    if (thread.id === paused.threadId) return false;
+    if (!canResumeFailedThreadSession(thread)) return false;
+    if ((thread.archivedAt ?? null) !== null) return false;
+    const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+    if (threadInstanceId !== paused.instanceId) return false;
+    if (paused.model != null && thread.modelSelection.model !== paused.model) return false;
+    return true;
+  });
+}
+
+/**
+ * True when a non-archived chat is currently paused on a usage or credit limit,
+ * including after the idle session reaper stops the underlying provider process.
+ */
+export function isThreadUsageLocked(
+  thread:
+    | {
+        readonly archivedAt?: string | null | undefined;
+        readonly session?:
+          | {
+              readonly status: string;
+              readonly activeTurnId?: string | null | undefined;
+              readonly lastError?: string | null | undefined;
+            }
+          | null
+          | undefined;
+        readonly pendingWork?: unknown;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!thread || (thread.archivedAt ?? null) !== null) return false;
+  if (!canResumeFailedThreadSession(thread)) return false;
+  return isUsageLockedError(thread.session?.lastError);
+}
+
+/**
+ * Other non-archived chats paused on a usage or credit limit that are not
+ * already stopped on the target model. Chats on `preferredInstanceId` lead
+ * the returned list while preserving relative order within each group.
+ */
+export function otherUsageLockedThreads<
+  T extends {
+    readonly id: string;
+    readonly archivedAt?: string | null | undefined;
+    readonly modelSelection: { readonly instanceId: string; readonly model: string };
+    readonly session?:
+      | {
+          readonly status: string;
+          readonly activeTurnId?: string | null | undefined;
+          readonly lastError?: string | null | undefined;
+          readonly providerInstanceId?: string | null | undefined;
+        }
+      | null
+      | undefined;
+    readonly pendingWork?: unknown;
+  },
+>(
+  threads: ReadonlyArray<T>,
+  options: {
+    readonly excludeThreadId: string;
+    readonly targetInstanceId: string;
+    readonly targetModel: string;
+    readonly preferredInstanceId?: string | null | undefined;
+    readonly restrictToInstanceId?: string | null | undefined;
+  },
+): ReadonlyArray<T> {
+  const instanceOf = (thread: T) =>
+    thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+  const matched = threads.filter((thread) => {
+    if (thread.id === options.excludeThreadId) return false;
+    if (!isThreadUsageLocked(thread)) return false;
+    const threadInstanceId = instanceOf(thread);
+    if (
+      threadInstanceId === options.targetInstanceId &&
+      thread.modelSelection.model === options.targetModel
+    ) {
+      return false;
+    }
+    if (options.restrictToInstanceId != null && threadInstanceId !== options.restrictToInstanceId) {
+      return false;
+    }
+    return true;
+  });
+  if (options.preferredInstanceId == null) return matched;
+  const preferred: T[] = [];
+  const rest: T[] = [];
+  for (const thread of matched) {
+    if (instanceOf(thread) === options.preferredInstanceId) preferred.push(thread);
+    else rest.push(thread);
+  }
+  return [...preferred, ...rest];
+}
+
+export interface UsageLockedSwitchTarget {
+  readonly environmentId: EnvironmentId;
+  readonly thread: EnvironmentThreadShell;
+  readonly targetSelection: ModelSelection;
+  /** Non-null when this chat lives on another connected computer. */
+  readonly environmentLabel: string | null;
+}
+
+function resolveRemoteTargetForEnvironment(input: {
+  readonly config: ServerConfig;
+  readonly targetSelection: ModelSelection;
+  readonly targetDriver: string | null;
+}): { readonly provider: ServerProvider; readonly selection: ModelSelection } | null {
+  const ready = input.config.providers.filter(assignableProvider);
+  const exact = ready.find(
+    (provider) =>
+      provider.instanceId === input.targetSelection.instanceId &&
+      provider.models.some((model) => model.slug === input.targetSelection.model),
   );
+  const byDriver =
+    exact !== undefined || !input.targetDriver
+      ? []
+      : ready.filter(
+          (provider) =>
+            provider.driver === input.targetDriver &&
+            provider.models.some((model) => model.slug === input.targetSelection.model),
+        );
+  const provider = exact ?? (byDriver.length === 1 ? byDriver[0] : undefined);
+  if (!provider) return null;
+  const model = provider.models.find((entry) => entry.slug === input.targetSelection.model);
+  if (!model) return null;
+  if (model.capabilities && input.targetSelection.options) {
+    const options = buildProviderOptionSelectionsFromDescriptors(
+      getProviderOptionDescriptors({
+        caps: model.capabilities,
+        selections: input.targetSelection.options,
+      }),
+    );
+    return {
+      provider,
+      selection: {
+        instanceId: provider.instanceId,
+        model: model.slug,
+        ...(options ? { options } : {}),
+      },
+    };
+  }
+  return {
+    provider,
+    selection: selectModelWithHighEffort(
+      input.targetSelection,
+      { instanceId: provider.instanceId, model: model.slug },
+      model.capabilities,
+    ),
+  };
+}
+
+/**
+ * Finds every other non-archived chat currently paused on a usage or credit
+ * limit across all connected environments that support bulk resume and can run
+ * the chosen target model (respecting per-thread model access policies).
+ *
+ * Ordering puts same-environment + same-provider chats first, then other
+ * same-environment usage-locked chats, then remote-environment chats.
+ */
+export function findUsageLockedSwitchTargets(input: {
+  readonly sourceEnvironmentId: EnvironmentId;
+  readonly excludeThreadId: ThreadId;
+  readonly preferredInstanceId?: string | null | undefined;
+  readonly targetSelection: ModelSelection;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly configsByEnvironment: ReadonlyMap<EnvironmentId, ServerConfig>;
+  readonly excludeKeys?: ReadonlySet<string> | undefined;
+}): ReadonlyArray<UsageLockedSwitchTarget> {
+  const sourceConfig = input.configsByEnvironment.get(input.sourceEnvironmentId);
+  const targetDriver =
+    sourceConfig?.providers.find((entry) => entry.instanceId === input.targetSelection.instanceId)
+      ?.driver ?? null;
+  const threadsByEnvAndId = new Map<string, EnvironmentThreadShell>(
+    input.threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread]),
+  );
+  const resolvedByEnv = new Map<
+    EnvironmentId,
+    {
+      readonly config: ServerConfig;
+      readonly provider: ServerProvider | undefined;
+      readonly selection: ModelSelection;
+    } | null
+  >();
+
+  const resolveForEnv = (envId: EnvironmentId) => {
+    const cached = resolvedByEnv.get(envId);
+    if (cached !== undefined) return cached;
+    const config = input.configsByEnvironment.get(envId);
+    if (!config || config.environment.capabilities.pausedThreadBulkResume !== true) {
+      resolvedByEnv.set(envId, null);
+      return null;
+    }
+    if (envId === input.sourceEnvironmentId) {
+      const resolved = {
+        config,
+        provider: config.providers.find(
+          (entry) => entry.instanceId === input.targetSelection.instanceId,
+        ),
+        selection: input.targetSelection,
+      };
+      resolvedByEnv.set(envId, resolved);
+      return resolved;
+    }
+    const remote = resolveRemoteTargetForEnvironment({
+      config,
+      targetSelection: input.targetSelection,
+      targetDriver,
+    });
+    const resolved = remote === null ? null : { config, ...remote };
+    resolvedByEnv.set(envId, resolved);
+    return resolved;
+  };
+
+  const preferredSameEnv: UsageLockedSwitchTarget[] = [];
+  const otherSameEnv: UsageLockedSwitchTarget[] = [];
+  const remoteEnv: UsageLockedSwitchTarget[] = [];
+
+  for (const thread of input.threads) {
+    if (thread.environmentId === input.sourceEnvironmentId && thread.id === input.excludeThreadId) {
+      continue;
+    }
+    const threadKey = `${thread.environmentId}:${thread.id}`;
+    if (input.excludeKeys?.has(threadKey)) continue;
+    if (!isThreadUsageLocked(thread)) continue;
+
+    const resolved = resolveForEnv(thread.environmentId);
+    if (!resolved) continue;
+
+    const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+    if (
+      threadInstanceId === resolved.selection.instanceId &&
+      thread.modelSelection.model === resolved.selection.model
+    ) {
+      continue;
+    }
+
+    const policies = resolved.config.settings.threadModelPolicies;
+    if (resolved.provider && policies && Object.keys(policies).length > 0) {
+      const allowed = providerAllowedForThread(thread, resolved.provider, policies, (id) =>
+        threadsByEnvAndId.get(`${thread.environmentId}:${id}`),
+      );
+      if (!allowed.models.some((model) => model.slug === resolved.selection.model)) {
+        continue;
+      }
+    }
+
+    const target: UsageLockedSwitchTarget = {
+      environmentId: thread.environmentId,
+      thread,
+      targetSelection: resolved.selection,
+      environmentLabel:
+        thread.environmentId === input.sourceEnvironmentId
+          ? null
+          : resolved.config.environment.label,
+    };
+
+    if (thread.environmentId === input.sourceEnvironmentId) {
+      if (input.preferredInstanceId != null && threadInstanceId === input.preferredInstanceId) {
+        preferredSameEnv.push(target);
+      } else {
+        otherSameEnv.push(target);
+      }
+    } else {
+      remoteEnv.push(target);
+    }
+  }
+
+  return [...preferredSameEnv, ...otherSameEnv, ...remoteEnv];
 }
 
 export async function runResumeIncompleteTurn(input: {
@@ -213,4 +501,150 @@ export function isRoutineMusePollingNotice(activity: {
     typeof payload.detail === "string" &&
     payload.detail.includes("unknown cursor anchor")
   );
+}
+
+/** Longest preview a folded thought shows; the row truncates it further to fit. */
+const THOUGHT_EXCERPT_MAX_CHARS = 160;
+/**
+ * Single-line plain thoughts up to this length stay inline without an expand
+ * control on mobile, where measuring single-line truncation reliably before
+ * paint is not available across platforms.
+ */
+export const SHORT_INLINE_THOUGHT_MAX_CHARS = 90;
+
+const MARKDOWN_LINK_PATTERN = /\[[^\]\r\n]+\]\([^)\r\n]+\)/u;
+
+export interface FoldedThoughtPreview {
+  readonly excerpt: string;
+  /**
+   * True when expanding reveals content not already shown in `excerpt`:
+   * additional lines, text past the excerpt cap, code fences, or links.
+   */
+  readonly hasHiddenContent: boolean;
+}
+
+function cleanThoughtLine(rawLine: string): string {
+  return rawLine
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)/u, "")
+    .replace(/[*_`~]+/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * Preview a folded thought by its first line of prose, with markdown markers
+ * dropped, and report whether expanding it would show anything more.
+ */
+export function describeFoldedThought(text: string): FoldedThoughtPreview {
+  let firstRawLine: string | null = null;
+  let firstCleanLine: string | null = null;
+  let hasMoreLines = false;
+  for (const rawLine of text.split("\n")) {
+    if (rawLine.trim().length === 0) continue;
+    const cleaned = cleanThoughtLine(rawLine);
+    if (cleaned.length === 0) {
+      // A markdown-only line (such as a code fence) still carries structure.
+      if (firstCleanLine !== null) {
+        hasMoreLines = true;
+        break;
+      }
+      continue;
+    }
+    if (firstCleanLine === null) {
+      firstRawLine = rawLine;
+      firstCleanLine = cleaned;
+    } else {
+      hasMoreLines = true;
+      break;
+    }
+  }
+  if (firstCleanLine === null) {
+    return { excerpt: "", hasHiddenContent: false };
+  }
+  const clippedByCap = firstCleanLine.length > THOUGHT_EXCERPT_MAX_CHARS;
+  const excerpt = clippedByCap
+    ? `${firstCleanLine.slice(0, THOUGHT_EXCERPT_MAX_CHARS).trimEnd()}…`
+    : firstCleanLine;
+  const hasHiddenContent =
+    hasMoreLines ||
+    clippedByCap ||
+    (firstRawLine !== null && MARKDOWN_LINK_PATTERN.test(firstRawLine));
+  return { excerpt, hasHiddenContent };
+}
+
+/**
+ * The line a folded thought shows: its first line of prose, with markdown
+ * markers dropped, so a thought that opens with a bold heading previews as
+ * that heading.
+ */
+export function thoughtExcerpt(text: string): string {
+  return describeFoldedThought(text).excerpt;
+}
+
+/**
+ * Strips inline markdown punctuation from a single-line activity preview so
+ * subagent summaries read as clean prose rather than raw `**bold**` syntax.
+ */
+export function stripInlineMarkdownPreview(value: string): string {
+  return value
+    .replace(/^\s*#{1,6}\s+/u, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/\*\*([^*]+)\*\*/gu, "$1")
+    .replace(/__([^_]+)__/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function normalizeOutputPreviewComparison(value: string): string {
+  return stripInlineMarkdownPreview(value)
+    .replace(/(?:\.\.\.|…)+$/u, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Decides whether a tool/task output modal should render a subtitle `preview`
+ * above its `output` body. Suppresses the subtitle when it merely repeats or
+ * prefixes the body (such as a truncated task summary), while keeping distinct
+ * metadata like a shell command above its stdout.
+ */
+export function shouldShowToolOutputPreview(
+  preview: string | null | undefined,
+  output: string | null | undefined,
+): boolean {
+  if (!preview?.trim()) return false;
+  const normPreview = normalizeOutputPreviewComparison(preview);
+  if (normPreview.length === 0) return false;
+  if (!output?.trim()) return true;
+  const normOutput = normalizeOutputPreviewComparison(output);
+  if (normOutput.length === 0) return true;
+  if (normPreview === normOutput) return false;
+  if (normOutput.startsWith(normPreview)) return false;
+  if (normPreview.length >= 12 && normOutput.includes(normPreview)) return false;
+  return true;
+}
+
+const MARKDOWN_PROSE_PATTERN =
+  /(?:\*\*[^*\n]+\*\*|__[^_\n]+__|^#{1,6}\s+\S|\[[^\]\n]+\]\([^)\n]+\)|^\s*(?:[-*+]|\d+\.)\s+\*\*)/mu;
+
+/**
+ * Chooses markdown rendering over raw monospace `<pre>` for prose/subagent
+ * outputs while leaving command stdout, JSON, and plain tool logs monospace.
+ */
+export function shouldRenderActivityOutputAsMarkdown(input: {
+  readonly outputFormat?: "markdown" | "plain" | undefined;
+  readonly sourceActivityKind?: string | undefined;
+  readonly content: string;
+}): boolean {
+  if (input.outputFormat === "markdown") return true;
+  if (input.outputFormat === "plain") return false;
+  if (
+    input.sourceActivityKind === "task.completed" ||
+    input.sourceActivityKind === "reasoning.updated"
+  ) {
+    return MARKDOWN_PROSE_PATTERN.test(input.content);
+  }
+  return false;
 }

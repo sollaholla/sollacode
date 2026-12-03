@@ -4,6 +4,7 @@ import {
   COMPOSER_ECHO_MEMORY_MS,
   resolveComposerBeforeInput,
   isComposerStaleEcho,
+  NO_EMITTED_ECHOES,
   rememberComposerEmittedValue,
   resolveComposerControlledSync,
   resolveComposerDictationFlush,
@@ -164,6 +165,14 @@ describe("isComposerStaleEcho", () => {
         now,
       }),
     ).toBe(false);
+  });
+
+  it("would take the clear after a quick send for an echo, unless outside values reset it", () => {
+    // The box was empty, then a suggestion was accepted and sent within a second.
+    const history = rememberComposerEmittedValue([], "", now - 900);
+    const stale = { incomingValue: "", snapshotValue: "Looks good, ship it", now };
+    expect(isComposerStaleEcho({ history, ...stale })).toBe(true);
+    expect(isComposerStaleEcho({ history: NO_EMITTED_ECHOES, ...stale })).toBe(false);
   });
 
   it("bounds the history over a long dictation", () => {

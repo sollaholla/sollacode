@@ -9,6 +9,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   deleteThreadArtifacts,
+  isPendingThreadArtifact,
+  isRevisingThreadArtifact,
   threadArtifactDeepLink,
   threadArtifactIconResource,
   threadArtifactRevisionResource,
@@ -67,6 +69,40 @@ describe("thread artifacts", () => {
       artifactId: ThreadArtifactId.make("dashboard"),
       revision: 3,
     });
+  });
+
+  it("identifies pending and revising artifacts and returns null resources while unpublished", () => {
+    const pendingSummary: ThreadArtifactSummary = {
+      artifact: {
+        ...summary.artifact,
+        currentRevision: 0,
+        pendingRequest: {
+          kind: "create",
+          prompt: "Build a chart",
+          requestedTitle: null,
+          requestedAt: "2026-08-21T00:03:00.000Z",
+        },
+      },
+      revision: null,
+      entryResource: null,
+      iconResource: null,
+    };
+    expect(isPendingThreadArtifact(pendingSummary.artifact)).toBe(true);
+    expect(isRevisingThreadArtifact(pendingSummary.artifact)).toBe(false);
+    expect(threadArtifactRevisionResource(pendingSummary)).toBeNull();
+    expect(threadArtifactIconResource(pendingSummary)).toBeNull();
+
+    const revisingArtifact = {
+      ...summary.artifact,
+      pendingRequest: {
+        kind: "revise" as const,
+        prompt: "Add trendline",
+        requestedTitle: null,
+        requestedAt: "2026-08-21T00:04:00.000Z",
+      },
+    };
+    expect(isPendingThreadArtifact(revisingArtifact)).toBe(false);
+    expect(isRevisingThreadArtifact(revisingArtifact)).toBe(true);
   });
 
   it("builds an environment-qualified deep link", () => {

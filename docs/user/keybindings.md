@@ -31,6 +31,11 @@ See the full schema for more details: [`packages/contracts/src/keybindings.ts`](
   { "key": "mod+=", "command": "preview.zoomIn", "when": "previewFocus" },
   { "key": "mod+-", "command": "preview.zoomOut", "when": "previewFocus" },
   { "key": "mod+0", "command": "preview.resetZoom", "when": "previewFocus" },
+  { "key": "mod+shift+c", "command": "preview.pickElement", "when": "previewFocus" },
+  { "key": "mod+shift+e", "command": "preview.toggleDeviceToolbar", "when": "previewFocus" },
+  { "key": "mod+alt+i", "command": "preview.toggleDevTools", "when": "previewFocus" },
+  { "key": "mod+alt+j", "command": "preview.toggleConsole", "when": "previewFocus" },
+  { "key": "mod+\\", "command": "rightPanel.toggleSplit", "when": "!terminalFocus" },
   { "key": "mod+k", "command": "commandPalette.toggle", "when": "!terminalFocus" },
   { "key": "mod+n", "command": "chat.new", "when": "!terminalFocus" },
   { "key": "mod+shift+o", "command": "chat.new", "when": "!terminalFocus" },
@@ -52,6 +57,12 @@ When you press **Send**, the connected host transcribes the recording. The sent 
 its audio player and a collapsible **Transcribed** chip. Providers receive an explicitly labeled
 voice transcript followed by your typed text, plus the original recording's host file path.
 This also works with text-only coding providers; it does not require native model audio support.
+
+A microphone that is unplugged, muted, or not the system's input still records, but only
+silence. If the microphone sends nothing for three seconds while you record, a warning names
+it, so you can fix the input before talking any longer. A recording that is almost entirely
+silence is not transcribed, because speech models invent words from silence ("you, you know"):
+Send leaves it in the draft and says so.
 
 Apple Silicon desktop hosts prepare a high-quality [Parakeet speech model](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) automatically in the
 background. This one-time download includes a private runtime and approximately 2.3 GB of model
@@ -110,11 +121,18 @@ Invalid rules are ignored. Invalid config files are ignored. Warnings are logged
 - `preview.zoomIn`: zoom the preview viewport in one step (in focused preview context by default)
 - `preview.zoomOut`: zoom the preview viewport out one step (in focused preview context by default)
 - `preview.resetZoom`: reset the preview zoom to 100% (in focused preview context by default)
+- `preview.pickElement`: start or cancel picking/annotating elements in the preview browser (`mod+shift+c`)
+- `preview.toggleDeviceToolbar`: toggle responsive/device viewport preset toolbar (`mod+shift+e`)
+- `preview.toggleDevTools`: open or close Chromium DevTools for the active preview tab (`mod+alt+i`)
+- `preview.toggleConsole`: open or close the preview browser's live Console and Network drawer (`mod+alt+j`)
+- `rightPanel.toggleSplit`: toggle the right panel between a single pane and a split pane (side by side by default, or stacked vertically — for example, diff or editor alongside the browser or terminal)
 - `commandPalette.toggle`: open or close the global command palette
 - `chat.new`: create a new chat thread preserving the active thread's branch/worktree state
 - `chat.newLocal`: create a new chat thread for the active project in a new environment (local/worktree determined by app settings (default `local`))
 - `editor.openFavorite`: open current project/worktree in the last-used editor
 - `script.{id}.run`: run a project script by id (for example `script.test.run`)
+
+Inside the Diff panel and built-in file editor, scoped shortcuts are active while focused: `⌘F` / `Ctrl+F` opens find, `⌘⌥F` / `Ctrl+H` opens find and replace in the file editor, and `⌘S` / `Ctrl+S` saves unsaved editor edits.
 
 `filePicker.toggle` opens file search for the active project and defaults to `mod+p`.
 `projectSearch.toggle` searches inside the active project's files and defaults to `mod+shift+f`.

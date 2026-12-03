@@ -3,8 +3,10 @@ import { EnvironmentId, OrchestrationEvent } from "@t3tools/contracts";
 import { DateTime, Deferred, Effect, Layer, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { expect } from "vite-plus/test";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import { WebPush, type PushAttention } from "./WebPush.ts";
@@ -54,6 +56,95 @@ it("routes provider approvals and questions and cancels matching resolutions", (
   expect(pushActionForEvent(makeEvent("approval.requested", {}), environmentId)).toBeNull();
 });
 
+it("includes captured response-approval context in request push bodies", () => {
+  const context =
+    "The remaining amount is the company share.\n\nShould I send the follow-up message?";
+  expect(
+    pushActionForEvent(
+      makeEvent("user-input.requested", {
+        requestId: "response-approval:assistant:msg-1",
+        responseApproval: {
+          messageId: "assistant:msg-1",
+          question: "Should I send the follow-up message?",
+          context,
+        },
+      }),
+      environmentId,
+    ),
+  ).toMatchObject({
+    publish: {
+      key: "input:thread:response-approval:assistant:msg-1",
+      kind: "request",
+      body: context,
+      path: "/host/thread",
+    },
+  });
+});
+
+it("notifies the person when an agent saves a project action", () => {
+  expect(
+    pushActionForEvent(
+      makeEvent("project-action.saved", { projectTitle: "Acme", actionId: "dev-server" }),
+      environmentId,
+    ),
+  ).toMatchObject({
+    publish: {
+      key: "project-action:thread:activity",
+      tag: "project-action:thread",
+      kind: "agent",
+      title: "Approval needed",
+      body: "Run it from Actions in Acme.",
+      path: "/host/thread",
+    },
+  });
+});
+
+it("publishes a request push when a session settles into a usage-limit pause", () => {
+  const sessionEvent = (overrides: Record<string, unknown> = {}) =>
+    decodeEvent({
+      sequence: 2,
+      eventId: "session-event",
+      type: "thread.session-set",
+      aggregateKind: "thread",
+      aggregateId: "thread",
+      occurredAt: "2026-10-08T12:05:00.000Z",
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      payload: {
+        threadId: "thread",
+        session: {
+          threadId: "thread",
+          status: "error",
+          providerName: "claudeAgent",
+          providerInstanceId: "claude_2",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: "You've hit your weekly limit · resets Dec 5 · out of usage credits",
+          updatedAt: "2026-10-08T12:05:00.000Z",
+          ...overrides,
+        },
+      },
+    });
+
+  expect(pushActionForEvent(sessionEvent(), environmentId)).toMatchObject({
+    publish: {
+      key: "usage:thread:2026-10-08T12:05:00.000Z",
+      tag: "usage-limit:thread",
+      kind: "request",
+      title: "Paused on a usage limit",
+      path: "/host/thread",
+    },
+  });
+  // In-flight error before turn completes does not double-push.
+  expect(pushActionForEvent(sessionEvent({ activeTurnId: "turn-1" }), environmentId)).toBeNull();
+  // Non-usage failures (outages) stay out of usage-limit pushes.
+  expect(
+    pushActionForEvent(sessionEvent({ lastError: "API error: 503 overloaded" }), environmentId),
+  ).toBeNull();
+});
+
 it.effect(
   "bridges live requests and persisted unread agent alerts, blockers, and pending input, never missed calls",
   () =>
@@ -73,17 +164,22 @@ it.effect(
       yield* sql`INSERT INTO projection_pending_approvals (request_id, thread_id, status, created_at)
     VALUES ('pending', 'thread', 'pending', ${now}), ('resolved', 'thread', 'resolved', ${now})`;
       yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, pending_user_input_count)
-    VALUES ('thread', 'project', 'Thread', ${now}, ${now}, 1)`;
+    VALUES ('thread', 'project', 'Thread', ${now}, ${now}, 1),
+    ('usage-thread', 'project', 'Usage Thread', ${now}, ${now}, 0)`;
+      yield* sql`INSERT INTO projection_thread_sessions (thread_id, status, provider_name, runtime_mode, active_turn_id, last_error, updated_at)
+    VALUES ('usage-thread', 'stopped', 'claudeAgent', 'full-access', NULL, 'You''ve hit your weekly limit · out of usage credits', ${now})`;
       yield* sql`INSERT INTO projection_thread_activities (activity_id, thread_id, tone, kind, summary, payload_json, created_at)
     VALUES ('input', 'thread', 'info', 'user-input.requested', 'Choose an option', '{"requestId":"question"}', ${now})`;
       const published: PushAttention[] = [];
       const cancelled: string[] = [];
       const liveDone = yield* Deferred.make<void>();
       let attention: Effect.Effect<void> = Effect.void;
+      let resolveBlockerPush: Effect.Effect<void> = Effect.void;
       yield* Layer.build(
         WebPushReactorLive.pipe(
           Layer.provide(
             Layer.mergeAll(
+              ServerSettingsService.layerTest(),
               Layer.mock(WebPush)({
                 publish: (value) =>
                   Effect.sync(() => {
@@ -101,6 +197,14 @@ it.effect(
                     yield* attention;
                     return () => {};
                   }),
+                subscribeBlockers: (listener) =>
+                  Effect.sync(() => {
+                    resolveBlockerPush = listener({
+                      type: "resolved",
+                      blocker: { blockerId: "block" } as never,
+                    });
+                    return () => {};
+                  }),
               }),
               Layer.mock(OrchestrationEngineService)({
                 streamDomainEvents: Stream.make(
@@ -109,6 +213,7 @@ it.effect(
                 ),
               }),
               Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),
+              Layer.mock(ProjectionSnapshotQuery)({}),
             ),
           ),
         ),
@@ -121,6 +226,7 @@ it.effect(
           "blocker:block",
           "approval:thread:pending",
           "input:thread:question",
+          `usage:usage-thread:${now}`,
           "approval:thread:request",
         ],
       );
@@ -130,10 +236,18 @@ it.effect(
         published.find((value) => value.key === "notification:notice")?.path,
         "/agents/host/agent",
       );
+      // Alerts share one device slot per agent; each request keeps its own.
+      assert.strictEqual(
+        published.find((value) => value.key === "notification:notice")?.tag,
+        "agent-alert:agent",
+      );
+      assert.isUndefined(published.find((value) => value.key === "blocker:block")?.tag);
       published.length = 0;
       yield* sql`UPDATE vm_agent_notifications SET read_at = ${now}`;
       yield* sql`UPDATE vm_agent_blockers SET resolved_at = ${now}`;
       yield* attention;
       assert.strictEqual(published.length, 0);
+      yield* resolveBlockerPush;
+      assert.include(cancelled, "blocker:block");
     }).pipe(Effect.provide(SqlitePersistenceMemory), Effect.scoped),
 );

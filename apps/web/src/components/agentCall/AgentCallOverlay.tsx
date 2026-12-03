@@ -7,10 +7,12 @@ import { useAgentRecord } from "../../agentCall/agentCallData";
 import { ringAlerts, shouldNotifyIncomingCall } from "../../agentCall/agentCallLogic";
 import { useAgentCallContext, useAgentCallLive } from "../../agentCall/AgentCallProvider";
 import { startRingtone } from "../../agentCall/ringtone";
+import { useOpenAgentCallRequest } from "../../agentCall/useOpenAgentCallRequest";
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { getClientSettings } from "../../hooks/useSettings";
 import { resolveVoiceCuePolicy } from "../../orchestrator/voiceCues";
 import { AgentCallPill, AgentCallScreen } from "./AgentCallScreen";
+import { CallQuickReplyDialog } from "./CallQuickReply";
 import { IncomingCallSheet } from "./IncomingCallSheet";
 
 /** `/call/...?embedded=1`: the phone app's call screen, which brings its own chrome. */
@@ -83,7 +85,29 @@ export function AgentCallOverlay() {
           onCall={onCall}
         />
       ) : null}
+      {api.replyingTo !== null ? (
+        <ReplyToCall
+          key={`${api.replyingTo.environmentId}:${api.replyingTo.call.callId}`}
+          environmentId={api.replyingTo.environmentId}
+          call={api.replyingTo.call}
+        />
+      ) : null}
     </>
+  );
+}
+
+/** The written answer to a call the person chose not to pick up. */
+function ReplyToCall(props: { readonly environmentId: EnvironmentId; readonly call: AgentCall }) {
+  const api = useAgentCallContext();
+  const record = useAgentRecord(props.environmentId, props.call.vmAgentId);
+  if (api === null) return null;
+  return (
+    <CallQuickReplyDialog
+      call={props.call}
+      agentName={record?.name ?? "Your agent"}
+      onSend={api.sendReply}
+      onClose={api.closeReply}
+    />
   );
 }
 
@@ -94,6 +118,7 @@ function IncomingCall(props: {
 }) {
   const api = useAgentCallContext();
   const record = useAgentRecord(props.environmentId, props.call.vmAgentId);
+  const openRequest = useOpenAgentCallRequest();
   const name = record?.name ?? "Your agent";
   useIncomingCallAlerts({ ...props, agentName: name });
   if (api === null) return null;
@@ -107,6 +132,15 @@ function IncomingCall(props: {
       }}
       onAnswer={() => api.answer(props.environmentId, props.call, record)}
       onDecline={() => api.decline(props.environmentId, props.call.callId)}
+      onReply={() => api.startReply(props.environmentId, props.call)}
+      onOpenChat={() =>
+        openRequest({
+          environmentId: props.environmentId,
+          call: props.call,
+          agentName: name,
+          decline: () => api.decline(props.environmentId, props.call.callId),
+        })
+      }
     />
   );
 }

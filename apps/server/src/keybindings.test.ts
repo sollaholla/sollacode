@@ -229,6 +229,24 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(makeKeybindingsLayer())),
   );
 
+  it.effect("ignores retired stash bindings without affecting other custom shortcuts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* fs.writeFileString(
+        keybindingsConfigPath,
+        '[{"key":"mod+s","command":"composer.stash"},{"key":"ctrl+shift+s","command":"composer.stash"},{"key":"mod+shift+r","command":"script.run-tests.run"}]',
+      );
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      const config = yield* keybindings.loadConfigState;
+
+      assert.deepEqual(config.issues, []);
+      assert.isFalse(config.keybindings.some((rule) => String(rule.command) === "composer.stash"));
+      assert.isTrue(config.keybindings.some((rule) => rule.command === "script.run-tests.run"));
+    }).pipe(Effect.provide(makeKeybindingsLayer())),
+  );
+
   it.effect("rejects assigning the voice transcription chord to a command", () =>
     Effect.gen(function* () {
       const result = yield* Effect.gen(function* () {

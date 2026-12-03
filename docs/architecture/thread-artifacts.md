@@ -7,9 +7,19 @@ the declarative `VmAgentArtifact` workspace model.
 ## Read model and live updates
 
 `threadArtifacts.subscribe` sends an initial whole-thread snapshot and a replacement snapshot after
-publish, archive, restore, or delete. Clients do not poll. List entries include the artifact identity, its
-current revision metadata, and exact `entryResource` and `iconResource` descriptors. Detail adds
-the bounded revision history.
+request, revision request, request cancellation, publish, archive, restore, or delete. Clients do
+not poll. List entries include the artifact identity, its current revision metadata (or `null` with
+`currentRevision: 0` and `pendingRequest` while a newly requested artifact is in progress), and
+exact `entryResource` and `iconResource` descriptors when published. Detail adds the bounded
+revision history.
+
+User-initiated artifact requests (`threadArtifacts.request`, `threadArtifacts.requestRevision`, and
+`threadArtifacts.cancelRequest`) persist durable pending state in `thread_artifact_requests`
+(`095_ThreadArtifactRequests.ts`) and dispatch a chat turn instructing the agent to finish any
+unfinished prerequisite work and publish to that artifact via `thread_artifact`. If turn dispatch
+fails, the server rolls back the pending request. Publishing clears the matching pending request
+atomically inside the publish transaction and broadcasts the updated snapshot so open viewers
+transition automatically.
 
 The environment id is part of client selection and deep links, not the per-host RPC payload. The
 selected connection supplies the authority boundary, and every payload still names the owning

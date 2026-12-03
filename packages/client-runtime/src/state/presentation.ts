@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off - a display timestamp read inside a synchronous atom
 import type { EnvironmentId, ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -29,8 +30,12 @@ export function createEnvironmentPresentationAtoms<E>(input: {
   /** Authoritative live server config, including streamed provider/settings updates. */
   readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
 }) {
-  const presentationAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => {
+  const presentationAtom = Atom.family((environmentId: EnvironmentId) => {
+    // One record per environment of when its live connection was lost, so
+    // every row that mounts mid-outage agrees on how long it has been down.
+    let lostConnectionAt: number | null = null;
+    let everConnected = false;
+    return Atom.make((get) => {
       const entry = get(input.catalogValueAtom).entries.get(environmentId);
       if (entry === undefined) {
         return null;
@@ -39,13 +44,25 @@ export function createEnvironmentPresentationAtoms<E>(input: {
         AsyncResult.value(get(input.stateAtom(environmentId))),
         () => AVAILABLE_CONNECTION_STATE,
       );
+      const connection = presentEnvironmentConnection(state);
+      if (connection.phase === "connected") {
+        everConnected = true;
+        lostConnectionAt = null;
+      } else if (everConnected && lostConnectionAt === null) {
+        lostConnectionAt = Date.now();
+      }
+      const lostAt = lostConnectionAt;
+      const reconnecting = connection.phase === "connecting" || connection.phase === "reconnecting";
       return {
         entry,
-        connection: presentEnvironmentConnection(state),
+        connection:
+          lostAt !== null && reconnecting
+            ? { ...connection, lostConnectionAt: lostAt }
+            : connection,
         serverConfig: get(input.serverConfigValueAtom(environmentId)),
       } satisfies EnvironmentPresentation;
-    }).pipe(Atom.withLabel(`environment-presentation:${environmentId}`)),
-  );
+    }).pipe(Atom.withLabel(`environment-presentation:${environmentId}`));
+  });
 
   let previous: ReadonlyMap<EnvironmentId, EnvironmentPresentation> = new Map();
   const presentationsAtom = Atom.make((get) => {

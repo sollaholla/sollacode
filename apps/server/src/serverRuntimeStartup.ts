@@ -40,6 +40,7 @@ import * as ThreadWorkScheduler from "./orchestration/Services/ThreadWorkSchedul
 import * as VmAgentTaskScheduler from "./vm/VmAgentTaskScheduler.ts";
 import { startVmAgentTaskRetention } from "./vm/VmAgentTaskRetention.ts";
 import { migrateVmAgentWorkingDirectories } from "./vm/VmAgentWorkingDirectories.ts";
+import { syncAgentChatTitles } from "./vm/agentChatTitles.ts";
 import { seedOrchestratorThread } from "./orchestrator/OrchestratorSeed.ts";
 import {
   formatHeadlessServeOutput,
@@ -359,6 +360,12 @@ export const make = Effect.gen(function* () {
     yield* migrateVmAgentWorkingDirectories.pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("failed to migrate named agent working directories", { cause }),
+      ),
+    );
+
+    yield* syncAgentChatTitles.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("failed to sync agent chat titles", { cause }),
       ),
     );
 

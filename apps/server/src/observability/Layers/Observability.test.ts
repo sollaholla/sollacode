@@ -44,6 +44,27 @@ describe("server local trace filtering", () => {
     );
   });
 
+  it("drops fast per-event projection and reactor spans, keeping slow ones", () => {
+    for (const name of [
+      "processDomainEvent",
+      "sql.transaction",
+      "WebPush.onEvent",
+      "AgentMode.onEvent",
+    ]) {
+      assert.isFalse(
+        shouldPersistServerEffectSpan({ name, durationMs: 3, exit: { _tag: "Success" } }),
+        name,
+      );
+    }
+    assert.isTrue(
+      shouldPersistServerEffectSpan({
+        name: "AgentCalls.onEvent",
+        durationMs: 240,
+        exit: { _tag: "Success" },
+      }),
+    );
+  });
+
   it("retains startup and normal operational spans", () => {
     assert.isTrue(
       shouldPersistServerEffectSpan({

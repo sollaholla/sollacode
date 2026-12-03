@@ -1,5 +1,5 @@
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { CheckIcon, CloudOffIcon, PaperclipIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, MessageSquareOffIcon, PaperclipIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -10,7 +10,6 @@ import {
   COMPOSER_RAIL_POPUP_NARROW_CLASS_NAME,
   COMPOSER_STATUS_ICON_CHIP_CLASS_NAME,
   COMPOSER_WAITING_CHIP_CLASS_NAME,
-  useComposerRailAnchor,
 } from "./composerStatusIconChip";
 
 export interface OfflineOutboxMessage {
@@ -20,6 +19,8 @@ export interface OfflineOutboxMessage {
   readonly savedAt: string;
   /** Why the last delivery attempt failed; absent while it is simply waiting. */
   readonly error: string | undefined;
+  /** An attempt went out unanswered: the chat may have it, so it can't be cancelled. */
+  readonly sent: boolean;
 }
 
 /**
@@ -43,16 +44,25 @@ export function outboxShowDelayMs(savedAt: string | undefined, now: number): num
   return Math.max(0, OUTBOX_SHOW_AFTER_MS - (now - saved));
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
 /**
  * Whether the outbox chip shows, and as what. A refused message shows at
  * once, since it needs an answer; a waiting one only after it has waited a
- * while; and the chip stays a little after the last one is sent.
+ * while; and the chip stays a little after the last one is sent. When the
+ * user took the last ones back out (`removedIds`), nothing was sent, so it
+ * leaves without saying so.
  */
 export function useOfflineOutboxChipPhase(
   messages: ReadonlyArray<OfflineOutboxMessage>,
+  removedIds: ReadonlySet<string> = NO_IDS,
 ): OfflineOutboxChipPhase {
   const [shown, setShown] = useState(false);
   const count = messages.length;
+  // The last messages the chip showed, kept across the render that empties it.
+  const ids = messages.map((message) => message.id).join("\n");
+  const [lastIds, setLastIds] = useState(ids);
+  if (count > 0 && ids !== lastIds) setLastIds(ids);
   const failed = messages.some((message) => message.error !== undefined);
   const oldestSavedAt = messages.reduce<string | undefined>(
     (oldest, message) =>
@@ -74,7 +84,9 @@ export function useOfflineOutboxChipPhase(
 
   if (failed) return "failed";
   if (!shown) return "hidden";
-  return count === 0 ? "sent" : "waiting";
+  if (count > 0) return "waiting";
+  const removed = lastIds.length > 0 && lastIds.split("\n").every((id) => removedIds.has(id));
+  return removed ? "hidden" : "sent";
 }
 
 function attachmentLabel(count: number): string {
@@ -91,9 +103,9 @@ export function OfflineOutboxChip(props: {
   readonly messages: ReadonlyArray<OfflineOutboxMessage>;
   readonly timestampFormat: TimestampFormat;
   readonly onRetry: (id: string) => void;
-  readonly onDiscard: (id: string) => void;
+  readonly onRemove: OutboxRemove;
 }) {
-  const rail = useComposerRailAnchor();
+  const [open, setOpen] = useState(false);
   if (props.phase === "sent") {
     return (
       <span
@@ -117,9 +129,8 @@ export function OfflineOutboxChip(props: {
     ? `${count === 1 ? "A saved message" : `${count} saved messages`} couldn't be sent`
     : `${count === 1 ? "1 message" : `${count} messages`} waiting to send`;
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        ref={rail.triggerRef}
         aria-label={`${summary}. Show details.`}
         title={summary}
         className={cn(
@@ -135,13 +146,12 @@ export function OfflineOutboxChip(props: {
         {failed ? (
           <TriangleAlertIcon aria-hidden className="size-3" />
         ) : (
-          <CloudOffIcon aria-hidden className="size-3" />
+          <MessageSquareOffIcon aria-hidden className="size-3" />
         )}
       </PopoverTrigger>
       <PopoverPopup
         side="top"
-        align="end"
-        anchor={rail.anchor}
+        align="center"
         className={COMPOSER_RAIL_POPUP_NARROW_CLASS_NAME}
         viewportClassName="py-3 [--viewport-inline-padding:--spacing(3)]"
       >
@@ -149,20 +159,36 @@ export function OfflineOutboxChip(props: {
           messages={props.messages}
           timestampFormat={props.timestampFormat}
           onRetry={props.onRetry}
-          onDiscard={props.onDiscard}
+          onRemove={async (id, edit) => {
+            // Edit puts the message in the composer: get out of the way of where it went.
+            if (edit) setOpen(false);
+            await props.onRemove(id, edit);
+          }}
         />
       </PopoverPopup>
     </Popover>
   );
 }
 
+/**
+ * Takes a saved message back out: cancelled while waiting, discarded once
+ * refused, and with `edit`, put back in the composer to change and send again.
+ */
+export type OutboxRemove = (id: string, edit: boolean) => Promise<void>;
+
 /** The chip's expanded view: the outbox card, sized for a popover. */
 export function OfflineOutboxDetails(props: {
   readonly messages: ReadonlyArray<OfflineOutboxMessage>;
   readonly timestampFormat: TimestampFormat;
   readonly onRetry: (id: string) => void;
-  readonly onDiscard: (id: string) => void;
+  readonly onRemove: OutboxRemove;
 }) {
+  // A removal waits for any send in flight to settle first.
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const remove = (id: string, edit: boolean) => {
+    setBusyId(id);
+    void props.onRemove(id, edit).finally(() => setBusyId(null));
+  };
   const failedCount = props.messages.filter((message) => message.error !== undefined).length;
   const needsAttention = failedCount > 0;
   const title = needsAttention
@@ -187,15 +213,15 @@ export function OfflineOutboxDetails(props: {
           {needsAttention ? (
             <TriangleAlertIcon className="size-3.5" />
           ) : (
-            <CloudOffIcon className="size-3.5" />
+            <MessageSquareOffIcon className="size-3.5" />
           )}
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium leading-snug text-foreground">{title}</p>
           <p className="text-[11px] leading-snug text-muted-foreground">
             {needsAttention
-              ? "Retry it, or discard it and write it again."
-              : "Saved on this device. Sends by itself once you're back online."}
+              ? "Retry it, edit it, or discard it."
+              : "Saved on this device. Sends by itself once you're back online; until then you can edit or cancel it."}
           </p>
         </div>
       </header>
@@ -237,15 +263,57 @@ export function OfflineOutboxDetails(props: {
                   {message.error}
                 </p>
                 <div className="mt-1.5 flex gap-1.5">
-                  <Button size="xs" variant="outline" onClick={() => props.onRetry(message.id)}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busyId === message.id}
+                    onClick={() => props.onRetry(message.id)}
+                  >
                     Retry
                   </Button>
-                  <Button size="xs" variant="ghost" onClick={() => props.onDiscard(message.id)}>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyId === message.id}
+                    onClick={() => remove(message.id, true)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busyId === message.id}
+                    onClick={() => remove(message.id, false)}
+                  >
                     Discard
                   </Button>
                 </div>
               </>
-            ) : null}
+            ) : message.sent ? (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Already went out once without an answer, so the chat may have it. It can't be
+                changed until the connection says.
+              </p>
+            ) : (
+              <div className="mt-1.5 flex gap-1.5">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyId === message.id}
+                  onClick={() => remove(message.id, true)}
+                >
+                  Edit
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busyId === message.id}
+                  onClick={() => remove(message.id, false)}
+                >
+                  {busyId === message.id ? "Cancelling…" : "Cancel"}
+                </Button>
+              </div>
+            )}
           </li>
         ))}
       </ul>

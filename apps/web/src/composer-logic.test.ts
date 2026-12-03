@@ -17,6 +17,7 @@ import {
   shouldSubmitComposerOnEnter,
 } from "./composer-logic";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
+import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 
 describe("shouldSubmitComposerOnEnter", () => {
   it("submits plain Enter on desktop", () => {
@@ -506,5 +507,30 @@ describe("canReferenceLocalComposerFiles", () => {
         environmentTargetKind: "BearerConnectionTarget",
       }),
     ).toBe(false);
+  });
+});
+
+describe("chat and project mentions", () => {
+  const link = "[Orbit api rate limits](solla://chat/thread-1)";
+  const prompt = `ask ${link} now`;
+
+  it("splits into a mention segment that keeps the title", () => {
+    expect(splitPromptIntoComposerSegments(prompt)).toEqual([
+      { type: "text", text: "ask " },
+      {
+        type: "mention",
+        path: "solla://chat/thread-1",
+        source: link,
+        label: "Orbit api rate limits",
+        reference: { kind: "chat", id: "thread-1", environmentId: null },
+      },
+      { type: "text", text: " now" },
+    ]);
+  });
+
+  it("counts the whole link as one cursor step", () => {
+    expect(collapseExpandedComposerCursor(prompt, 4 + link.length)).toBe(5);
+    expect(expandCollapsedComposerCursor(prompt, 5)).toBe(4 + link.length);
+    expect(expandCollapsedComposerCursor(prompt, 9)).toBe(prompt.length);
   });
 });

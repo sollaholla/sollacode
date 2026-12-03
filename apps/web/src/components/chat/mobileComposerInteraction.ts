@@ -97,6 +97,7 @@ export function installMobileComposerTouchBoundary(
         focusedAtStart: boolean;
         editorOwnsTouch: boolean;
         controlOwnsTouch: boolean;
+        editorScrollableAtStart: boolean;
         editorScrollElement: HTMLElement | null;
       }
     | undefined;
@@ -121,6 +122,11 @@ export function installMobileComposerTouchBoundary(
         target instanceof Element &&
         target.closest(COMPOSER_EDITABLE_SELECTOR) === null &&
         target.closest(COMPOSER_CONTROL_SELECTOR) !== null,
+      // A drag that began on scrollable text belongs to it through both
+      // edges, even when a long suggestion is shown before the editor focuses.
+      editorScrollableAtStart:
+        editorScrollElement !== null &&
+        editorScrollElement.scrollHeight - editorScrollElement.clientHeight > SCROLL_EDGE_EPSILON,
       editorScrollElement:
         editorScrollElement && root.contains(editorScrollElement) ? editorScrollElement : null,
     };
@@ -154,6 +160,7 @@ export function installMobileComposerTouchBoundary(
     if (
       !activeTouch.dismissed &&
       !protectsEditing &&
+      !activeTouch.editorScrollableAtStart &&
       options.onSwipeDownDismiss &&
       shouldDismissComposerOnSwipeDown({
         totalDeltaY: touch.clientY - activeTouch.startY,

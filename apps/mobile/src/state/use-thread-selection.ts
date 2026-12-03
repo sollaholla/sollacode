@@ -19,6 +19,7 @@ import {
 type ThreadSelectionRouteParams = {
   readonly environmentId?: string | string[];
   readonly threadId?: string | string[];
+  readonly sideChatId?: string | string[];
 };
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
@@ -74,7 +75,8 @@ function useResolvedThreadSelection(params: ThreadSelectionRouteParams | undefin
   const routeParams = params ?? {};
   const routeThreadRef = useMemo<ScopedThreadRef | null>(() => {
     const environmentId = firstRouteParam(routeParams.environmentId);
-    const threadId = firstRouteParam(routeParams.threadId);
+    const threadId =
+      firstRouteParam(routeParams.sideChatId) ?? firstRouteParam(routeParams.threadId);
     if (!environmentId || !threadId) {
       return null;
     }
@@ -83,7 +85,7 @@ function useResolvedThreadSelection(params: ThreadSelectionRouteParams | undefin
       environmentId: EnvironmentId.make(environmentId),
       threadId: ThreadId.make(threadId),
     };
-  }, [routeParams.environmentId, routeParams.threadId]);
+  }, [routeParams.environmentId, routeParams.sideChatId, routeParams.threadId]);
   const lastRouteThreadRef = useRef<ScopedThreadRef | null>(null);
   if (routeThreadRef !== null) {
     lastRouteThreadRef.current = routeThreadRef;

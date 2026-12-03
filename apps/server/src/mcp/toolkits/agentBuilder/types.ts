@@ -88,9 +88,12 @@ export const AgentBuilderInput = Schema.Struct({
     description:
       "Task schedule: {kind:'once',runAt} or {kind:'interval',everyMinutes}; null runs only by hand.",
   }),
-  notificationPolicy: Schema.optional(VmAgentTaskNotificationPolicy),
+  notificationPolicy: Schema.optional(VmAgentTaskNotificationPolicy).annotate({
+    description: "Completion and failure notifications for tasks that run only by hand.",
+  }),
   taskStatus: Schema.optional(Schema.Literals(["active", "paused", "completed"])).annotate({
-    description: "update_task: pause, resume, or retire the task.",
+    description:
+      "update_task: pause, resume, or retire the task. Setting active also approves a draft the agent made, on the person's behalf.",
   }),
   notificationsEnabled: Schema.optional(Schema.Boolean),
   notifyTaskCompletions: Schema.optional(Schema.Boolean),

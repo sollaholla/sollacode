@@ -829,3 +829,104 @@ describe("plus key parsing", () => {
     );
   });
 });
+
+describe("rightPanel.toggleSplit shortcut", () => {
+  it("matches mod+\\ via key and Backslash physical code alias outside terminal focus", () => {
+    const splitBindings = compile([
+      {
+        shortcut: modShortcut("\\"),
+        command: "rightPanel.toggleSplit",
+        whenAst: { type: "not", node: { type: "identifier", name: "terminalFocus" } },
+      },
+    ]);
+    assert.strictEqual(
+      resolveShortcutCommand(event({ key: "\\", metaKey: true }), splitBindings, {
+        platform: "MacIntel",
+        context: { terminalFocus: false },
+      }),
+      "rightPanel.toggleSplit",
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(event({ key: "«", code: "Backslash", metaKey: true }), splitBindings, {
+        platform: "MacIntel",
+        context: { terminalFocus: false },
+      }),
+      "rightPanel.toggleSplit",
+    );
+    assert.isNull(
+      resolveShortcutCommand(event({ key: "\\", metaKey: true }), splitBindings, {
+        platform: "MacIntel",
+        context: { terminalFocus: true },
+      }),
+    );
+  });
+});
+
+describe("preview DevEx shortcuts", () => {
+  const previewBindings = compile([
+    {
+      shortcut: modShortcut("c", { shiftKey: true }),
+      command: "preview.pickElement",
+      whenAst: whenIdentifier("previewFocus"),
+    },
+    {
+      shortcut: modShortcut("e", { shiftKey: true }),
+      command: "preview.toggleDeviceToolbar",
+      whenAst: whenIdentifier("previewFocus"),
+    },
+    {
+      shortcut: modShortcut("i", { altKey: true }),
+      command: "preview.toggleDevTools",
+      whenAst: whenIdentifier("previewFocus"),
+    },
+    {
+      shortcut: modShortcut("j", { altKey: true }),
+      command: "preview.toggleConsole",
+      whenAst: whenIdentifier("previewFocus"),
+    },
+  ]);
+
+  it("resolves pick, device toolbar, devtools, and console shortcuts only when preview is focused", () => {
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "c", code: "KeyC", metaKey: true, shiftKey: true }),
+        previewBindings,
+        { platform: "MacIntel", context: { previewFocus: true } },
+      ),
+      "preview.pickElement",
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "e", code: "KeyE", metaKey: true, shiftKey: true }),
+        previewBindings,
+        { platform: "MacIntel", context: { previewFocus: true } },
+      ),
+      "preview.toggleDeviceToolbar",
+    );
+    // macOS Option+Cmd+I / Option+Cmd+J produce dead-key / symbol characters in `event.key`,
+    // so resolution must work via physical `event.code`.
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "Dead", code: "KeyI", metaKey: true, altKey: true }),
+        previewBindings,
+        { platform: "MacIntel", context: { previewFocus: true } },
+      ),
+      "preview.toggleDevTools",
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "∆", code: "KeyJ", metaKey: true, altKey: true }),
+        previewBindings,
+        { platform: "MacIntel", context: { previewFocus: true } },
+      ),
+      "preview.toggleConsole",
+    );
+    assert.isNull(
+      resolveShortcutCommand(
+        event({ key: "i", code: "KeyI", metaKey: true, altKey: true }),
+        previewBindings,
+        { platform: "MacIntel", context: { previewFocus: false } },
+      ),
+    );
+  });
+});

@@ -114,6 +114,27 @@ export function antigravityCapabilitiesForSelection(
   };
 }
 
+/**
+ * Option descriptor ids that carry a model's reasoning effort. Drivers name it
+ * differently (Codex `reasoningEffort`, Claude `effort`, OpenCode `variant`).
+ */
+export const EFFORT_OPTION_DESCRIPTOR_IDS: ReadonlyArray<string> = [
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "variant",
+];
+
+/** The model's reasoning-effort select descriptor, when it has one. */
+export function findEffortOptionDescriptor(
+  capabilities: ModelCapabilities | null | undefined,
+): Extract<ProviderOptionDescriptor, { type: "select" }> | undefined {
+  return capabilities?.optionDescriptors?.find(
+    (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
+      descriptor.type === "select" && EFFORT_OPTION_DESCRIPTOR_IDS.includes(descriptor.id),
+  );
+}
+
 export function createModelCapabilities(input: {
   optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
 }): ModelCapabilities {

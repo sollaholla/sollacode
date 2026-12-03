@@ -32,6 +32,7 @@ import {
   type TurnId,
   type VmAgent,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -64,6 +65,7 @@ import {
 } from "../persistence/Services/ThreadWorkObligations.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { KIMI_DRIVER_KIND } from "../provider/acp/KimiAcpSupport.ts";
+import { startedChatInteractionModeFrom } from "../agentMode/agentModeSettings.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { AgentCalls, agentCallKeyMissingMessage } from "./AgentCalls.ts";
 import { makeCallAgentLookup } from "./callAgent.ts";
@@ -389,12 +391,13 @@ const isStaleRequestFailure = (activity: Pick<CallThreadActivity, "payload">) =>
  * composer's rule: that turn ended (a follow-up replaced it) without
  * resolving it, so nothing can answer it any more.
  */
-function openRequest(
+export function openRequest(
   activities: ReadonlyArray<CallThreadActivity>,
   family: "approval" | "user-input",
   options: {
     readonly answered?: ReadonlySet<string>;
     readonly latestTurnId?: TurnId | undefined;
+    readonly requestId?: string;
   } = {},
 ): CallThreadActivity | undefined {
   const resolved = new Set(options.answered);
@@ -415,7 +418,11 @@ function openRequest(
     )
       return false;
     const requestId = requestIdOf(activity);
-    return requestId !== null && !resolved.has(requestId);
+    return (
+      requestId !== null &&
+      !resolved.has(requestId) &&
+      (options.requestId === undefined || requestId === options.requestId)
+    );
   });
 }
 
@@ -1020,6 +1027,12 @@ export const makeAgentCallLive = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const semaphore = yield* Semaphore.make(1);
   const sessions = new Map<string, CallSession>();
+  /**
+   * The start attempt and device that claimed each active call. A retry of
+   * that attempt from that device (its answer was lost on the way) reopens
+   * voice instead of being refused as answered elsewhere.
+   */
+  const claimAttempts = new Map<AgentCallId, { attemptId: string; deviceLabel: string }>();
   const nowMs = Effect.map(DateTime.now, DateTime.toEpochMillis);
   const ended = (detail = "This call has ended.") =>
     new OrchestratorLiveError({ status: 409, detail });
@@ -1035,24 +1048,42 @@ export const makeAgentCallLive = Effect.gen(function* () {
       )
         sessions.delete(id);
     }
+    for (const callId of claimAttempts.keys()) {
+      const call = yield* calls.get(callId);
+      if (Option.isNone(call) || call.value.status !== "active") claimAttempts.delete(callId);
+    }
   });
+
+  /**
+   * Fails a claimed call whose voice could not open. A start cut off midway
+   * (the device's link dropped the request) leaves the claim for the
+   * device's retry of the same attempt; the lease ends it if none comes.
+   */
+  const failUnlessCut =
+    (callId: AgentCallId) =>
+    <E>(cause: Cause.Cause<E>) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.void : calls.fail(callId);
 
   /** Who a call's voice can transfer to or add; empty when the workspace can't be read. */
   const readRoster = (agent: VmAgent) =>
-    Effect.all([agents.list(), projections.getShellSnapshot()]).pipe(
-      Effect.map(([all, shell]) => callRoster({ agent, agents: all, threads: shell.threads })),
+    agents.list().pipe(
+      Effect.map((all) => callRoster({ agent, agents: all })),
       Effect.orElseSucceed((): AgentCallRoster => ({ entries: [] })),
     );
 
   /**
    * Checks the call can open voice on `engine` and claims it for
    * `deviceLabel`: the agent, the engine's key, the session cap. A call that
-   * can never connect is failed, so it stops ringing everywhere.
+   * can never connect is failed, so it stops ringing everywhere. A retry of
+   * the attempt that already claimed it, from the same device, takes it over
+   * again: the sessions that attempt opened are dropped, since their answers
+   * never reached the device.
    */
   const claimFor = Effect.fnUntraced(function* (
     callId: AgentCallId,
     deviceLabel: string,
     engine: AgentCallEngine,
+    attemptId: string | undefined,
   ) {
     const call = yield* calls.get(callId);
     if (Option.isNone(call)) return yield* ended();
@@ -1075,15 +1106,28 @@ export const makeAgentCallLive = Effect.gen(function* () {
         () => new OrchestratorLiveError({ status: 502, detail: "Could not read voice settings." }),
       ),
     );
+    const held = claimAttempts.get(callId);
+    const retried =
+      attemptId !== undefined &&
+      held?.attemptId === attemptId &&
+      held.deviceLabel === deviceLabel &&
+      call.value.status === "active";
+    if (retried) {
+      for (const [id, session] of sessions) if (session.callId === callId) sessions.delete(id);
+      if (!(yield* calls.renew(callId))) return yield* ended();
+    }
     yield* prune;
     if (sessions.size >= MAX_CALL_SESSIONS)
       return yield* new OrchestratorLiveError({
         status: 429,
         detail: "Too many live calls. End another call first.",
       });
-    const claimed = yield* calls
-      .claim(callId, deviceLabel)
-      .pipe(Effect.mapError((error) => ended(error.detail)));
+    const claimed = retried
+      ? call.value
+      : yield* calls
+          .claim(callId, deviceLabel)
+          .pipe(Effect.mapError((error) => ended(error.detail)));
+    if (attemptId !== undefined) claimAttempts.set(callId, { attemptId, deviceLabel });
     const roster = yield* readRoster(agent.value);
     const threadId = agent.value.threadId;
     return {
@@ -1143,14 +1187,14 @@ export const makeAgentCallLive = Effect.gen(function* () {
     input: AgentCallSessionStartInput,
     deviceLabel: string,
   ) {
-    const opened = yield* claimFor(input.callId, deviceLabel, "gpt-live");
+    const opened = yield* claimFor(input.callId, deviceLabel, "gpt-live", input.attemptId);
     const created = yield* createGptLiveSession(http, {
       key: opened.key,
       instructions: opened.instructions,
       voice: opened.voice,
       history: input.history,
       sdp: input.sdp,
-    }).pipe(Effect.onError(() => calls.fail(input.callId)));
+    }).pipe(Effect.onError(failUnlessCut(input.callId)));
     yield* keepSession(created.sessionId, input.callId, "gpt-live", opened);
     yield* Effect.logInfo("agent call GPT-Live session created", {
       model: OPENAI_LIVE_MODEL,
@@ -1178,7 +1222,7 @@ export const makeAgentCallLive = Effect.gen(function* () {
     input: AgentCallGrokSessionStartInput,
     deviceLabel: string,
   ): Effect.fn.Return<AgentCallGrokSessionStartResult, OrchestratorLiveError> {
-    const opened = yield* claimFor(input.callId, deviceLabel, "grok");
+    const opened = yield* claimFor(input.callId, deviceLabel, "grok", input.attemptId);
     const model = DEFAULT_XAI_REALTIME_MODEL;
     const token = yield* mintRealtimeToken({ provider: "xai", model, voice: opened.voice }).pipe(
       Effect.provideService(ServerSecretStore, secrets),
@@ -1193,7 +1237,7 @@ export const makeAgentCallLive = Effect.gen(function* () {
             : (describeMintFailure(detail) ?? "Grok Voice could not start the call."),
         });
       }),
-      Effect.onError(() => calls.fail(input.callId)),
+      Effect.onError(failUnlessCut(input.callId)),
     );
     const sessionId = `grok-call-${NodeCrypto.randomUUID()}`;
     yield* keepSession(sessionId, input.callId, "grok", opened);
@@ -1590,6 +1634,7 @@ export const makeAgentCallLive = Effect.gen(function* () {
   ) {
     const threadId = ThreadId.make(NodeCrypto.randomUUID());
     const title = `Call: ${job.words.slice(0, 60)}`;
+    const interactionMode = yield* startedChatInteractionModeFrom(settingsService);
     const messageId = MessageId.make(`agent-call:${job.id}:alongside`);
     yield* engine.dispatch({
       type: "thread.fork",
@@ -1601,7 +1646,7 @@ export const makeAgentCallLive = Effect.gen(function* () {
       browserProfileThreadId: source.browserProfileThreadId ?? source.id,
       modelSelection: source.modelSelection,
       runtimeMode: source.runtimeMode,
-      interactionMode: "agent",
+      interactionMode,
       isSideChat: true,
       sideChatParentThreadId: source.id,
       createdAt: job.sentAt,
@@ -1620,7 +1665,7 @@ export const makeAgentCallLive = Effect.gen(function* () {
       modelSelection: source.modelSelection,
       titleSeed: title,
       runtimeMode: source.runtimeMode,
-      interactionMode: "agent",
+      interactionMode,
       createdAt: job.sentAt,
     });
     const work: AgentCallWatchTarget = {
@@ -2023,8 +2068,8 @@ export const makeAgentCallLive = Effect.gen(function* () {
   });
 
   /**
-   * Adds a chat to an active call: it must exist and may join (see
-   * `callParticipantFor`); an agent's main chat joins as the agent.
+   * Adds an agent to an active call by its main chat (see
+   * `callParticipantFor`); plain chats are refused.
    */
   const addParticipant = Effect.fn("AgentCallLive.addParticipant")(function* (
     input: AgentCallParticipantInput,

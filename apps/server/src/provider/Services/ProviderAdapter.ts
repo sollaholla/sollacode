@@ -28,6 +28,8 @@ import type {
 import type * as Effect from "effect/Effect";
 import type * as Stream from "effect/Stream";
 
+import type { SessionAgentContextDelivery } from "../sessionAgentContext.ts";
+
 export type ProviderSessionModelSwitchMode = "in-session" | "unsupported";
 
 /**
@@ -84,12 +86,27 @@ export interface ProviderAdapterCapabilities {
   readonly messageDeliveryReceipts?: boolean;
 
   /**
-   * The runtime reaches this thread's MCP tools over its own transport. Its
-   * shell-client instructions go out once per session as a fallback instead of
-   * on every message, where they would pile up in the provider's context.
-   * Declare it only after seeing real tool calls through the native transport.
+   * The runtime reaches this thread's MCP tools over its own transport, so it
+   * never receives the shell-client instructions. Declare it only after seeing
+   * real tool calls through the native transport.
    */
   readonly nativeHostTools?: boolean;
+
+  /**
+   * Where the adapter puts the thread's standing agent or side-chat context
+   * (`sessionAgentContext.ts`): `session-start` when its session instructions
+   * are fixed at start (Claude's system prompt), `every-turn` when it sends
+   * them with each turn and the provider records them only when they change
+   * (Codex collaboration instructions). Unset: the context leads every user
+   * message.
+   */
+  readonly sessionAgentContext?: SessionAgentContextDelivery;
+
+  /**
+   * The session instructions carry `AGENT_MODE_RULES`, so the Agent-mode
+   * continue message can stay one line. Unset: it is sent with the rules.
+   */
+  readonly agentModeRulesInSession?: boolean;
 }
 
 export interface ProviderThreadTurnSnapshot {
@@ -219,6 +236,15 @@ export interface ProviderAdapterShape<TError> {
    * undefined and the caller falls back to a fresh session with a digest.
    */
   readonly compactSessionHistory?: (threadId: ThreadId) => Effect.Effect<boolean, TError>;
+
+  /**
+   * Compact an idle session's history between turns, ahead of its prompt
+   * cache lapsing, so the next message does not re-read all of it at full
+   * price. Resolves true when the provider compacted; false when the session
+   * was busy or declined. Only adapters whose provider caches prompts for a
+   * limited time implement this.
+   */
+  readonly compactIdleSession?: (threadId: ThreadId) => Effect.Effect<boolean, TError>;
 
   /**
    * Roll back a provider thread by N turns.

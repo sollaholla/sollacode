@@ -11,8 +11,8 @@
  * refresh token under the CLI and sign it out, so an expired token simply
  * means "unknown" until the CLI refreshes it on its next turn.
  *
- * The status endpoint is rate-limited per account, so reads go through
- * `makeClaudeBankedResetCache` and never follow the 60 s health refresh.
+ * The bank arrives with the account's usage in one read; see
+ * `ClaudeAccountUsage.ts` for how often that endpoint is read.
  *
  * @module provider/Drivers/ClaudeBankedResets
  */
@@ -27,33 +27,18 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
-import * as Ref from "effect/Ref";
 import { HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { ChildProcess } from "effect/unstable/process";
 
 import { spawnAndCollect } from "../providerSnapshot.ts";
 
 const API_BASE_URL = "https://api.anthropic.com";
+export const CLAUDE_USAGE_URL = `${API_BASE_URL}/api/oauth/usage`;
 const OAUTH_BETA = "oauth-2025-04-20";
 const PROGRAM = "cedar_ember";
 const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const KEYCHAIN_USER_PATTERN = /^[a-zA-Z0-9._-]+$/;
-
-/** Minimum time between successful status reads for one provider instance. */
-export const CLAUDE_BANKED_RESET_REFRESH_MS = 10 * 60_000;
-/** Back-off after the status endpoint answers 429. */
-export const CLAUDE_BANKED_RESET_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
-/**
- * Wait between a health check and the bank read it schedules. The check's own
- * CLI probe reads the same per-account-limited usage endpoint (every other
- * check, through the CLI's shared snapshot); reading right behind it drew 429s,
- * so the bank read waits half a health interval. Refusals are still possible
- * and back off; the refusal body is traced on the read's span.
- */
-export const CLAUDE_BANKED_RESET_READ_DELAY_MS = 30_000;
-/** Back-off after a network error, timeout, or unreadable answer. */
-export const CLAUDE_BANKED_RESET_FAILURE_BACKOFF_MS = 5 * 60_000;
 
 /** Same shape Codex reports, so the usage card renders both the same way. */
 export interface ClaudeResetCredits {
@@ -243,12 +228,6 @@ export function describeBankedResetBody(body: unknown): string {
   ].join(" ");
 }
 
-export type ClaudeBankedResetRead =
-  | { readonly status: "ok"; readonly credits: ClaudeResetCredits | null }
-  | { readonly status: "signedOut" }
-  | { readonly status: "rateLimited" }
-  | { readonly status: "failed" };
-
 /**
  * Headers the CLI itself sends. Anthropic decides eligibility by surface and
  * CLI version (`ineligible_reason: "surface" | "cli_version"`), which it reads
@@ -257,7 +236,7 @@ export type ClaudeBankedResetRead =
 export const claudeCliUserAgent = (cliVersion: string) =>
   `claude-cli/${cliVersion} (external, cli)`;
 
-const authorized = (
+export const authorizedClaudeRequest = (
   request: HttpClientRequest.HttpClientRequest,
   accessToken: string,
   cliVersion: string,
@@ -267,114 +246,6 @@ const authorized = (
     HttpClientRequest.setHeader("anthropic-beta", OAUTH_BETA),
     HttpClientRequest.setHeader("user-agent", claudeCliUserAgent(cliVersion)),
   );
-
-export const fetchClaudeBankedResets = Effect.fn("fetchClaudeBankedResets")(
-  function* (accessToken: string, cliVersion: string) {
-    const response = yield* HttpClient.execute(
-      authorized(
-        HttpClientRequest.get(`${API_BASE_URL}/api/oauth/usage`).pipe(
-          HttpClientRequest.setUrlParams({ cedar_ember: "1", skip_spend: "1" }),
-          HttpClientRequest.setHeader("content-type", "application/json"),
-        ),
-        accessToken,
-        cliVersion,
-      ),
-    );
-    if (response.status !== 200) {
-      // The refusal body is short and names the limit or the ineligibility.
-      const body = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
-      yield* Effect.annotateCurrentSpan("claude.bankedResets.refusal", body.slice(0, 500));
-      yield* Effect.logWarning("Claude banked reset read refused", {
-        status: response.status,
-        body: body.slice(0, 500),
-      });
-    }
-    if (response.status === 429) return { status: "rateLimited" } as const;
-    if (response.status === 401 || response.status === 403) return { status: "signedOut" } as const;
-    if (response.status !== 200) return { status: "failed" } as const;
-    const body = yield* response.json;
-    const credits = normalizeClaudeBankedResets(body);
-    yield* Effect.annotateCurrentSpan("claude.bankedResets.summary", describeBankedResetBody(body));
-    return credits === undefined
-      ? ({ status: "failed" } as const)
-      : ({ status: "ok", credits } as const);
-  },
-  (effect) =>
-    effect.pipe(
-      Effect.timeout("5 seconds"),
-      Effect.orElseSucceed((): ClaudeBankedResetRead => ({ status: "failed" })),
-    ),
-);
-
-/**
- * Serves the last known bank and re-reads it at most every
- * `CLAUDE_BANKED_RESET_REFRESH_MS`, longer after a 429 or failure. A failed
- * read keeps the last answer rather than making a reset vanish from the card.
- *
- * `current` never waits on the network: a due read runs in the background
- * `CLAUDE_BANKED_RESET_READ_DELAY_MS` later and lands in the next health check.
- * Must be built in the provider instance's scope, which owns that read.
- */
-export const makeClaudeBankedResetCache = <R>(
-  read: Effect.Effect<ClaudeBankedResetRead, never, R>,
-) =>
-  Effect.gen(function* () {
-    const scope = yield* Effect.scope;
-    // `nextReadAt` is +Infinity while a read is in flight and 0 once invalidated.
-    const state = yield* Ref.make<{
-      readonly credits: ClaudeResetCredits | null | undefined;
-      readonly nextReadAt: number;
-    }>({ credits: undefined, nextReadAt: 0 });
-
-    const refresh = Effect.gen(function* () {
-      const result = yield* read;
-      const now = yield* Clock.currentTimeMillis;
-      yield* Ref.update(state, (cached) => {
-        const credits =
-          result.status === "ok"
-            ? result.credits
-            : result.status === "signedOut"
-              ? undefined
-              : cached.credits;
-        const wait =
-          result.status === "ok" || result.status === "signedOut"
-            ? CLAUDE_BANKED_RESET_REFRESH_MS
-            : result.status === "rateLimited"
-              ? CLAUDE_BANKED_RESET_RATE_LIMIT_BACKOFF_MS
-              : CLAUDE_BANKED_RESET_FAILURE_BACKOFF_MS;
-        // A redeem during the read asked for a fresh answer; keep that ask.
-        return { credits, nextReadAt: cached.nextReadAt === 0 ? 0 : now + wait };
-      });
-    });
-
-    const current = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const { credits, due } = yield* Ref.modify(state, (cached) =>
-        now < cached.nextReadAt
-          ? [{ credits: cached.credits, due: false }, cached]
-          : [
-              { credits: cached.credits, due: true },
-              { ...cached, nextReadAt: Number.POSITIVE_INFINITY },
-            ],
-      );
-      if (due) {
-        yield* refresh.pipe(Effect.delay(CLAUDE_BANKED_RESET_READ_DELAY_MS), Effect.forkIn(scope));
-      }
-      return credits;
-    });
-
-    return {
-      current,
-      /** Takes a redeemed reset off the bank at once and re-reads it soon. */
-      spend: (grantId: string) =>
-        Ref.update(state, (cached) => ({
-          credits: spendClaudeResetCredit(cached.credits, grantId),
-          nextReadAt: 0,
-        })),
-      /** Schedules a re-read at the next `current` (used after any redeem attempt). */
-      invalidate: Ref.update(state, (cached) => ({ ...cached, nextReadAt: 0 })),
-    };
-  });
 
 /** The bank after one reset of `grantId` is used; other grants are left alone. */
 export function spendClaudeResetCredit(
@@ -396,18 +267,6 @@ export function spendClaudeResetCredit(
             : credit.title,
       },
     ],
-  };
-}
-
-/** Adds the bank to a Claude account-usage envelope; unknown leaves it untouched. */
-export function withClaudeResetCredits(
-  accountUsage: unknown,
-  credits: ClaudeResetCredits | null | undefined,
-): unknown {
-  if (credits === undefined || !Predicate.isObject(accountUsage)) return accountUsage;
-  return {
-    ...accountUsage,
-    rateLimitResetCredits: credits ?? { availableCount: 0, credits: [] },
   };
 }
 
@@ -457,7 +316,7 @@ export const claimClaudeBankedReset = Effect.fn("claimClaudeBankedReset")(
       );
     }
     const response = yield* HttpClient.execute(
-      authorized(
+      authorizedClaudeRequest(
         HttpClientRequest.post(
           `${API_BASE_URL}/api/organizations/${organizationUuid}/reset_rate_limits`,
         ),

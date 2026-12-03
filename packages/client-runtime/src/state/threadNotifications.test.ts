@@ -1,0 +1,323 @@
+import {
+  ApprovalRequestId,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  TurnId,
+  VmAgentId,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import type { EnvironmentThreadShell } from "./models.ts";
+import {
+  combineInboxAttention,
+  countUnloadedInboxItems,
+  getThreadNotifications,
+  isThreadNotificationHighlightActive,
+  loadOlderInboxItems,
+  notificationDisplayText,
+  prioritizeNotificationRequest,
+  usageLimitNotificationKey,
+} from "./threadNotifications.ts";
+
+const environmentId = EnvironmentId.make("studio");
+const time = "2026-10-01T00:00:00.000Z";
+const base: EnvironmentThreadShell = {
+  environmentId,
+  id: ThreadId.make("main"),
+  projectId: ProjectId.make("project"),
+  title: "Review",
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "a-model" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: null,
+  worktreePath: null,
+  latestTurn: null,
+  createdAt: time,
+  updatedAt: time,
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  session: null,
+  latestUserMessageAt: null,
+  hasPendingApprovals: false,
+  hasPendingUserInput: false,
+  hasActionableProposedPlan: false,
+};
+
+describe("thread notifications", () => {
+  it("puts the linked call request first without dropping other pending requests", () => {
+    const first = { requestId: ApprovalRequestId.make("first") };
+    const linked = { requestId: ApprovalRequestId.make("linked") };
+    const last = { requestId: ApprovalRequestId.make("last") };
+    const pending = [first, linked, last];
+
+    expect(prioritizeNotificationRequest(pending, linked.requestId)).toEqual([linked, first, last]);
+    expect(prioritizeNotificationRequest(pending, ApprovalRequestId.make("resolved"))).toBe(
+      pending,
+    );
+    expect(pending).toEqual([first, linked, last]);
+  });
+
+  it("includes approval, input, and usage limits, leaving resolved flags and archived chats out", () => {
+    const failedSession: NonNullable<EnvironmentThreadShell["session"]> = {
+      status: "error",
+      threadId: base.id,
+      providerName: "codex",
+      runtimeMode: "full-access",
+      activeTurnId: null,
+      lastError: "You've hit your usage limit",
+      updatedAt: time,
+    };
+    const entries = getThreadNotifications(
+      [
+        { ...base, hasPendingApprovals: true, hasPendingUserInput: true },
+        { ...base, id: ThreadId.make("usage"), session: failedSession },
+        {
+          ...base,
+          id: ThreadId.make("outage"),
+          session: { ...failedSession, lastError: "Provider unavailable" },
+        },
+        { ...base, id: ThreadId.make("archived"), archivedAt: time, hasPendingUserInput: true },
+      ],
+      new Map(),
+    );
+    expect(entries.map((entry) => entry.kind)).toEqual(["approval", "input", "usage"]);
+  });
+
+  it("keeps usage-limit notifications after the idle reaper stops the subprocess and preserves dismissal key stability", () => {
+    const turn = {
+      turnId: TurnId.make("turn-1"),
+      state: "error" as const,
+      requestedAt: time,
+      startedAt: time,
+      completedAt: time,
+      assistantMessageId: null,
+    };
+    const beforeReap: EnvironmentThreadShell = {
+      ...base,
+      id: ThreadId.make("reaped"),
+      latestTurn: turn,
+      session: {
+        status: "error",
+        threadId: ThreadId.make("reaped"),
+        providerName: "claudeAgent",
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: "You've hit your weekly limit · resets Dec 5 at 1am · out of usage credits",
+        updatedAt: "2026-10-01T00:05:00.000Z",
+      },
+    };
+    const afterReap: EnvironmentThreadShell = {
+      ...beforeReap,
+      session: {
+        ...beforeReap.session!,
+        status: "stopped",
+        updatedAt: "2026-10-01T00:35:00.000Z",
+      },
+    };
+    const afterRetryFailure: EnvironmentThreadShell = {
+      ...beforeReap,
+      latestTurn: { ...turn, turnId: TurnId.make("turn-2") },
+    };
+
+    const [beforeNotice] = getThreadNotifications([beforeReap], new Map());
+    const [afterNotice] = getThreadNotifications([afterReap], new Map());
+    const [retryNotice] = getThreadNotifications([afterRetryFailure], new Map());
+
+    expect(beforeNotice?.kind).toBe("usage");
+    expect(afterNotice?.kind).toBe("usage");
+    expect(afterNotice?.key).toBe(beforeNotice?.key);
+    expect(beforeNotice?.key).toBe(usageLimitNotificationKey(beforeReap));
+    expect(retryNotice?.key).not.toBe(beforeNotice?.key);
+  });
+
+  it("keeps a side chat's target scoped to the host and gives a new input a new identity", () => {
+    const child = {
+      ...base,
+      id: ThreadId.make("child"),
+      isSideChat: true,
+      sideChatParentThreadId: base.id,
+    };
+    const secondHost = EnvironmentId.make("other-studio");
+    const input = (turnId: string) => ({
+      ...child,
+      hasPendingUserInput: true,
+      session: {
+        status: "running" as const,
+        threadId: child.id,
+        providerName: "codex",
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.make(turnId),
+        lastError: null,
+        updatedAt: time,
+      },
+    });
+    const [first] = getThreadNotifications([input("first")], new Map());
+    const next = getThreadNotifications(
+      [input("second"), { ...input("second"), environmentId: secondHost }],
+      new Map(),
+    );
+    expect(next.every((entry) => entry.threadId === child.id)).toBe(true);
+    expect(new Set([first?.key, ...next.map((entry) => entry.key)]).size).toBe(3);
+  });
+
+  it("uses the agent's chat target, keeps blockers and alerts distinct, and strips control tokens", () => {
+    const agent = VmAgentId.make("agent");
+    const entries = getThreadNotifications(
+      [base],
+      new Map([
+        [
+          environmentId,
+          [
+            {
+              id: "alert",
+              threadId: base.id,
+              vmAgentId: agent,
+              occurredAt: time,
+              kind: "agent-alert",
+              title: "Report ready",
+              preview: "Ready for you. AGENT_STOP",
+            },
+            {
+              id: "blocker",
+              threadId: base.id,
+              vmAgentId: agent,
+              occurredAt: time,
+              kind: "blocker",
+              title: "Sign-in needed",
+              preview: "",
+            },
+          ],
+        ],
+      ]),
+    );
+    expect(entries.map((entry) => [entry.kind, entry.threadId, entry.preview])).toEqual([
+      ["agent-alert", base.id, "Ready for you."],
+      ["blocker", base.id, ""],
+    ]);
+  });
+
+  it("removes sensitive contact and connection information from previews", () => {
+    const preview =
+      "Contact support@example.com via https://workspace.example.ts.net:3773/ or 192.0.2.5.";
+    expect(notificationDisplayText(preview)).toBe(
+      "Contact [email hidden] via https://•••••:3773/ or [address hidden].",
+    );
+    expect(notificationDisplayText("Use ::1 or 2001:db8::5 at 10:45:00")).toBe(
+      "Use [address hidden] or [address hidden] at 10:45:00",
+    );
+  });
+
+  it("anchors older pages to the last item and lets live updates remove items from the first page", async () => {
+    const current = {
+      id: "a",
+      kind: "agent-alert" as const,
+      vmAgentId: VmAgentId.make("agent"),
+      threadId: base.id,
+      title: "Newer update",
+      preview: "",
+      occurredAt: time,
+    };
+    const next = { ...current, id: "b", title: "Older update" };
+    const live = new Map([[environmentId, { items: [current], total: 2 }]]);
+    const older = new Map();
+    const loaded = combineInboxAttention(live, older);
+    expect(countUnloadedInboxItems(live, loaded)).toBe(1);
+    const result = await loadOlderInboxItems(live, loaded, older, (host, cursor) => {
+      expect(host).toBe(environmentId);
+      expect(cursor).toEqual({ id: current.id, kind: current.kind, occurredAt: time });
+      return Promise.resolve([next]);
+    });
+    expect(result.failed).toBe(false);
+    expect(result.pages.get(environmentId)).toEqual([next]);
+    expect(countUnloadedInboxItems(live, combineInboxAttention(live, result.pages))).toBe(0);
+    const refreshed = new Map([[environmentId, { items: [next], total: 1 }]]);
+    expect(combineInboxAttention(refreshed, result.pages).get(environmentId)).toEqual([next]);
+  });
+
+  it("auto-dismisses highlighted input, approval, usage, and blocker banners once resolved", () => {
+    const inputThread: EnvironmentThreadShell = {
+      ...base,
+      hasPendingUserInput: true,
+    };
+    const [inputNotification] = getThreadNotifications([inputThread], new Map());
+    expect(inputNotification?.kind).toBe("input");
+
+    // Active while the thread still has pending user input.
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: inputNotification!,
+        liveNotifications: [inputNotification!],
+        pendingInputRequestId: ApprovalRequestId.make("response-approval:msg-1"),
+      }),
+    ).toBe(true);
+
+    // Dismissed once the user answers and pending user input clears.
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: inputNotification!,
+        liveNotifications: [],
+        pendingInputRequestId: null,
+      }),
+    ).toBe(false);
+
+    // Scoped agent-call input highlight hides when another request replaces it or input clears.
+    const targetedInput = {
+      ...inputNotification!,
+      key: `${environmentId}:${base.id}:input:req-1`,
+      kind: "input" as const,
+      requestId: ApprovalRequestId.make("req-1"),
+    };
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: targetedInput,
+        liveNotifications: [inputNotification!],
+        pendingInputRequestId: ApprovalRequestId.make("req-1"),
+      }),
+    ).toBe(true);
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: targetedInput,
+        liveNotifications: [inputNotification!],
+        pendingInputRequestId: ApprovalRequestId.make("req-2"),
+      }),
+    ).toBe(false);
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: targetedInput,
+        liveNotifications: [],
+        pendingInputRequestId: null,
+      }),
+    ).toBe(false);
+
+    // Agent alerts stay visible until explicitly dismissed/archived, even outside live pages.
+    const alert = {
+      key: `${environmentId}:${base.id}:agent-alert:alert-1`,
+      environmentId,
+      threadId: base.id,
+      chatTitle: base.title,
+      kind: "agent-alert" as const,
+      title: "Report ready",
+      preview: "Done",
+      occurredAt: time,
+      attention: {
+        id: "alert-1",
+        kind: "agent-alert" as const,
+        vmAgentId: VmAgentId.make("agent"),
+        threadId: base.id,
+        title: "Report ready",
+        preview: "Done",
+        occurredAt: time,
+      },
+    };
+    expect(
+      isThreadNotificationHighlightActive({
+        selected: alert,
+        liveNotifications: [],
+        pendingInputRequestId: null,
+      }),
+    ).toBe(true);
+  });
+});

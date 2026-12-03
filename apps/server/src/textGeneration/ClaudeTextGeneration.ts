@@ -21,8 +21,11 @@ import { TextGenerationError } from "@t3tools/contracts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
+  buildFollowUpSuggestionPrompt,
+  buildMessageSummaryPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildProviderHandoffPrompt,
   buildThreadTitlePrompt,
   buildPlanRefreshPrompt,
   buildVoiceTranscriptCorrectionPrompt,
@@ -34,6 +37,9 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
+  sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
   toJsonSchemaObject,
 } from "./TextGenerationUtils.ts";
@@ -93,7 +99,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt",
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff",
     value: unknown,
     detail: string,
   ): Effect.Effect<string, TextGenerationError> =>
@@ -126,7 +135,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt";
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -417,6 +429,45 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       });
     });
 
+  const generateFollowUpSuggestion: TextGeneration.TextGeneration["Service"]["generateFollowUpSuggestion"] =
+    Effect.fn("ClaudeTextGeneration.generateFollowUpSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildFollowUpSuggestionPrompt(input);
+      const generated = yield* runClaudeJson({
+        operation: "generateFollowUpSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
+    });
+
+  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
+    Effect.fn("ClaudeTextGeneration.generateMessageSummary")(function* (input) {
+      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
+      const generated = yield* runClaudeJson({
+        operation: "generateMessageSummary",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { summary: sanitizeMessageSummary(generated.summary) };
+    });
+
+  const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
+    Effect.fn("ClaudeTextGeneration.generateProviderHandoff")(function* (input) {
+      const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
+      const generated = yield* runClaudeJson({
+        operation: "generateProviderHandoff",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { handoffPrompt: sanitizeProviderHandoffPrompt(generated.handoffPrompt) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -425,5 +476,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     correctVoiceTranscript,
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
+    generateFollowUpSuggestion,
+    generateMessageSummary,
+    generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

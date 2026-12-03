@@ -11,7 +11,11 @@ export type PreviewAction =
   | "focus-url"
   | "zoom-in"
   | "zoom-out"
-  | "reset-zoom";
+  | "reset-zoom"
+  | "pick-element"
+  | "toggle-device-toolbar"
+  | "toggle-devtools"
+  | "toggle-console";
 
 const EVENT_NAME = "t3code:preview-action";
 

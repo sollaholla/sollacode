@@ -6,6 +6,7 @@ import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   createThreadEnvironmentAtoms,
+  createEnvironmentThreadActivityContentCommand,
   createEnvironmentThreadHistoryCommand,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -18,6 +19,8 @@ import { environmentSnapshotAtom } from "./shell";
 
 export const threadEnvironment = createThreadEnvironmentAtoms(connectionAtomRuntime);
 export const loadThreadHistory = createEnvironmentThreadHistoryCommand(connectionAtomRuntime);
+export const loadThreadActivityContent =
+  createEnvironmentThreadActivityContentCommand(connectionAtomRuntime);
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,

@@ -269,6 +269,10 @@ describe("extractTrailingElementContexts", () => {
     ]);
     expect(result.contexts[0]?.body).toContain("url: https://example.com/dashboard");
     expect(result.contexts[0]?.body).toContain("selector: button.submit");
+    expect(result.contexts[0]?.source).toEqual({
+      filePath: "/repo/src/Button.tsx",
+      lineNumber: 12,
+    });
   });
 
   it("returns the original prompt unchanged when no trailing block exists", () => {

@@ -29,6 +29,7 @@ export function expandedImageItem(
       environmentId,
       resource: source.resource,
       revision: source.revision,
+      ...(source.fallbackResource ? { fallbackResource: source.fallbackResource } : {}),
       ...(source.fallbackSrc ? { fallbackSrc: source.fallbackSrc } : {}),
     },
   };
@@ -41,6 +42,7 @@ export function expandedImageItem(
 export function collectTimelineImages(
   entries: ReadonlyArray<TimelineEntry>,
   threadId: ThreadId | null,
+  unavailableIds?: ReadonlySet<string>,
 ): ThreadImage[] {
   return collectThreadImages(
     entries.flatMap((entry): Array<ThreadImage | null> => {
@@ -51,7 +53,7 @@ export function collectTimelineImages(
       }
       if (entry.kind !== "message") return [];
       return (entry.message.attachments ?? []).flatMap((attachment) =>
-        attachment.type === "image" && attachment.previewUrl
+        attachment.type === "image" && attachment.previewUrl && !attachment.previewUnavailable
           ? [
               {
                 id: messageImageId(attachment.id),
@@ -62,7 +64,7 @@ export function collectTimelineImages(
           : [],
       );
     }),
-  );
+  ).filter((image) => !unavailableIds?.has(image.id));
 }
 
 /**
@@ -74,8 +76,9 @@ export function timelineImagePreview(
   context: TimelineImageContext,
   imageId: string,
   fallback: ExpandedImagePreview,
+  unavailableIds?: ReadonlySet<string>,
 ): ExpandedImagePreview {
-  const images = collectTimelineImages(entries, context.threadId);
+  const images = collectTimelineImages(entries, context.threadId, unavailableIds);
   const index = images.findIndex((image) => image.id === imageId);
   if (index < 0) return fallback;
   return { images: images.map((image) => expandedImageItem(image, context.environmentId)), index };

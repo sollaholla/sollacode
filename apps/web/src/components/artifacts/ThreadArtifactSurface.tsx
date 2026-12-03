@@ -1,4 +1,8 @@
-import { threadArtifactIconResource } from "@t3tools/client-runtime/state/thread-artifacts";
+import {
+  isPendingThreadArtifact,
+  isRevisingThreadArtifact,
+  threadArtifactIconResource,
+} from "@t3tools/client-runtime/state/thread-artifacts";
 import {
   ThreadArtifactId,
   type AssetResource,
@@ -11,11 +15,14 @@ import * as Cause from "effect/Cause";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  Clock3Icon,
   PackageIcon,
+  PencilLineIcon,
   RefreshCwIcon,
   Trash2Icon,
+  XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 
@@ -36,6 +43,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
+import { ThreadArtifactRequestDialog } from "./ThreadArtifactRequestDialog";
 
 type ArtifactSurface = Extract<RightPanelSurface, { kind: "artifact" }>;
 
@@ -52,15 +60,16 @@ export function resolveArtifactContentResource(input: {
   readonly summary: Pick<ThreadArtifactSummary, "entryResource" | "revision"> | null;
   readonly detail: Pick<ThreadArtifactDetail, "entryResource" | "revisions"> | null;
 }): AssetResource | null {
-  if (input.summary?.entryResource.revision === input.displayedRevision) {
+  if (input.displayedRevision < 1) return null;
+  if (input.summary?.entryResource?.revision === input.displayedRevision) {
     return input.summary.entryResource;
   }
-  if (input.detail?.entryResource.revision === input.displayedRevision) {
+  if (input.detail?.entryResource?.revision === input.displayedRevision) {
     return input.detail.entryResource;
   }
   const revision =
     input.detail?.revisions.find((entry) => entry.revision === input.displayedRevision) ??
-    (input.summary?.revision.revision === input.displayedRevision ? input.summary.revision : null);
+    (input.summary?.revision?.revision === input.displayedRevision ? input.summary.revision : null);
   return revision
     ? {
         _tag: "artifact-revision",
@@ -75,6 +84,18 @@ export function resolveArtifactContentResource(input: {
 function errorMessage(cause: Cause.Cause<unknown>, fallback: string): string {
   const failure = Cause.squash(cause);
   return failure instanceof Error && failure.message.trim().length > 0 ? failure.message : fallback;
+}
+
+function ResolvedSurfaceIcon(props: {
+  readonly environmentId: ScopedThreadRef["environmentId"];
+  readonly resource: AssetResource;
+}) {
+  const iconUrl = useAssetUrl(props.environmentId, props.resource);
+  return iconUrl ? (
+    <img src={iconUrl} alt="" aria-hidden className="size-7 shrink-0 rounded-md" />
+  ) : (
+    <PackageIcon className="size-7 shrink-0 text-muted-foreground" aria-hidden />
+  );
 }
 
 function ArtifactPreview(props: {
@@ -228,9 +249,11 @@ function MarkdownArtifactPreview(props: { readonly url: string }) {
 export function ThreadArtifactSurface(props: {
   readonly threadRef: ScopedThreadRef;
   readonly surface: ArtifactSurface;
+  readonly onCloseSurface?: () => void;
 }) {
   const artifactId = ThreadArtifactId.make(props.surface.resourceId);
-  const [mutating, setMutating] = useState(false);
+  const [busyAction, setBusyAction] = useState<"archive" | "delete" | "cancel" | null>(null);
+  const busy = busyAction !== null;
   const [mutationError, setMutationError] = useState<string | null>(null);
   const listAtom = useMemo(
     () =>
@@ -256,9 +279,13 @@ export function ThreadArtifactSurface(props: {
   // The subscription is authoritative for current metadata. Detail may be an
   // older cached revision while a publish snapshot is already on screen.
   const artifact = summary?.artifact ?? detailQuery.data?.artifact ?? null;
+  const isPending = artifact ? isPendingThreadArtifact(artifact) : props.surface.revision === 0;
+  const isRevising = artifact !== null && isRevisingThreadArtifact(artifact);
   const revision =
-    detailQuery.data?.revisions.find((entry) => entry.revision === props.surface.revision) ??
-    (summary?.revision.revision === props.surface.revision ? summary.revision : null);
+    props.surface.revision >= 1
+      ? (detailQuery.data?.revisions.find((entry) => entry.revision === props.surface.revision) ??
+        (summary?.revision?.revision === props.surface.revision ? summary.revision : null))
+      : null;
   const contentResource = useMemo<AssetResource | null>(
     () =>
       resolveArtifactContentResource({
@@ -270,38 +297,122 @@ export function ThreadArtifactSurface(props: {
       }),
     [artifactId, detailQuery.data, props.surface.revision, props.threadRef.threadId, summary],
   );
-  const iconUrl = useAssetUrl(
-    props.threadRef.environmentId,
-    summary?.iconResource.revision === props.surface.revision
-      ? threadArtifactIconResource(summary)
-      : detailQuery.data?.iconResource.revision === props.surface.revision
-        ? detailQuery.data.iconResource
-        : {
-            _tag: "artifact-icon",
-            threadId: props.threadRef.threadId,
-            artifactId,
-            revision: props.surface.revision,
-          },
-  );
+  const iconResource = useMemo<AssetResource | null>(() => {
+    if (isPending || props.surface.revision < 1) return null;
+    const summaryIcon = summary ? threadArtifactIconResource(summary) : null;
+    if (summaryIcon && summaryIcon.revision === props.surface.revision) {
+      return summaryIcon;
+    }
+    const detailIcon = detailQuery.data?.iconResource ?? null;
+    if (detailIcon && detailIcon.revision === props.surface.revision) {
+      return detailIcon;
+    }
+    return {
+      _tag: "artifact-icon",
+      threadId: props.threadRef.threadId,
+      artifactId,
+      revision: props.surface.revision,
+    };
+  }, [
+    artifactId,
+    detailQuery.data?.iconResource,
+    isPending,
+    props.surface.revision,
+    props.threadRef.threadId,
+    summary,
+  ]);
   const archive = useAtomCommand(threadArtifactEnvironment.archive, { reportFailure: false });
   const restore = useAtomCommand(threadArtifactEnvironment.restore, { reportFailure: false });
   const deleteArtifact = useAtomCommand(threadArtifactEnvironment.delete, {
     reportFailure: false,
   });
+  const cancelRequest = useAtomCommand(threadArtifactEnvironment.cancelRequest, {
+    reportFailure: false,
+  });
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [reviseDialogOpen, setReviseDialogOpen] = useState(false);
+  const revisingBaseRevisionRef = useRef<number | null>(null);
   const latestRevision = artifact?.currentRevision ?? props.surface.revision;
-  const updateAvailable = latestRevision > props.surface.revision;
+  const updateAvailable =
+    !isPending && props.surface.revision >= 1 && latestRevision > props.surface.revision;
+
+  const closeCurrentSurface = () => {
+    if (props.onCloseSurface) {
+      props.onCloseSurface();
+      return;
+    }
+    useRightPanelStore.getState().closeSurface(props.threadRef, props.surface.id);
+  };
+
+  useEffect(() => {
+    revisingBaseRevisionRef.current = null;
+  }, [artifactId]);
+
+  useEffect(() => {
+    if (!artifact) return;
+    if (isRevisingThreadArtifact(artifact) && props.surface.revision === artifact.currentRevision) {
+      revisingBaseRevisionRef.current = artifact.currentRevision;
+    }
+  }, [artifact, props.surface.revision]);
+
+  useEffect(() => {
+    if (!artifact) return;
+    const store = useRightPanelStore.getState();
+    // Pending placeholder -> Revision 1 renders automatically once published.
+    if (props.surface.revision === 0 && artifact.currentRevision >= 1) {
+      revisingBaseRevisionRef.current = null;
+      store.updateArtifactRevision?.(
+        props.threadRef,
+        artifact.artifactId,
+        artifact.currentRevision,
+        artifact.title,
+      );
+      detailQuery.refresh();
+      return;
+    }
+    // Requested revision -> latest renders automatically only once a strictly newer
+    // revision than the one active at request time lands.
+    const revisingBase = revisingBaseRevisionRef.current;
+    if (
+      revisingBase !== null &&
+      props.surface.revision === revisingBase &&
+      artifact.currentRevision > revisingBase &&
+      !isRevisingThreadArtifact(artifact)
+    ) {
+      revisingBaseRevisionRef.current = null;
+      store.updateArtifactRevision?.(
+        props.threadRef,
+        artifact.artifactId,
+        artifact.currentRevision,
+        artifact.title,
+      );
+      detailQuery.refresh();
+      return;
+    }
+    // Keep the tab title in sync if the agent assigned or updated it on the displayed revision.
+    if (
+      props.surface.revision === artifact.currentRevision &&
+      artifact.title !== props.surface.title
+    ) {
+      store.updateArtifactRevision?.(
+        props.threadRef,
+        artifact.artifactId,
+        artifact.currentRevision,
+        artifact.title,
+      );
+    }
+  }, [artifact, detailQuery, props.surface.revision, props.surface.title, props.threadRef]);
 
   const mutateArchiveState = async () => {
-    if (!artifact || mutating) return;
-    setMutating(true);
+    if (!artifact || busy) return;
+    setBusyAction("archive");
     setMutationError(null);
     const command = artifact.archivedAt === null ? archive : restore;
     const result = await command({
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, artifactId },
     });
-    setMutating(false);
+    setBusyAction(null);
     if (result._tag === "Failure") {
       setMutationError(
         errorMessage(
@@ -317,22 +428,60 @@ export function ThreadArtifactSurface(props: {
   };
 
   const performDelete = async () => {
-    if (mutating) return;
-    setMutating(true);
+    if (busy) return;
+    setBusyAction("delete");
     setMutationError(null);
     const result = await deleteArtifact({
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, artifactId },
     });
-    setMutating(false);
+    setBusyAction(null);
     setConfirmingDelete(false);
     if (result._tag === "Failure") {
       setMutationError(errorMessage(result.cause, "The artifact could not be deleted."));
       return;
     }
     // The artifact no longer exists, so the tab showing it goes with it.
-    useRightPanelStore.getState().closeSurface(props.threadRef, props.surface.id);
+    closeCurrentSurface();
   };
+
+  const performCancelRequest = async () => {
+    if (busy) return;
+    setBusyAction("cancel");
+    setMutationError(null);
+    const wasPendingCreate = isPending;
+    const result = await cancelRequest({
+      environmentId: props.threadRef.environmentId,
+      input: { threadId: props.threadRef.threadId, artifactId },
+    });
+    setBusyAction(null);
+    if (result._tag === "Failure") {
+      setMutationError(
+        errorMessage(
+          result.cause,
+          wasPendingCreate
+            ? "The artifact request could not be cancelled."
+            : "The revision request could not be dismissed.",
+        ),
+      );
+      return;
+    }
+    revisingBaseRevisionRef.current = null;
+    // Close only when the server actually removed an unpublished placeholder.
+    // If revision 1 published concurrently, stay open and let the finished
+    // artifact render instead of slamming the tab shut.
+    if (result.value.removedArtifact) {
+      closeCurrentSurface();
+      return;
+    }
+    detailQuery.refresh();
+  };
+
+  const pendingRequestPrompt = artifact?.pendingRequest?.prompt ?? artifact?.description ?? null;
+  const displayTitle = artifact?.title ?? props.surface.title;
+  const agentWillAssignTitle =
+    isPending && (artifact?.pendingRequest?.requestedTitle ?? null) === null;
+  const unavailable = Boolean(detailQuery.error || listQuery.error);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
@@ -349,7 +498,7 @@ export function ThreadArtifactSurface(props: {
             type="button"
             size="sm"
             variant="outline"
-            className="min-h-11"
+            className="pointer-coarse:min-h-11"
             onClick={() =>
               useRightPanelStore
                 .getState()
@@ -366,66 +515,174 @@ export function ThreadArtifactSurface(props: {
         </div>
       ) : null}
 
-      <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2">
-        {iconUrl ? (
-          <img src={iconUrl} alt="" aria-hidden className="size-7 shrink-0 rounded-md" />
-        ) : (
-          <PackageIcon className="size-7 shrink-0 text-muted-foreground" aria-hidden />
-        )}
-        <div className="min-w-36 flex-1">
-          <h2 className="truncate text-sm font-medium">{artifact?.title ?? props.surface.title}</h2>
-          <p className="truncate text-[11px] text-muted-foreground">
-            {artifact?.kind ?? "artifact"} · revision {props.surface.revision}
-            {revision
-              ? ` · ${revision.fileCount} ${revision.fileCount === 1 ? "file" : "files"}`
-              : ""}
-          </p>
+      <header className="@container/artifact-header flex min-w-0 flex-col gap-2 border-b border-border/70 px-3 py-2 @[34rem]/artifact-header:flex-row @[34rem]/artifact-header:items-center @[34rem]/artifact-header:justify-between @[34rem]/artifact-header:gap-3">
+        <div className="flex min-w-0 items-center gap-2.5 @[34rem]/artifact-header:flex-1">
+          {isPending ? (
+            <Clock3Icon className="size-7 shrink-0 text-muted-foreground" aria-hidden />
+          ) : iconResource ? (
+            <ResolvedSurfaceIcon
+              environmentId={props.threadRef.environmentId}
+              resource={iconResource}
+            />
+          ) : (
+            <PackageIcon className="size-7 shrink-0 text-muted-foreground" aria-hidden />
+          )}
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-sm font-medium">{displayTitle}</h2>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {isPending ? (
+                "Waiting for agent"
+              ) : (
+                <>
+                  {artifact?.kind ?? "artifact"} · revision {props.surface.revision}
+                  {revision
+                    ? ` · ${revision.fileCount} ${revision.fileCount === 1 ? "file" : "files"}`
+                    : ""}
+                </>
+              )}
+            </p>
+          </div>
         </div>
-        {artifact?.archivedAt ? <Badge variant="secondary">Archived</Badge> : null}
-        <div className="flex min-w-0 flex-1 flex-wrap justify-end gap-1 min-[520px]:flex-none">
-          {artifact ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11"
-              disabled={mutating}
-              onClick={() => void mutateArchiveState()}
-            >
-              {artifact.archivedAt === null ? <ArchiveIcon /> : <ArchiveRestoreIcon />}
-              {mutating ? "Saving…" : artifact.archivedAt === null ? "Archive" : "Restore"}
-            </Button>
-          ) : null}
-          {artifact ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-              disabled={mutating}
-              onClick={() => setConfirmingDelete(true)}
-            >
-              <Trash2Icon />
-              Delete
-            </Button>
-          ) : null}
-        </div>
+        {!unavailable ? (
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 @[34rem]/artifact-header:flex-nowrap @[34rem]/artifact-header:justify-end">
+            {isPending ? (
+              <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                Work in progress
+              </Badge>
+            ) : null}
+            {!isPending && isRevising ? (
+              <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                Revising
+              </Badge>
+            ) : null}
+            {artifact?.archivedAt ? (
+              <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                Archived
+              </Badge>
+            ) : null}
+            {isPending ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="ms-auto shrink-0 whitespace-nowrap pointer-coarse:min-h-10 text-muted-foreground hover:bg-destructive/10 hover:text-destructive @[34rem]/artifact-header:ms-0"
+                disabled={busy}
+                onClick={() => void performCancelRequest()}
+              >
+                <XIcon />
+                {busyAction === "cancel" ? "Cancelling…" : "Cancel request"}
+              </Button>
+            ) : null}
+            {!isPending && artifact && artifact.archivedAt === null ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="shrink-0 whitespace-nowrap pointer-coarse:min-h-10"
+                disabled={busy}
+                onClick={() => setReviseDialogOpen(true)}
+              >
+                <PencilLineIcon />
+                Revise
+              </Button>
+            ) : null}
+            {!isPending && artifact ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="shrink-0 whitespace-nowrap pointer-coarse:min-h-10"
+                disabled={busy}
+                onClick={() => void mutateArchiveState()}
+              >
+                {artifact.archivedAt === null ? <ArchiveIcon /> : <ArchiveRestoreIcon />}
+                {busyAction === "archive"
+                  ? "Saving…"
+                  : artifact.archivedAt === null
+                    ? "Archive"
+                    : "Restore"}
+              </Button>
+            ) : null}
+            {!isPending && artifact ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="shrink-0 whitespace-nowrap pointer-coarse:min-h-10 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                disabled={busy}
+                onClick={() => setConfirmingDelete(true)}
+              >
+                <Trash2Icon />
+                Delete
+              </Button>
+            ) : null}
+          </div>
+        ) : artifact?.archivedAt ? (
+          <Badge
+            variant="secondary"
+            className="shrink-0 self-start whitespace-nowrap @[34rem]/artifact-header:self-auto"
+          >
+            Archived
+          </Badge>
+        ) : null}
       </header>
+
+      {isRevising && artifact?.pendingRequest && !unavailable ? (
+        <div
+          role="status"
+          data-testid="artifact-revision-in-progress"
+          className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/70 bg-muted/35 px-3 py-2 text-xs"
+        >
+          <Clock3Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 break-words" title={artifact.pendingRequest.prompt}>
+              <span className="font-medium text-foreground">Revision in progress.</span>{" "}
+              <span className="text-muted-foreground">
+                Will update automatically when ready: “{artifact.pendingRequest.prompt}”
+              </span>
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pointer-coarse:min-h-11 shrink-0"
+            disabled={busy}
+            onClick={() => void performCancelRequest()}
+          >
+            {busyAction === "cancel" ? "Dismissing…" : "Dismiss"}
+          </Button>
+        </div>
+      ) : null}
+
+      {!isPending && artifact ? (
+        <ThreadArtifactRequestDialog
+          mode="revise"
+          threadRef={props.threadRef}
+          artifact={artifact}
+          open={reviseDialogOpen}
+          onOpenChange={setReviseDialogOpen}
+          onRequested={(detail) => {
+            revisingBaseRevisionRef.current = detail.artifact.currentRevision;
+            detailQuery.refresh();
+          }}
+        />
+      ) : null}
 
       <Dialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
         <DialogPopup className="w-full max-w-sm">
           <DialogHeader>
             <DialogTitle>Delete artifact</DialogTitle>
             <DialogDescription>
-              “{artifact?.title ?? props.surface.title}” and every revision of it will be removed
-              from this computer. Unlike archiving, this cannot be undone.
+              “{displayTitle}” and every revision of it will be removed from this computer. Unlike
+              archiving, this cannot be undone.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               type="button"
               variant="ghost"
-              disabled={mutating}
+              disabled={busy}
               onClick={() => setConfirmingDelete(false)}
             >
               Cancel
@@ -433,10 +690,10 @@ export function ThreadArtifactSurface(props: {
             <Button
               type="button"
               variant="destructive"
-              disabled={mutating}
+              disabled={busy}
               onClick={() => void performDelete()}
             >
-              {mutating ? "Deleting…" : "Delete artifact"}
+              {busyAction === "delete" ? "Deleting…" : "Delete artifact"}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -450,16 +707,54 @@ export function ThreadArtifactSurface(props: {
           {mutationError}
         </p>
       ) : null}
-      {detailQuery.error || listQuery.error ? (
+      {unavailable ? (
         <div className="m-3 rounded-lg border border-destructive/40 p-3 text-sm text-destructive">
           This artifact is unavailable from the connected host.
+        </div>
+      ) : isPending ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="artifact-work-in-progress"
+          className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto p-6"
+        >
+          <div className="w-full max-w-md rounded-xl border border-border/80 bg-card/60 p-5 shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/60 text-muted-foreground">
+                <Clock3Icon className="size-4" aria-hidden />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-foreground">Building your artifact</p>
+                <p className="text-xs text-muted-foreground">
+                  {agentWillAssignTitle
+                    ? "The agent will assign a title and render this artifact here as soon as it is ready."
+                    : "This artifact will render here automatically as soon as the agent finishes it."}
+                </p>
+              </div>
+            </div>
+            {pendingRequestPrompt ? (
+              <div className="mt-4 rounded-lg border border-border/60 bg-background/70 px-3 py-2.5">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  Request
+                </p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-foreground">
+                  {pendingRequestPrompt}
+                </p>
+              </div>
+            ) : null}
+            <p className="mt-3 text-xs text-muted-foreground">
+              If any prerequisite work in this chat is still unfinished, the agent will complete it
+              first before publishing. Cancelling removes this placeholder without stopping an
+              already running turn.
+            </p>
+          </div>
         </div>
       ) : (
         <ArtifactPreview
           environmentId={props.threadRef.environmentId}
           resource={contentResource}
           kind={artifact?.kind ?? "structured"}
-          title={artifact?.title ?? props.surface.title}
+          title={displayTitle}
           revisionKey={`${artifactId}:${props.surface.revision}`}
         />
       )}

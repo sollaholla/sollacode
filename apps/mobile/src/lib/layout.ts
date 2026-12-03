@@ -5,18 +5,23 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Use available space, not device or orientation labels, to choose the shell.
  *
- * The height floor deliberately keeps every current iPhone in the compact shell
- * when it rotates to landscape, while still allowing iPad and foldable-sized
- * windows to adopt the persistent sidebar as they resize.
+ * The width/height floors keep every standard or folded phone (and narrow
+ * Split View half-windows) in the compact shell in both orientations, while
+ * allowing unfolded foldables (e.g. iPhone Duo at 626x890+ portrait and
+ * 890x626+ landscape) and iPads to adopt the persistent split sidebar.
  */
-export const SPLIT_LAYOUT_MIN_WIDTH = 720;
-export const SPLIT_LAYOUT_MIN_HEIGHT = 600;
+export const SPLIT_LAYOUT_MIN_WIDTH = 600;
+export const SPLIT_LAYOUT_MIN_HEIGHT = 580;
+
+export const COMPACT_SPLIT_SIDEBAR_MIN_WIDTH = 220;
+const COMPACT_SPLIT_SIDEBAR_MAX_WIDTH = 248;
+const REGULAR_SPLIT_MIN_WIDTH = 720;
 
 export const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 export const SPLIT_SIDEBAR_MAX_WIDTH = 460;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
 
-export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 960;
+export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 880;
 export const CHAT_CONTENT_MAX_WIDTH = 960;
 
 export const AUXILIARY_PANE_MIN_WIDTH = 260;
@@ -67,14 +72,19 @@ export function deriveLayout(input: { readonly width: number; readonly height: n
     };
   }
 
+  const listPaneWidth =
+    width < REGULAR_SPLIT_MIN_WIDTH
+      ? clamp(
+          Math.round(width * 0.36),
+          COMPACT_SPLIT_SIDEBAR_MIN_WIDTH,
+          COMPACT_SPLIT_SIDEBAR_MAX_WIDTH,
+        )
+      : clamp(Math.round(width * 0.32), SPLIT_SIDEBAR_MIN_WIDTH, SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH);
+
   return {
     variant: "split",
     usesSplitView: true,
-    listPaneWidth: clamp(
-      Math.round(width * 0.32),
-      SPLIT_SIDEBAR_MIN_WIDTH,
-      SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH,
-    ),
+    listPaneWidth,
     shellPadding: 0,
   };
 }
@@ -185,15 +195,16 @@ export function constrainPrimarySidebarWidth(
   preferredWidth: number,
   viewportWidth = Number.POSITIVE_INFINITY,
 ): number {
-  const safeWidth = Number.isFinite(preferredWidth) ? preferredWidth : SPLIT_SIDEBAR_MIN_WIDTH;
-  const viewportMax = Number.isFinite(viewportWidth)
-    ? Math.max(SPLIT_SIDEBAR_MIN_WIDTH, viewportWidth - 360)
+  const isCompactSplit = Number.isFinite(viewportWidth) && viewportWidth < REGULAR_SPLIT_MIN_WIDTH;
+  const minWidth = isCompactSplit ? COMPACT_SPLIT_SIDEBAR_MIN_WIDTH : SPLIT_SIDEBAR_MIN_WIDTH;
+  const maxAllowedWidth = isCompactSplit
+    ? COMPACT_SPLIT_SIDEBAR_MAX_WIDTH
     : SPLIT_SIDEBAR_MAX_WIDTH;
-  return clamp(
-    Math.round(safeWidth),
-    SPLIT_SIDEBAR_MIN_WIDTH,
-    Math.min(SPLIT_SIDEBAR_MAX_WIDTH, viewportMax),
-  );
+  const safeWidth = Number.isFinite(preferredWidth) ? preferredWidth : minWidth;
+  const viewportMax = Number.isFinite(viewportWidth)
+    ? Math.max(minWidth, viewportWidth - 360)
+    : maxAllowedWidth;
+  return clamp(Math.round(safeWidth), minWidth, Math.min(maxAllowedWidth, viewportMax));
 }
 
 /**

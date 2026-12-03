@@ -73,6 +73,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
+import { HostApprovalAskpass } from "../hostApproval/sudoAskpass.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import type { McpProviderSessionConfig } from "../mcp/McpProviderSession.ts";
 import { TERMINAL_AGENT_PROVIDER_INSTANCE_ID } from "../mcp/McpServerInstructions.ts";
@@ -1417,7 +1418,7 @@ function toSessionKey(threadId: string, terminalId: string): string {
 
 function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
-  if (normalizedKey.startsWith("SOLLA_TERMINAL_")) {
+  if (normalizedKey.startsWith("SOLLA_TERMINAL_") || normalizedKey.startsWith("SOLLA_ASKPASS_")) {
     return true;
   }
   if (normalizedKey.startsWith("T3CODE_")) {
@@ -1497,7 +1498,8 @@ function createTerminalSpawnEnv(
   }
   if (runtimeEnv) {
     for (const [key, value] of Object.entries(runtimeEnv)) {
-      if (key.toUpperCase().startsWith("SOLLA_TERMINAL_")) continue;
+      const upper = key.toUpperCase();
+      if (upper.startsWith("SOLLA_TERMINAL_") || upper.startsWith("SOLLA_ASKPASS_")) continue;
       spawnEnv[key] = value;
     }
   }
@@ -1537,9 +1539,10 @@ function normalizedRuntimeEnv(
   env: Record<string, string> | undefined,
 ): Record<string, string> | null {
   if (!env) return null;
-  const entries = Object.entries(env).filter(
-    ([key]) => !key.toUpperCase().startsWith("SOLLA_TERMINAL_"),
-  );
+  const entries = Object.entries(env).filter(([key]) => {
+    const upper = key.toUpperCase();
+    return !upper.startsWith("SOLLA_TERMINAL_") && !upper.startsWith("SOLLA_ASKPASS_");
+  });
   if (entries.length === 0) return null;
   return Object.fromEntries(entries.toSorted(([left], [right]) => left.localeCompare(right)));
 }
@@ -1586,17 +1589,30 @@ interface TerminalManagerOptions {
 const decodeApiKeyInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
 
 export const make = Effect.fn("TerminalManager.make")(function* () {
-  const { terminalLogsDir } = yield* ServerConfig.ServerConfig;
+  const { terminalLogsDir, port } = yield* ServerConfig.ServerConfig;
   const ptyAdapter = yield* PtyAdapter.PtyAdapter;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const settings = yield* ServerSettingsService;
+  const askpassOption = yield* Effect.serviceOption(HostApprovalAskpass);
   return yield* makeWithOptions({
     logsDir: terminalLogsDir,
     ptyAdapter,
     resolveProviderEnvironment: Effect.fn("terminal.resolveProviderEnvironment")(
       function* (environment) {
-        const rawInstanceId = environment.SOLLA_API_KEY_ACCOUNT_INSTANCE;
-        if (!rawInstanceId) return environment;
+        let nextEnvironment = environment;
+        if (Option.isSome(askpassOption)) {
+          const currentSettings = yield* settings.getSettings.pipe(
+            Effect.orElseSucceed(() => ({ remoteElevationApproval: false })),
+          );
+          if (currentSettings.remoteElevationApproval) {
+            const askpassEnv = askpassOption.value.buildTerminalEnv(port);
+            if (Object.keys(askpassEnv).length > 0) {
+              nextEnvironment = { ...nextEnvironment, ...askpassEnv };
+            }
+          }
+        }
+        const rawInstanceId = nextEnvironment.SOLLA_API_KEY_ACCOUNT_INSTANCE;
+        if (!rawInstanceId) return nextEnvironment;
         const instanceId = decodeApiKeyInstanceId(rawInstanceId);
         if (Option.isNone(instanceId))
           return yield* new PtyAdapter.PtySpawnError({
@@ -1616,11 +1632,11 @@ export const make = Effect.fn("TerminalManager.make")(function* () {
         );
         return selected
           ? {
-              ...environment,
+              ...nextEnvironment,
               DEEPCODE_API_KEY: selected.apiKey,
               DEEPCODE_BASE_URL: selected.account.baseUrl,
             }
-          : environment;
+          : nextEnvironment;
       },
     ),
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,

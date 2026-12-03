@@ -6,9 +6,11 @@ import {
   AgentCallId,
   DEFAULT_SERVER_SETTINGS,
   ThreadId,
+  VmAgentBlockerId,
   VmAgentId,
   VmId,
   type VmAgent,
+  type AgentCallRequestTarget,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +18,7 @@ import * as Option from "effect/Option";
 import { TestClock } from "effect/testing";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ORCHESTRATOR_CALLER_ID, isOrchestratorCaller } from "@t3tools/shared/orchestratorCaller";
@@ -51,6 +54,7 @@ function fixture(
     readonly agentCalls?: boolean;
     readonly key?: boolean;
     readonly orchestratorVoice?: string;
+    readonly focusedThread?: ThreadId;
   } = {},
 ) {
   const settings = {
@@ -63,6 +67,9 @@ function fixture(
   };
   return Layer.mergeAll(
     Layer.mock(ServerSettingsService)({ getSettings: Effect.succeed(settings) }),
+    Layer.mock(BackgroundPolicy)({
+      focusedThread: (ids) => Effect.succeed(ids.find((id) => id === options.focusedThread)),
+    }),
     Layer.mock(ServerSecretStore)({
       get: (name) =>
         Effect.succeed(
@@ -78,6 +85,39 @@ function fixture(
   );
 }
 
+it.effect(
+  "keeps automatic calls in chat and offers explicit calls above the focused composer",
+  () =>
+    withCalls({ focusedThread: ThreadId.make(`thread-${vmAgentId}`) }, (calls) =>
+      Effect.gen(function* () {
+        const automatic = yield* calls.ring({
+          vmAgentId,
+          reason: "question",
+          topic: "Which draft should I use?",
+          key: "automatic",
+        });
+        assert.deepEqual(automatic, { status: "in-chat" });
+        assert.isEmpty((yield* calls.snapshot).calls);
+        const explicit = yield* calls.ring({
+          vmAgentId,
+          reason: "request",
+          topic: "Which draft should I use?",
+          key: "explicit",
+        });
+        assert(explicit.status === "ringing");
+        assert.strictEqual(explicit.call.composerThreadId, agentFor(vmAgentId).threadId);
+        const other = yield* calls.ring({
+          vmAgentId: otherAgentId,
+          reason: "blocker",
+          topic: "Choose an account",
+          key: "other",
+        });
+        assert(other.status === "ringing");
+        assert.isUndefined(other.call.composerThreadId);
+      }),
+    ),
+);
+
 const withCalls = <A, E>(
   options: Parameters<typeof fixture>[0],
   body: (calls: Effect.Success<typeof make>) => Effect.Effect<A, E>,
@@ -91,17 +131,25 @@ const statusOf = (calls: Effect.Success<typeof make>, callId: string) =>
 it.effect("the first device to answer takes the call; a second learns where it was answered", () =>
   withCalls({}, (calls) =>
     Effect.gen(function* () {
+      const requestTarget: AgentCallRequestTarget = {
+        kind: "blocker",
+        threadId: ThreadId.make("thread-1"),
+        blockerId: VmAgentBlockerId.make("one"),
+        title: "Sign in to Google",
+      };
       const rung = yield* calls.ring({
         vmAgentId,
         reason: "blocker",
         topic: "Sign in to Google",
         key: "blocker:one",
+        requestTarget,
       });
       assert.strictEqual(rung.status, "ringing");
       if (rung.status !== "ringing") return;
       assert.strictEqual(rung.call.direction, "incoming");
       assert.strictEqual(rung.call.topic, "Sign in to Google");
       assert.isNotNull(rung.call.expiresAt);
+      assert.deepStrictEqual((yield* calls.snapshot).calls[0]?.requestTarget, requestTarget);
 
       const [first, second] = yield* Effect.all(
         [
@@ -477,6 +525,34 @@ it.effect("chats join an active call up to the limit, once each, and leave idemp
         (yield* Effect.flip(calls.addParticipant(placed.callId, participant(5)))).detail,
         "This call has ended.",
       );
+    }),
+  ),
+);
+
+it.effect("a call carries the whole reason only when its topic had to be cut short", () =>
+  withCalls({}, (calls) =>
+    Effect.gen(function* () {
+      const detail = "Sign in to Google — " + "the reCAPTCHA keeps failing. ".repeat(40);
+      const long = yield* calls.ring({
+        vmAgentId,
+        reason: "blocker",
+        topic: detail.slice(0, 500),
+        context: detail,
+        key: "blocker:long",
+      });
+      if (long.status !== "ringing") return assert.fail(long.status);
+      assert.strictEqual(long.call.topic?.length, 500);
+      assert.strictEqual(long.call.context, detail.trim());
+
+      const short = yield* calls.ring({
+        vmAgentId: otherAgentId,
+        reason: "request",
+        topic: "The build finished",
+        context: "The build finished",
+        key: "request:short",
+      });
+      if (short.status !== "ringing") return assert.fail(short.status);
+      assert.strictEqual(short.call.context, undefined);
     }),
   ),
 );

@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApprovalRequestId, type ProviderApprovalDecision } from "@t3tools/contracts";
+import { prioritizeNotificationRequest } from "@t3tools/client-runtime/state/thread-notifications";
+import { callReplyDraft } from "@t3tools/shared/agentCallReply";
 import { Atom } from "effect/unstable/reactivity";
 
 import { threadEnvironment } from "../state/threads";
@@ -14,6 +16,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../lib/threadActivity";
 import { appAtomRegistry } from "./atom-registry";
+import { mobileNotificationHighlightAtom } from "./threadNotifications";
 import { useSelectedThreadDetail } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
@@ -64,6 +67,13 @@ export function useSelectedThreadRequests() {
   );
   const { selectedThread: selectedThreadShell } = useThreadSelection();
   const selectedThread = useSelectedThreadDetail();
+  const highlighted = useAtomValue(mobileNotificationHighlightAtom);
+  const targetedInputId =
+    highlighted?.kind === "input" &&
+    highlighted.environmentId === selectedThreadShell?.environmentId &&
+    highlighted.threadId === selectedThreadShell.id
+      ? (highlighted.requestId ?? null)
+      : null;
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
   const [respondingApprovalId, setRespondingApprovalId] = useState<ApprovalRequestId | null>(null);
   const [respondingUserInputId, setRespondingUserInputId] = useState<ApprovalRequestId | null>(
@@ -79,12 +89,16 @@ export function useSelectedThreadRequests() {
     () => (selectedThread ? derivePendingUserInputs(selectedThread.activities) : []),
     [selectedThread],
   );
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const activePendingUserInput =
+    prioritizeNotificationRequest(activePendingUserInputs, targetedInputId)[0] ?? null;
   const activePendingUserInputDrafts =
-    activePendingUserInput && selectedThreadShell
-      ? (userInputDraftsByRequestKey[
-          scopedRequestKey(selectedThreadShell.environmentId, activePendingUserInput.requestId)
-        ] ?? {})
+    activePendingUserInput && selectedThreadShell && selectedThread
+      ? {
+          ...callReplyDraft(selectedThread.activities, activePendingUserInput.requestId),
+          ...userInputDraftsByRequestKey[
+            scopedRequestKey(selectedThreadShell.environmentId, activePendingUserInput.requestId)
+          ],
+        }
       : {};
   const activePendingUserInputAnswers = activePendingUserInput
     ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingUserInputDrafts)

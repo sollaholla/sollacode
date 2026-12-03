@@ -82,5 +82,14 @@ describe("artifact revision resources", () => {
       revision: 2,
       path: "nested/index.html",
     });
+    expect(
+      resolveArtifactContentResource({
+        threadId,
+        artifactId,
+        displayedRevision: 0,
+        summary: { entryResource: null, revision: null },
+        detail: { entryResource: null, revisions: [] },
+      }),
+    ).toBeNull();
   });
 });

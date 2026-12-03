@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   AuthSessionId,
   RpcClientId,
+  ThreadId,
   type HostPowerSnapshot,
   type ClientActivityReportInput,
 } from "@t3tools/contracts";
@@ -78,6 +79,34 @@ function makeLayer(
 }
 
 describe("BackgroundPolicy", () => {
+  it.effect(
+    "only counts visible, focused chats with recent interaction on either connection type",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        const session = AuthSessionId.make("session-1");
+        const client = RpcClientId.make(1);
+        const threadId = ThreadId.make("thread-1");
+        const scopes = [{ type: "thread", threadId }] as const;
+        for (const environmentHost of [true, false]) {
+          yield* policy.reportClientActivity(
+            session,
+            client,
+            makeReport({ scopes, environmentHost }),
+          );
+          assert.strictEqual(yield* policy.focusedThread([threadId]), threadId);
+        }
+        for (const state of [
+          { focused: false },
+          { visible: false },
+          { recentlyInteracted: false },
+        ]) {
+          yield* policy.reportClientActivity(session, client, makeReport({ scopes, ...state }));
+          assert.isUndefined(yield* policy.focusedThread([threadId]));
+        }
+      }).pipe(Effect.provide(makeLayer(nominalHostPower))),
+  );
+
   it.effect("gives a focused desktop host terminal-layout authority until it yields focus", () =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;

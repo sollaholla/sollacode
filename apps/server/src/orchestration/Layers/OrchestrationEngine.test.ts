@@ -5,6 +5,7 @@ import {
   CheckpointRef,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  EventId,
   MessageId,
   ProjectId,
   ThreadId,
@@ -17,6 +18,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as DateTime from "effect/DateTime";
 import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -90,6 +92,7 @@ async function createOrchestrationSystem(databasePath?: string) {
     engine,
     receipts,
     readModel: () => runtime.runPromise(snapshotQuery.getSnapshot()),
+    archivedSnapshot: () => runtime.runPromise(snapshotQuery.getArchivedShellSnapshot()),
     run: <A, E>(effect: Effect.Effect<A, E>) => runtime.runPromise(effect),
     executeSql: (query: string) =>
       runtime.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(query))),
@@ -113,6 +116,68 @@ const hasMetricSnapshot = (
   );
 
 describe("OrchestrationEngine", () => {
+  it("rechecks a history cleanup revision in the deletion transaction", async () => {
+    const system = await createOrchestrationSystem();
+    try {
+      const projectId = ProjectId.make("history-cleanup-project");
+      const threadId = ThreadId.make("history-cleanup-chat");
+      const cutoff = "2040-01-01T00:00:00.000Z";
+      await system.run(
+        system.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("history-project"),
+          projectId,
+          title: "Example",
+          workspaceRoot: "/tmp/history-example",
+          createdAt: now(),
+        }),
+      );
+      const preview = await system.run(
+        system.engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("history-create"),
+          threadId,
+          projectId,
+          title: "Example chat",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: now(),
+        }),
+      );
+      const updated = await system.run(
+        system.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make("history-rename"),
+          threadId,
+          title: "Updated chat",
+        }),
+      );
+      const remove = (label: string, snapshotSequence: number) =>
+        system.run(
+          system.engine.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make(label),
+            threadId,
+            historyCleanup: { cutoff, snapshotSequence },
+          }),
+        );
+      await expect(remove("history-stale-delete", preview.sequence)).rejects.toThrow(
+        "The chat changed or is no longer eligible for history cleanup.",
+      );
+      expect(
+        (await system.readModel()).threads.find((thread) => thread.id === threadId)?.deletedAt,
+      ).toBeNull();
+      await remove("history-reviewed-delete", updated.sequence);
+      const deleted = (await system.readModel()).threads.find((thread) => thread.id === threadId);
+      expect(deleted == null || deleted.deletedAt !== null).toBe(true);
+    } finally {
+      await system.dispose();
+    }
+  });
+
   it("replays a first-message receipt before repeating bootstrap side effects", async () => {
     const system = await createOrchestrationSystem();
     try {
@@ -751,6 +816,242 @@ describe("OrchestrationEngine", () => {
     ).toBeNull();
 
     await system.dispose();
+  });
+
+  it("archives idle side chats when their parent is archived or deleted", async () => {
+    const system = await createOrchestrationSystem();
+    const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+      system.run(system.engine.dispatch(command));
+    const projectId = asProjectId("archive-project");
+    const parentId = ThreadId.make("archive-parent");
+    const childId = ThreadId.make("archive-child");
+    const closedId = ThreadId.make("archive-already-closed");
+    const independentId = ThreadId.make("archive-independent-fork");
+    const createdAt = await system.run(Effect.map(DateTime.now, DateTime.formatIso));
+
+    try {
+      await dispatch({
+        type: "project.create",
+        commandId: CommandId.make("archive-create-project"),
+        projectId,
+        title: "Archive Project",
+        workspaceRoot: "/tmp/archive-project",
+        createdAt,
+      });
+      await dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("archive-create-parent"),
+        projectId,
+        threadId: parentId,
+        title: "Main chat",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt,
+      });
+      for (const threadId of [childId, closedId, independentId]) {
+        await dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`archive-fork:${threadId}`),
+          sourceThreadId: parentId,
+          threadId,
+          title: "Forked chat",
+          isSideChat: threadId !== independentId,
+          createdAt,
+        });
+      }
+      await dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-close-other-child"),
+        threadId: closedId,
+      });
+
+      const setSession = (status: "running" | "ready", revision = "archive") =>
+        dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(`${revision}-side-session:${status}`),
+          threadId: childId,
+          session: {
+            threadId: childId,
+            status,
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: status === "running" ? TurnId.make("archive-side-turn") : null,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        });
+      const archive = {
+        type: "thread.archive" as const,
+        commandId: CommandId.make("archive-parent-and-side-chats"),
+        threadId: parentId,
+      };
+      const archiveDates = async () =>
+        new Map((await system.readModel()).threads.map((thread) => [thread.id, thread.archivedAt]));
+      await setSession("running");
+      await expect(
+        dispatch({ ...archive, commandId: CommandId.make("archive-while-child-working") }),
+      ).rejects.toThrow("A side chat is still working");
+      const before = await archiveDates();
+      expect(before.get(parentId)).toBeNull();
+      expect(before.get(childId)).toBeNull();
+
+      await setSession("ready");
+      const reportTask = (kind: "task.started" | "task.completed", taskId = "archive-side-task") =>
+        dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(`${taskId}:${kind}`),
+          threadId: childId,
+          activity: {
+            id: EventId.make(`${taskId}:${kind}`),
+            tone: "info",
+            kind,
+            summary: kind === "task.started" ? "Task started" : "Task completed",
+            payload: {
+              taskId,
+              taskType: "local_bash",
+              ...(kind === "task.completed" ? { status: "completed" } : {}),
+            },
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+      await reportTask("task.started");
+      await expect(
+        dispatch({ ...archive, commandId: CommandId.make("archive-while-background-task-runs") }),
+      ).rejects.toThrow("A side chat is still working");
+      await reportTask("task.completed");
+      const result = await dispatch(archive);
+      expect(await dispatch(archive)).toEqual(result);
+      const events = Array.from(await system.run(Stream.runCollect(system.engine.readEvents(0))));
+      const archivedTogether = events.filter(
+        (event) => event.commandId === archive.commandId && event.type === "thread.archived",
+      );
+      expect(archivedTogether.map((event) => event.payload)).toEqual([
+        expect.objectContaining({ threadId: childId, archivedWithParentThreadId: parentId }),
+        expect.objectContaining({ threadId: parentId }),
+      ]);
+      const after = await archiveDates();
+      expect(after.get(parentId)).not.toBeNull();
+      expect(after.get(childId)).toEqual(after.get(parentId));
+      expect(after.get(independentId)).toBeNull();
+      expect(after.get(closedId)).toEqual(before.get(closedId));
+      expect(
+        (await system.readModel()).threads.find((thread) => thread.id === childId)?.session,
+      ).toMatchObject({ status: "stopped" });
+
+      const restore = (threadId: ThreadId, commandSuffix: string) =>
+        dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make(`archive-restore:${commandSuffix}`),
+          threadId,
+        });
+      await expect(restore(childId, "early")).rejects.toThrow("Unarchive the parent chat");
+      await restore(parentId, "parent");
+      await restore(childId, "child");
+      const restored = await archiveDates();
+      expect(restored.get(childId)).toBeNull();
+      expect(restored.get(closedId)).toEqual(before.get(closedId));
+
+      const deletion = {
+        type: "thread.delete" as const,
+        commandId: CommandId.make("delete-parent-and-archive-side-chats"),
+        threadId: parentId,
+      };
+      await setSession("ready", "delete");
+      await reportTask("task.started", "delete-side-task");
+      await expect(
+        dispatch({ ...deletion, commandId: CommandId.make("delete-while-side-chat-working") }),
+      ).rejects.toThrow("before deleting the parent chat");
+      expect(await archiveDates()).toEqual(restored);
+      await reportTask("task.completed", "delete-side-task");
+      const deleteResult = await dispatch(deletion);
+      expect(await dispatch(deletion)).toEqual(deleteResult);
+      const deletionEvents = Array.from(
+        await system.run(Stream.runCollect(system.engine.readEvents(result.sequence))),
+      ).filter((event) => event.commandId === deletion.commandId);
+      expect(deletionEvents.map((event) => [event.type, event.aggregateId])).toEqual([
+        ["thread.session-stop-requested", childId],
+        ["thread.archived", childId],
+        ["thread.deleted", parentId],
+      ]);
+      const postDeletion = await archiveDates();
+      expect(postDeletion.get(childId)).not.toBeNull();
+      expect(postDeletion.get(closedId)).toEqual(before.get(closedId));
+      expect(postDeletion.get(independentId)).toBeNull();
+    } finally {
+      await system.dispose();
+    }
+  });
+
+  it("skips an archive created after bulk cleanup took its snapshot", async () => {
+    const system = await createOrchestrationSystem();
+    const projectId = ProjectId.make("archive-cleanup-project");
+    const ready = ThreadId.make("ready-to-delete");
+    const restored = ThreadId.make("restored-during-cleanup");
+    const dispatch = (command: Parameters<typeof system.engine.dispatch>[0]) =>
+      system.run(system.engine.dispatch(command));
+    const archive = (threadId: ThreadId, revision: string) =>
+      dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make(`archive:${threadId}:${revision}`),
+        threadId,
+      });
+
+    try {
+      await dispatch({
+        type: "project.create",
+        commandId: CommandId.make("archive-cleanup-create-project"),
+        projectId,
+        title: "Archive Cleanup",
+        workspaceRoot: "/tmp/archive-cleanup",
+        createdAt: now(),
+      });
+      for (const threadId of [ready, restored]) {
+        await dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "full-access",
+          branch: null,
+          worktreePath: null,
+          createdAt: now(),
+        });
+        await archive(threadId, "original");
+      }
+      const snapshot = await system.archivedSnapshot();
+      const deleteConfirmed = (threadId: ThreadId) =>
+        dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make(`cleanup:${threadId}`),
+          threadId,
+          archiveSnapshotSequence: snapshot.snapshotSequence,
+        });
+
+      await deleteConfirmed(ready);
+      await dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("restore-during-cleanup"),
+        threadId: restored,
+      });
+      await archive(restored, "new");
+      await expect(deleteConfirmed(restored)).rejects.toThrow(
+        "The chat was archived after this cleanup was prepared.",
+      );
+      expect((await system.archivedSnapshot()).threads.map((thread) => thread.id)).toEqual([
+        restored,
+      ]);
+    } finally {
+      await system.dispose();
+    }
   });
 
   it("replays append-only events from sequence", async () => {
@@ -1505,15 +1806,16 @@ describe("OrchestrationEngine", () => {
       ),
     ).rejects.toThrow("projection failed");
 
-    await expect(
-      runtime.runPromise(
-        engine.dispatch({
-          type: "thread.archive",
-          commandId: CommandId.make("cmd-thread-archive-sync-retry"),
-          threadId: ThreadId.make("thread-sync"),
-        }),
-      ),
-    ).rejects.toThrow("already archived");
+    // The engine knows the archive landed: the retry is a no-op rather than a
+    // second archive.
+    await runtime.runPromise(
+      engine.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("cmd-thread-archive-sync-retry"),
+        threadId: ThreadId.make("thread-sync"),
+      }),
+    );
+    expect(events.filter((event) => event.type === "thread.archived")).toHaveLength(1);
 
     await runtime.dispose();
   });

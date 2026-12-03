@@ -3,6 +3,18 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./state/message-replies": {
+      "types": "./src/state/messageReplies.ts",
+      "default": "./src/state/messageReplies.ts"
+    },
+    "./state/chat-navigation": {
+      "types": "./src/state/chatNavigation.ts",
+      "default": "./src/state/chatNavigation.ts"
+    },
+    "./state/task-completion-sound": {
+      "types": "./src/state/taskCompletionSound.ts",
+      "default": "./src/state/taskCompletionSound.ts"
+    },
     "./state/work-log-images": {
       "types": "./src/state/workLogImages.ts",
       "default": "./src/state/workLogImages.ts"
@@ -10,6 +22,10 @@
     "./state/thread-images": {
       "types": "./src/state/threadImages.ts",
       "default": "./src/state/threadImages.ts"
+    },
+    "./state/image-markup": {
+      "types": "./src/state/imageMarkup.ts",
+      "default": "./src/state/imageMarkup.ts"
     },
     "./state/opencode-usage": {
       "types": "./src/state/openCodeUsage.ts",
@@ -67,6 +83,10 @@
       "types": "./src/preview/remoteCommandCoordinator.ts",
       "default": "./src/preview/remoteCommandCoordinator.ts"
     },
+    "./state/agent-mode-auto-answers": {
+      "types": "./src/state/agentModeAutoAnswers.ts",
+      "default": "./src/state/agentModeAutoAnswers.ts"
+    },
     "./state/event-window": {
       "types": "./src/state/eventWindow.ts",
       "default": "./src/state/eventWindow.ts"
@@ -87,6 +107,10 @@
       "types": "./src/preview/remoteFrameTiles.ts",
       "default": "./src/preview/remoteFrameTiles.ts"
     },
+    "./preview/tab-control": {
+      "types": "./src/preview/tabControl.ts",
+      "default": "./src/preview/tabControl.ts"
+    },
     "./preview/title": {
       "types": "./src/preview/title.ts",
       "default": "./src/preview/title.ts"
@@ -98,6 +122,14 @@
     "./preview/agent-cursor-motion": {
       "types": "./src/preview/agentCursorMotion.ts",
       "default": "./src/preview/agentCursorMotion.ts"
+    },
+    "./preview/held-downloads": {
+      "types": "./src/preview/heldDownloads.ts",
+      "default": "./src/preview/heldDownloads.ts"
+    },
+    "./preview/text-runs": {
+      "types": "./src/preview/textRuns.ts",
+      "default": "./src/preview/textRuns.ts"
     },
     "./preview/credential-form": {
       "types": "./src/preview/credentialForm.ts",
@@ -130,6 +162,10 @@
     "./state/assets": {
       "types": "./src/state/assets.ts",
       "default": "./src/state/assets.ts"
+    },
+    "./state/glb-download": {
+      "types": "./src/state/glbDownload.ts",
+      "default": "./src/state/glbDownload.ts"
     },
     "./state/read-image-preview": {
       "types": "./src/state/readImagePreview.ts",
@@ -195,6 +231,10 @@
       "types": "./src/state/remoteControl.ts",
       "default": "./src/state/remoteControl.ts"
     },
+    "./state/host-approval": {
+      "types": "./src/state/hostApproval.ts",
+      "default": "./src/state/hostApproval.ts"
+    },
     "./state/projects": {
       "types": "./src/state/projects.ts",
       "default": "./src/state/projects.ts"
@@ -247,6 +287,10 @@
       "types": "./src/state/threadSettled.ts",
       "default": "./src/state/threadSettled.ts"
     },
+    "./state/sidebar-inbox-grouping": {
+      "types": "./src/state/sidebarInboxGrouping.ts",
+      "default": "./src/state/sidebarInboxGrouping.ts"
+    },
     "./state/thread-provenance": {
       "types": "./src/state/threadProvenance.ts",
       "default": "./src/state/threadProvenance.ts"
@@ -254,6 +298,14 @@
     "./state/settings-updates": {
       "types": "./src/state/settingsUpdates.ts",
       "default": "./src/state/settingsUpdates.ts"
+    },
+    "./state/thread-notifications": {
+      "types": "./src/state/threadNotifications.ts",
+      "default": "./src/state/threadNotifications.ts"
+    },
+    "./state/thread-provider-assignments": {
+      "types": "./src/state/threadProviderAssignments.ts",
+      "default": "./src/state/threadProviderAssignments.ts"
     },
     "./state/thread-activity": {
       "types": "./src/state/threadActivity.ts",
@@ -266,6 +318,10 @@
     "./state/thread-search": {
       "types": "./src/state/threadSearch.ts",
       "default": "./src/state/threadSearch.ts"
+    },
+    "./state/thread-artifact-presets": {
+      "types": "./src/state/threadArtifactPresets.ts",
+      "default": "./src/state/threadArtifactPresets.ts"
     },
     "./state/project-statistics": {
       "types": "./src/state/projectStatistics.ts",

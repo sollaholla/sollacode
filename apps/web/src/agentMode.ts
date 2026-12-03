@@ -1,8 +1,21 @@
 import type { OrchestrationThreadPendingWork, ProviderInteractionMode } from "@t3tools/contracts";
-import { ACTION_APPROVAL_CHOICE, isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
-import { AGENT_CONTINUE_PROMPT, isAgentContinuePrompt } from "@t3tools/shared/agentMode";
+import {
+  AGENT_CONTINUE_PROMPT,
+  AGENT_FALLBACK_ANSWER,
+  agentAnswerForQuestion,
+  buildAgentAnswers,
+  isAgentContinuePrompt,
+  selectRecommendedOption,
+} from "@t3tools/shared/agentMode";
 
-export { AGENT_CONTINUE_PROMPT, isAgentContinuePrompt };
+export {
+  AGENT_CONTINUE_PROMPT,
+  AGENT_FALLBACK_ANSWER,
+  agentAnswerForQuestion,
+  buildAgentAnswers,
+  isAgentContinuePrompt,
+  selectRecommendedOption,
+};
 
 export function isAgentMode(mode: ProviderInteractionMode | undefined): boolean {
   return mode === "agent";
@@ -45,71 +58,6 @@ export function isAutoResumePendingWork(
   if (pendingWork == null) return false;
   if (kind !== undefined && pendingWork.kind !== kind) return false;
   return AUTO_RESUME_PENDING_WORK_STATES.has(pendingWork.state);
-}
-
-const RECOMMENDED_MARKER = /\(recommended\)/iu;
-
-/**
- * Picks the option a question marks as recommended.
- *
- * The marker is a literal "(Recommended)" in the option label, which is the
- * convention these prompts already follow. When nothing is marked, callers fall
- * back to free text rather than guessing an option, because an arbitrary first
- * choice can be destructive.
- */
-export function selectRecommendedOption<T extends { readonly label: string }>(
-  options: ReadonlyArray<T>,
-): T | null {
-  return options.find((option) => RECOMMENDED_MARKER.test(option.label)) ?? null;
-}
-
-export const AGENT_FALLBACK_ANSWER = "Use the recommended answer";
-
-/**
- * The answer Agent mode gives on the user's behalf: the recommended option when
- * one is marked, otherwise free text asking for the recommended answer.
- */
-export function agentAnswerForQuestion<T extends { readonly label: string }>(
-  options: ReadonlyArray<T>,
-):
-  | { readonly kind: "option"; readonly option: T }
-  | { readonly kind: "text"; readonly text: string } {
-  const recommended = selectRecommendedOption(options);
-  if (recommended) return { kind: "option", option: recommended };
-  return { kind: "text", text: AGENT_FALLBACK_ANSWER };
-}
-
-/**
- * Answers every question in a request on the user's behalf.
- *
- * Matches the answer shape the composer produces: an option label, or an array
- * of labels for multi-select questions. Questions with nothing marked
- * recommended get free text asking for the recommended answer rather than an
- * arbitrary option, which could be the destructive one.
- */
-export function buildAgentAnswers(
-  questions: ReadonlyArray<{
-    readonly id: string;
-    readonly options: ReadonlyArray<{ readonly label: string }>;
-    readonly multiSelect?: boolean | undefined;
-  }>,
-): Record<string, string | string[]> {
-  const answers: Record<string, string | string[]> = {};
-  for (const question of questions) {
-    // An approval card takes one word. Anything else reads as a correction, and
-    // "use the recommended answer" sent the agent back to ask again, forever.
-    if (isActionApprovalQuestion(question)) {
-      answers[question.id] = ACTION_APPROVAL_CHOICE;
-      continue;
-    }
-    const answer = agentAnswerForQuestion(question.options);
-    if (answer.kind === "option") {
-      answers[question.id] = question.multiSelect ? [answer.option.label] : answer.option.label;
-    } else {
-      answers[question.id] = answer.text;
-    }
-  }
-  return answers;
 }
 
 /**

@@ -2,6 +2,7 @@ import {
   isWorkspaceAudioPreviewPath,
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
+  isWorkspaceModelPreviewPath,
   isWorkspaceVideoPreviewPath,
 } from "@t3tools/shared/filePreview";
 
@@ -111,6 +112,10 @@ export function isAudioPreviewFile(path: string): boolean {
 
 export function isVideoPreviewFile(path: string): boolean {
   return isWorkspaceVideoPreviewPath(path);
+}
+
+export function isModelPreviewFile(path: string): boolean {
+  return isWorkspaceModelPreviewPath(path);
 }
 
 /**

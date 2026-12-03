@@ -1,5 +1,12 @@
 import * as Schema from "effect/Schema";
 
+/**
+ * Bumping this shows the full-screen setup again on every install, and that
+ * screen replaces the whole app until it is dismissed: remote control, the
+ * event router and startup resume stop with it, so a Mac reached only
+ * remotely becomes unreachable. 0.1.886 bumped it to 2 for Messages and did
+ * exactly that. New permissions are listed in Settings › Permissions instead.
+ */
 export const DESKTOP_PERMISSIONS_ONBOARDING_VERSION = 1;
 
 export const DesktopPermissionIdSchema = Schema.Literals([
@@ -7,6 +14,7 @@ export const DesktopPermissionIdSchema = Schema.Literals([
   "microphone",
   "screen-recording",
   "accessibility",
+  "messages-automation",
 ]);
 export type DesktopPermissionId = typeof DesktopPermissionIdSchema.Type;
 

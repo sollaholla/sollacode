@@ -4,7 +4,11 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ComposerPromptEditor, type ComposerPromptEditorHandle } from "./ComposerPromptEditor";
+import {
+  ComposerFollowUpSuggestion,
+  ComposerPromptEditor,
+  type ComposerPromptEditorHandle,
+} from "./ComposerPromptEditor";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -91,6 +95,62 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
     expect(editorRef.current?.readSnapshot().value).toBe("call me at 4:30");
   });
 
+  it("inserts a picked chat inline and removes the whole chip with backspace", async () => {
+    const onChange = vi.fn();
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    const renderEditor = (value: string, cursor: number) =>
+      act(async () => {
+        root.render(
+          <ComposerPromptEditor
+            value={value}
+            cursor={cursor}
+            terminalContexts={[]}
+            skills={[]}
+            disabled={false}
+            placeholder="Ask anything"
+            onRemoveTerminalContext={() => {}}
+            onChange={onChange}
+            onPaste={() => {}}
+            editorRef={editorRef}
+          />,
+        );
+      });
+
+    await renderEditor("Ask @orb about it", 8);
+    const link = "[Orbit API](solla://chat/thread-1)";
+    const textarea = host.querySelector("textarea")!;
+    await renderEditor(`Ask ${link} about it`, 6);
+    const chip = host.querySelector('[data-composer-reference-kind="chat"]');
+    expect(chip?.textContent).toBe("@Orbit API");
+    expect(chip?.previousSibling?.textContent).toBe("Ask ");
+    expect(chip?.nextSibling?.textContent).toBe(" about it");
+    expect(textarea.value).toBe("Ask @Orbit API about it");
+    expect(textarea.selectionStart).toBe(15);
+    expect(editorRef.current?.readSnapshot().value).toBe(`Ask ${link} about it`);
+
+    // The first backspace takes out the space. The next enters the chip.
+    await act(async () => {
+      textarea.value = "Ask @Orbit APIabout it";
+      textarea.setSelectionRange(14, 14);
+      textarea.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+      );
+    });
+    expect(editorRef.current?.readSnapshot().value).toBe(`Ask ${link}about it`);
+
+    await act(async () => {
+      textarea.value = "Ask @Orbit APabout it";
+      textarea.setSelectionRange(13, 13);
+      textarea.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+      );
+    });
+    expect(textarea.value).toBe("Ask about it");
+    expect(textarea.selectionStart).toBe(4);
+    expect(host.querySelector('[data-composer-reference-kind="chat"]')).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith("Ask about it", 4, 4, false, []);
+  });
+
   it("leaves native selection and touch gestures unrestricted", async () => {
     await act(async () => {
       root.render(
@@ -113,6 +173,8 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
     expect(textarea).not.toBeNull();
     expect(textarea?.className).toContain("touch-auto");
     expect(textarea?.getAttribute("contenteditable")).toBeNull();
+    // Safari's grey in-field prediction outlived a send-clear; it is off.
+    expect(textarea?.getAttribute("writingsuggestions")).toBe("false");
 
     const pointerDown = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
     textarea?.dispatchEvent(pointerDown);
@@ -126,21 +188,26 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
 
   it("does not resize or collapse a native selection when its cursor echo renders", async () => {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    const renderEditor = async (cursor: number) => {
+    const renderEditor = async (cursor: number, suggestion?: string) => {
       await act(async () => {
         root.render(
-          <ComposerPromptEditor
-            value="select this entire range"
-            cursor={cursor}
-            terminalContexts={[]}
-            skills={[]}
-            disabled={false}
-            placeholder="Ask anything"
-            onRemoveTerminalContext={() => {}}
-            onChange={() => {}}
-            onPaste={() => {}}
-            editorRef={editorRef}
-          />,
+          <>
+            {suggestion && (
+              <ComposerFollowUpSuggestion suggestion={suggestion} onAccept={() => {}} />
+            )}
+            <ComposerPromptEditor
+              value="select this entire range"
+              cursor={cursor}
+              terminalContexts={[]}
+              skills={[]}
+              disabled={false}
+              placeholder="Ask anything"
+              onRemoveTerminalContext={() => {}}
+              onChange={() => {}}
+              onPaste={() => {}}
+              editorRef={editorRef}
+            />
+          </>,
         );
       });
     };
@@ -150,7 +217,8 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
     textarea.setSelectionRange(7, 17, "backward");
     const setHeight = vi.spyOn(textarea.style, "height", "set");
 
-    await renderEditor(7);
+    await renderEditor(7, "select this entire range and update it");
+    expect(host.querySelector("textarea")).toBe(textarea);
 
     expect(textarea.selectionStart).toBe(7);
     expect(textarea.selectionEnd).toBe(17);
@@ -158,5 +226,44 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
     expect(document.activeElement).toBe(textarea);
     expect(setHeight).not.toHaveBeenCalled();
     setHeight.mockRestore();
+  });
+
+  it("shows the empty-draft hint alongside the suggestion", async () => {
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    const renderEditor = async (value: string, suggestion: string | null) => {
+      await act(async () => {
+        root.render(
+          <>
+            {suggestion && (
+              <ComposerFollowUpSuggestion suggestion={suggestion} onAccept={() => {}} />
+            )}
+            <ComposerPromptEditor
+              value={value}
+              cursor={value.length}
+              terminalContexts={[]}
+              skills={[]}
+              disabled={false}
+              placeholder="Ask anything"
+              onRemoveTerminalContext={() => {}}
+              onChange={() => {}}
+              onPaste={() => {}}
+              editorRef={editorRef}
+            />
+          </>,
+        );
+      });
+    };
+    const hint = () => host.querySelector('[data-testid="composer-placeholder"]');
+
+    await renderEditor("", "Ship it");
+    expect(hint()?.textContent).toBe("Ask anything");
+    await renderEditor("Ship", "Ship it");
+    expect(hint()).toBeNull();
+    await renderEditor("Ship it now", null);
+    expect(hint()).toBeNull();
+    await renderEditor("", "Ship it");
+    expect(hint()?.textContent).toBe("Ask anything");
+    await renderEditor("", null);
+    expect(hint()?.textContent).toBe("Ask anything");
   });
 });

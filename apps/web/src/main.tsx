@@ -16,15 +16,22 @@ import { preventPagePinchZoom } from "./lib/preventPagePinchZoom";
 import { preventPageHistorySwipe } from "./lib/preventPageHistorySwipe";
 import { APP_VERSION } from "./branding";
 import { isElectron } from "./env";
+import { installWebPageLifecycle, recordWebPageLifecycleEvent } from "./browser/webPageLifecycle";
+import { registerAppServiceWorker } from "./browser/webPush";
 import { getRouter } from "./router";
 import {
   syncDocumentElectronPlatformClasses,
   syncDocumentWindowControlsOverlayClass,
 } from "./lib/windowControlsOverlay";
-import { installDynamicImportRecoveryListeners } from "./lib/dynamicImportRecoveryListeners";
+import {
+  installDynamicImportRecoveryListeners,
+  probeServerBuildChanged,
+} from "./lib/dynamicImportRecoveryListeners";
 import { AppRoot } from "./AppRoot";
 import { IntentionalShutdownOverlay } from "./components/IntentionalShutdownOverlay";
 import { finishStartup, setStartupStage } from "./startupSplash";
+
+if (import.meta.env.PROD && !isElectron) installWebPageLifecycle(window, APP_VERSION);
 
 // The app's code has loaded; next the startup splash waits for sign-in.
 setStartupStage("signing-in");
@@ -53,6 +60,11 @@ if (isOrchestratorBubbleWindow) finishStartup();
 // next lazy import. Install this before anything can be imported lazily: the
 // router's error boundary only sees route loads, and these are the failures
 // that reach no boundary at all.
+const currentModuleEntrySrc =
+  document
+    .querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')
+    ?.getAttribute("src") ?? null;
+
 installDynamicImportRecoveryListeners({
   appVersion: APP_VERSION,
   target: window,
@@ -60,6 +72,14 @@ installDynamicImportRecoveryListeners({
   location: window.location,
   now: () => Date.now(),
   desktopBridgeAvailable: () => window.desktopBridge !== undefined,
+  isVisible: () => document.visibilityState === "visible",
+  isOnline: () => navigator.onLine !== false,
+  onRecovery: (result) => {
+    if (result === "reloading") recordWebPageLifecycleEvent("reload-module-recovery");
+  },
+  verifyStaleBuild: import.meta.env.PROD
+    ? () => probeServerBuildChanged({ currentEntrySrc: currentModuleEntrySrc })
+    : undefined,
 });
 
 // Electron loads the app from a file-backed shell, so hash history avoids path resolution issues.
@@ -80,6 +100,10 @@ const app = isOrchestratorBubbleWindow ? (
     <IntentionalShutdownOverlay />
   </>
 );
+
+// Gives the installed web app an offline screen when the computer can't be
+// reached; see public/web-push-worker.js.
+registerAppServiceWorker({ production: import.meta.env.PROD, desktop: isElectron });
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>{app}</React.StrictMode>,

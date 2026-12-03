@@ -103,7 +103,7 @@ export function TerminalLaunchPad({
       <div className="my-auto w-full max-w-md rounded-[14px] border border-[var(--line)] bg-[var(--card)] p-5">
         <div className="flex items-center gap-2.5">
           <span className="flex size-8 items-center justify-center rounded-[10px] bg-gold-500 text-(--gold-500-foreground)">
-            <TerminalSquare className="size-4" />
+            <TerminalSquare className="size-4" strokeWidth={1.5} />
           </span>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-[-0.01em] text-foreground">

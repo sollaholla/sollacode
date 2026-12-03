@@ -45,6 +45,7 @@ import { useProjectOverviews } from "../../state/projectStatistics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { MobileCacheAndAdeSummary } from "./components/UsageAnalyticsCard";
 
 type SettingsProjectDetailRouteProps = StaticScreenProps<{
   readonly environmentId: string;
@@ -429,6 +430,10 @@ function TokenUsage(props: {
               ))}
             </View>
           </>
+        ) : null}
+
+        {props.statistics.analytics ? (
+          <MobileCacheAndAdeSummary analytics={props.statistics.analytics.allTime} />
         ) : null}
 
         <Text className="text-xs leading-normal text-foreground-muted">

@@ -1,12 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  isPendingThreadArtifact,
+  isRevisingThreadArtifact,
   threadArtifactIconResource,
   type ThreadArtifactSelectionTarget,
 } from "@t3tools/client-runtime/state/thread-artifacts";
-import type { ScopedThreadRef, ThreadArtifactSummary } from "@t3tools/contracts";
+import type { AssetResource, ScopedThreadRef, ThreadArtifactSummary } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { PackageIcon, Trash2Icon } from "lucide-react";
+import { Clock3Icon, PackageIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 
 import { useAssetUrl } from "~/assets/assetUrls";
@@ -14,18 +16,31 @@ import { cn } from "~/lib/utils";
 import { threadArtifactEnvironment } from "~/state/threadArtifacts";
 import { MenuItem, MenuSeparator } from "~/components/ui/menu";
 
-export function EnvironmentArtifactIcon(props: {
-  readonly threadRef: ScopedThreadRef;
-  readonly summary: ThreadArtifactSummary;
+function ResolvedEnvironmentArtifactIcon(props: {
+  readonly environmentId: ScopedThreadRef["environmentId"];
+  readonly resource: AssetResource;
 }) {
-  const iconUrl = useAssetUrl(
-    props.threadRef.environmentId,
-    threadArtifactIconResource(props.summary),
-  );
+  const iconUrl = useAssetUrl(props.environmentId, props.resource);
   return iconUrl ? (
     <img className="size-5 shrink-0 rounded-sm" src={iconUrl} alt="" aria-hidden />
   ) : (
     <PackageIcon className="size-5 shrink-0" aria-hidden />
+  );
+}
+
+export function EnvironmentArtifactIcon(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly summary: ThreadArtifactSummary;
+}) {
+  const resource = threadArtifactIconResource(props.summary);
+  if (resource === null) {
+    return <Clock3Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden />;
+  }
+  return (
+    <ResolvedEnvironmentArtifactIcon
+      environmentId={props.threadRef.environmentId}
+      resource={resource}
+    />
   );
 }
 
@@ -35,6 +50,8 @@ export interface ThreadArtifactShelfProps {
   readonly onOpen: (
     target: ThreadArtifactSelectionTarget & { readonly summary: ThreadArtifactSummary },
   ) => void;
+  /** Opens the dialog that requests a new artifact from the agent. */
+  readonly onRequestNew?: () => void;
   /** Opens the dialog that deletes several artifacts at once. */
   readonly onDeleteMany?: () => void;
 }
@@ -88,20 +105,46 @@ export function ThreadArtifactDeepLinkOpener(props: {
 export function ThreadArtifactMenu(props: ThreadArtifactShelfProps) {
   const { result, list } = useArtifactList(props.threadRef);
   const artifacts = list?.artifacts ?? [];
+  const newArtifactItem = props.onRequestNew ? (
+    <MenuItem onClick={props.onRequestNew}>
+      <PlusIcon />
+      New artifact…
+    </MenuItem>
+  ) : null;
 
   if (result._tag === "Failure") {
-    return <MenuItem disabled>Artifacts unavailable</MenuItem>;
+    return (
+      <>
+        {newArtifactItem}
+        {newArtifactItem ? <MenuSeparator /> : null}
+        <MenuItem disabled>Artifacts unavailable</MenuItem>
+      </>
+    );
   }
   if (artifacts.length === 0 && result._tag === "Success") {
-    return <MenuItem disabled>No artifacts yet</MenuItem>;
+    return (
+      <>
+        {newArtifactItem}
+        {newArtifactItem ? <MenuSeparator /> : null}
+        <MenuItem disabled>No artifacts yet</MenuItem>
+      </>
+    );
   }
   if (artifacts.length === 0) {
-    return <MenuItem disabled>Loading artifacts…</MenuItem>;
+    return (
+      <>
+        {newArtifactItem}
+        {newArtifactItem ? <MenuSeparator /> : null}
+        <MenuItem disabled>Loading artifacts…</MenuItem>
+      </>
+    );
   }
 
   const items = artifacts.map((summary) => {
     const artifact = summary.artifact;
     const archived = artifact.archivedAt !== null;
+    const pending = isPendingThreadArtifact(artifact);
+    const revising = isRevisingThreadArtifact(artifact);
     const active = props.activeArtifactId === artifact.artifactId;
     return (
       <MenuItem
@@ -120,22 +163,30 @@ export function ThreadArtifactMenu(props: ThreadArtifactShelfProps) {
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-medium">{artifact.title}</span>
           <span className="block truncate text-[10px] text-muted-foreground">
-            {archived ? "Archived" : artifact.kind} · revision {artifact.currentRevision}
+            {pending
+              ? "Work in progress"
+              : revising
+                ? `Revising · revision ${artifact.currentRevision}`
+                : `${archived ? "Archived" : artifact.kind} · revision ${artifact.currentRevision}`}
           </span>
         </span>
       </MenuItem>
     );
   });
-  if (props.onDeleteMany === undefined) return items;
-  const onDeleteMany = props.onDeleteMany;
   return (
     <>
+      {newArtifactItem}
+      {newArtifactItem ? <MenuSeparator /> : null}
       {items}
-      <MenuSeparator />
-      <MenuItem variant="destructive" onClick={onDeleteMany}>
-        <Trash2Icon />
-        Delete artifacts…
-      </MenuItem>
+      {props.onDeleteMany !== undefined ? (
+        <>
+          <MenuSeparator />
+          <MenuItem variant="destructive" onClick={props.onDeleteMany}>
+            <Trash2Icon />
+            Delete artifacts…
+          </MenuItem>
+        </>
+      ) : null}
     </>
   );
 }

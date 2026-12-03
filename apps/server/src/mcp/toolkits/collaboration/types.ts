@@ -96,7 +96,7 @@ const MessageRelatedChatInput = Schema.Struct({
   }),
   message: BoundedTask.annotate({
     description:
-      "What to tell that chat. It cannot see this chat, so include the context it needs. Delivered at once; it joins a turn already running there.",
+      'What to tell that chat. It cannot see this chat, so include the context it needs. It is told which chat sent this, so start with the point, not "From the … chat". Delivered at once; it joins a turn already running there.',
   }),
 });
 
@@ -156,6 +156,10 @@ export type ThreadRelationship = typeof ThreadRelationship.Type;
 export const RelatedChatSummary = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
+  /** Previous titles before renames, newest first (retains at least the previous two aliases and the original title). Present when the chat has been renamed. */
+  previousTitles: Schema.optional(Schema.Array(Schema.String)),
+  /** Original title before the chat was renamed. Present when the chat has been renamed. */
+  originalTitle: Schema.optional(Schema.String),
   relationship: ThreadRelationship,
   isSideChat: Schema.Boolean,
   parentThreadId: Schema.NullOr(ThreadId),

@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#050505" media="(prefers-color-scheme: dark)" />
+    <title>Solla Code · Offline</title>
+    <!--
+      Shown by the service worker (web-push-worker.js) when the computer running
+      Solla Code can't be reached. It is served from the worker's cache with the
+      network down, so everything it needs is inline: no scripts, styles or
+      images may be loaded from the server. Bump OFFLINE_CACHE in the worker
+      after editing this file so installed apps pick up the new copy.
+    -->
+    <script>
+      (() => {
+        try {
+          const theme = localStorage.getItem("t3code:theme");
+          const dark =
+            theme === "dark" ||
+            (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", dark);
+        } catch {
+          document.documentElement.classList.toggle(
+            "dark",
+            matchMedia("(prefers-color-scheme: dark)").matches,
+          );
+        }
+      })();
+    </script>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafafa;
+        --fg: #262626;
+        --gold: #b8892a;
+      }
+      html.dark {
+        --bg: #050505;
+        --fg: #f4f4f5;
+        --gold: #d9a93a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font-family:
+          -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -webkit-text-size-adjust: 100%;
+      }
+      main {
+        display: flex;
+        min-height: 100%;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+      }
+      .card {
+        display: flex;
+        width: min(360px, 100%);
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        object-fit: contain;
+        opacity: 0.92;
+      }
+      h1 {
+        margin: 22px 0 0;
+        font-size: 21px;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+      }
+      .lead {
+        margin: 8px 0 0;
+        color: color-mix(in srgb, currentColor 66%, transparent);
+        font-size: 15px;
+        line-height: 1.5;
+      }
+      ul {
+        display: flex;
+        width: 100%;
+        flex-direction: column;
+        gap: 1px;
+        margin: 24px 0 0;
+        padding: 0;
+        overflow: hidden;
+        border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+        border-radius: 14px;
+        list-style: none;
+        text-align: left;
+        background: color-mix(in srgb, currentColor 11%, transparent);
+      }
+      li {
+        display: flex;
+        gap: 12px;
+        align-items: baseline;
+        padding: 12px 14px;
+        background: color-mix(in srgb, currentColor 3%, var(--bg));
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      li b {
+        display: inline-flex;
+        flex: none;
+        width: 20px;
+        height: 20px;
+        align-items: center;
+        justify-content: center;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--gold) 16%, transparent);
+        color: var(--gold);
+        font-size: 11px;
+        font-weight: 700;
+        transform: translateY(-1px);
+      }
+      li span {
+        color: color-mix(in srgb, currentColor 62%, transparent);
+      }
+      li strong {
+        display: block;
+        color: var(--fg);
+        font-weight: 600;
+      }
+      button {
+        appearance: none;
+        margin-top: 24px;
+        min-width: 148px;
+        border: 0;
+        border-radius: 12px;
+        padding: 11px 18px;
+        background: var(--gold);
+        color: #141005;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 650;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 3px;
+      }
+      .status {
+        display: inline-flex;
+        gap: 8px;
+        align-items: center;
+        min-height: 20px;
+        margin: 14px 0 0;
+        color: color-mix(in srgb, currentColor 52%, transparent);
+        font-size: 13px;
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--gold);
+        animation: pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%,
+        100% {
+          opacity: 0.25;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .dot {
+          animation: none;
+          opacity: 0.7;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="card">
+        <img
+          class="logo"
+          alt=""
+          src="data:image/webp;base64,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"
+        />
+        <h1>Can’t reach your computer</h1>
+        <p class="lead">
+          Solla Code runs on your computer, and this device can’t connect to it right now.
+        </p>
+        <ul>
+          <li>
+            <b>1</b>
+            <span><strong>This device is online</strong>Wi-Fi or mobile data is on.</span>
+          </li>
+          <li>
+            <b>2</b>
+            <span
+              ><strong>Tailscale is connected</strong>On this device, if you use it to
+              connect.</span
+            >
+          </li>
+          <li>
+            <b>3</b>
+            <span><strong>Your computer is awake</strong>And Solla Code is open on it.</span>
+          </li>
+        </ul>
+        <button id="retry" type="button">Try again</button>
+        <p class="status" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="status-text">Reconnecting automatically</span>
+        </p>
+      </div>
+    </main>
+    <script>
+      (() => {
+        // "Reachable" matches the worker: any answer except the gateway errors a
+        // proxy such as Tailscale Serve sends while the app on the computer is
+        // down. A looser test here would reload straight back to this page.
+        const UNREACHABLE = new Set([502, 504]);
+        const PROBE_TIMEOUT_MS = 8000;
+        const DELAYS_MS = [3000, 5000, 10000, 15000, 30000];
+        const button = document.getElementById("retry");
+        const statusText = document.getElementById("status-text");
+        let attempt = 0;
+        let timer = 0;
+        let checking = false;
+
+        async function reachable() {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+          try {
+            const response = await fetch("/", {
+              method: "HEAD",
+              cache: "no-store",
+              signal: controller.signal,
+            });
+            return !UNREACHABLE.has(response.status);
+          } catch {
+            return false;
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
+
+        async function check(byHand) {
+          if (checking) return;
+          checking = true;
+          clearTimeout(timer);
+          button.disabled = true;
+          if (byHand) statusText.textContent = "Checking…";
+          if (await reachable()) {
+            statusText.textContent = "Connected. Opening…";
+            location.reload();
+            return;
+          }
+          checking = false;
+          button.disabled = false;
+          if (byHand) statusText.textContent = "Still can’t connect. Reconnecting automatically";
+          schedule();
+        }
+
+        function schedule() {
+          const delay = DELAYS_MS[Math.min(attempt, DELAYS_MS.length - 1)];
+          attempt += 1;
+          timer = setTimeout(() => void check(false), delay);
+        }
+
+        button.addEventListener("click", () => void check(true));
+        // Coming back to the app or getting a connection back is the likeliest
+        // moment it works again, so check right away instead of waiting.
+        addEventListener("online", () => {
+          attempt = 0;
+          void check(false);
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState !== "visible") return;
+          attempt = 0;
+          void check(false);
+        });
+        schedule();
+      })();
+    </script>
+  </body>
+</html>

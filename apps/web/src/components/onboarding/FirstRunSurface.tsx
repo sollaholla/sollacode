@@ -28,7 +28,7 @@ export function FirstRunSurface({
       data-testid="first-run-surface"
     >
       <div className="drag-region flex h-13 shrink-0 items-center justify-center gap-2 pt-[env(safe-area-inset-top)] box-content">
-        <img alt="" aria-hidden className="size-5 object-contain" src="/solla-code-mark.png" />
+        <img alt="" aria-hidden className="size-5 object-contain" src="/solla-code-mark-96.png" />
         <span className="text-sm font-medium text-foreground">Solla Code</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>

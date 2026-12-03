@@ -152,6 +152,15 @@ export function isProviderInstallActive(
   );
 }
 
+/** The uninstall counterpart, reading the server's uninstall-action slot. */
+export function isProviderUninstallActive(
+  provider: Pick<ServerProvider, "uninstallState"> | undefined,
+): boolean {
+  return (
+    provider?.uninstallState?.status === "queued" || provider?.uninstallState?.status === "running"
+  );
+}
+
 export function collectProviderUpdateCandidates(
   providers: ReadonlyArray<ServerProvider>,
 ): ProviderUpdateCandidate[] {

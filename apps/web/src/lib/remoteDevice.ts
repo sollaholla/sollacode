@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 
 /**
  * Whether the machine an environment runs on is somewhere other than in front
- * of the user, so its battery, disk, and screen are worth surfacing.
+ * of the user, so its battery and screen are worth surfacing.
  *
  * The one case that is not remote is the desktop app viewing its own primary
  * environment. A phone or browser viewing its *primary* environment is still a

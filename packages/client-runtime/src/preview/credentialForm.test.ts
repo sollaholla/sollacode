@@ -9,6 +9,8 @@ import {
   initialCredentialDraft,
   sortCredentials,
   upsertCredential,
+  credentialRequestSaveInput,
+  credentialSecretName,
 } from "./credentialForm.ts";
 
 const saved: PreviewCredentialSummary = {
@@ -125,5 +127,26 @@ describe("credentialForm", () => {
       ),
     ).toBe("Saved passwords require HTTPS.");
     expect(credentialErrorMessage("nope", "fallback")).toBe("fallback");
+  });
+});
+
+describe("protected usernames", () => {
+  it("files the account name as the secret, with no separate username", () => {
+    expect(
+      credentialRequestSaveInput({
+        origin: "https://login.example.com",
+        kind: "username",
+        username: "ignored",
+        secret: "ada@example.com",
+        save: false,
+      }),
+    ).toEqual({
+      label: "login.example.com",
+      origin: "https://login.example.com",
+      kind: "username",
+      secret: "ada@example.com",
+      ephemeral: true,
+    });
+    expect(credentialSecretName("username")).toBe("username");
   });
 });

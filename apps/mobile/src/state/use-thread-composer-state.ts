@@ -1,21 +1,33 @@
 import { PendingModelSelections } from "@t3tools/client-runtime/state/model-selection-sync";
-import { isResumePrompt } from "@t3tools/shared/resumePrompt";
-import { HELD_MESSAGE_PREFIX } from "@t3tools/shared/heldMessages";
+import { isResumePrompt, RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import { backgroundHeldMessageId, backgroundSendInterruption } from "@t3tools/shared/heldMessages";
+import { isSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import { buildQuotedPrompt, truncateReplyQuote } from "@t3tools/shared/composerQuote";
+import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
+import {
+  deriveActiveShipItCta,
+  makeShipItMessageId,
+  type ShipItCtaItem,
+} from "@t3tools/shared/shipIt";
 import { buildPlanImplementationPrompt, waitingProposedPlan } from "@t3tools/shared/proposedPlans";
 import { isLatestTurnSettled } from "../features/threads/threadPresentation";
 import {
   isThreadSessionWorking,
   canResumeFailedThreadSession,
+  findUsageLockedSwitchTargets,
   liveBackgroundTasks,
   otherThreadsPausedOn,
   runResumeIncompleteTurn,
 } from "@t3tools/client-runtime/state/thread-activity";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert } from "react-native";
 
 import {
   CommandId,
   MessageId,
+  ThreadId,
   type EnvironmentId,
   type ModelSelection,
   type OrchestrationMessage,
@@ -24,7 +36,6 @@ import {
   type OrchestrationThreadHistoryWindow,
   type ProviderInteractionMode,
   type RuntimeMode,
-  type ThreadId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -54,16 +65,26 @@ import {
   updateComposerDraftSettings,
   useComposerDraft,
 } from "./use-composer-drafts";
-import { setPendingConnectionError } from "../state/use-remote-environment-registry";
+import {
+  setPendingConnectionError,
+  useRemoteEnvironmentRuntime,
+} from "../state/use-remote-environment-registry";
+import type { MobileUsageLockedThreadChoice } from "../features/threads/SwitchUsageLockedThreadsModal";
+import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "./preferences";
 import { useSelectedThreadDetailState } from "../state/use-thread-detail";
 import { useAtomCommand } from "./use-atom-command";
 import { useThreadShells } from "./entities";
 import { orchestrationEnvironment } from "./orchestration";
+import { environmentServerConfigsAtom } from "./server";
 import { loadThreadHistory, threadEnvironment } from "./threads";
 import { useThreadSelection } from "../state/use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { useThreadOutboxMessages } from "./use-thread-outbox";
-import { composerFocusRequestsAtom, consumeComposerFocusRequest } from "./composer-focus-requests";
+import {
+  composerFocusRequestsAtom,
+  consumeComposerFocusRequest,
+  requestComposerFocus,
+} from "./composer-focus-requests";
 import {
   clearQueuedTurnPromotionRequest,
   collectDeliveredMessageIds,
@@ -512,29 +533,211 @@ export function useThreadComposerState() {
   );
 
   const threadShells = useThreadShells();
+  const allServerConfigs = useAtomValue(environmentServerConfigsAtom);
+  const environmentRuntime = useRemoteEnvironmentRuntime(
+    selectedThreadShell?.environmentId ?? null,
+  );
+  const environmentServerConfig = environmentRuntime?.serverConfig ?? null;
+  type MobilePendingUsageLockedChoice = MobileUsageLockedThreadChoice & {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly targetSelection: ModelSelection;
+  };
+  const [pendingUsageLockedSwitch, setPendingUsageLockedSwitch] = useState<{
+    readonly targetModelName: string;
+    readonly threads: ReadonlyArray<MobilePendingUsageLockedChoice>;
+    readonly mode: "before-switch" | "after-switch";
+    readonly afterThreadId?: ThreadId;
+    readonly applyThisChat?: () => Promise<void>;
+  } | null>(null);
+  useEffect(() => {
+    setPendingUsageLockedSwitch(null);
+  }, [selectedThreadKey]);
+  const describeModelSelectionName = useCallback(
+    (selection: ModelSelection) => {
+      const provider = environmentServerConfig?.providers.find(
+        (entry) => entry.instanceId === selection.instanceId,
+      );
+      return (
+        provider?.models.find((entry) => entry.slug === selection.model)?.name ?? selection.model
+      );
+    },
+    [environmentServerConfig],
+  );
+  const findUsageLockedSwitchCandidates = useCallback(
+    (nextSelection: ModelSelection): ReadonlyArray<MobilePendingUsageLockedChoice> => {
+      if (!selectedThreadShell) return [];
+      const sourceInstanceId =
+        selectedThreadShell.session?.providerInstanceId ??
+        selectedThreadShell.modelSelection.instanceId;
+      const targets = findUsageLockedSwitchTargets({
+        sourceEnvironmentId: selectedThreadShell.environmentId,
+        excludeThreadId: selectedThreadShell.id,
+        preferredInstanceId: sourceInstanceId,
+        targetSelection: nextSelection,
+        threads: threadShells,
+        configsByEnvironment: allServerConfigs,
+      });
+      return targets.map((target) => {
+        const providers =
+          allServerConfigs.get(target.environmentId)?.providers ??
+          environmentServerConfig?.providers ??
+          [];
+        const instanceId =
+          target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
+        const provider = providers.find((entry) => entry.instanceId === instanceId);
+        const providerLabel = provider?.displayName ?? provider?.driver ?? String(instanceId);
+        const modelLabel =
+          provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)
+            ?.name ?? target.thread.modelSelection.model;
+        const baseLabel = `${providerLabel} · ${modelLabel}`;
+        return {
+          id: `${target.environmentId}:${target.thread.id}`,
+          environmentId: target.environmentId,
+          threadId: target.thread.id,
+          targetSelection: target.targetSelection,
+          title: target.thread.title,
+          currentModelLabel: target.environmentLabel
+            ? `${target.environmentLabel} · ${baseLabel}`
+            : baseLabel,
+        };
+      });
+    },
+    [allServerConfigs, environmentServerConfig, selectedThreadShell, threadShells],
+  );
+  const canResumeTogether =
+    environmentServerConfig?.environment.capabilities.pausedThreadBulkResume === true;
   const otherPausedThreads = useMemo(
     () =>
-      selectedThreadShell
+      canResumeTogether && selectedThreadShell
         ? otherThreadsPausedOn(
             threadShells.filter(
               (thread) => thread.environmentId === selectedThreadShell.environmentId,
             ),
             {
               threadId: selectedThreadShell.id,
-              instanceId: selectedThreadShell.modelSelection.instanceId,
+              instanceId:
+                selectedThreadShell.session?.providerInstanceId ??
+                selectedThreadShell.modelSelection.instanceId,
               model: selectedThreadShell.modelSelection.model,
             },
           )
         : [],
-    [selectedThreadShell, threadShells],
+    [canResumeTogether, selectedThreadShell, threadShells],
   );
   const resumePausedThreadsOnServer = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
     reportFailure: false,
   });
+  const switchOtherUsageLockedThreads = useCallback(
+    async (choices: ReadonlyArray<MobilePendingUsageLockedChoice>, afterThreadId?: ThreadId) => {
+      if (!selectedThreadShell || choices.length === 0) return;
+      const byEnvironment = new Map<
+        EnvironmentId,
+        { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
+      >();
+      for (const choice of choices) {
+        updateComposerDraftSettings(scopedThreadKey(choice.environmentId, choice.threadId), {
+          modelSelection: choice.targetSelection,
+        });
+        const existing = byEnvironment.get(choice.environmentId);
+        if (existing) {
+          existing.threadIds.push(choice.threadId);
+        } else {
+          byEnvironment.set(choice.environmentId, {
+            targetSelection: choice.targetSelection,
+            threadIds: [choice.threadId],
+          });
+        }
+      }
+      const results = await Promise.all(
+        [...byEnvironment.entries()].map(([targetEnvId, group]) =>
+          resumePausedThreadsOnServer({
+            environmentId: targetEnvId,
+            input: {
+              threadIds: group.threadIds,
+              ...(afterThreadId !== undefined && targetEnvId === selectedThreadShell.environmentId
+                ? { afterThreadId }
+                : {}),
+              modelSelection: group.targetSelection,
+            },
+          }),
+        ),
+      );
+      if (results.some((result) => result._tag === "Failure")) {
+        setPendingConnectionError("Could not switch some other chats. Open them to switch them.");
+      }
+    },
+    [resumePausedThreadsOnServer, selectedThreadShell],
+  );
+  const onSwitchPausedModel = useCallback(
+    async (nextSelection: ModelSelection) => {
+      if (!selectedThreadShell) return;
+      const candidates = findUsageLockedSwitchCandidates(nextSelection);
+      if (candidates.length > 0) {
+        setPendingUsageLockedSwitch({
+          targetModelName: describeModelSelectionName(nextSelection),
+          threads: candidates,
+          mode: "before-switch",
+          afterThreadId: selectedThreadShell.id,
+          applyThisChat: async () => {
+            if (selectedThreadKey) {
+              updateComposerDraftSettings(selectedThreadKey, { modelSelection: nextSelection });
+            }
+            await onResumeSession(nextSelection);
+          },
+        });
+        return;
+      }
+      if (selectedThreadKey) {
+        updateComposerDraftSettings(selectedThreadKey, { modelSelection: nextSelection });
+      }
+      await onResumeSession(nextSelection);
+    },
+    [
+      describeModelSelectionName,
+      findUsageLockedSwitchCandidates,
+      onResumeSession,
+      selectedThreadKey,
+      selectedThreadShell,
+    ],
+  );
+  const onConfirmUsageLockedSwitch = useCallback(
+    async (selectedIds: ReadonlyArray<string>) => {
+      const pending = pendingUsageLockedSwitch;
+      setPendingUsageLockedSwitch(null);
+      if (!pending) return;
+      if (pending.applyThisChat) {
+        await pending.applyThisChat();
+      }
+      if (selectedIds.length > 0) {
+        const selectedSet = new Set(selectedIds);
+        const chosen = pending.threads.filter((thread) => selectedSet.has(thread.id));
+        await switchOtherUsageLockedThreads(chosen, pending.afterThreadId);
+      }
+    },
+    [pendingUsageLockedSwitch, switchOtherUsageLockedThreads],
+  );
+  const onCancelUsageLockedSwitch = useCallback(() => {
+    setPendingUsageLockedSwitch(null);
+  }, []);
   /** Resumes this chat, then the others one at a time once it has actually replied. */
   const onResumeAllPaused = useCallback(async () => {
-    if (!selectedThreadShell || otherPausedThreads.length === 0) return;
+    if (!selectedThreadShell) return;
+    const draftSelection = selectedThreadKey
+      ? getComposerDraftSnapshot(selectedThreadKey).modelSelection
+      : null;
+    if (
+      draftSelection &&
+      (draftSelection.instanceId !== selectedThreadShell.modelSelection.instanceId ||
+        draftSelection.model !== selectedThreadShell.modelSelection.model ||
+        (selectedThreadShell.session?.providerInstanceId != null &&
+          draftSelection.instanceId !== selectedThreadShell.session.providerInstanceId))
+    ) {
+      await onSwitchPausedModel(draftSelection);
+      return;
+    }
     await onResumeSession();
+    if (otherPausedThreads.length === 0) return;
     const result = await resumePausedThreadsOnServer({
       environmentId: selectedThreadShell.environmentId,
       input: {
@@ -545,51 +748,270 @@ export function useThreadComposerState() {
     if (result._tag === "Failure") {
       setPendingConnectionError("Could not resume the other chats. This chat is resuming.");
     }
-  }, [onResumeSession, otherPausedThreads, resumePausedThreadsOnServer, selectedThreadShell]);
+  }, [
+    onResumeSession,
+    onSwitchPausedModel,
+    otherPausedThreads,
+    resumePausedThreadsOnServer,
+    selectedThreadKey,
+    selectedThreadShell,
+  ]);
 
-  const onSendMessage = useCallback(async () => {
-    if (!selectedThreadShell) {
-      return null;
-    }
-
-    const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
-    const draft = getComposerDraftSnapshot(threadKey);
-    const thread = selectedThreadDetail ?? selectedThreadShell;
-    const text = draft.text.trim();
-    const attachments = draft.attachments;
-    if (text.length === 0 && attachments.length === 0) {
-      onPromoteQueuedMessages();
-      return null;
-    }
-
-    const metadata = makeQueuedMessageMetadata();
-    const messageId = MessageId.make(
-      selectedThreadShell.pendingWork?.state === "sleeping"
-        ? `${HELD_MESSAGE_PREFIX}${metadata.messageId}`
-        : metadata.messageId,
-    );
-    try {
-      await enqueueThreadOutboxMessage({
-        environmentId: selectedThreadShell.environmentId,
-        threadId: selectedThreadShell.id,
-        messageId,
-        commandId: CommandId.make(metadata.commandId),
-        text,
-        attachments,
-        modelSelection: draft.modelSelection ?? thread.modelSelection,
-        runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
-        interactionMode: draft.interactionMode ?? thread.interactionMode,
-        createdAt: metadata.createdAt,
-      });
-      clearComposerDraftContent(threadKey);
-      return messageId;
-    } catch (error) {
-      setPendingConnectionError(
-        error instanceof Error ? error.message : "Failed to save the queued message.",
+  const backgroundInterruptionFor = useCallback(
+    (selection: ModelSelection, text: string) => {
+      const session = selectedThreadShell?.session;
+      const currentSelection = (selectedThreadDetail ?? selectedThreadShell)?.modelSelection;
+      const provider = environmentServerConfig?.providers.find(
+        (entry) => entry.instanceId === session?.providerInstanceId,
       );
-      return null;
-    }
-  }, [onPromoteQueuedMessages, selectedThreadDetail, selectedThreadShell]);
+      return backgroundSendInterruption({
+        hasRunningBackgroundTask: liveBackgroundTasks(selectedThreadShell, Date.now()) !== null,
+        turnRunning: session?.status === "running" && session.activeTurnId !== null,
+        providerDriver: provider?.driver ?? session?.providerName ?? null,
+        supportsLiveSteering: provider?.supportsLiveSteering,
+        replacesSession:
+          session != null &&
+          session.status !== "stopped" &&
+          (isSettingsUpdatePrompt(text) ||
+            selection.instanceId !== (session.providerInstanceId ?? currentSelection?.instanceId) ||
+            (provider?.requiresNewThreadForModelChange === true &&
+              selection.model !== currentSelection?.model)),
+      });
+    },
+    [environmentServerConfig, selectedThreadDetail, selectedThreadShell],
+  );
+
+  const onSendMessage = useCallback(
+    async (options?: { readonly allowEmptyResume?: boolean; readonly promptOverride?: string }) => {
+      if (!selectedThreadShell) {
+        return null;
+      }
+
+      const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+      const draft = getComposerDraftSnapshot(threadKey);
+      const thread = selectedThreadDetail ?? selectedThreadShell;
+      const promptOverride = options?.promptOverride?.trim();
+      const trimmedDraftText = draft.text.trim();
+      const attachments = draft.attachments;
+      const isEmptyDraft =
+        !promptOverride && trimmedDraftText.length === 0 && attachments.length === 0;
+      if (isEmptyDraft && hasQueuedSendNow) {
+        onPromoteQueuedMessages();
+        return null;
+      }
+      const hasThreadHistory =
+        (selectedThreadDetail?.messages.length ?? 0) > 0 || selectedThreadShell.latestTurn !== null;
+      if (isEmptyDraft && !(options?.allowEmptyResume === true && hasThreadHistory)) {
+        return null;
+      }
+      const noSlopFields =
+        promptOverride || isEmptyDraft ? null : parseNoSlopSlashCommand(trimmedDraftText);
+      if (noSlopFields === "") {
+        Alert.alert(
+          "Say which field(s) to audit",
+          "For example: /noslop UI/UX design, programming",
+        );
+        return null;
+      }
+      const text = promptOverride
+        ? promptOverride
+        : isEmptyDraft
+          ? RESUME_PROMPT
+          : noSlopFields !== null
+            ? noSlopRequestMessage(noSlopFields)
+            : trimmedDraftText;
+
+      const metadata = makeQueuedMessageMetadata();
+      const modelSelection = draft.modelSelection ?? thread.modelSelection;
+      const interruption = backgroundInterruptionFor(modelSelection, text);
+      const messageId = MessageId.make(
+        interruption
+          ? backgroundHeldMessageId(metadata.messageId, interruption)
+          : metadata.messageId,
+      );
+      try {
+        await enqueueThreadOutboxMessage({
+          environmentId: selectedThreadShell.environmentId,
+          threadId: selectedThreadShell.id,
+          messageId,
+          commandId: CommandId.make(metadata.commandId),
+          text,
+          attachments,
+          modelSelection,
+          runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+          interactionMode: draft.interactionMode ?? thread.interactionMode,
+          createdAt: metadata.createdAt,
+        });
+        clearComposerDraftContent(threadKey);
+        return messageId;
+      } catch (error) {
+        setPendingConnectionError(
+          error instanceof Error ? error.message : "Failed to save the queued message.",
+        );
+        return null;
+      }
+    },
+    [
+      hasQueuedSendNow,
+      onPromoteQueuedMessages,
+      selectedThreadDetail,
+      selectedThreadShell,
+      backgroundInterruptionFor,
+    ],
+  );
+
+  const onEditMessage = useCallback(
+    async (input: {
+      readonly messageId: MessageId;
+      readonly originalText: string;
+      readonly editedText: string;
+    }): Promise<boolean> => {
+      if (!selectedThreadShell) return false;
+      const editedTrimmed = input.editedText.trim();
+      if (editedTrimmed.length === 0 || editedTrimmed === input.originalText.trim()) {
+        return false;
+      }
+      const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+      const draft = getComposerDraftSnapshot(threadKey);
+      const thread = selectedThreadDetail ?? selectedThreadShell;
+      const metadata = makeQueuedMessageMetadata();
+      const baseEditId = makeEditedMessageId(input.messageId, metadata.messageId);
+      const prompt = formatEditedMessagePrompt({
+        originalText: input.originalText,
+        editedText: editedTrimmed,
+      });
+      const modelSelection = draft.modelSelection ?? thread.modelSelection;
+      const interruption = backgroundInterruptionFor(modelSelection, prompt);
+      const editMessageId = MessageId.make(
+        interruption ? backgroundHeldMessageId(baseEditId, interruption) : baseEditId,
+      );
+      try {
+        await enqueueThreadOutboxMessage({
+          environmentId: selectedThreadShell.environmentId,
+          threadId: selectedThreadShell.id,
+          messageId: editMessageId,
+          commandId: CommandId.make(metadata.commandId),
+          text: prompt,
+          attachments: [],
+          modelSelection,
+          runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+          interactionMode: draft.interactionMode ?? thread.interactionMode,
+          createdAt: metadata.createdAt,
+        });
+        return true;
+      } catch (error) {
+        setPendingConnectionError(
+          error instanceof Error ? error.message : "Failed to send the edited message.",
+        );
+        return false;
+      }
+    },
+    [selectedThreadDetail, selectedThreadShell, backgroundInterruptionFor],
+  );
+
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const persistedDismissedShipItIds = useMemo(
+    () => Option.getOrUndefined(AsyncResult.value(preferencesResult))?.dismissedShipItCtaIds ?? [],
+    [preferencesResult],
+  );
+  const [localDismissedShipItIds, setLocalDismissedShipItIds] = useState<readonly string[]>([]);
+  const dismissedShipItCtaIds = useMemo(
+    () => new Set<string>([...persistedDismissedShipItIds, ...localDismissedShipItIds]),
+    [localDismissedShipItIds, persistedDismissedShipItIds],
+  );
+
+  const dismissShipItCta = useCallback(
+    (ctaId: string) => {
+      setLocalDismissedShipItIds((current) =>
+        current.includes(ctaId) ? current : [...current, ctaId].slice(-100),
+      );
+      const merged = Array.from(
+        new Set([...persistedDismissedShipItIds, ...localDismissedShipItIds, ctaId]),
+      ).slice(-100);
+      savePreferences({ dismissedShipItCtaIds: merged });
+    },
+    [localDismissedShipItIds, persistedDismissedShipItIds, savePreferences],
+  );
+
+  const activeShipItCta = useMemo(() => {
+    if (!selectedThreadDetail) return null;
+    const serverMessageIds = new Set<string>(selectedThreadDetail.messages.map((m) => m.id));
+    const combinedMessages = [
+      ...selectedThreadDetail.messages,
+      ...selectedThreadQueuedMessages
+        .filter((queued) => !serverMessageIds.has(queued.messageId))
+        .map((queued) => ({
+          id: queued.messageId,
+          role: "user" as const,
+          createdAt: queued.createdAt,
+          text: queued.text,
+        })),
+    ];
+    return deriveActiveShipItCta({
+      activities: selectedThreadDetail.activities,
+      messages: combinedMessages,
+      dismissedCtaIds: dismissedShipItCtaIds,
+    });
+  }, [dismissedShipItCtaIds, selectedThreadDetail, selectedThreadQueuedMessages]);
+
+  const selectedThreadActivities = useMemo(
+    () => selectedThreadDetail?.activities ?? [],
+    [selectedThreadDetail],
+  );
+
+  const onConfirmShipIt = useCallback(
+    async (cta: ShipItCtaItem): Promise<boolean> => {
+      if (!selectedThreadShell) return false;
+      const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+      const draft = getComposerDraftSnapshot(threadKey);
+      const thread = selectedThreadDetail ?? selectedThreadShell;
+      const metadata = makeQueuedMessageMetadata();
+      const baseShipId = makeShipItMessageId(cta.ctaId, metadata.messageId);
+      const modelSelection = draft.modelSelection ?? thread.modelSelection;
+      const interruption = backgroundInterruptionFor(modelSelection, cta.prompt);
+      const shipMessageId = MessageId.make(
+        interruption ? backgroundHeldMessageId(baseShipId, interruption) : baseShipId,
+      );
+      try {
+        await enqueueThreadOutboxMessage({
+          environmentId: selectedThreadShell.environmentId,
+          threadId: selectedThreadShell.id,
+          messageId: shipMessageId,
+          commandId: CommandId.make(metadata.commandId),
+          text: cta.prompt,
+          attachments: [],
+          modelSelection,
+          runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
+          interactionMode: draft.interactionMode ?? thread.interactionMode,
+          createdAt: metadata.createdAt,
+        });
+        dismissShipItCta(cta.ctaId);
+        return true;
+      } catch (error) {
+        setPendingConnectionError(
+          error instanceof Error ? error.message : "Failed to send Ship it.",
+        );
+        return false;
+      }
+    },
+    [dismissShipItCta, selectedThreadDetail, selectedThreadShell, backgroundInterruptionFor],
+  );
+
+  const onReplyToMessage = useCallback(
+    (text: string) => {
+      if (!selectedThreadKey) return;
+      const quoted = truncateReplyQuote(text);
+      if (quoted.length === 0) return;
+      const current = getComposerDraftSnapshot(selectedThreadKey).text;
+      const { prompt } = buildQuotedPrompt({ prompt: current, selection: quoted });
+      if (prompt !== current) {
+        setComposerDraftText(selectedThreadKey, prompt);
+      }
+      requestComposerFocus(selectedThreadKey);
+    },
+    [selectedThreadKey],
+  );
 
   // The plan this thread is waiting on: its newest plan, still open, once the
   // turn that proposed it has settled. Rule: @t3tools/shared/proposedPlans.
@@ -784,6 +1206,12 @@ export function useThreadComposerState() {
       }
       updateComposerDraftSettings(selectedThreadKey, { modelSelection: value });
       if (!selectedThreadShell) return;
+      const modelChanged =
+        selectedThreadShell.modelSelection.instanceId !== value.instanceId ||
+        selectedThreadShell.modelSelection.model !== value.model ||
+        (selectedThreadShell.session?.providerInstanceId != null &&
+          selectedThreadShell.session.providerInstanceId !== value.instanceId);
+      const candidates = modelChanged ? findUsageLockedSwitchCandidates(value) : [];
       pendingModelSelections.current.set(selectedThreadKey, value);
       const target = {
         environmentId: selectedThreadShell.environmentId,
@@ -806,8 +1234,21 @@ export function useThreadComposerState() {
           pendingModelSelections.current.failed(selectedThreadKey, value);
           setPendingConnectionError("Model selection could not sync to the other devices.");
         });
+      if (candidates.length > 0) {
+        setPendingUsageLockedSwitch({
+          targetModelName: describeModelSelectionName(value),
+          threads: candidates,
+          mode: "after-switch",
+        });
+      }
     },
-    [selectedThreadKey, selectedThreadShell, updateThreadMetadata],
+    [
+      describeModelSelectionName,
+      findUsageLockedSwitchCandidates,
+      selectedThreadKey,
+      selectedThreadShell,
+      updateThreadMetadata,
+    ],
   );
 
   const onUpdateRuntimeMode = useCallback(
@@ -855,6 +1296,12 @@ export function useThreadComposerState() {
     onNativePasteImages,
     onRemoveDraftImage,
     onSendMessage,
+    onEditMessage,
+    activeShipItCta,
+    selectedThreadActivities,
+    onConfirmShipIt,
+    onDismissShipItCta: dismissShipItCta,
+    onReplyToMessage,
     pendingProposedPlan,
     onImplementProposedPlan,
     isImplementingProposedPlan,
@@ -862,8 +1309,12 @@ export function useThreadComposerState() {
     recentlyClosedProposedPlan,
     onReopenProposedPlan,
     onResumeSession,
+    onSwitchPausedModel,
     otherPausedThreadCount: otherPausedThreads.length,
     onResumeAllPaused,
+    pendingUsageLockedSwitch,
+    onConfirmUsageLockedSwitch,
+    onCancelUsageLockedSwitch,
     isResumingSession: isResumingSession || queuedResume,
     onPromoteQueuedMessages,
     onUpdateModelSelection,

@@ -58,23 +58,50 @@ interface SplashController {
   readonly done: () => void;
 }
 
-function startPage(input: { readonly storedAttempts?: string } = {}) {
+function startPage(
+  input: {
+    readonly storedAttempts?: string;
+    readonly observesDownloads?: boolean;
+    readonly stylesheetLoaded?: boolean;
+    readonly styleRetriedAt?: number;
+  } = {},
+) {
+  let downloadFinished = () => {};
   const storage = new Map<string, string>();
   if (input.storedAttempts !== undefined) storage.set(RETRY_STORAGE_KEY, input.storedAttempts);
+  if (input.styleRetriedAt !== undefined)
+    storage.set("solla:style-recovery:v1", String(input.styleRetriedAt));
   const elements = new Map(
     ["boot-shell", "boot-shell-card", "boot-shell-status", "boot-shell-progress-fill"].map(
       (id) => [id, element(id)] as const,
     ),
   );
   const replaced: string[] = [];
+  const windowListeners = new Map<string, () => void>();
+  const documentListeners = new Map<string, () => void>();
   const fakeWindow: {
     setTimeout: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    setInterval: (handler: () => void, ms: number) => ReturnType<typeof setInterval>;
+    addEventListener: (type: string, listener: () => void) => void;
     sessionStorage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
     location: { href: string; replace: (url: string) => void; reload: () => void };
     history: { state: null; replaceState: () => void };
+    PerformanceObserver?: new (callback: () => void) => { observe: () => void };
     __sollaSplash?: SplashController;
   } = {
+    ...(input.observesDownloads
+      ? {
+          PerformanceObserver: class {
+            constructor(callback: () => void) {
+              downloadFinished = callback;
+            }
+            observe() {}
+          },
+        }
+      : {}),
     setTimeout: (handler, ms) => setTimeout(handler, ms),
+    setInterval: (handler, ms) => setInterval(handler, ms),
+    addEventListener: (type, listener) => void windowListeners.set(type, listener),
     sessionStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => void storage.set(key, value),
@@ -90,6 +117,12 @@ function startPage(input: { readonly storedAttempts?: string } = {}) {
   const fakeDocument = {
     getElementById: (id: string) => elements.get(id) ?? null,
     createElement: () => element(),
+    visibilityState: "visible" as DocumentVisibilityState,
+    readyState: "complete",
+    querySelectorAll: () =>
+      input.stylesheetLoaded === undefined ? [] : [{ sheet: input.stylesheetLoaded ? {} : null }],
+    addEventListener: (type: string, listener: () => void) =>
+      void documentListeners.set(type, listener),
   };
   new Function("window", "document", splashScript)(fakeWindow, fakeDocument);
 
@@ -103,6 +136,11 @@ function startPage(input: { readonly storedAttempts?: string } = {}) {
     status: () => elements.get("boot-shell-status")!.textContent,
     progress: () => elements.get("boot-shell-progress-fill")!.style.width,
     retryButton: () => card.children.find((child) => child.id === "boot-shell-retry"),
+    downloadFinished: () => downloadFinished(),
+    goOnline: () => windowListeners.get("online")?.(),
+    hide: () => {
+      fakeDocument.visibilityState = "hidden";
+    },
   };
 }
 
@@ -154,6 +192,22 @@ describe("startup splash", () => {
     expect(page.storage.get(RETRY_STORAGE_KEY)).toBe("attempted");
   });
 
+  it("waits out a slow download that keeps arriving, and reloads once it stalls", () => {
+    // A phone on 3G needs well over eight seconds for the app's code; reloading
+    // at a fixed deadline threw away a load that was still making progress.
+    const page = startPage({ observesDownloads: true });
+    for (let second = 1; second <= 40; second += 1) {
+      vi.advanceTimersByTime(1_000);
+      if (second % 5 === 0) page.downloadFinished();
+    }
+    expect(page.replaced).toHaveLength(0);
+    expect(page.retryButton()).toBeUndefined();
+
+    vi.advanceTimersByTime(8_000);
+    expect(page.replaced).toHaveLength(1);
+    expect(new URL(page.replaced[0]!).searchParams.get("solla_boot_stage")).toBe("loading");
+  });
+
   it("never reloads on its own once the app's code is running", () => {
     // Reloading a slow load threw away the downloads still arriving; on a
     // weak connection after a release the page never finished loading.
@@ -200,5 +254,33 @@ describe("startup splash", () => {
     expect(page.replaced).toHaveLength(0);
     expect(page.status()).toBe("Solla Code did not finish loading.");
     expect(page.retryButton()).toBeDefined();
+  });
+
+  it("reloads a page whose stylesheet failed to arrive, then keeps trying slowly", () => {
+    expect(startPage({ stylesheetLoaded: true }).replaced).toHaveLength(0);
+    expect(startPage({ stylesheetLoaded: false }).replaced).toEqual(["reload"]);
+
+    // The reload's stylesheet failed too: no tight loop, a retry every 15 s.
+    const page = startPage({ stylesheetLoaded: false, styleRetriedAt: Date.now() });
+    const reloads = () => page.replaced.filter((entry) => entry === "reload").length;
+    expect(reloads()).toBe(0);
+    vi.advanceTimersByTime(15_000);
+    expect(reloads()).toBe(1);
+  });
+
+  it("keeps retrying on its own after that, while the page is on screen", () => {
+    // Usually the computer restarting for an update, which passes in seconds.
+    const page = startPage({ storedAttempts: "attempted" });
+    vi.advanceTimersByTime(8_000);
+    expect(page.replaced).toHaveLength(0);
+
+    vi.advanceTimersByTime(15_000);
+    expect(page.replaced).toHaveLength(1);
+    page.goOnline();
+    expect(page.replaced).toHaveLength(2);
+
+    page.hide();
+    vi.advanceTimersByTime(15_000);
+    expect(page.replaced).toHaveLength(2);
   });
 });

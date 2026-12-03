@@ -1,3 +1,5 @@
+import * as NodeNet from "node:net";
+
 import { it } from "@effect/vitest";
 import { type PreviewEvent, ThreadId, type VmAgent, VmAgentId, VmId } from "@t3tools/contracts";
 import { PreviewUrlNormalizationError } from "@t3tools/shared/preview";
@@ -100,6 +102,29 @@ it.layer(managerTestLayer)("PreviewManager", (it) => {
       const manager = yield* PreviewManager.PreviewManager;
       const snapshot = yield* manager.open({ threadId });
       expect(snapshot.navStatus._tag).toBe("Idle");
+    }),
+  );
+
+  it.effect("preserves simulator metadata across open and list", () =>
+    Effect.gen(function* () {
+      const threadId = freshThreadId();
+      const manager = yield* PreviewManager.PreviewManager;
+      const simulator = {
+        platform: "ios" as const,
+        deviceId: "SIM-UDID-1",
+        deviceName: "iPhone 17 Pro",
+        deviceKind: "phone" as const,
+      };
+      const opened = yield* manager.open({
+        threadId,
+        url: "http://127.0.0.1:43210/",
+        simulator,
+      });
+      expect(opened.simulator).toEqual(simulator);
+
+      const listed = yield* manager.list({ threadId });
+      expect(listed.sessions).toHaveLength(1);
+      expect(listed.sessions[0]?.simulator).toEqual(simulator);
     }),
   );
 
@@ -372,6 +397,117 @@ it.layer(managerTestLayer)("PreviewManager", (it) => {
     }),
   );
 
+  it.effect("broadcasts a tab's held downloads when they change, and never persists them", () =>
+    Effect.gen(function* () {
+      const threadId = freshThreadId();
+      const manager = yield* PreviewManager.PreviewManager;
+      const store = yield* PreviewSessionStore;
+      const opened = yield* manager.open({ threadId, url: "http://localhost:5173" });
+      const collector = yield* collectEvents;
+      const held = (count: number, id: string) => ({
+        count,
+        first: { id, domain: "example.com", fileName: `${id}.zip` },
+      });
+      const report = (pendingDownloads: ReturnType<typeof held> | null) =>
+        manager.reportActivity({
+          threadId,
+          tabId: opened.tabId,
+          interacted: false,
+          attentionRequired: pendingDownloads !== null,
+          pendingDownloads,
+        });
+
+      yield* report(held(1, "d1"));
+      const first = yield* collector.drain;
+      expect(first).toHaveLength(1);
+      expect(first[0]?.type === "navigated" ? first[0].snapshot.pendingDownloads : null).toEqual(
+        held(1, "d1"),
+      );
+      // The same summary again is no news.
+      yield* report(held(1, "d1"));
+      expect(yield* collector.drain).toHaveLength(0);
+      yield* report(held(3, "d1"));
+      expect(yield* collector.drain).toHaveLength(1);
+
+      const persisted = (yield* store.listAll()).find(
+        (entry) => entry.threadId === threadId && entry.tabId === opened.tabId,
+      );
+      expect(persisted?.snapshot.pendingDownloads).toBeUndefined();
+
+      yield* report(null);
+      const cleared = yield* collector.drain;
+      expect(cleared).toHaveLength(1);
+      expect(
+        cleared[0]?.type === "navigated" ? "pendingDownloads" in cleared[0].snapshot : null,
+      ).toBe(false);
+    }),
+  );
+
+  it.effect("lets go of a stopped chat's tabs and tells clients, and nothing else", () =>
+    Effect.gen(function* () {
+      const threadId = freshThreadId();
+      const otherThreadId = freshThreadId();
+      const manager = yield* PreviewManager.PreviewManager;
+      const driven = yield* manager.open({ threadId, url: "http://localhost:5173" });
+      const held = yield* manager.open({ threadId, url: "http://localhost:5174" });
+      const untouched = yield* manager.open({ threadId, url: "http://localhost:5175" });
+      const elsewhere = yield* manager.open({
+        threadId: otherThreadId,
+        url: "http://localhost:5176",
+      });
+      for (const tab of [driven, held, elsewhere]) {
+        yield* manager.noteAgentActivity({ threadId: tab.threadId, tabId: tab.tabId, take: true });
+      }
+      yield* manager.reportActivity({
+        threadId,
+        tabId: held.tabId,
+        interacted: true,
+        pageInput: true,
+        requestControl: "user",
+      });
+      const collector = yield* collectEvents;
+      // Give back is heard too: an agent waiting on the tab stops waiting on it.
+      yield* manager.reportActivity({
+        threadId,
+        tabId: held.tabId,
+        interacted: true,
+        requestControl: "agent",
+      });
+      const givenBack = yield* collector.drain;
+      expect(givenBack.map((event) => event.type)).toEqual(["navigated"]);
+      expect(givenBack[0]?.type === "navigated" ? givenBack[0].snapshot.controller : null).toBe(
+        "agent",
+      );
+      yield* manager.reportActivity({
+        threadId,
+        tabId: held.tabId,
+        interacted: true,
+        requestControl: "user",
+      });
+      yield* collector.drain;
+
+      const released = yield* manager.releaseAgentControl(threadId);
+      expect(released.toSorted()).toEqual([driven.tabId, held.tabId].toSorted());
+      const events = yield* collector.drain;
+      expect(events.map((event) => event.tabId).toSorted()).toEqual(released.toSorted());
+      const { sessions } = yield* manager.list({ threadId });
+      for (const session of sessions) {
+        expect(session.controller).toBeUndefined();
+        expect(session.userControlUntil).toBeUndefined();
+      }
+      expect(sessions.map((session) => session.tabId)).toContain(untouched.tabId);
+      // Another chat's tab is left as it was, and a second pass changes nothing.
+      const other = yield* manager.list({ threadId: otherThreadId });
+      expect(other.sessions[0]?.controller).toBe("agent");
+      expect(yield* manager.releaseAgentControl(threadId)).toEqual([]);
+      expect(yield* collector.drain).toHaveLength(0);
+      // An agent that comes back claims the tab as usual.
+      expect(yield* manager.noteAgentActivity({ threadId, tabId: held.tabId, take: true })).toEqual(
+        { refused: false },
+      );
+    }),
+  );
+
   it.effect("ordinary threads can close the final tab and return to the surface picker", () =>
     Effect.gen(function* () {
       const threadId = freshThreadId();
@@ -543,6 +679,59 @@ it.effect("restores persisted Idle tabs across a restart", () =>
     expect(restored.sessions).toHaveLength(1);
     expect(restored.sessions[0]?.tabId).toBe(opened.tabId);
     expect(restored.sessions[0]?.navStatus._tag).toBe("Idle");
+  }).pipe(Effect.provide(previewPersistenceTestLayer)),
+);
+
+it.effect("drops restored tabs whose local server is gone, before anyone sees them", () =>
+  Effect.gen(function* () {
+    const threadId = freshThreadId();
+    const { live, livePort, deadPort } = yield* Effect.promise(async () => {
+      const listen = () =>
+        new Promise<NodeNet.Server>((resolve) => {
+          const server = NodeNet.createServer();
+          server.listen(0, "127.0.0.1", () => resolve(server));
+        });
+      const up = await listen();
+      const down = await listen();
+      const downAddress = down.address();
+      await new Promise<void>((resolve) => down.close(() => resolve()));
+      const upAddress = up.address();
+      if (!upAddress || typeof upAddress === "string") throw new Error("no port");
+      if (!downAddress || typeof downAddress === "string") throw new Error("no port");
+      return { live: up, livePort: upAddress.port, deadPort: downAddress.port };
+    });
+    try {
+      const first = yield* PreviewManager.make;
+      const urls = [
+        `http://127.0.0.1:${livePort}/`,
+        `http://127.0.0.1:${deadPort}/game/`,
+        "https://example.test/",
+      ];
+      const tabs = [];
+      for (const url of urls) {
+        const opened = yield* first.open({ threadId });
+        yield* first.reportStatus({
+          threadId,
+          tabId: opened.tabId,
+          navStatus: { _tag: "Success", url, title: "" },
+          canGoBack: false,
+          canGoForward: false,
+        });
+        tabs.push(opened.tabId);
+      }
+
+      const second = yield* PreviewManager.make;
+      const restored = yield* second.list({ threadId });
+      expect(restored.sessions.map((session) => session.tabId).toSorted()).toEqual(
+        [tabs[0], tabs[2]].toSorted(),
+      );
+      const stored = (yield* (yield* PreviewSessionStore).listAll()).filter(
+        (session) => session.threadId === threadId,
+      );
+      expect(stored.map((session) => session.tabId)).not.toContain(tabs[1]);
+    } finally {
+      live.close();
+    }
   }).pipe(Effect.provide(previewPersistenceTestLayer)),
 );
 

@@ -14,6 +14,7 @@ import { resolveHostedBrowserWebviewWrapperStyle } from "~/browser/hostedBrowser
 import {
   isPointerOverTabStrip,
   rightPanelNewSurfaceKinds,
+  resolveEnteringTabIds,
   resolveHorizontalTabWheelDelta,
   resolveRightPanelSurfaceTitle,
   rightPanelTabContextMenuItems,
@@ -75,23 +76,42 @@ describe("right-panel artifact access", () => {
   it("adds an Artifacts picker to the new-surface menu when choices are available", () => {
     expect(rightPanelNewSurfaceKinds(true)).toEqual([
       "browser",
+      "simulator",
       "terminal",
+      "code",
       "files",
       "artifact",
       "diff",
       "side-chat",
     ]);
-    expect(rightPanelNewSurfaceKinds(false)).not.toContain("artifact");
-  });
-
-  it("offers Browser, Terminal, Artifacts, and Side Chat in an agent's new-surface menu", () => {
-    expect(rightPanelNewSurfaceKinds(false, true)).toEqual(["browser", "terminal", "side-chat"]);
-    expect(rightPanelNewSurfaceKinds(true, true)).toEqual([
+    expect(rightPanelNewSurfaceKinds(false)).toEqual([
       "browser",
+      "simulator",
       "terminal",
-      "artifact",
+      "code",
+      "files",
+      "diff",
       "side-chat",
     ]);
+  });
+});
+
+describe("right-panel tab entrance", () => {
+  it("eases in a tab added beside tabs that were already there", () => {
+    expect([...resolveEnteringTabIds(["files"], ["files", "diff"])]).toEqual(["diff"]);
+  });
+
+  it("eases in the first tab of an empty panel", () => {
+    expect([...resolveEnteringTabIds([], ["files"])]).toEqual(["files"]);
+  });
+
+  it("stays still when every tab is replaced, which is a thread switch", () => {
+    expect(resolveEnteringTabIds(["files", "diff"], ["terminal"]).size).toBe(0);
+  });
+
+  it("has nothing to ease in when a tab closes or moves", () => {
+    expect(resolveEnteringTabIds(["files", "diff"], ["diff"]).size).toBe(0);
+    expect(resolveEnteringTabIds(["files", "diff"], ["diff", "files"]).size).toBe(0);
   });
 });
 
@@ -132,15 +152,20 @@ describe("right-panel tab naming", () => {
   });
 
   const terminalSurface: RightPanelSurface = {
-    id: "terminal:term-1",
+    id: "terminal:thread",
     kind: "terminal",
     resourceId: "term-1",
-    terminalIds: ["term-1"],
+    terminalIds: ["term-1", "term-2"],
     activeTerminalId: "term-1",
   };
 
-  it("offers Rename from the tab context menu and Reset name for an override", () => {
-    expect(rightPanelTabContextMenuItems(terminalSurface, 0, 2).map((item) => item.id)).toEqual([
+  it("offers Rename and Reset name for renamable tabs, and omits them for the fixed Terminal tab", () => {
+    const previewSurface: RightPanelSurface = {
+      id: "browser:tab-1",
+      kind: "preview",
+      resourceId: "tab-1",
+    };
+    expect(rightPanelTabContextMenuItems(previewSurface, 0, 2).map((item) => item.id)).toEqual([
       "rename",
       "close",
       "close-others",
@@ -148,10 +173,21 @@ describe("right-panel tab naming", () => {
       "close-all",
     ]);
     expect(
-      rightPanelTabContextMenuItems({ ...terminalSurface, customTitle: "Build logs" }, 0, 2).map(
+      rightPanelTabContextMenuItems({ ...previewSurface, customTitle: "Build logs" }, 0, 2).map(
         (item) => item.id,
       ),
     ).toEqual(["rename", "reset-name", "close", "close-others", "close-to-right", "close-all"]);
+    expect(rightPanelTabContextMenuItems(terminalSurface, 0, 2).map((item) => item.id)).toEqual([
+      "close",
+      "close-others",
+      "close-to-right",
+      "close-all",
+    ]);
+    expect(
+      rightPanelTabContextMenuItems({ ...terminalSurface, customTitle: "Legacy" }, 0, 2).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["close", "close-others", "close-to-right", "close-all"]);
   });
 
   it("offers Copy chat ID only for a side chat, whose id is otherwise unreachable", () => {
@@ -169,21 +205,39 @@ describe("right-panel tab naming", () => {
       "close-to-right",
       "close-all",
     ]);
+    expect(
+      rightPanelTabContextMenuItems({ ...sideChat, customTitle: "Stale local" }, 0, 2).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["copy-chat-id", "rename", "close", "close-others", "close-to-right", "close-all"]);
+    expect(resolveRightPanelSurfaceTitle({ ...sideChat, customTitle: "Stale local" }, {})).toBe(
+      "Research",
+    );
     expect(rightPanelTabContextMenuItems(terminalSurface, 0, 2)).not.toContainEqual(
       expect.objectContaining({ id: "copy-chat-id" }),
     );
   });
 
-  it("keeps a custom name ahead of a changing live terminal label", () => {
-    const liveLabels = new Map([["term-1", "codex"]]);
-    expect(resolveRightPanelSurfaceTitle(terminalSurface, {}, liveLabels)).toBe("codex");
+  it("force-names the shared Terminal tab 'Terminal' regardless of live shell labels or customTitle", () => {
+    const liveLabels = new Map([
+      ["term-1", "codex"],
+      ["term-2", "pnpm dev"],
+    ]);
+    expect(resolveRightPanelSurfaceTitle(terminalSurface, {}, liveLabels)).toBe("Terminal");
+    expect(
+      resolveRightPanelSurfaceTitle(
+        { ...terminalSurface, activeTerminalId: "term-2" },
+        {},
+        liveLabels,
+      ),
+    ).toBe("Terminal");
     expect(
       resolveRightPanelSurfaceTitle(
         { ...terminalSurface, customTitle: "Deployment" },
         {},
         liveLabels,
       ),
-    ).toBe("Deployment");
+    ).toBe("Terminal");
   });
 });
 
@@ -210,29 +264,37 @@ describe("floating browser tab indicator", () => {
 
 describe("RightPanelEmptyState", () => {
   it.each([true, false])(
-    "offers agent surfaces with side-chat availability %s",
+    "offers all right-panel surfaces with descriptions and side-chat availability %s",
     (sideChatAvailable) => {
       const markup = renderToStaticMarkup(
         <RightPanelEmptyState
           onAddBrowser={vi.fn()}
+          onAddSimulator={vi.fn()}
           onAddTerminal={vi.fn()}
+          onAddCode={vi.fn()}
           onAddFiles={vi.fn()}
           onAddDiff={vi.fn()}
           onAddSideChat={vi.fn()}
           browserAvailable
+          simulatorAvailable
+          codeAvailable
           diffAvailable
           filesAvailable
           sideChatAvailable={sideChatAvailable}
-          agentSurfaces
         />,
       );
 
-      expect(markup.match(/<button/g)).toHaveLength(3);
+      expect(markup.match(/<button/g)).toHaveLength(7);
       expect(markup).toContain("Browser");
+      expect(markup).toContain("Simulator");
+      expect(markup).toContain("Run and interact with iOS or Android simulators.");
       expect(markup).toContain("Terminal");
+      expect(markup).toContain("Code");
+      expect(markup).toContain("IDE with explorer, autocomplete, git blame, and debugging.");
+      expect(markup).toContain("Files");
+      expect(markup).toContain("Diff");
       expect(markup).toContain("Side Chat");
-      expect(markup).not.toContain("Browse and read workspace files.");
-      expect(markup).not.toContain("Review changes in this thread.");
+      expect(markup).toContain("Fork an isolated, disposable sub-agent.");
       const sideChatButton = markup
         .match(/<button\b[^>]*>[\s\S]*?<\/button>/g)
         ?.find((button) => button.includes("Side Chat"));
@@ -241,36 +303,20 @@ describe("RightPanelEmptyState", () => {
     },
   );
 
-  it("offers Side Chat as the fifth right-panel surface", () => {
-    const markup = renderToStaticMarkup(
-      <RightPanelEmptyState
-        onAddBrowser={vi.fn()}
-        onAddTerminal={vi.fn()}
-        onAddFiles={vi.fn()}
-        onAddDiff={vi.fn()}
-        onAddSideChat={vi.fn()}
-        browserAvailable
-        diffAvailable
-        filesAvailable
-        sideChatAvailable
-      />,
-    );
-
-    expect(markup.match(/<button/g)).toHaveLength(5);
-    expect(markup).toContain("Side Chat");
-    expect(markup).toContain("Fork an isolated, disposable sub-agent.");
-  });
-
   it("offers artifacts as a surface only when there is a menu to open", () => {
     const render = (artifactMenu?: ReactNode) =>
       renderToStaticMarkup(
         <RightPanelEmptyState
           onAddBrowser={vi.fn()}
+          onAddSimulator={vi.fn()}
           onAddTerminal={vi.fn()}
+          onAddCode={vi.fn()}
           onAddFiles={vi.fn()}
           onAddDiff={vi.fn()}
           onAddSideChat={vi.fn()}
           browserAvailable
+          simulatorAvailable
+          codeAvailable
           diffAvailable
           filesAvailable
           sideChatAvailable
@@ -281,7 +327,7 @@ describe("RightPanelEmptyState", () => {
     const withMenu = render(<div>Feature tour</div>);
     expect(withMenu).toContain("Artifacts");
     expect(withMenu).toContain("Open something this thread published.");
-    expect(withMenu.match(/<button/g)).toHaveLength(6);
+    expect(withMenu.match(/<button/g)).toHaveLength(8);
     // The choices wait in the popup until the card is pressed.
     expect(withMenu).not.toContain("Feature tour");
 
@@ -579,5 +625,70 @@ describe("side-chat tab icon", () => {
     expect(
       shouldShowSideChatProviderIcon({ hasConversation: true, isWorking: true, provider: null }),
     ).toBe(false);
+  });
+});
+
+describe("right-panel split controls", () => {
+  it("adds split context menu actions when split options are supplied", () => {
+    const diffSurface: RightPanelSurface = { id: "diff", kind: "diff" };
+    expect(
+      rightPanelTabContextMenuItems(diffSurface, 1, 2, {
+        canSplit: true,
+        activeSurfaceId: "browser:tab-1",
+        secondarySurfaceId: null,
+      }).map((item) => item.id),
+    ).toContain("open-in-split");
+
+    expect(
+      rightPanelTabContextMenuItems(diffSurface, 1, 2, {
+        canSplit: true,
+        activeSurfaceId: "browser:tab-1",
+        secondarySurfaceId: "diff",
+      }).map((item) => item.id),
+    ).toEqual(expect.arrayContaining(["swap-split", "close-split"]));
+  });
+
+  it("marks both primary and secondary active tabs and renders the split toggle inline", () => {
+    const surfaces: RightPanelSurface[] = [
+      { id: "browser:tab-1", kind: "preview", resourceId: "tab-1" },
+      { id: "diff", kind: "diff" },
+    ];
+    const markup = renderToStaticMarkup(
+      <RightPanelTabs
+        mode="inline"
+        surfaces={surfaces}
+        activeSurfaceId="browser:tab-1"
+        secondarySurfaceId="diff"
+        pendingSurfaceIds={new Set()}
+        previewSessions={{}}
+        floatingPreviewTabIds={undefined}
+        terminalLabelsById={new Map()}
+        sideChatStatusByThreadId={new Map()}
+        onActivate={vi.fn()}
+        onToggleSplit={vi.fn()}
+        onCloseSurface={vi.fn()}
+        onCloseOtherSurfaces={vi.fn()}
+        onCloseSurfacesToRight={vi.fn()}
+        onCloseAllSurfaces={vi.fn()}
+        onRenameSurface={vi.fn()}
+        onReorderSurface={vi.fn()}
+        onCopyFilePath={vi.fn()}
+        onCopySideChatId={vi.fn()}
+        onAddBrowser={vi.fn()}
+        onAddTerminal={vi.fn()}
+        onAddDiff={vi.fn()}
+        onAddFiles={vi.fn()}
+        onAddSideChat={vi.fn()}
+        browserAvailable
+        diffAvailable
+        filesAvailable
+        sideChatAvailable
+      >
+        <div />
+      </RightPanelTabs>,
+    );
+
+    expect(markup).toContain('data-secondary-active-tab="true"');
+    expect(markup).toContain("data-right-panel-split-toggle");
   });
 });

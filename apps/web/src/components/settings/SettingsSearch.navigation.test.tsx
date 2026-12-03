@@ -117,4 +117,29 @@ describe.each(["desktop", "mobile"])("%s settings search", (surface) => {
     expect(input().value).toBe("");
     expect((await key("Escape")).defaultPrevented).toBe(false);
   });
+
+  it("asks for confirmation before navigating to Accounts from search", async () => {
+    await type("saved logins");
+    await key("Enter");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Open Accounts?");
+
+    const cancelButton = [...document.body.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Cancel",
+    );
+    await act(async () => cancelButton!.click());
+    expect(navigate).not.toHaveBeenCalled();
+
+    await type("saved logins");
+    await key("Enter");
+    const confirmButton = [...document.body.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Open Accounts",
+    );
+    await act(async () => confirmButton!.click());
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/settings/credentials",
+      hash: "setting-sign-ins-and-saved-logins",
+      replace: true,
+    });
+  });
 });

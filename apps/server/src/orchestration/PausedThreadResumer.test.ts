@@ -203,15 +203,33 @@ describe("PausedThreadResumer", () => {
       assert.deepStrictEqual(started(dispatched), ["a"]);
     }).pipe(Effect.scoped),
   );
+  it.effect("also resumes a paused chat whose idle process was reaped to stopped", () =>
+    Effect.gen(function* () {
+      const reaped = {
+        ...paused,
+        session: { ...paused.session, status: "stopped" },
+      };
+      const { resumer, dispatched } = yield* harness({ a: reaped }, replied);
+      assert.deepStrictEqual(yield* resumer.resume({ threadIds: ids("a") }), { queued: 1 });
+      yield* settle;
+      assert.deepStrictEqual(started(dispatched), ["a"]);
+    }).pipe(Effect.scoped),
+  );
 });
 
 describe("isPausedShell", () => {
-  it("is a provider stop with nothing running, queued or archived", () => {
+  it("is a provider stop with nothing running, queued or archived, including after idle reaping", () => {
     assert.isTrue(isPausedShell(paused as never));
+    assert.isTrue(
+      isPausedShell({ ...paused, session: { ...paused.session, status: "stopped" } } as never),
+    );
     assert.isFalse(isPausedShell({ ...paused, pendingWork: {} } as never));
     assert.isFalse(isPausedShell({ ...paused, archivedAt: "2026-11-01" } as never));
     assert.isFalse(
-      isPausedShell({ ...paused, session: { ...paused.session, status: "stopped" } } as never),
+      isPausedShell({
+        ...paused,
+        session: { ...paused.session, status: "stopped", lastError: null },
+      } as never),
     );
   });
 });

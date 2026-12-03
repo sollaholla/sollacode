@@ -32,6 +32,7 @@ export interface ComposerBannerStackItem {
   readonly actions?: ReactNode;
   readonly className?: string;
   readonly actionClassName?: string;
+  readonly actionLayout?: "header" | "footer-on-narrow";
   readonly dismissLabel?: string;
   readonly onDismiss?: () => void;
 }
@@ -200,11 +201,10 @@ function ComposerBannerStackAlert({
   readonly exiting: boolean;
   readonly onDismissRequest: () => void;
 }) {
-  const dismissOnly = item.onDismiss && !item.actions;
-
   return (
     <Alert
       variant={item.variant}
+      {...(item.actionLayout !== undefined ? { actionLayout: item.actionLayout } : {})}
       className={cn("alert-glass rounded-[14px]", item.className)}
       data-variant={item.variant}
     >
@@ -212,14 +212,7 @@ function ComposerBannerStackAlert({
       <AlertTitle>{item.title}</AlertTitle>
       {item.description ? <AlertDescription>{item.description}</AlertDescription> : null}
       {item.actions || item.onDismiss ? (
-        <AlertAction
-          className={cn(
-            item.actionClassName,
-            dismissOnly
-              ? "max-sm:col-start-3 max-sm:row-start-1 max-sm:mt-0 max-sm:self-start"
-              : undefined,
-          )}
-        >
+        <AlertAction className={item.actionClassName}>
           {item.actions}
           {item.onDismiss ? (
             <Button

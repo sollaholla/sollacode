@@ -144,7 +144,7 @@ const makeHarness = Effect.fn("OutboxTest.make")(function* () {
     connect,
     drain: provide(drainDeferredThreadCommands(environmentId)),
     enqueue: (value = input()) => provide(enqueueThreadTurn(value)),
-    update: (action: "retry" | "discard" | "acknowledge", id = "message-1") =>
+    update: (action: "retry" | "remove" | "acknowledge", id = "message-1") =>
       provide(updateOutboxMessage({ threadId, commandId: CommandId.make(`send:${id}`), action })),
   };
 });
@@ -330,15 +330,64 @@ it.effect("keeps bootstrap creation and worktree preparation inside one saved se
   }),
 );
 
-it.effect("only explicitly rejected sends can be discarded", () =>
+it.effect("cancels a message that never left, with its text and files for the composer", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness();
     yield* h.enqueue();
-    yield* h.update("discard");
-    expect(yield* h.store.list(environmentId)).toHaveLength(1);
+    // No connection: the drain sends nothing, so the message is still the user's.
+    yield* Effect.result(h.drain);
+    const removed = yield* h.update("remove");
+    expect(removed).toMatchObject({
+      _tag: "Removed",
+      message: { text: "Keep this message", attachments: [{ name: "proof.png" }] },
+    });
+    expect(yield* h.store.list(environmentId)).toEqual([]);
+    yield* h.connect();
+    yield* h.drain;
+    expect(h.dispatched).toEqual([]);
+  }),
+);
+
+it.effect("never calls a message cancelled once the server has or may have it", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    const sending = yield* Deferred.make<void>();
+    yield* h.enqueue();
+    yield* h.connect((command) =>
+      command.type === "thread.turn.start"
+        ? Deferred.succeed(sending, undefined).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed({ sequence: 1 }),
+    );
+    const drain = yield* Effect.result(h.drain).pipe(Effect.forkChild);
+    yield* Deferred.await(sending);
+    // Asked while the send is in flight: it waits for the answer, which never comes.
+    const cancel = yield* h.update("remove").pipe(Effect.forkChild);
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.join(drain);
+    expect(yield* Fiber.join(cancel)).toEqual({ _tag: "MaybeSent" });
+    expect((yield* h.store.list(environmentId))[0]?.sent).toBe(true);
+
+    yield* h.connect();
+    yield* h.drain;
+    expect(yield* h.update("remove")).toEqual({ _tag: "AlreadySent" });
+    expect((yield* h.store.list(environmentId))[0]?.accepted).toBe(true);
+  }),
+);
+
+it.effect("discards a refused send, even after an unanswered attempt", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    yield* h.enqueue();
+    yield* h.store.enqueue(environmentId, {
+      ...(yield* h.store.list(environmentId))[0]!,
+      sent: true,
+    });
     yield* h.connect(() => Effect.fail(new RejectedSend({ message: "Rejected" })));
     yield* h.drain;
-    yield* h.update("discard");
+    const refused = (yield* h.store.list(environmentId))[0];
+    expect(refused?.error).toBe("Rejected");
+    expect(refused?.sent).toBeUndefined();
+    expect((yield* h.update("remove"))._tag).toBe("Removed");
     expect(yield* h.store.list(environmentId)).toEqual([]);
   }),
 );

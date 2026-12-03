@@ -123,7 +123,7 @@ function MenuCheckboxItem({
         </>
       ) : (
         <>
-          <MenuPrimitive.CheckboxItemIndicator className="col-start-1">
+          <MenuPrimitive.CheckboxItemIndicator className="col-start-1 text-gold-600 dark:text-gold-400">
             <svg
               fill="none"
               height="24"

@@ -28,6 +28,12 @@ const makeStubTextGeneration = (
     generatePlanRefresh: () => Effect.die("generatePlanRefresh stub not configured for this test"),
     generateVmAgentTaskPrompt: () =>
       Effect.die("generateVmAgentTaskPrompt stub not configured for this test"),
+    generateFollowUpSuggestion: () =>
+      Effect.die("generateFollowUpSuggestion stub not configured for this test"),
+    generateMessageSummary: () =>
+      Effect.die("generateMessageSummary stub not configured for this test"),
+    generateProviderHandoff: () =>
+      Effect.die("generateProviderHandoff stub not configured for this test"),
     ...overrides,
   });
 
@@ -241,5 +247,89 @@ describe("makeTextGenerationFromRegistry", () => {
         expect(result.failure.detail).toContain("does not advertise text-generation support");
       }
     }),
+  );
+
+  it.effect(
+    "delegates provider handoff generation to the outgoing instance and enforces timeout",
+    () =>
+      Effect.gen(function* () {
+        const fastId = ProviderInstanceId.make("codex_handoff");
+        const receivedInputs: TextGeneration.ProviderHandoffGenerationInput[] = [];
+        const fast = makeStubInstance(
+          fastId,
+          makeStubTextGeneration({
+            generateProviderHandoff: (input) => {
+              receivedInputs.push(input);
+              return Effect.succeed({
+                handoffPrompt:
+                  "## Mission & Requirements Checklist\n- [DONE] Fix auth retry\n- [REMAINING] Add handoff prompt",
+              });
+            },
+          }),
+        );
+
+        let interrupted = false;
+        const slowId = ProviderInstanceId.make("slow_handoff");
+        const slow = makeStubInstance(
+          slowId,
+          makeStubTextGeneration({
+            generateProviderHandoff: () =>
+              Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    interrupted = true;
+                  }),
+                ),
+              ),
+          }),
+        );
+
+        const tg = TextGeneration.makeTextGenerationFromRegistry(makeStubRegistry([fast, slow]));
+        const baseInput = {
+          cwd: process.cwd(),
+          threadTitle: "Provider handoff",
+          branch: "main",
+          interactionMode: "agent",
+          runtimeMode: "full-access",
+          fromProvider: "codex",
+          fromModel: "gpt-5.4",
+          toProvider: "claudeAgent",
+          toModel: "claude-sonnet-4-6",
+          reason: "manual_provider_switch",
+          threadHistoryToolAvailable: true,
+          earlierRequests: "Build the release workflow.",
+          recentTranscript: "User: Switch to Claude.\nAssistant: Working on build.",
+          currentPlanSteps: [],
+          workEvidence: "",
+          incomingRequest: "Continue from here.",
+        };
+
+        const ok = yield* tg.generateProviderHandoff({
+          ...baseInput,
+          modelSelection: createModelSelection(fastId, "gpt-5.4"),
+        });
+        expect(ok.handoffPrompt).toContain("## Mission & Requirements Checklist");
+        expect(receivedInputs).toHaveLength(1);
+
+        const slowFiber = yield* tg
+          .generateProviderHandoff({
+            ...baseInput,
+            modelSelection: createModelSelection(slowId, "slow-model"),
+          })
+          .pipe(Effect.result, Effect.forkChild);
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(TextGeneration.PROVIDER_HANDOFF_GENERATION_TIMEOUT_MS);
+        const timedOut = yield* Fiber.join(slowFiber);
+        expect(Result.isFailure(timedOut)).toBe(true);
+        expect(interrupted).toBe(true);
+        if (Result.isFailure(timedOut)) {
+          expect(timedOut.failure).toMatchObject({
+            _tag: "TextGenerationError",
+            operation: "generateProviderHandoff",
+            detail: "Provider handoff generation timed out.",
+          });
+        }
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });

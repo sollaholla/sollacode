@@ -6,8 +6,10 @@ import {
   needsPreviewAutomationSessionSync,
   previewAutomationDomainKey,
   resolvePreviewAutomationClosePlan,
+  refusesImplicitActionOnHeldTab,
   resolvePreviewAutomationOpenTab,
   resolvePreviewAutomationTarget,
+  skipHeldPreviewOpenTab,
 } from "./previewAutomationTarget";
 
 const snapshot = (
@@ -220,5 +222,145 @@ describe("preview automation target selection", () => {
         loading: true,
       },
     ]);
+  });
+});
+
+describe("tabs the person has taken over", () => {
+  const NOW = Date.parse("2026-11-18T10:00:00.000Z");
+  const held: PreviewSessionSnapshot = {
+    ...snapshot("tab-held"),
+    controller: "user",
+    userControlUntil: "2026-11-18T10:00:20.000Z",
+  };
+  const lapsed: PreviewSessionSnapshot = {
+    ...held,
+    userControlUntil: "2026-11-18T09:59:59.000Z",
+  };
+
+  it("refuses an agent's page action that only resolved here to a held tab", () => {
+    expect(
+      refusesImplicitActionOnHeldTab({
+        requestedTabId: undefined,
+        operation: "click",
+        target: held,
+        nowMs: NOW,
+      }),
+    ).toBe(true);
+  });
+
+  it("lets observation, named tabs, and lapsed holds through", () => {
+    for (const input of [
+      { requestedTabId: undefined, operation: "snapshot", target: held },
+      { requestedTabId: undefined, operation: "status", target: held },
+      // The server already decided on a named tab (a remote viewer's input included).
+      { requestedTabId: "tab-held", operation: "click", target: held },
+      { requestedTabId: undefined, operation: "click", target: lapsed },
+      { requestedTabId: undefined, operation: "click", target: snapshot("tab-own") },
+    ] as const) {
+      expect(refusesImplicitActionOnHeldTab({ ...input, nowMs: NOW })).toBe(false);
+    }
+  });
+
+  it("opens a new tab rather than reusing one the person holds", () => {
+    const sessions = { "tab-held": held, "tab-free": snapshot("tab-free") };
+    expect(
+      skipHeldPreviewOpenTab({
+        tabNamedByCaller: false,
+        reuseTabId: "tab-held",
+        sessions,
+        nowMs: NOW,
+      }),
+    ).toBeNull();
+    expect(
+      skipHeldPreviewOpenTab({
+        tabNamedByCaller: false,
+        reuseTabId: "tab-free",
+        sessions,
+        nowMs: NOW,
+      }),
+    ).toBe("tab-free");
+    // A tab the agent named was already checked by the server.
+    expect(
+      skipHeldPreviewOpenTab({
+        tabNamedByCaller: true,
+        reuseTabId: "tab-held",
+        sessions,
+        nowMs: NOW,
+      }),
+    ).toBe("tab-held");
+  });
+
+  it("keeps agents off a tab whose page waits on the person, past the 30s hold", () => {
+    expect(
+      refusesImplicitActionOnHeldTab({
+        requestedTabId: undefined,
+        operation: "type",
+        target: { ...lapsed, attentionRequired: true },
+        nowMs: NOW,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("simulator session isolation", () => {
+  const simMeta = {
+    platform: "ios" as const,
+    deviceId: "SIM-1",
+    deviceName: "iPhone 17 Pro",
+    deviceKind: "phone" as const,
+  };
+  const simTab: PreviewSessionSnapshot = {
+    ...snapshot("tab-sim", {
+      _tag: "Success",
+      url: "http://127.0.0.1:41234/",
+      title: "serve-sim",
+    }),
+    simulator: simMeta,
+  };
+  const browserTab = snapshot("tab-web", {
+    _tag: "Success",
+    url: "http://127.0.0.1:41234/",
+    title: "Web App",
+  });
+
+  it("excludes simulator sessions from domain-tab discovery", () => {
+    expect(
+      findPreviewAutomationDomainTabs(
+        {
+          snapshot: browserTab,
+          sessions: { [simTab.tabId]: simTab, [browserTab.tabId]: browserTab },
+          hostedSessions: { [simTab.tabId]: simTab, [browserTab.tabId]: browserTab },
+        },
+        "http://127.0.0.1:41234/home",
+      ),
+    ).toEqual([
+      {
+        tabId: browserTab.tabId,
+        url: "http://127.0.0.1:41234/",
+        title: "Web App",
+        loading: false,
+      },
+    ]);
+  });
+
+  it("never implicitly reuses a simulator session for preview_open or default targeting", () => {
+    const simOnlyState = {
+      snapshot: null,
+      sessions: { [simTab.tabId]: simTab },
+      hostedSessions: { [simTab.tabId]: simTab },
+    };
+    expect(
+      resolvePreviewAutomationOpenTab(simOnlyState, undefined, true, simTab.tabId, simTab.tabId),
+    ).toBeNull();
+    expect(resolvePreviewAutomationTarget({ ...simOnlyState, snapshot: simTab }, null)).toEqual({
+      tabId: null,
+      snapshot: null,
+    });
+    // Explicit tabId lookup (e.g. remote viewer streaming) still resolves.
+    expect(resolvePreviewAutomationOpenTab(simOnlyState, simTab.tabId, true)).toBe(simTab.tabId);
+    expect(resolvePreviewAutomationTarget(simOnlyState, simTab.tabId)).toEqual({
+      tabId: simTab.tabId,
+      snapshot: simTab,
+    });
   });
 });

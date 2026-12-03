@@ -53,4 +53,30 @@ describe("describeRightPanelCloseConfirmation", () => {
       ]),
     ).toBeNull();
   });
+
+  it("asks once to archive any number of side chats", () => {
+    const sideChat = (id: string, title: string): RightPanelSurface => ({
+      id: `side-chat:${id}`,
+      kind: "side-chat",
+      resourceId: id,
+      title,
+    });
+    expect(describeRightPanelCloseConfirmation([sideChat("a", "Release notes")])).toEqual({
+      message:
+        "Archive the side chat “Release notes”? It moves to Archived, where you can restore it.",
+      confirmLabel: "Archive",
+    });
+    const twenty = Array.from({ length: 20 }, (_, index) => sideChat(`s${index}`, `Chat ${index}`));
+    expect(describeRightPanelCloseConfirmation(twenty)).toEqual({
+      message: "Archive 20 side chats? They move to Archived, where you can restore them.",
+      confirmLabel: "Archive all",
+    });
+    expect(
+      describeRightPanelCloseConfirmation([browser("a"), browser("b"), ...twenty.slice(0, 3)]),
+    ).toEqual({
+      message:
+        "Close 2 browser tabs and archive 3 side chats? The open pages are closed. The side chats move to Archived, where you can restore them.",
+      confirmLabel: "Close",
+    });
+  });
 });

@@ -1,3 +1,5 @@
+import { recordWebPageLifecycleEvent } from "./browser/webPageLifecycle";
+
 /**
  * The startup splash is drawn by `index.html` before any app code loads, and
  * stays up until the app has a real screen to show. It is one surface with one
@@ -26,10 +28,61 @@ export function setStartupStage(stage: StartupStage): void {
   window.__sollaSplash?.setStage(stage);
 }
 
+let startupChatMounted = false;
+let startupChatMountWaiters: Array<{
+  readonly resolve: () => void;
+  readonly cancelTimer: () => void;
+}> = [];
+
 /** Removes the splash. Safe to call more than once. */
 export function finishStartup(): void {
   if (typeof window === "undefined") return;
+  recordWebPageLifecycleEvent("splash-dismissed");
   window.__sollaSplash?.done();
+}
+
+/** Signals that the first chat-layout screen has committed to the DOM. */
+export function markStartupChatMounted(): void {
+  if (startupChatMounted) return;
+  startupChatMounted = true;
+  const waiters = startupChatMountWaiters;
+  startupChatMountWaiters = [];
+  for (const waiter of waiters) {
+    waiter.cancelTimer();
+    waiter.resolve();
+  }
+}
+
+/**
+ * Waits until the first chat-layout screen commits (or `timeoutMs` elapses) so
+ * the startup splash does not dismiss onto a transient Suspense fallback.
+ */
+export function waitForStartupChatMount(timeoutMs = 800): Promise<void> {
+  if (startupChatMounted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const cancelTimer = () => globalThis.clearTimeout(timer);
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cancelTimer();
+      startupChatMountWaiters = startupChatMountWaiters.filter((entry) => entry !== waiter);
+      resolve();
+    };
+    const waiter = { resolve: finish, cancelTimer };
+    const timer = globalThis.setTimeout(finish, timeoutMs);
+    startupChatMountWaiters.push(waiter);
+  });
+}
+
+/** Resets startup mount coordination for isolated unit tests. */
+export function resetStartupChatMountForTest(): void {
+  startupChatMounted = false;
+  const waiters = startupChatMountWaiters;
+  startupChatMountWaiters = [];
+  for (const waiter of waiters) {
+    waiter.cancelTimer();
+  }
 }
 
 /**

@@ -10,6 +10,11 @@ export type ThreadImageSource =
       readonly resource: AssetResource;
       /** Changes when the same path is read again, so a client can fetch the new bytes. */
       readonly revision: string;
+      /**
+       * Fetched when `resource` can't be: a read image's file, behind the copy
+       * the host kept of what the agent saw, which expires with attachments.
+       */
+      readonly fallbackResource?: AssetResource;
       /** The copy a read tool returned, shown when the asset can't be fetched. */
       readonly fallbackSrc?: string;
     };
@@ -48,19 +53,40 @@ export function workLogThreadImage(
     };
   }
   if (threadId === null) {
+    if (image.attachmentId) {
+      return {
+        id,
+        name,
+        source: {
+          kind: "asset",
+          resource: { _tag: "attachment", attachmentId: image.attachmentId },
+          revision: image.revision,
+          ...(image.inlineSrc ? { fallbackSrc: image.inlineSrc } : {}),
+        },
+      };
+    }
     return image.inlineSrc ? { id, name, source: { kind: "src", src: image.inlineSrc } } : null;
   }
+  const file: AssetResource = {
+    _tag: "workspace-file",
+    threadId,
+    path: image.path,
+    sourceActivityId: EventId.make(image.sourceActivityId),
+  };
+  // The tile shows the copy the host kept of what the agent saw, so opening it
+  // must too: the file may have been overwritten since, and showing that
+  // would open a different picture from the one tapped.
   return {
     id,
     name,
     source: {
       kind: "asset",
-      resource: {
-        _tag: "workspace-file",
-        threadId,
-        path: image.path,
-        sourceActivityId: EventId.make(image.sourceActivityId),
-      },
+      ...(image.attachmentId
+        ? {
+            resource: { _tag: "attachment", attachmentId: image.attachmentId },
+            fallbackResource: file,
+          }
+        : { resource: file }),
       revision: image.revision,
       ...(image.inlineSrc ? { fallbackSrc: image.inlineSrc } : {}),
     },

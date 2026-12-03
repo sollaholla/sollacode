@@ -7,7 +7,8 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/unstable/reactivity";
+import { serializeComposerReferenceLink } from "@t3tools/shared/composerTrigger";
+import { Atom, type AtomRegistry } from "effect/unstable/reactivity";
 
 import type { EnvironmentThreadShell } from "./models.ts";
 import { scopeThreadShell } from "./models.ts";
@@ -28,6 +29,10 @@ const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ProjectId,
   ReadonlyArray<ScopedThreadRef>
 > = new Map();
+
+const PASTED_THREAD_ID_MAX_LENGTH = 128;
+/** One token made of id characters; thread ids are UUIDs or prefixed slugs. */
+const PASTED_THREAD_ID_SHAPE = /^[A-Za-z0-9_:-]{8,128}$/;
 
 export function createEnvironmentThreadShellAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
@@ -138,6 +143,14 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
 
+  // Just the title: a row naming another chat must not re-render on every
+  // activity in that chat, only when its name changes.
+  const threadTitleAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => get(threadShellAtomFamily(key))?.title ?? null).pipe(
+      Atom.withLabel(`environment-thread-title:${key}`),
+    ),
+  );
+
   const threadShellsForProjectRefsAtomFamily = Atom.family((key: string) => {
     const projectRefs = parseProjectRefCollectionKey(key);
     let previous: ReadonlyArray<EnvironmentThreadShell> = [];
@@ -199,7 +212,48 @@ export function createEnvironmentThreadShellAtoms(input: {
     return previousThreadShells;
   }).pipe(Atom.withLabel("environment-thread-shell-list"));
 
+  /**
+   * The chat mention for a pasted thread id, or null when the text is not
+   * exactly one known id. Composers call this on paste so a copied chat id
+   * becomes the same badge the @ menu inserts.
+   *
+   * Runs on every paste, so it is shaped to cost nothing for ordinary text:
+   * anything that cannot be an id is turned away before a lookup, and a
+   * candidate is one Map read per connected computer against the index the
+   * thread list already keeps. This computer's chat wins; an id that only
+   * other computers know resolves when exactly one of them has it.
+   */
+  function chatLinkForPastedId(
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    text: string,
+  ): string | null {
+    if (text.length > PASTED_THREAD_ID_MAX_LENGTH + 32) return null;
+    const id = text.trim();
+    if (!PASTED_THREAD_ID_SHAPE.test(id)) return null;
+    const threadId = id as ThreadId;
+    let host = environmentId;
+    let match = registry.get(environmentThreadIndexAtom(environmentId)).get(threadId);
+    if (match === undefined) {
+      for (const candidate of registry.get(input.catalogValueAtom).entries.keys()) {
+        if (candidate === environmentId) continue;
+        const remote = registry.get(environmentThreadIndexAtom(candidate)).get(threadId);
+        if (remote === undefined) continue;
+        if (match !== undefined) return null;
+        match = remote;
+        host = candidate;
+      }
+    }
+    if (match === undefined) return null;
+    return serializeComposerReferenceLink(match.title.trim() || id, {
+      kind: "chat",
+      id,
+      environmentId: host === environmentId ? null : host,
+    });
+  }
+
   return {
+    chatLinkForPastedId,
     environmentThreadsAtom,
     environmentThreadIndexAtom,
     environmentThreadRefsAtom,
@@ -209,5 +263,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
+    threadTitleAtom: (ref: ScopedThreadRef) => threadTitleAtomFamily(threadKey(ref)),
   };
 }

@@ -44,7 +44,20 @@ const makeElectronAppLayer = (calls: ElectronAppCalls) =>
     quit: Effect.void,
     exit: () => Effect.void,
     relaunch: () => Effect.void,
+    getPath: () => Effect.succeed("/app/Solla Code"),
     setPath: () => Effect.void,
+    getLoginItemSettings: () =>
+      Effect.succeed({
+        openAtLogin: false,
+        openAsHidden: false,
+        wasOpenedAtLogin: false,
+        wasOpenedAsHidden: false,
+        restoreState: false,
+        status: "not-registered",
+        executableWillLaunchAtLogin: false,
+        launchItems: [],
+      }),
+    setLoginItemSettings: () => Effect.void,
     setName: (name) =>
       Effect.sync(() => {
         calls.setName.push(name);

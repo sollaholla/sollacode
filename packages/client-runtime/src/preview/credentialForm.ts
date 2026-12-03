@@ -31,9 +31,11 @@ export interface CredentialSaveInput {
 }
 
 /**
- * The two kinds of saved secret, as the editors offer them. A password fills
- * only password boxes. A PIN or code also fills plain text and number boxes,
- * which is where many sites ask for one, so it can show on the page.
+ * The kinds of saved secret, as the editors offer them. A password fills only
+ * password boxes. A PIN or code also fills plain text and number boxes, which
+ * is where many sites ask for one, so it can show on the page. A protected
+ * username is the account name itself, kept like a secret and filled into
+ * username and email boxes.
  */
 export const CREDENTIAL_KINDS: readonly {
   readonly kind: PreviewCredentialKind;
@@ -47,7 +49,18 @@ export const CREDENTIAL_KINDS: readonly {
     description:
       "Also fills plain text and number boxes, where sites often ask for a PIN. It can show on the page once filled.",
   },
+  {
+    kind: "username",
+    label: "Protected username",
+    description:
+      "The account name, kept encrypted. Fills username and email boxes, and agents never see it.",
+  },
 ];
+
+/** A kind whose secret is all there is: no separate username goes with it. */
+export function credentialKindHasUsername(kind: PreviewCredentialKind): boolean {
+  return kind === "password";
+}
 
 /** Entries saved before PINs and codes existed carry no kind: they are passwords. */
 export function credentialKindOf(credential: PreviewCredentialSummary): PreviewCredentialKind {
@@ -56,7 +69,7 @@ export function credentialKindOf(credential: PreviewCredentialSummary): PreviewC
 
 /** What the secret is called mid-sentence: "Save the password", "Show PIN or code". */
 export function credentialSecretName(kind: PreviewCredentialKind): string {
-  return kind === "code" ? "PIN or code" : "password";
+  return kind === "code" ? "PIN or code" : kind === "username" ? "username" : "password";
 }
 
 export function initialCredentialDraft(mode: CredentialEditorMode): CredentialDraft {
@@ -104,7 +117,7 @@ export function credentialSaveInput(
 ): CredentialSaveInput | null {
   const label = draft.label.trim();
   const origin = credentialOriginFromInput(draft.origin);
-  const username = draft.kind === "code" ? "" : draft.username.trim();
+  const username = credentialKindHasUsername(draft.kind) ? draft.username.trim() : "";
   if (!label || label.length > 128 || !origin) return null;
   if (mode.kind === "add" && !draft.secret) return null;
   return {
@@ -159,7 +172,7 @@ export function credentialRequestSaveInput(input: {
   readonly save: boolean;
 }): CredentialSaveInput | null {
   if (!input.secret) return null;
-  const username = input.kind === "code" ? "" : input.username.trim();
+  const username = credentialKindHasUsername(input.kind) ? input.username.trim() : "";
   let label: string;
   try {
     label = new URL(input.origin).host;

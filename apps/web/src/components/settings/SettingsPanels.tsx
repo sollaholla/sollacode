@@ -1,3 +1,4 @@
+import { ThreadProviderAssignments } from "./ThreadProviderAssignments";
 import { AgentNameSettings } from "../agents/AgentNameSettings";
 import { WebPushSettings } from "./WebPushSettings";
 import { openWelcomeTourReplay } from "../onboarding/welcomeTourStore";
@@ -9,15 +10,19 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SettingsIcon,
+  Volume2Icon,
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  ARCHIVED_THREAD_DELETE_BATCH_SIZE,
   defaultInstanceIdForDriver,
   type BackgroundActivityProfile,
   type BackgroundActivitySettings,
+  type ClaudeIdleCompactionMode,
+  type DesktopLaunchAtStartupState,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProviderInstanceConfig,
@@ -36,6 +41,8 @@ import {
 import { planArchivedThreadCleanup } from "@t3tools/client-runtime/state/threads";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
+  DEFAULT_TASK_COMPLETION_SOUND_VOLUME,
+  DEFAULT_TASK_COMPLETION_SOUND_WHEN,
   DEFAULT_UNIFIED_SETTINGS,
   MAX_ATTACHMENT_RETENTION_HOURS,
   type EnvironmentIdentificationMode,
@@ -44,6 +51,7 @@ import {
   MIN_GLASS_OPACITY,
   MIN_ATTACHMENT_RETENTION_HOURS,
   MIN_SOUND_CUE_VOLUME,
+  type TaskCompletionSoundWhen,
 } from "@t3tools/contracts/settings";
 import {
   getBackgroundActivityBaseProfile,
@@ -64,6 +72,12 @@ import {
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
 import { isElectron } from "../../env";
+import {
+  desktopLaunchAtStartupStateAtom,
+  hasDesktopLaunchAtStartupBridge,
+  refreshDesktopLaunchAtStartupState,
+} from "../../state/desktopLaunchAtStartup";
+import { AppUpdateSettingsRow } from "../appUpdate/AppUpdateControls";
 import {
   buildHostedChannelSelectionUrl,
   configuredHostedAppUrl,
@@ -92,6 +106,7 @@ import { usePrimaryEnvironment } from "../../state/environments";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import { playTaskCompletionChime } from "../../lib/taskCompletionSound";
 import { formatRelativeTimeLabel, getRelativeTimeState } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import {
@@ -133,6 +148,7 @@ import {
   collectProviderUpdateCandidates,
   hasOneClickUpdateProviderCandidate,
   isProviderInstallActive,
+  isProviderUninstallActive,
   isProviderUpdateActive,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
@@ -180,6 +196,12 @@ const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, s
   artwork: "Artwork",
   pill: "Version pill",
   none: "None",
+};
+
+const CLAUDE_IDLE_COMPACTION_LABELS: Record<ClaudeIdleCompactionMode, string> = {
+  onReturn: "Compact when I return",
+  beforeCacheExpires: "Compact before the cache expires",
+  off: "Never",
 };
 
 const TIMESTAMP_FORMAT_LABELS = {
@@ -378,6 +400,7 @@ function AboutVersionSection() {
         title={<AboutVersionTitle />}
         description="Current version of the application."
       />
+      {hasDesktopBridge ? <AppUpdateSettingsRow /> : null}
       {selectedHostedAppChannel ? (
         <SettingsRow
           title="Update track"
@@ -446,6 +469,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.autoOpenPlanSidebar !== DEFAULT_UNIFIED_SETTINGS.autoOpenPlanSidebar
         ? ["Auto-open task panel"]
         : []),
+      ...(settings.followUpSuggestionsEnabled !==
+      DEFAULT_UNIFIED_SETTINGS.followUpSuggestionsEnabled
+        ? ["Suggest follow-ups"]
+        : []),
       ...(settings.enableAssistantStreaming !== DEFAULT_UNIFIED_SETTINGS.enableAssistantStreaming
         ? ["Assistant output"]
         : []),
@@ -475,6 +502,15 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory
         ? ["Add project base directory"]
         : []),
+      ...(settings.agentModeAnswers !== DEFAULT_UNIFIED_SETTINGS.agentModeAnswers
+        ? ["Agent mode answers for you"]
+        : []),
+      ...(settings.agentModeAutoShip !== DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip
+        ? ["Agent mode auto-ships"]
+        : []),
+      ...(settings.startChatsInAgentMode !== DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode
+        ? ["Start chats in Agent mode"]
+        : []),
       ...(settings.confirmThreadArchive !== DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive
         ? ["Archive confirmation"]
         : []),
@@ -487,6 +523,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       isTextGenerationModelDirty,
       isBackgroundActivityDirty,
       settings.autoOpenPlanSidebar,
+      settings.followUpSuggestionsEnabled,
+      settings.agentModeAnswers,
+      settings.agentModeAutoShip,
+      settings.startChatsInAgentMode,
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
       settings.addProjectBaseDirectory,
@@ -528,6 +568,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarThreadPreviewCount: DEFAULT_UNIFIED_SETTINGS.sidebarThreadPreviewCount,
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       autoOpenPlanSidebar: DEFAULT_UNIFIED_SETTINGS.autoOpenPlanSidebar,
+      followUpSuggestionsEnabled: DEFAULT_UNIFIED_SETTINGS.followUpSuggestionsEnabled,
       enableAssistantStreaming: DEFAULT_UNIFIED_SETTINGS.enableAssistantStreaming,
       autoSendVoiceTranscription: DEFAULT_UNIFIED_SETTINGS.autoSendVoiceTranscription,
       voiceTranscriptionCorrectionEnabled:
@@ -543,6 +584,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
+      agentModeAnswers: DEFAULT_UNIFIED_SETTINGS.agentModeAnswers,
+      agentModeAutoShip: DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip,
+      startChatsInAgentMode: DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode,
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
@@ -842,10 +886,148 @@ function AppearanceSettingsSections({ view }: { readonly view: "appearance" | "s
     "--glass-slider-progress": `${soundCueVolumeRatio * 100}%`,
     "--glass-slider-fill-offset": `${0.5 - soundCueVolumeRatio}rem`,
   } as CSSProperties;
+  const taskCompletionSoundVolumeRatio =
+    (settings.taskCompletionSoundVolume - MIN_SOUND_CUE_VOLUME) /
+    (MAX_SOUND_CUE_VOLUME - MIN_SOUND_CUE_VOLUME);
+  const taskCompletionSoundVolumeSliderStyle = {
+    "--glass-slider-progress": `${taskCompletionSoundVolumeRatio * 100}%`,
+    "--glass-slider-fill-offset": `${0.5 - taskCompletionSoundVolumeRatio}rem`,
+  } as CSSProperties;
 
   if (view === "sound") {
     return (
       <SettingsSection title="Sound">
+        <SettingsRow
+          title="Task completion sound"
+          description="Play a soft chime when an agent finishes a turn. Kept gentle and low-pitched so repeated completions stay calm rather than jarring."
+          control={
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  playTaskCompletionChime(
+                    settings.taskCompletionSoundVolume > 0
+                      ? settings.taskCompletionSoundVolume
+                      : DEFAULT_TASK_COMPLETION_SOUND_VOLUME,
+                  )
+                }
+              >
+                <Volume2Icon aria-hidden className="size-3.5" />
+                Preview
+              </Button>
+              <Switch
+                checked={settings.taskCompletionSound}
+                onCheckedChange={(checked) =>
+                  updateSettings({ taskCompletionSound: Boolean(checked) })
+                }
+                aria-label="Task completion sound"
+              />
+            </div>
+          }
+        />
+
+        {settings.taskCompletionSound ? (
+          <>
+            <SettingsRow
+              title="Play completion sound"
+              description="Play after the completion checkmark stays visible for 5 seconds. Choose whether to include the open chat."
+              resetAction={
+                settings.taskCompletionSoundWhen !== DEFAULT_TASK_COMPLETION_SOUND_WHEN ? (
+                  <SettingResetButton
+                    label="play completion sound"
+                    onClick={() =>
+                      updateSettings({
+                        taskCompletionSoundWhen: DEFAULT_TASK_COMPLETION_SOUND_WHEN,
+                      })
+                    }
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={settings.taskCompletionSoundWhen}
+                  onValueChange={(value) => {
+                    if (value === "always" || value === "background") {
+                      updateSettings({ taskCompletionSoundWhen: value as TaskCompletionSoundWhen });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    className="w-44"
+                    aria-label="Play completion sound"
+                    data-testid="settings-task-completion-sound-when"
+                  >
+                    <SelectValue>
+                      {settings.taskCompletionSoundWhen === "background"
+                        ? "Only in background"
+                        : "Always"}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup alignItemWithTrigger={false}>
+                    <SelectItem value="always">Always</SelectItem>
+                    <SelectItem value="background">Only in background</SelectItem>
+                  </SelectPopup>
+                </Select>
+              }
+            />
+
+            <SettingsRow
+              title="Completion sound volume"
+              description="How loud the task completion chime plays on this device."
+              resetAction={
+                settings.taskCompletionSoundVolume !== DEFAULT_TASK_COMPLETION_SOUND_VOLUME ? (
+                  <SettingResetButton
+                    label="completion sound volume"
+                    onClick={() =>
+                      updateSettings({
+                        taskCompletionSoundVolume: DEFAULT_TASK_COMPLETION_SOUND_VOLUME,
+                      })
+                    }
+                  />
+                ) : null
+              }
+              control={
+                <div className="flex w-full items-center gap-3 sm:w-52">
+                  <output
+                    className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
+                    htmlFor="task-completion-sound-volume"
+                  >
+                    {settings.taskCompletionSoundVolume}%
+                  </output>
+                  <input
+                    aria-label="Completion sound volume"
+                    className="glass-opacity-slider min-w-0 flex-1"
+                    id="task-completion-sound-volume"
+                    max={MAX_SOUND_CUE_VOLUME}
+                    min={MIN_SOUND_CUE_VOLUME}
+                    onChange={(event) => {
+                      const taskCompletionSoundVolume = Number(event.currentTarget.value);
+                      if (
+                        Number.isInteger(taskCompletionSoundVolume) &&
+                        taskCompletionSoundVolume >= MIN_SOUND_CUE_VOLUME &&
+                        taskCompletionSoundVolume <= MAX_SOUND_CUE_VOLUME
+                      ) {
+                        updateSettings({ taskCompletionSoundVolume });
+                      }
+                    }}
+                    onPointerUp={() => {
+                      if (settings.taskCompletionSoundVolume > 0) {
+                        playTaskCompletionChime(settings.taskCompletionSoundVolume);
+                      }
+                    }}
+                    step={5}
+                    style={taskCompletionSoundVolumeSliderStyle}
+                    type="range"
+                    value={settings.taskCompletionSoundVolume}
+                  />
+                </div>
+              }
+            />
+          </>
+        ) : null}
+
         <SettingsRow
           title="Sound cues"
           description="Short tones marking what voice features are doing: the microphone opening, your turn being accepted, waiting on an answer, and the session losing its hearing. One switch covers the voice orchestrator and push-to-talk dictation — they speak the same vocabulary."
@@ -1215,6 +1397,99 @@ export function StorageSettingsPanel() {
   );
 }
 
+function DesktopLaunchAtStartupSection() {
+  const launchStateResult = useAtomValue(desktopLaunchAtStartupStateAtom);
+  const [updating, setUpdating] = useState(false);
+  const [latestState, setLatestState] = useState<DesktopLaunchAtStartupState | null>(null);
+
+  useEffect(() => {
+    const handleFocus = () => {
+      refreshDesktopLaunchAtStartupState();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, []);
+
+  const loadedState = launchStateResult._tag === "Success" ? launchStateResult.value : null;
+  const state = latestState ?? loadedState;
+
+  useEffect(() => {
+    if (loadedState) {
+      setLatestState(loadedState);
+    }
+  }, [loadedState]);
+
+  if (state?.unavailableReason === "unsupported-platform") {
+    return null;
+  }
+
+  const isLoading = state === null && launchStateResult.waiting;
+  const isDisabled = updating || isLoading || (state !== null && !state.supported);
+  const checked = state?.enabled === true;
+
+  let description = "Automatically start Solla Code when you sign in to this computer.";
+  if (state && !state.supported && state.unavailableReason === "packaged-only") {
+    description =
+      "Available in the installed Solla Code desktop app (disabled in development builds).";
+  } else if (state?.disabledBySystem) {
+    description =
+      "Blocked by system startup settings (Windows Startup Apps or macOS Login Items). Turn this on to re-enable it, or approve Solla Code in your system settings.";
+  }
+
+  const handleToggle = async (nextEnabled: boolean) => {
+    const setLaunchAtStartupEnabled = window.desktopBridge?.setLaunchAtStartupEnabled;
+    if (!setLaunchAtStartupEnabled || updating) return;
+    setUpdating(true);
+    try {
+      const updated = await setLaunchAtStartupEnabled(nextEnabled);
+      setLatestState(updated);
+      refreshDesktopLaunchAtStartupState();
+      if (nextEnabled && updated.disabledBySystem) {
+        toastManager.add({
+          type: "info",
+          title: "Approve in system settings",
+          description:
+            "Solla Code registered for login, but your OS requires approval in Startup Apps / Login Items.",
+        });
+      }
+    } catch (error) {
+      refreshDesktopLaunchAtStartupState();
+      toastManager.add({
+        type: "error",
+        title: "Couldn't update launch at startup",
+        description:
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : "The operating system rejected the startup change.",
+      });
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  return (
+    <SettingsSection title="Desktop">
+      <SettingsRow
+        id="setting-launch-at-startup"
+        title="Launch at startup"
+        description={description}
+        control={
+          <Switch
+            checked={checked}
+            disabled={isDisabled}
+            onCheckedChange={(value) => {
+              void handleToggle(Boolean(value));
+            }}
+            aria-label="Launch Solla Code at startup"
+          />
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function GeneralSettingsPanel() {
   return (
     <SettingsPageContainer>
@@ -1388,6 +1663,18 @@ function GeneralSettingsSections({
         />
 
         <SettingsRow
+          title="Solla skills"
+          description="Gives new Claude sessions three skills: verify before done (runs the project's own tests, typecheck, and lint), fresh-eyes review of a larger diff, and plan first for multi-file changes. Only their names and descriptions sit in context until Claude uses one. On by default."
+          control={
+            <Switch
+              checked={settings.sollaSkills}
+              onCheckedChange={(checked) => updateSettings({ sollaSkills: Boolean(checked) })}
+              aria-label="Give Claude the Solla skills"
+            />
+          }
+        />
+
+        <SettingsRow
           title="Token Optimizer"
           description="Fable 5 only. For new Claude sessions, when the measured ROI is positive, converts repeated bulk context such as tool documentation, large tool results, and older history into dense image pages. Your prompt, recent turns, and exact-value factsheet remain text. Off by default."
           control={
@@ -1398,6 +1685,38 @@ function GeneralSettingsSections({
               }
               aria-label="Enable the Token Optimizer"
             />
+          }
+        />
+
+        <SettingsRow
+          title="Idle Claude chats"
+          description="Claude keeps a chat cheap to re-read for about an hour after its last reply on a subscription, and five minutes on an API key. After that, the next message re-sends the whole history at full price. For chats over 200,000 tokens, Solla can compact the history when you come back, or a few minutes before the hour is up, while reading it back is still cheap. The transcript you see is never shortened."
+          control={
+            <Select
+              value={settings.claudeIdleCompaction}
+              onValueChange={(value) => {
+                if (value === "onReturn" || value === "beforeCacheExpires" || value === "off") {
+                  updateSettings({ claudeIdleCompaction: value });
+                }
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-64" aria-label="Idle Claude chats">
+                <SelectValue>
+                  {CLAUDE_IDLE_COMPACTION_LABELS[settings.claudeIdleCompaction]}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem hideIndicator value="onReturn">
+                  {CLAUDE_IDLE_COMPACTION_LABELS.onReturn}
+                </SelectItem>
+                <SelectItem hideIndicator value="beforeCacheExpires">
+                  {CLAUDE_IDLE_COMPACTION_LABELS.beforeCacheExpires}
+                </SelectItem>
+                <SelectItem hideIndicator value="off">
+                  {CLAUDE_IDLE_COMPACTION_LABELS.off}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
           }
         />
       </SettingsSection>
@@ -1663,6 +1982,7 @@ function GeneralSettingsSections({
 
   return (
     <>
+      {hasDesktopLaunchAtStartupBridge() ? <DesktopLaunchAtStartupSection /> : null}
       <SettingsSection title="Threads">
         <SettingsRow
           title="New threads"
@@ -1768,6 +2088,76 @@ function GeneralSettingsSections({
         />
 
         <SettingsRow
+          title="Agent mode answers for you"
+          description="In a chat in Agent mode, pick the recommended answer to the agent's questions after 30 seconds, and approve its actions. Hovering over or working on a question pauses its countdown. Off: they wait for you, as in other modes."
+          resetAction={
+            settings.agentModeAnswers !== DEFAULT_UNIFIED_SETTINGS.agentModeAnswers ? (
+              <SettingResetButton
+                label="Agent mode answers"
+                onClick={() =>
+                  updateSettings({ agentModeAnswers: DEFAULT_UNIFIED_SETTINGS.agentModeAnswers })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.agentModeAnswers}
+              onCheckedChange={(checked) => updateSettings({ agentModeAnswers: Boolean(checked) })}
+              aria-label="Agent mode answers for you"
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Agent mode auto-ships"
+          description="In a chat in Agent mode, automatically approve Ship it deploy actions instead of pausing for confirmation. Off: Agent mode shows the Ship it button and waits for you to confirm."
+          resetAction={
+            settings.agentModeAutoShip !== DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip ? (
+              <SettingResetButton
+                label="Agent mode auto-ships"
+                onClick={() =>
+                  updateSettings({ agentModeAutoShip: DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.agentModeAutoShip}
+              onCheckedChange={(checked) => updateSettings({ agentModeAutoShip: Boolean(checked) })}
+              aria-label="Agent mode auto-ships"
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Start chats in Agent mode"
+          description="Side chats, delegated work, and call work chats that Solla starts on its own begin in Agent mode. Off: they begin in Default mode."
+          resetAction={
+            settings.startChatsInAgentMode !== DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode ? (
+              <SettingResetButton
+                label="Start chats in Agent mode"
+                onClick={() =>
+                  updateSettings({
+                    startChatsInAgentMode: DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.startChatsInAgentMode}
+              onCheckedChange={(checked) =>
+                updateSettings({ startChatsInAgentMode: Boolean(checked) })
+              }
+              aria-label="Start chats in Agent mode"
+            />
+          }
+        />
+
+        <SettingsRow
           title="Auto-open task panel"
           description="Open the right-side plan and task panel automatically when steps appear."
           resetAction={
@@ -1789,6 +2179,33 @@ function GeneralSettingsSections({
                 updateSettings({ autoOpenPlanSidebar: Boolean(checked) })
               }
               aria-label="Open the task panel automatically"
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Suggest follow-ups"
+          description="After an agent replies, draft your likely next message in your own style. It appears as faded text in the composer; press Tab to use it. Uses a fast model from the chat's provider when available (falling back to the Utility AI model), at most once per reply."
+          resetAction={
+            settings.followUpSuggestionsEnabled !==
+            DEFAULT_UNIFIED_SETTINGS.followUpSuggestionsEnabled ? (
+              <SettingResetButton
+                label="suggest follow-ups"
+                onClick={() =>
+                  updateSettings({
+                    followUpSuggestionsEnabled: DEFAULT_UNIFIED_SETTINGS.followUpSuggestionsEnabled,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.followUpSuggestionsEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ followUpSuggestionsEnabled: Boolean(checked) })
+              }
+              aria-label="Suggest follow-up messages"
             />
           }
         />
@@ -2172,7 +2589,7 @@ export function ProviderSettingsPanel() {
       // Only the identity is used, and install targets a provider that is not
       // an update candidate by construction (it has no version to compare).
       candidate: Pick<ServerProvider, "driver" | "instanceId">,
-      action: "update" | "install" = "update",
+      action: "update" | "install" | "uninstall" = "update",
     ) => {
       if (!primaryEnvironment) return;
       await runMaintenanceRequest(candidate.driver, async () => {
@@ -2273,6 +2690,14 @@ export function ProviderSettingsPanel() {
         isDefault: defaultSlotIdsBySource.has(String(id)),
       });
     }
+  }
+
+  const driverInstalledSet = new Set<ProviderDriverKind>(
+    serverProviders.filter((provider) => provider.installed).map((provider) => provider.driver),
+  );
+  const instanceCountByDriver = new Map<ProviderDriverKind, number>();
+  for (const row of rows) {
+    instanceCountByDriver.set(row.driver, (instanceCountByDriver.get(row.driver) ?? 0) + 1);
   }
 
   const updateProviderInstance = (
@@ -2425,162 +2850,184 @@ export function ProviderSettingsPanel() {
           </div>
         }
       >
-        <p className="mb-5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
           Connect an AI account to start coding. Install a provider if needed, then sign in with
           your existing account. Solla Code does not require a separate account.
         </p>
-        {rows.map((row) => {
-          const driverOption = getDriverOption(row.driver);
-          const liveProvider = serverProviders.find(
-            (candidate) => candidate.instanceId === row.instanceId,
-          );
-          const updateCandidate = liveProvider
-            ? providerUpdateCandidateByInstanceId.get(liveProvider.instanceId)
-            : undefined;
-          const isDriverUpdateRunning =
-            updateCandidate !== undefined &&
-            (updatingProviderDrivers.has(updateCandidate.driver) ||
-              serverProviders.some(
-                (provider) =>
-                  provider.driver === updateCandidate.driver && isProviderUpdateActive(provider),
-              ));
-          const showInlineUpdateButton =
-            updateCandidate !== undefined &&
-            hasOneClickUpdateProviderCandidate(updateCandidate, serverProviders);
-          const canRunInlineUpdate =
-            updateCandidate !== undefined &&
-            canOneClickUpdateProviderCandidate(updateCandidate, serverProviders) &&
-            !updatingProviderDrivers.has(updateCandidate.driver);
-          const modelPreferences = settings.providerModelPreferences?.[row.instanceId] ?? {
-            hiddenModels: [],
-            modelOrder: [],
-          };
-          const favoriteModels = Arr.filterMap(settings.favorites ?? [], (favorite) =>
-            favorite.provider === row.instanceId ? Result.succeed(favorite.model) : Result.failVoid,
-          );
-          const resetLabel = driverOption?.label ?? String(row.driver);
-          const headerAction =
-            row.isDefault && row.isDirty ? (
-              <SettingResetButton
-                label={`${resetLabel} provider settings`}
-                onClick={() => resetDefaultInstance(row.driver)}
-              />
-            ) : null;
-          const providerUsageSummary = providerUsageSummaryByInstanceId.get(row.instanceId);
-          const providerUsageRefreshState =
-            providerUsageRefreshStates[String(row.instanceId)] ?? IDLE_PROVIDER_USAGE_REFRESH_STATE;
-          const providerDisplayName =
-            row.instance.displayName?.trim() ||
-            driverOption?.label ||
-            liveProvider?.displayName?.trim() ||
-            String(row.driver);
-          return (
-            <ProviderInstanceCard
-              key={row.instanceId}
-              instanceId={row.instanceId}
-              instance={row.instance}
-              apiKeyAccounts={
-                row.driver === "deepcode" && primaryEnvironment ? (
-                  <ProviderApiKeyAccountsSettings
-                    environmentId={primaryEnvironment.environmentId}
-                    instanceId={row.instanceId}
-                  />
-                ) : undefined
-              }
-              driverOption={driverOption}
-              liveProvider={liveProvider}
-              isExpanded={openInstanceDetails[row.instanceId] ?? false}
-              onExpandedChange={(open) =>
-                setOpenInstanceDetails((existing) => ({
-                  ...existing,
-                  [row.instanceId]: open,
-                }))
-              }
-              onUpdate={(next) => {
-                const wasEnabled = row.instance.enabled ?? true;
-                const isDisabling = next.enabled === false && wasEnabled;
-                const shouldClearTextGen = isDisabling && textGenInstanceId === row.instanceId;
-                if (shouldClearTextGen) {
-                  updateProviderInstance(row, next, {
-                    textGenerationModelSelection:
-                      DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
-                  });
-                } else {
-                  updateProviderInstance(row, next);
-                }
-              }}
-              onDelete={row.isDefault ? undefined : () => deleteProviderInstance(row.instanceId)}
-              headerAction={headerAction}
-              hiddenModels={modelPreferences.hiddenModels}
-              favoriteModels={favoriteModels}
-              modelOrder={modelPreferences.modelOrder}
-              onHiddenModelsChange={(hiddenModels) =>
-                updateProviderModelPreferences(row.instanceId, {
-                  ...modelPreferences,
-                  hiddenModels,
-                })
-              }
-              onFavoriteModelsChange={(favoriteModels) =>
-                updateProviderFavoriteModels(row.instanceId, favoriteModels)
-              }
-              onModelOrderChange={(modelOrder) =>
-                updateProviderModelPreferences(row.instanceId, {
-                  ...modelPreferences,
-                  modelOrder,
-                })
-              }
-              onRunUpdate={
-                showInlineUpdateButton && updateCandidate
-                  ? () => {
-                      if (!canRunInlineUpdate) {
-                        return;
-                      }
-                      void runProviderUpdate(updateCandidate);
-                    }
-                  : undefined
-              }
-              isUpdating={showInlineUpdateButton ? isDriverUpdateRunning : undefined}
-              onRunInstall={
-                liveProvider && !liveProvider.installed
-                  ? () => {
-                      if (updatingProviderDrivers.has(row.driver)) return;
-                      void runProviderUpdate(
-                        { driver: row.driver, instanceId: row.instanceId },
-                        "install",
-                      );
-                    }
-                  : undefined
-              }
-              isInstalling={
-                updatingProviderDrivers.has(row.driver) || isProviderInstallActive(liveProvider)
-              }
-              usageBadge={<ProviderUsageBadge summary={providerUsageSummary} />}
-              usage={
-                row.instance.enabled !== false &&
-                shouldShowProviderSettingsUsage(row.driver, providerUsageSummary) ? (
-                  <>
-                    <ProviderSettingsUsage
-                      displayName={providerDisplayName}
-                      driverKind={row.driver}
-                      provider={liveProvider}
-                      summary={providerUsageSummary}
-                      refreshState={providerUsageRefreshState}
-                      onRefresh={
-                        liveProvider ? () => requestProviderUsageRefresh(liveProvider) : undefined
-                      }
-                      {...(liveProvider
-                        ? {
-                            onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
-                              redeemProviderUsageReset(liveProvider, creditId, idempotencyKey),
-                          }
-                        : {})}
+        <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card">
+          {rows.map((row) => {
+            const driverOption = getDriverOption(row.driver);
+            const liveProvider = serverProviders.find(
+              (candidate) => candidate.instanceId === row.instanceId,
+            );
+            const updateCandidate = liveProvider
+              ? providerUpdateCandidateByInstanceId.get(liveProvider.instanceId)
+              : undefined;
+            const isDriverUpdateRunning =
+              updateCandidate !== undefined &&
+              (updatingProviderDrivers.has(updateCandidate.driver) ||
+                serverProviders.some(
+                  (provider) =>
+                    provider.driver === updateCandidate.driver && isProviderUpdateActive(provider),
+                ));
+            const showInlineUpdateButton =
+              updateCandidate !== undefined &&
+              hasOneClickUpdateProviderCandidate(updateCandidate, serverProviders);
+            const canRunInlineUpdate =
+              updateCandidate !== undefined &&
+              canOneClickUpdateProviderCandidate(updateCandidate, serverProviders) &&
+              !updatingProviderDrivers.has(updateCandidate.driver);
+            const modelPreferences = settings.providerModelPreferences?.[row.instanceId] ?? {
+              hiddenModels: [],
+              modelOrder: [],
+            };
+            const favoriteModels = Arr.filterMap(settings.favorites ?? [], (favorite) =>
+              favorite.provider === row.instanceId
+                ? Result.succeed(favorite.model)
+                : Result.failVoid,
+            );
+            const resetLabel = driverOption?.label ?? String(row.driver);
+            const headerAction =
+              row.isDefault && row.isDirty ? (
+                <SettingResetButton
+                  label={`${resetLabel} provider settings`}
+                  onClick={() => resetDefaultInstance(row.driver)}
+                />
+              ) : null;
+            const providerUsageSummary = providerUsageSummaryByInstanceId.get(row.instanceId);
+            const providerUsageRefreshState =
+              providerUsageRefreshStates[String(row.instanceId)] ??
+              IDLE_PROVIDER_USAGE_REFRESH_STATE;
+            const providerDisplayName =
+              row.instance.displayName?.trim() ||
+              driverOption?.label ||
+              liveProvider?.displayName?.trim() ||
+              String(row.driver);
+            return (
+              <ProviderInstanceCard
+                key={row.instanceId}
+                instanceId={row.instanceId}
+                instance={row.instance}
+                apiKeyAccounts={
+                  row.driver === "deepcode" && primaryEnvironment ? (
+                    <ProviderApiKeyAccountsSettings
+                      environmentId={primaryEnvironment.environmentId}
+                      instanceId={row.instanceId}
                     />
-                  </>
-                ) : undefined
-              }
-            />
-          );
-        })}
+                  ) : undefined
+                }
+                driverOption={driverOption}
+                liveProvider={liveProvider}
+                isExpanded={openInstanceDetails[row.instanceId] ?? false}
+                onExpandedChange={(open) =>
+                  setOpenInstanceDetails((existing) => ({
+                    ...existing,
+                    [row.instanceId]: open,
+                  }))
+                }
+                onUpdate={(next) => {
+                  const wasEnabled = row.instance.enabled ?? true;
+                  const isDisabling = next.enabled === false && wasEnabled;
+                  const shouldClearTextGen = isDisabling && textGenInstanceId === row.instanceId;
+                  if (shouldClearTextGen) {
+                    updateProviderInstance(row, next, {
+                      textGenerationModelSelection:
+                        DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+                    });
+                  } else {
+                    updateProviderInstance(row, next);
+                  }
+                }}
+                onDelete={row.isDefault ? undefined : () => deleteProviderInstance(row.instanceId)}
+                headerAction={headerAction}
+                hiddenModels={modelPreferences.hiddenModels}
+                favoriteModels={favoriteModels}
+                modelOrder={modelPreferences.modelOrder}
+                onHiddenModelsChange={(hiddenModels) =>
+                  updateProviderModelPreferences(row.instanceId, {
+                    ...modelPreferences,
+                    hiddenModels,
+                  })
+                }
+                onFavoriteModelsChange={(favoriteModels) =>
+                  updateProviderFavoriteModels(row.instanceId, favoriteModels)
+                }
+                onModelOrderChange={(modelOrder) =>
+                  updateProviderModelPreferences(row.instanceId, {
+                    ...modelPreferences,
+                    modelOrder,
+                  })
+                }
+                onRunUpdate={
+                  showInlineUpdateButton && updateCandidate
+                    ? () => {
+                        if (!canRunInlineUpdate) {
+                          return;
+                        }
+                        void runProviderUpdate(updateCandidate);
+                      }
+                    : undefined
+                }
+                isUpdating={showInlineUpdateButton ? isDriverUpdateRunning : undefined}
+                onRunInstall={
+                  liveProvider && !liveProvider.installed && !driverInstalledSet.has(row.driver)
+                    ? () => {
+                        if (updatingProviderDrivers.has(row.driver)) return;
+                        void runProviderUpdate(
+                          { driver: row.driver, instanceId: row.instanceId },
+                          "install",
+                        );
+                      }
+                    : undefined
+                }
+                isInstalling={
+                  updatingProviderDrivers.has(row.driver) || isProviderInstallActive(liveProvider)
+                }
+                onRunUninstall={
+                  liveProvider?.installed
+                    ? () => {
+                        if (updatingProviderDrivers.has(row.driver)) return;
+                        void runProviderUpdate(
+                          { driver: row.driver, instanceId: row.instanceId },
+                          "uninstall",
+                        );
+                      }
+                    : undefined
+                }
+                isUninstalling={
+                  updatingProviderDrivers.has(row.driver) || isProviderUninstallActive(liveProvider)
+                }
+                hostLabel={primaryEnvironment?.label ?? null}
+                driverInstalled={driverInstalledSet.has(row.driver)}
+                sharedAccountCount={instanceCountByDriver.get(row.driver) ?? 1}
+                usageBadge={<ProviderUsageBadge summary={providerUsageSummary} />}
+                usage={
+                  row.instance.enabled !== false &&
+                  shouldShowProviderSettingsUsage(row.driver, providerUsageSummary) ? (
+                    <>
+                      <ProviderSettingsUsage
+                        displayName={providerDisplayName}
+                        driverKind={row.driver}
+                        provider={liveProvider}
+                        summary={providerUsageSummary}
+                        refreshState={providerUsageRefreshState}
+                        onRefresh={
+                          liveProvider ? () => requestProviderUsageRefresh(liveProvider) : undefined
+                        }
+                        {...(liveProvider
+                          ? {
+                              onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
+                                redeemProviderUsageReset(liveProvider, creditId, idempotencyKey),
+                            }
+                          : {})}
+                      />
+                    </>
+                  ) : undefined
+                }
+              />
+            );
+          })}
+        </div>
         <SettingsRow
           title={
             <span className="inline-flex items-center gap-1.5">
@@ -2689,6 +3136,7 @@ export function ProviderSettingsPanel() {
         <AddProviderInstanceDialog open onOpenChange={setIsAddInstanceDialogOpen} />
       ) : null}
       <GeneralSettingsSections view="models" />
+      <ThreadProviderAssignments />
     </SettingsPageContainer>
   );
 }
@@ -2839,26 +3287,30 @@ export function ArchivedThreadsPanel() {
       const problems: string[] = [];
       for (const group of plan) {
         const capabilities = serverConfigs.get(group.environmentId)?.environment.capabilities;
-        if (capabilities?.archivedThreadBulkDelete === true) {
-          // One request; the server deletes what was shown without queuing
-          // a command per chat in this window first.
-          const result = await deleteArchivedThreadsInBulk({
-            environmentId: group.environmentId,
-            input: { archivedBefore: group.archivedBefore },
-          });
-          if (result._tag === "Success") {
-            deleted += result.value.deleted;
-            if (result.value.skipped > 0) {
+        if (capabilities?.archivedThreadBulkDeleteSnapshot === true) {
+          let skipped = 0;
+          const threadIds = group.threads.map((thread) => thread.threadId);
+          for (const batch of Arr.chunksOf(threadIds, ARCHIVED_THREAD_DELETE_BATCH_SIZE)) {
+            const result = await deleteArchivedThreadsInBulk({
+              environmentId: group.environmentId,
+              input: { snapshotSequence: group.snapshotSequence, threadIds: batch },
+            });
+            if (result._tag === "Success") {
+              deleted += result.value.deleted;
+              skipped += result.value.skipped;
+            } else {
               problems.push(
-                `${result.value.skipped} changed during the cleanup and stayed in the archive.`,
+                describeArchiveCleanupFailure(
+                  isAtomCommandInterrupted(result),
+                  squashAtomCommandFailure(result),
+                ),
               );
+              break;
             }
-          } else {
+          }
+          if (skipped > 0) {
             problems.push(
-              describeArchiveCleanupFailure(
-                isAtomCommandInterrupted(result),
-                squashAtomCommandFailure(result),
-              ),
+              `${skipped} could not be deleted because they changed after the archive was loaded.`,
             );
           }
           continue;

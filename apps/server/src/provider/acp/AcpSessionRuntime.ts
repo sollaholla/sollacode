@@ -37,6 +37,7 @@ import {
   type AcpSessionModeState,
   type AcpToolCallState,
 } from "./AcpRuntimeModel.ts";
+import { SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
 
 function formatConfigOptionValue(value: string | boolean): string {
   return JSON.stringify(value);
@@ -112,6 +113,11 @@ export interface AcpSpawnInput {
 
 export interface AcpSessionRuntimeOptions {
   readonly spawn: AcpSpawnInput;
+  /**
+   * The chat this process works for. Set as `SOLLA_THREAD_ID` on top of the
+   * spawn environment, so servers the agent starts can be traced back to it.
+   */
+  readonly sollaThreadId?: string;
   readonly cwd: string;
   readonly resumeSessionId?: string;
   readonly forkSessionId?: string;
@@ -474,16 +480,21 @@ export const make = (
         ),
       );
 
+    // `extendEnv` keeps everything the process inherited, so the tag adds to
+    // the environment instead of replacing it.
+    const spawnEnv = options.sollaThreadId
+      ? { ...options.spawn.env, [SOLLA_THREAD_ENV]: options.sollaThreadId }
+      : options.spawn.env;
     const spawnCommand = yield* resolveSpawnCommand(
       options.spawn.command,
       options.spawn.args,
-      options.spawn.env ? { env: options.spawn.env, extendEnv: true } : {},
+      spawnEnv ? { env: spawnEnv, extendEnv: true } : {},
     );
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
-          ...(options.spawn.env ? { env: options.spawn.env, extendEnv: true } : {}),
+          ...(spawnEnv ? { env: spawnEnv, extendEnv: true } : {}),
           ...(options.spawn.forceKillAfter !== undefined
             ? { forceKillAfter: options.spawn.forceKillAfter }
             : {}),

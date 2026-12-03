@@ -1,8 +1,8 @@
 # Simulators and emulators
 
 Solla Code shows iOS simulators and Android emulators running on the computer running Solla Code,
-live, inside the browser panel. Click, drag, scroll, and type to use them, from that computer or
-from a connected phone.
+live, in their own dedicated **Simulator** right-panel surface. Click, drag, scroll, and type to
+use them, from that computer or from a connected phone.
 
 ## What you need
 
@@ -14,14 +14,18 @@ from a connected phone.
 
 When a tool is missing, **Settings → Simulators** says what to install instead of the device list.
 
-## Open a device
+## Open a simulator
 
-1. Open the browser panel in any chat and start a new tab.
-2. Under **Simulators**, select a simulator or emulator. Running devices are listed first.
+1. Open the right panel in any chat and choose **Simulator** from the **Open a surface** launcher,
+   the `+` tab menu, the split-pane menu, or **Open Simulator** in the Command Palette (`⌘K`).
+2. Select a simulator or emulator from the list. Running devices are listed first.
 3. The device starts if it is off. A brand-new simulator's first start can take about a minute.
 
-The tab then shows the device screen:
+The **Simulator** tab stays separate from **Browser** tabs (with its own device toolbar instead of
+a web URL bar or DevTools) and shows the live device screen:
 
+- Use **Switch** to choose another simulator, **Reload** to refresh the stream, **Shut down** to
+  power off the device, or **Manage** to jump to **Settings → Simulators**.
 - **iPhone and iPad** use serve-sim's viewer, with Home, screenshot, rotate, and the hardware
   buttons along the frame.
 - **Android** shows the screen with Back, Home, and Recent apps, plus rotate, volume, and power.
@@ -30,8 +34,7 @@ The tab then shows the device screen:
   shows, so mouse clicks behave like a finger.
 
 The device list appears for the computer the app is connected to first (its primary
-environment). Live views are served only on that computer's own network interface; phones and
-other browsers see them through the browser panel, as with any other tab.
+environment). Live views are streamed from that computer to any connected browser or phone client.
 
 ## Manage devices
 
@@ -49,10 +52,10 @@ Select **Add simulator** to create one:
 
 **Remove** deletes the simulator or emulator and every app and file on it, after you confirm.
 
-Simulators and emulators keep running when Solla Code restarts. Shut them down from Settings →
-Devices, or from Xcode or Android Studio.
+Simulators and emulators keep running when Solla Code restarts. Shut them down from the Simulator
+toolbar, **Settings → Simulators**, or from Xcode / Android Studio.
 
 ## Mobile app
 
-The mobile app does not list devices. Open one from the desktop or web app, then watch and control
-it from the phone through that chat's browser panel.
+The mobile app does not list local devices. Open a simulator from the desktop or web app, then
+watch and control it live from the phone.

@@ -39,6 +39,39 @@ describe("resolvePreviewTabAgentIndicator", () => {
   });
 });
 
+describe("explicit tab control in the tab strip", () => {
+  it("never badges a tab the person has taken over", () => {
+    expect(
+      resolvePreviewTabAgentIndicator({ controller: "agent", agentActive: true }, "user"),
+    ).toBeNull();
+  });
+
+  it("badges an agent-controlled tab between commands, with or without a desktop report", () => {
+    expect(
+      resolvePreviewTabAgentIndicator({ controller: "none", agentActive: false }, "agent"),
+    ).toBe("agent");
+    expect(resolvePreviewTabAgentIndicator(undefined, "agent")).toBe("agent");
+  });
+
+  it("never badges a tab whose server snapshot reports no active controller", () => {
+    expect(
+      resolvePreviewTabAgentIndicator({ controller: "agent", agentActive: true }, "none"),
+    ).toBeNull();
+    expect(
+      resolvePreviewTabAgentIndicator({ controller: "none", agentActive: true }, "none"),
+    ).toBeNull();
+  });
+
+  it("still says the agent is waiting on the person's typing", () => {
+    expect(
+      resolvePreviewTabAgentIndicator(
+        { controller: "waiting-for-user", agentActive: true },
+        "agent",
+      ),
+    ).toBe("waiting");
+  });
+});
+
 describe("remote agent control", () => {
   it("round-trips the desktop's badge through the server to a remote tab strip", () => {
     for (const overlay of [

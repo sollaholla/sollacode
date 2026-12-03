@@ -77,6 +77,29 @@ describe("ServerSettings Token Optimizer", () => {
   });
 });
 
+describe("ServerSettings idle Claude chats", () => {
+  it("compacts on return by default and keeps no chat at full history", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.claudeIdleCompaction).toBe("onReturn");
+    expect(settings.claudeIdleCompactionKeptThreadIds).toEqual([]);
+  });
+
+  it("accepts each mode and a kept-chat list, and nothing else", () => {
+    expect(
+      decodeServerSettingsPatch({ claudeIdleCompaction: "beforeCacheExpires" })
+        .claudeIdleCompaction,
+    ).toBe("beforeCacheExpires");
+    expect(decodeServerSettingsPatch({ claudeIdleCompaction: "off" }).claudeIdleCompaction).toBe(
+      "off",
+    );
+    expect(
+      decodeServerSettingsPatch({ claudeIdleCompactionKeptThreadIds: ["thread-1"] })
+        .claudeIdleCompactionKeptThreadIds,
+    ).toEqual(["thread-1"]);
+    expect(() => decodeServerSettingsPatch({ claudeIdleCompaction: "always" })).toThrow();
+  });
+});
+
 describe("ServerSettings attachment retention", () => {
   it("defaults disposable storage cleanup on and supports disabling it", () => {
     expect(decodeServerSettings({}).automaticStorageCleanupEnabled).toBe(true);

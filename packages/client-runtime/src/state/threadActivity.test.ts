@@ -1,15 +1,33 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import type { EnvironmentThreadShell } from "./models.ts";
 import {
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   classifyThreadPause,
   describeThreadPause,
+  findUsageLockedSwitchTargets,
   isSideChatSessionPreparing,
   isThreadSessionWorking,
+  isThreadUsageLocked,
+  isUsageLockedPauseReason,
   canResumeFailedThreadSession,
   otherThreadsPausedOn,
+  otherUsageLockedThreads,
   describeRunningBackgroundTasks,
   liveBackgroundTasks,
+  describeFoldedThought,
+  shouldRenderActivityOutputAsMarkdown,
+  shouldShowToolOutputPreview,
+  stripInlineMarkdownPreview,
+  thoughtExcerpt,
 } from "./threadActivity.ts";
 
 describe("reasoning status placeholders", () => {
@@ -268,12 +286,482 @@ describe("otherThreadsPausedOn", () => {
     ).toEqual([]);
   });
 
-  it("leaves a chat the person stopped themselves", () => {
+  it("leaves a chat the person stopped cleanly while still including reaped paused chats", () => {
     expect(
       otherThreadsPausedOn(
-        [thread("stopped", { session: { status: "stopped", lastError: "Stopped" } })],
+        [
+          thread("clean-stop", {
+            session: { status: "stopped", activeTurnId: null, lastError: null },
+          }),
+          thread("reaped-pause", {
+            session: { status: "stopped", activeTurnId: null, lastError: "You hit your limit" },
+          }),
+        ],
         paused,
+      ).map(({ id }) => id),
+    ).toEqual(["reaped-pause"]);
+  });
+
+  it("matches every paused model on the same provider instance when model is omitted", () => {
+    expect(
+      otherThreadsPausedOn(
+        [
+          thread("here"),
+          thread("sonnet", { modelSelection: { instanceId: "claude", model: "sonnet" } }),
+          thread("reaped-haiku", {
+            modelSelection: { instanceId: "claude", model: "haiku" },
+            session: { status: "stopped", activeTurnId: null, lastError: "You hit your limit" },
+          }),
+          thread("other-account", { modelSelection: { instanceId: "claude_2", model: "opus" } }),
+        ],
+        { threadId: "here", instanceId: "claude" },
+      ).map(({ id }) => id),
+    ).toEqual(["sonnet", "reaped-haiku"]);
+  });
+});
+
+describe("otherUsageLockedThreads", () => {
+  const thread = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    archivedAt: null,
+    modelSelection: { instanceId: "claude_2", model: "claude-opus-5-5" },
+    session: {
+      status: "error",
+      activeTurnId: null,
+      lastError: "You've hit your usage limit",
+      providerInstanceId: "claude_2",
+    },
+    pendingWork: null,
+    ...overrides,
+  });
+
+  it("identifies usage-limit and out-of-credits pauses as usage locked, including reaped sessions", () => {
+    expect(isUsageLockedPauseReason("usage-limit")).toBe(true);
+    expect(isUsageLockedPauseReason("out-of-credits")).toBe(true);
+    expect(isUsageLockedPauseReason("provider-unavailable")).toBe(false);
+    expect(isUsageLockedPauseReason("signed-out")).toBe(false);
+    expect(isThreadUsageLocked(thread("a"))).toBe(true);
+    expect(
+      isThreadUsageLocked(
+        thread("reaped", {
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            lastError: "You've hit your weekly limit · resets Dec 5 · out of usage credits",
+          },
+        }),
       ),
-    ).toEqual([]);
+    ).toBe(true);
+    expect(
+      isThreadUsageLocked(
+        thread("clean-stop", {
+          session: { status: "stopped", activeTurnId: null, lastError: null },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isThreadUsageLocked(
+        thread("billing", {
+          session: { status: "error", activeTurnId: null, lastError: "HTTP 402 Payment Required" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isThreadUsageLocked(
+        thread("outage", {
+          session: { status: "error", activeTurnId: null, lastError: "API error: 503 overloaded" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("finds other usage-locked chats across models/providers and puts the source provider first", () => {
+    const result = otherUsageLockedThreads(
+      [
+        thread("here"),
+        thread("other-provider", {
+          modelSelection: { instanceId: "codex", model: "gpt-6" },
+          session: {
+            status: "error",
+            activeTurnId: null,
+            lastError: "HTTP 429 rate limit exceeded",
+            providerInstanceId: "codex",
+          },
+        }),
+        thread("same-provider-other-model", {
+          modelSelection: { instanceId: "claude_2", model: "claude-fable-5-2" },
+        }),
+        thread("same-provider-reaped", {
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            lastError: "You've hit your weekly limit · out of usage credits",
+            providerInstanceId: "claude_2",
+          },
+        }),
+      ],
+      {
+        excludeThreadId: "here",
+        targetInstanceId: "antigravity",
+        targetModel: "gemini-4-neon-xhigh",
+        preferredInstanceId: "claude_2",
+      },
+    );
+
+    expect(result.map(({ id }) => id)).toEqual([
+      "same-provider-other-model",
+      "same-provider-reaped",
+      "other-provider",
+    ]);
+  });
+
+  it("excludes chats already on the target model, non-usage errors, archives, queued, running, and cleanly stopped chats", () => {
+    const result = otherUsageLockedThreads(
+      [
+        thread("already-target", {
+          modelSelection: { instanceId: "antigravity", model: "gemini-4-neon-xhigh" },
+          session: {
+            status: "error",
+            activeTurnId: null,
+            lastError: "quota exceeded",
+            providerInstanceId: "antigravity",
+          },
+        }),
+        thread("outage", {
+          session: {
+            status: "error",
+            activeTurnId: null,
+            lastError: "API error: 503 service unavailable",
+            providerInstanceId: "claude_2",
+          },
+        }),
+        thread("archived", { archivedAt: "2026-11-01T00:00:00.000Z" }),
+        thread("queued", { pendingWork: {} }),
+        thread("running", {
+          session: { status: "running", activeTurnId: "t", lastError: null },
+        }),
+        thread("cleanly-stopped", {
+          session: { status: "stopped", activeTurnId: null, lastError: null },
+        }),
+      ],
+      {
+        excludeThreadId: "here",
+        targetInstanceId: "antigravity",
+        targetModel: "gemini-4-neon-xhigh",
+      },
+    );
+
+    expect(result).toEqual([]);
+  });
+
+  it("can restrict matches to a single provider instance", () => {
+    const result = otherUsageLockedThreads(
+      [
+        thread("claude-locked"),
+        thread("codex-locked", {
+          modelSelection: { instanceId: "codex", model: "gpt-6" },
+          session: {
+            status: "error",
+            activeTurnId: null,
+            lastError: "rate limit",
+            providerInstanceId: "codex",
+          },
+        }),
+      ],
+      {
+        excludeThreadId: "here",
+        targetInstanceId: "antigravity",
+        targetModel: "gemini-4-neon-xhigh",
+        restrictToInstanceId: "claude_2",
+      },
+    );
+
+    expect(result.map(({ id }) => id)).toEqual(["claude-locked"]);
+  });
+});
+
+describe("findUsageLockedSwitchTargets", () => {
+  const macEnv = EnvironmentId.make("studio-mac");
+  const pcEnv = EnvironmentId.make("studio-pc");
+  const makeConfig = (
+    envId: EnvironmentId,
+    label: string,
+    providers: ServerConfig["providers"],
+    threadModelPolicies: ServerConfig["settings"]["threadModelPolicies"] = {},
+  ): ServerConfig =>
+    ({
+      environment: {
+        environmentId: envId,
+        label,
+        capabilities: { pausedThreadBulkResume: true },
+      },
+      providers,
+      settings: { threadModelPolicies },
+    }) as unknown as ServerConfig;
+
+  const makeProvider = (
+    instanceId: string,
+    driver: string,
+    models: ReadonlyArray<string>,
+  ): ServerConfig["providers"][number] =>
+    ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make(driver),
+      displayName: driver,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: models.map((slug) => ({ slug, name: slug, isDefault: slug === models[0] })),
+    }) as unknown as ServerConfig["providers"][number];
+
+  const makeShell = (
+    envId: EnvironmentId,
+    id: string,
+    overrides: Partial<EnvironmentThreadShell> = {},
+  ): EnvironmentThreadShell => ({
+    environmentId: envId,
+    id: ThreadId.make(id),
+    projectId: ProjectId.make("project"),
+    title: id,
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("claude_2"),
+      model: "claude-opus-5-5",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "agent",
+    branch: null,
+    worktreePath: null,
+    latestTurn: null,
+    createdAt: "2026-11-30T00:00:00.000Z",
+    updatedAt: "2026-11-30T00:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    session: {
+      threadId: ThreadId.make(id),
+      status: "stopped",
+      providerName: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claude_2"),
+      runtimeMode: "full-access",
+      activeTurnId: null,
+      lastError: "You've hit your weekly limit · resets Dec 5 · out of usage credits",
+      updatedAt: "2026-11-30T06:15:00.000Z",
+    },
+    latestUserMessageAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    ...overrides,
+  });
+
+  it("finds reaped, cross-provider, and remote usage-locked chats while honoring policies", () => {
+    const restrictedId = ThreadId.make("restricted");
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        macEnv,
+        makeConfig(
+          macEnv,
+          "Studio Mac",
+          [
+            makeProvider("claude_2", "claudeAgent", ["claude-opus-5-5"]),
+            makeProvider("antigravity", "antigravity", ["gemini-4-neon-xhigh"]),
+          ],
+          {
+            [restrictedId]: {
+              mode: "allow",
+              models: [
+                {
+                  instanceId: ProviderInstanceId.make("claude_2"),
+                  model: "claude-opus-5-5",
+                },
+              ],
+            },
+          },
+        ),
+      ],
+      [
+        pcEnv,
+        makeConfig(pcEnv, "Studio PC", [
+          makeProvider("agy_pc", "antigravity", ["gemini-4-neon-xhigh"]),
+        ]),
+      ],
+    ]);
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      preferredInstanceId: "claude_2",
+      targetSelection: {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon-xhigh",
+      },
+      threads: [
+        makeShell(macEnv, "current"),
+        makeShell(macEnv, "other-provider-locked", {
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
+          session: {
+            threadId: ThreadId.make("other-provider-locked"),
+            status: "error",
+            providerName: "codex",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: "HTTP 429 rate limit exceeded",
+            updatedAt: "2026-11-30T06:20:00.000Z",
+          },
+        }),
+        makeShell(macEnv, "reaped-same-provider"),
+        makeShell(macEnv, restrictedId),
+        makeShell(pcEnv, "pc-locked"),
+      ],
+      configsByEnvironment: configs,
+    });
+
+    expect(
+      targets.map((target) => ({
+        env: target.environmentId,
+        id: target.thread.id,
+        targetInstance: target.targetSelection.instanceId,
+        label: target.environmentLabel,
+      })),
+    ).toEqual([
+      {
+        env: macEnv,
+        id: "reaped-same-provider",
+        targetInstance: "antigravity",
+        label: null,
+      },
+      {
+        env: macEnv,
+        id: "other-provider-locked",
+        targetInstance: "antigravity",
+        label: null,
+      },
+      {
+        env: pcEnv,
+        id: "pc-locked",
+        targetInstance: "agy_pc",
+        label: "Studio PC",
+      },
+    ]);
+  });
+});
+
+describe("thoughtExcerpt", () => {
+  it("previews a folded thought by its first line of prose", () => {
+    expect(thoughtExcerpt("**Reading the build log**\n\nThe linker step fails.")).toBe(
+      "Reading the build log",
+    );
+    expect(thoughtExcerpt("\n\n## Plan\nmore")).toBe("Plan");
+    expect(thoughtExcerpt("- `checking` the *cache*")).toBe("checking the cache");
+    expect(thoughtExcerpt("x".repeat(200))).toBe(`${"x".repeat(160)}…`);
+    expect(thoughtExcerpt("   ")).toBe("");
+  });
+
+  it("marks short single-line thoughts as having no hidden content to expand", () => {
+    expect(describeFoldedThought("I'm thinking through how to approach this.")).toEqual({
+      excerpt: "I'm thinking through how to approach this.",
+      hasHiddenContent: false,
+    });
+    expect(describeFoldedThought("**Checking the config.**")).toEqual({
+      excerpt: "Checking the config.",
+      hasHiddenContent: false,
+    });
+    expect(describeFoldedThought("   ")).toEqual({
+      excerpt: "",
+      hasHiddenContent: false,
+    });
+  });
+
+  it("keeps multi-line, long, linked, and fenced thoughts expandable", () => {
+    expect(
+      describeFoldedThought("I'm thinking through how to approach this.\n\nFirst, check the logs."),
+    ).toEqual({
+      excerpt: "I'm thinking through how to approach this.",
+      hasHiddenContent: true,
+    });
+    expect(describeFoldedThought("x".repeat(200))).toEqual({
+      excerpt: `${"x".repeat(160)}…`,
+      hasHiddenContent: true,
+    });
+    expect(describeFoldedThought("See [the guide](https://example.com) first.")).toEqual({
+      excerpt: "See [the guide](https://example.com) first.",
+      hasHiddenContent: true,
+    });
+    expect(describeFoldedThought("```\nstep\n```")).toEqual({
+      excerpt: "step",
+      hasHiddenContent: true,
+    });
+  });
+});
+
+describe("tool output display helpers", () => {
+  it("strips inline markdown markers for single-line previews", () => {
+    expect(
+      stripInlineMarkdownPreview(
+        "## **Summary:** Read [docs](https://example.com) and `config.ts`",
+      ),
+    ).toBe("Summary: Read docs and config.ts");
+  });
+
+  it("hides duplicate or truncated preview subtitles while keeping distinct command previews", () => {
+    const fullReport = [
+      "## Review Notes",
+      "",
+      "1. **Check layout spacing:** Verify alignment across desktop and mobile panels.",
+      "2. **Check error states:** Confirm retry actions are clear and accessible.",
+    ].join("\n");
+
+    expect(
+      shouldShowToolOutputPreview(
+        "1. **Check layout spacing:** Verify alignment across...",
+        fullReport,
+      ),
+    ).toBe(false);
+    expect(
+      shouldShowToolOutputPreview(
+        "2. Check error states: Confirm retry actions are clear…",
+        fullReport,
+      ),
+    ).toBe(false);
+    expect(shouldShowToolOutputPreview(fullReport, fullReport)).toBe(false);
+    expect(shouldShowToolOutputPreview("   ", fullReport)).toBe(false);
+
+    expect(
+      shouldShowToolOutputPreview(
+        "pnpm exec vp test run src/app.test.ts",
+        "PASS src/app.test.ts\n12 tests passed",
+      ),
+    ).toBe(true);
+  });
+
+  it("selects markdown rendering for subagent prose and keeps plain command logs monospace", () => {
+    expect(
+      shouldRenderActivityOutputAsMarkdown({
+        outputFormat: "markdown",
+        sourceActivityKind: "task.completed",
+        content: "Done.",
+      }),
+    ).toBe(true);
+    expect(
+      shouldRenderActivityOutputAsMarkdown({
+        outputFormat: "plain",
+        sourceActivityKind: "task.completed",
+        content: "**Exit 1** in build script",
+      }),
+    ).toBe(false);
+    expect(
+      shouldRenderActivityOutputAsMarkdown({
+        sourceActivityKind: "task.completed",
+        content: "1. **Verify layout:** Check margins on narrow screens.",
+      }),
+    ).toBe(true);
+    expect(
+      shouldRenderActivityOutputAsMarkdown({
+        sourceActivityKind: "tool.completed",
+        content: "1. **Not rendered as markdown for generic tool stdout**",
+      }),
+    ).toBe(false);
   });
 });

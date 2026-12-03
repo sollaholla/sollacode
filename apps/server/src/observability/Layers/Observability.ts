@@ -51,7 +51,28 @@ const HIGH_FREQUENCY_LOCAL_SPANS = new Set([
   // Settings reads.
   "ServerSecretStore.get",
   "ServerSettings.overlayOrchestratorKeyPresence",
+  // Once per persisted event (2026-11 load test: with these, one fast stream
+  // wrote 10 MB of trace a minute, 98% of it spans under 5 ms).
+  "sql.transaction",
+  "db.transaction.commit",
+  "db.transaction.savepoint",
+  "processDomainEvent",
+  "processEvent",
+  "runProjectorsForEvent",
+  "ensurePreTurnBaselineFromDomainTurnStart",
+  "storeSnapshotImages",
+  "maybeEnqueueAgentContinuation",
+  "completeResumeOwnerForTurn",
+  "resolveThreadIngestionContext",
+  "orchestration.command.thread.activity.append",
+  "orchestration.command.thread.message.assistant.delta",
+  "orchestration.command.thread.message.assistant.complete",
 ]);
+
+/** Every reactor's per-event handler (`WebPush.onEvent`, `AgentMode.onEvent`, ...). */
+function isPerEventReactorSpan(name: string): boolean {
+  return name.endsWith(".onEvent");
+}
 
 export function shouldPersistServerEffectSpan(
   record: Pick<EffectTraceRecord, "durationMs" | "exit" | "name">,
@@ -60,7 +81,7 @@ export function shouldPersistServerEffectSpan(
     record.exit._tag !== "Success" ||
     record.durationMs >= 100 ||
     record.name.startsWith("server.startup") ||
-    !HIGH_FREQUENCY_LOCAL_SPANS.has(record.name)
+    !(HIGH_FREQUENCY_LOCAL_SPANS.has(record.name) || isPerEventReactorSpan(record.name))
   );
 }
 

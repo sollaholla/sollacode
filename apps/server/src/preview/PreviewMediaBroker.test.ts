@@ -40,6 +40,8 @@ const harness = Effect.gen(function* () {
     hasSession: (input: { threadId: string; tabId: string }) =>
       tabExists && input.threadId === threadId && input.tabId === target.tabId,
     reportActivity: () => Effect.void,
+    noteAgentActivity: () => Effect.succeed({ refused: false }),
+    list: () => Effect.succeed({ sessions: [], serverEpoch: "epoch", revision: 0 }),
     subscribeEvents: PubSub.subscribe(events),
   } as never);
   const automation = yield* Automation.make.pipe(

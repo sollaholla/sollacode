@@ -13,6 +13,8 @@ export const SIGN_IN_USERNAME_CHANNEL = "preview:sign-in-username";
 export const SIGN_IN_ATTEMPT_CHANNEL = "preview:sign-in-attempt";
 /** Whether the current page asks for a password, which is how a sign-in is seen to have worked. */
 export const SIGN_IN_PAGE_CHANNEL = "preview:sign-in-page";
+/** Main process asks the guest preload to re-check for password fields after SPA navigation. */
+export const SIGN_IN_RECHECK_CHANNEL = "preview:sign-in-recheck";
 
 export interface SignInUsernameSignal {
   readonly origin: string;

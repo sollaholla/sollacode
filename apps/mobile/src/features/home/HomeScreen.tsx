@@ -3,6 +3,8 @@ import {
   type LegendListRef,
   type LegendListRenderItemProps,
 } from "@legendapp/list/react-native";
+import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
+import { resolveThreadProviderDriverKind } from "@t3tools/shared/providerDriver";
 import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
@@ -69,6 +71,7 @@ import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-sw
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { WorkspaceConnectionStatus } from "./WorkspaceConnectionStatus";
 import { shouldShowWorkspaceConnectionStatus } from "./workspace-connection-status";
+import { useProjects } from "../../state/entities";
 
 /* ─── Types ──────────────────────────────────────────────────────────── */
 
@@ -371,10 +374,17 @@ export function HomeScreen(props: HomeScreenProps) {
           ) ?? null),
     [v2ProjectScopeKey, v2ScopeProjects],
   );
+  // Every project, Solla Code's own included, so a Storage cleanup chat has a name.
+  const allProjects = useProjects();
   const v2ProjectTitleByProjectKey = useMemo(
     () =>
-      new Map(
-        v2ScopeProjects.flatMap((scope) =>
+      new Map([
+        // Unlisted workspaces (Storage cleanup) go by their own title.
+        ...allProjects.map(
+          (project) =>
+            [scopedProjectKey(project.environmentId, project.id), project.title] as const,
+        ),
+        ...v2ScopeProjects.flatMap((scope) =>
           scope.projectRefs.map(
             (projectRef) =>
               [
@@ -383,8 +393,8 @@ export function HomeScreen(props: HomeScreenProps) {
               ] as const,
           ),
         ),
-      ),
-    [v2ScopeProjects],
+      ]),
+    [allProjects, v2ScopeProjects],
   );
   const v2ScopedProjectKeys = useMemo(
     () =>
@@ -594,15 +604,12 @@ export function HomeScreen(props: HomeScreenProps) {
           projectTitle={v2ProjectTitleByProjectKey.get(
             scopedProjectKey(thread.environmentId, thread.projectId),
           )}
-          providerDriver={
-            serverConfigs
-              .get(thread.environmentId)
-              ?.providers.find(
-                (provider) =>
-                  provider.instanceId ===
-                  (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId),
-              )?.driver ?? null
-          }
+          providerDriver={resolveThreadProviderDriverKind({
+            instanceId: thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
+            environmentProviders: serverConfigs.get(thread.environmentId)?.providers,
+            sessionProviderName: thread.session?.providerName,
+            model: thread.modelSelection.model,
+          })}
           environmentLabel={
             Object.keys(props.savedConnectionsById).length > 1
               ? (props.savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
@@ -702,7 +709,11 @@ export function HomeScreen(props: HomeScreenProps) {
               // target project, and `pending-project:` groups hold a placeholder
               // built from queued-task metadata rather than a real project shell,
               // so the quick new-thread button is single-real-project only.
-              newThreadTarget={item.group.newThreadTarget}
+              newThreadTarget={
+                item.group.newThreadTarget && !isBuiltInProject(item.group.newThreadTarget)
+                  ? item.group.newThreadTarget
+                  : null
+              }
               onNewThread={props.onNewThreadInProject}
               project={item.group.representative}
               threadCount={item.group.threads.length + item.group.pendingTasks.length}

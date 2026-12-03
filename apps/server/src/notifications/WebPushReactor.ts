@@ -1,22 +1,114 @@
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import type { EnvironmentId, OrchestrationEvent } from "@t3tools/contracts";
+import {
+  PROJECT_ACTION_SAVED_ACTIVITY_KIND,
+  type EnvironmentId,
+  type OrchestrationEvent,
+} from "@t3tools/contracts";
+import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPrompt";
+import { isUsageLockedError } from "@t3tools/shared/threadPause";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { MISSED_CALL_NOTIFICATION_PREFIX } from "../vm/AgentCalls.ts";
 import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import { WebPush, type PushAttention } from "./WebPush.ts";
 
+const decodeProjectActionSaved = Schema.decodeUnknownOption(
+  Schema.Struct({ projectTitle: Schema.String }),
+);
+
 const decodeRequestPayload = Schema.decodeUnknownOption(
   Schema.Struct({ requestId: Schema.String }),
 );
+
+const DEFAULT_REQUEST_PUSH_BODY = "Open Solla Code to review and respond.";
+const MAX_REQUEST_PUSH_BODY_CHARS = 500;
+
+function requestPushBody(payload: unknown): string {
+  const responseApproval = parseResponseApprovalPrompt(payload);
+  if (responseApproval !== null) {
+    const body = responseApproval.context.trim();
+    if (body.length > 0) {
+      return body.length <= MAX_REQUEST_PUSH_BODY_CHARS
+        ? body
+        : `${body.slice(0, MAX_REQUEST_PUSH_BODY_CHARS - 1).trimEnd()}…`;
+    }
+  }
+  return DEFAULT_REQUEST_PUSH_BODY;
+}
+
+function safeParseJson(raw: string | null): unknown {
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** The device notification slot an agent's alerts share. */
+export const agentAlertPushTag = (agentId: string): string => `agent-alert:${agentId}`;
+
+const USAGE_LIMIT_PUSH_TITLE = "Paused on a usage limit";
+const USAGE_LIMIT_PUSH_BODY = "Open Solla Code to switch models or accounts.";
+
+function usageLimitPushAttention(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+  readonly updatedAt: string;
+}): PushAttention {
+  return {
+    key: `usage:${input.threadId}:${input.updatedAt}`,
+    // One slot per chat so repeated usage-limit pauses on the same thread replace in place.
+    tag: `usage-limit:${input.threadId}`,
+    kind: "request",
+    title: USAGE_LIMIT_PUSH_TITLE,
+    body: USAGE_LIMIT_PUSH_BODY,
+    path: `/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`,
+    createdAt: input.updatedAt,
+  };
+}
 
 export function pushActionForEvent(
   event: OrchestrationEvent,
   environmentId: EnvironmentId,
 ): { readonly publish: PushAttention } | { readonly cancel: string } | null {
+  if (event.type === "thread.session-set") {
+    const { threadId, session } = event.payload;
+    if (
+      session.status === "error" &&
+      session.activeTurnId === null &&
+      isUsageLockedError(session.lastError)
+    ) {
+      return {
+        publish: usageLimitPushAttention({
+          environmentId,
+          threadId,
+          updatedAt: session.updatedAt,
+        }),
+      };
+    }
+    return null;
+  }
   if (event.type !== "thread.activity-appended") return null;
   const { threadId, activity } = event.payload;
+  if (activity.kind === PROJECT_ACTION_SAVED_ACTIVITY_KIND) {
+    const saved = decodeProjectActionSaved(activity.payload);
+    return {
+      publish: {
+        key: `project-action:${threadId}:${activity.id}`,
+        // One slot per chat: a newer saved action replaces the older notice.
+        tag: `project-action:${threadId}`,
+        kind: "agent",
+        title: activity.summary,
+        body: Option.isSome(saved)
+          ? `Run it from Actions in ${saved.value.projectTitle}.`
+          : "Run it from the Actions button.",
+        path: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`,
+        createdAt: activity.createdAt,
+      },
+    };
+  }
   if (
     ![
       "approval.requested",
@@ -36,7 +128,7 @@ export function pushActionForEvent(
       key,
       kind: "request",
       title: activity.summary,
-      body: "Open Solla Code to review and respond.",
+      body: requestPushBody(activity.payload),
       path: `/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`,
       createdAt: activity.createdAt,
     },
@@ -78,7 +170,17 @@ export const WebPushReactorLive = Layer.effectDiscard(
       SELECT 'blocker:' || blocker_id, 'request', vm_agent_id, title, detail, created_at
       FROM vm_agent_blockers WHERE resolved_at IS NULL AND created_at >= ${cutoff}
       ORDER BY "createdAt" DESC LIMIT 1000`;
-        for (const row of rows) yield* push.publish({ ...row, path: agentPath(row.agentId) });
+        // Oldest first, and one notification slot per agent: each newer alert
+        // replaces the one before it on the device, so an agent that sends a
+        // hundred alerts leaves one notification to clear, not a hundred.
+        // Waiting-on-you requests keep a slot each; every one needs an answer.
+        for (const row of rows.toReversed()) {
+          yield* push.publish({
+            ...row,
+            path: agentPath(row.agentId),
+            ...(row.kind === "agent" ? { tag: agentAlertPushTag(row.agentId) } : {}),
+          });
+        }
       },
       Effect.ignoreCause({ log: true }),
     );
@@ -87,12 +189,24 @@ export const WebPushReactorLive = Layer.effectDiscard(
       workspace.subscribeAttention(() => captureAgentAttention()),
       (unsubscribe) => Effect.sync(unsubscribe),
     );
+    yield* Effect.acquireRelease(
+      workspace.subscribeBlockers((event) =>
+        event.type === "resolved"
+          ? push
+              .cancel(`blocker:${event.blocker.blockerId}`)
+              .pipe(Effect.ignoreCause({ log: true }))
+          : Effect.void,
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
     yield* engine.streamDomainEvents.pipe(
       Stream.runForEach(
         Effect.fn("WebPush.onEvent")(
           function* (event) {
             const action = pushActionForEvent(event, environmentId);
             if (!action) return;
+            // Questions Agent mode will answer still notify: its countdown is
+            // the person's chance to answer, and the alert clears when it lands.
             yield* "publish" in action ? push.publish(action.publish) : push.cancel(action.cancel);
           },
           Effect.ignoreCause({ log: true }),
@@ -121,10 +235,11 @@ export const WebPushReactorLive = Layer.effectDiscard(
       threadId: string;
       createdAt: string;
       title: string;
+      payloadJson: string | null;
     }>`
-    SELECT requestId, threadId, createdAt, title FROM (
+    SELECT requestId, threadId, createdAt, title, payloadJson FROM (
       SELECT json_extract(a.payload_json, '$.requestId') AS requestId, a.thread_id AS threadId,
-        a.created_at AS createdAt, a.summary AS title, a.kind,
+        a.created_at AS createdAt, a.summary AS title, a.payload_json AS payloadJson, a.kind,
         ROW_NUMBER() OVER (PARTITION BY a.thread_id, json_extract(a.payload_json, '$.requestId')
           ORDER BY a.created_at DESC, a.activity_id DESC) AS rank
       FROM projection_threads t
@@ -143,9 +258,34 @@ export const WebPushReactorLive = Layer.effectDiscard(
         key: `input:${row.threadId}:${row.requestId}`,
         kind: "request",
         title: row.title,
-        body: "Open Solla Code to review and respond.",
+        body: requestPushBody(safeParseJson(row.payloadJson)),
         path: threadPath(row.threadId),
         createdAt: row.createdAt,
       });
+    const usageLockedSessions = yield* sql<{
+      threadId: string;
+      lastError: string;
+      updatedAt: string;
+    }>`
+    SELECT s.thread_id AS "threadId", s.last_error AS "lastError", s.updated_at AS "updatedAt"
+    FROM projection_thread_sessions s
+    JOIN projection_threads t ON t.thread_id = s.thread_id
+    WHERE t.archived_at IS NULL
+      AND t.deleted_at IS NULL
+      AND t.pending_work_kind IS NULL
+      AND s.status IN ('error', 'stopped', 'interrupted')
+      AND s.active_turn_id IS NULL
+      AND s.last_error IS NOT NULL
+      AND s.updated_at >= ${cutoff}`;
+    for (const row of usageLockedSessions) {
+      if (!isUsageLockedError(row.lastError)) continue;
+      yield* push.publish(
+        usageLimitPushAttention({
+          environmentId,
+          threadId: row.threadId,
+          updatedAt: row.updatedAt,
+        }),
+      );
+    }
   }),
 );

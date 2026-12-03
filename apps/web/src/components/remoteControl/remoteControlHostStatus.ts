@@ -159,5 +159,9 @@ export function isSameHostStatus(
   right: RemoteControlHostStatus,
 ): boolean {
   if (!left) return false;
-  return left.state === right.state && left.reason === right.reason;
+  return (
+    left.state === right.state &&
+    left.reason === right.reason &&
+    left.secureDesktopPrompt === right.secureDesktopPrompt
+  );
 }

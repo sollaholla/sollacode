@@ -3,11 +3,16 @@
 import type {
   DesktopPreviewTabState,
   PreviewAgentControl,
+  PreviewPendingDownloads,
   PreviewReportStatusInput,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  sameHeldDownloads,
+  summarizeHeldDownloads,
+} from "@t3tools/client-runtime/preview/held-downloads";
 import { useEffect, useRef, useState } from "react";
 
 import { useBrowserPointerStore } from "~/browser/browserPointerStore";
@@ -22,6 +27,8 @@ import {
   previewAgentControlFromIndicator,
   resolvePreviewTabAgentIndicator,
 } from "./previewTabAgentIndicator";
+
+const PREVIEW_PAGE_INPUT_REPORT_INTERVAL_MS = 5_000;
 
 /**
  * Mirrors low-latency desktop state into the store and reflects navigation
@@ -42,7 +49,10 @@ export function usePreviewBridge(input: {
     reportFailure: false,
   });
   const humanVerification = usePreviewHumanVerification(runtimeTabId);
-  const [downloadPending, setDownloadPending] = useState<boolean | null>(null);
+  // The tab's held downloads as the server hears them: a count and the oldest.
+  const [heldDownloads, setHeldDownloads] = useState<PreviewPendingDownloads | null | undefined>(
+    undefined,
+  );
   const bridge = previewBridge;
   const [snapshotStageId, setSnapshotStageId] = useState<string | null>(null);
 
@@ -51,17 +61,18 @@ export function usePreviewBridge(input: {
   const lastInteractionAt = useRef<string | undefined>(undefined);
   const lastInteractionReportMs = useRef(0);
   useEffect(() => {
-    if (downloadPending === null) return;
+    if (heldDownloads === undefined) return;
     void reportActivity({
       environmentId,
       input: {
         threadId,
         tabId,
         interacted: false,
-        attentionRequired: downloadPending || humanVerification !== null,
+        attentionRequired: heldDownloads !== null || humanVerification !== null,
+        pendingDownloads: heldDownloads,
       },
     });
-  }, [downloadPending, humanVerification, reportActivity, environmentId, threadId, tabId]);
+  }, [heldDownloads, humanVerification, reportActivity, environmentId, threadId, tabId]);
   const lastReportedUrl = useRef<string | null>(null);
   const lastReportedKind = useRef<DesktopPreviewTabState["navStatus"]["kind"] | null>(null);
   const lastReportedControl = useRef<PreviewAgentControl | null>(null);
@@ -70,7 +81,7 @@ export function usePreviewBridge(input: {
     if (!bridge || typeof window === "undefined") return;
     lastInteractionAt.current = undefined;
     lastInteractionReportMs.current = 0;
-    setDownloadPending(null);
+    setHeldDownloads(undefined);
     lastReportedUrl.current = null;
     lastReportedKind.current = null;
     lastReportedControl.current = null;
@@ -80,17 +91,29 @@ export function usePreviewBridge(input: {
     const sendActivity = () => {
       activityTimer = undefined;
       lastInteractionReportMs.current = Date.now();
-      void reportActivity({ environmentId, input: { threadId, tabId, interacted: true } });
+      // The desktop stamps `lastInteractionAt` only for the person's own
+      // input on the page, which is what keeps a takeover's hold alive.
+      void reportActivity({
+        environmentId,
+        input: { threadId, tabId, interacted: true, pageInput: true },
+      });
     };
     const unsubscribe = bridge.onStateChange((changedTabId, state) => {
       if (changedTabId !== runtimeTabId) return;
       setSnapshotStageId(state.snapshotStageId);
-      setDownloadPending(state.pendingDownloadApprovals.length > 0);
+      // Only a new count or a new oldest download is news to the server.
+      const held = summarizeHeldDownloads(state.pendingDownloadApprovals);
+      setHeldDownloads((current) =>
+        current !== undefined && sameHeldDownloads(current, held) ? current : held,
+      );
       if (state.lastInteractionAt !== lastInteractionAt.current) {
         lastInteractionAt.current = state.lastInteractionAt;
         const now = Date.now();
         if (state.lastInteractionAt && now - Date.parse(state.lastInteractionAt) < 30_000) {
-          const remaining = 15_000 - (now - lastInteractionReportMs.current);
+          // Well inside the 30s takeover hold, so one slow or dropped report
+          // cannot hand the tab back while the person is still using it.
+          const remaining =
+            PREVIEW_PAGE_INPUT_REPORT_INTERVAL_MS - (now - lastInteractionReportMs.current);
           if (remaining <= 0) sendActivity();
           else if (activityTimer === undefined) activityTimer = setTimeout(sendActivity, remaining);
         }
@@ -176,6 +199,9 @@ function projectDesktopState(state: DesktopPreviewTabState): DesktopPreviewOverl
     downloads: state.downloads,
     pendingDownloadApprovals: state.pendingDownloadApprovals,
     accountPrompts: state.accountPrompts,
+    devToolsOpen: state.devToolsOpen,
+    consoleEntries: state.consoleEntries,
+    networkEntries: state.networkEntries,
   };
 }
 

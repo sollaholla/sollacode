@@ -202,6 +202,87 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
     }),
   );
 
+  it.effect(
+    "insert with reviveSleeping wakes a sleeping row immediately without clobbering executing work",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const threadId = ThreadId.make("thread-work-revive-sleeping");
+        yield* insertThread(threadId);
+        const wakeAt = "2026-08-04T12:10:00.000Z";
+        const nextProvider = ProviderInstanceId.make("claudeAgent");
+        const row = {
+          obligationId: "work-revive-sleeping",
+          threadId,
+          sourceTurnId: TurnId.make("turn-start:held-user-message:sleeping-1"),
+          kind: "active-turn-recovery" as const,
+          state: "pending" as const,
+          providerInstanceId,
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        assert.isTrue(yield* repository.insert(row));
+        assert.isTrue(
+          yield* repository.transition({
+            obligationId: row.obligationId,
+            expectedState: "pending",
+            expectedAttempt: 0,
+            state: "sleeping",
+            nextAttemptAt: wakeAt,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: "waiting for retry",
+            updatedAt: later,
+          }),
+        );
+        // Plain reviveCancelled leaves sleeping rows alone.
+        assert.isFalse(
+          yield* repository.insert(
+            { ...row, providerInstanceId: nextProvider, updatedAt: later },
+            { reviveCancelled: true },
+          ),
+        );
+        // reviveSleeping resets state to pending, clears nextAttemptAt, and adopts the new provider.
+        assert.isTrue(
+          yield* repository.insert(
+            { ...row, providerInstanceId: nextProvider, updatedAt: later },
+            { reviveCancelled: true, reviveSleeping: true },
+          ),
+        );
+        const revived = Option.getOrThrow(yield* repository.getById(row.obligationId));
+        assert.strictEqual(revived.state, "pending");
+        assert.isNull(revived.nextAttemptAt);
+        assert.isNull(revived.blockedReason);
+        assert.strictEqual(revived.providerInstanceId, nextProvider);
+
+        // An executing row is still untouched by reviveSleeping.
+        assert.isTrue(
+          yield* repository.transition({
+            obligationId: row.obligationId,
+            expectedState: "pending",
+            expectedAttempt: 0,
+            state: "executing",
+            nextAttemptAt: null,
+            claimedAt: later,
+            leaseExpiresAt: wakeAt,
+            blockedReason: null,
+            updatedAt: later,
+          }),
+        );
+        assert.isFalse(
+          yield* repository.insert(
+            { ...row, updatedAt: wakeAt },
+            { reviveCancelled: true, reviveSleeping: true },
+          ),
+        );
+      }),
+  );
+
   it.effect("deduplicates, pages, and claims one active obligation per thread", () =>
     Effect.gen(function* () {
       const repository = yield* ThreadWorkObligationRepository;
@@ -1120,6 +1201,197 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
       assert.strictEqual(
         Option.getOrThrow(yield* repository.getById(absorbedSteer.obligationId)).blockedReason,
         SYNTHETIC_DISPATCH_ADMITTED_REASON,
+      );
+
+      // Steers absorbed into any turn of a reactive lineage (bound Turn 1 ->
+      // reactive Turn 2 -> reactive Turn 3) must not block Turn 3's admission,
+      // while an intervening bound turn breaks the lineage and rejects it.
+      const reactiveSteerThreadId = ThreadId.make("thread-work-admit-reactive-steer");
+      const reactiveSourceMsg = MessageId.make("message-work-admit-reactive-source");
+      const reactiveTurn1 = TurnId.make("turn-work-admit-reactive-1");
+      const reactiveTurn2 = TurnId.make("turn-work-admit-reactive-2");
+      const reactiveTurn3 = TurnId.make("turn-work-admit-reactive-3");
+      yield* insertThread(reactiveSteerThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (
+            ${reactiveSteerThreadId}, ${reactiveTurn1}, ${reactiveSourceMsg}, 'a-r1',
+            'completed', ${now}, ${now}, ${now}, '[]'
+          ),
+          (
+            ${reactiveSteerThreadId}, ${reactiveTurn2}, NULL, 'a-r2',
+            'completed', ${later}, ${later}, ${later}, '[]'
+          ),
+          (
+            ${reactiveSteerThreadId}, ${reactiveTurn3}, NULL, 'a-r3',
+            'completed', ${later}, ${later}, ${later}, '[]'
+          )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          (
+            'evt-reactive-admit-source', 'thread', ${reactiveSteerThreadId}, 1,
+            'thread.turn-start-requested', ${now}, 'cmd-r-src', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveSteerThreadId, messageId: reactiveSourceMsg })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-s1', 'thread', ${reactiveSteerThreadId}, 2,
+            'thread.turn-start-requested', ${later}, 'cmd-r-s1', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveSteerThreadId, messageId: "steer-on-t1" })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-s2', 'thread', ${reactiveSteerThreadId}, 3,
+            'thread.turn-start-requested', ${later}, 'cmd-r-s2', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveSteerThreadId, messageId: "steer-on-t2" })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-s3', 'thread', ${reactiveSteerThreadId}, 4,
+            'thread.turn-start-requested', ${later}, 'cmd-r-s3', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveSteerThreadId, messageId: "steer-on-t3" })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-d1', 'thread', ${reactiveSteerThreadId}, 5,
+            'thread.activity-appended', ${later}, 'cmd-r-d1', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: reactiveSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-on-t1" },
+                turnId: reactiveTurn1,
+              },
+            })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-d2', 'thread', ${reactiveSteerThreadId}, 6,
+            'thread.activity-appended', ${later}, 'cmd-r-d2', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: reactiveSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-on-t2" },
+                turnId: reactiveTurn2,
+              },
+            })}, '{}'
+          ),
+          (
+            'evt-reactive-admit-d3', 'thread', ${reactiveSteerThreadId}, 7,
+            'thread.activity-appended', ${later}, 'cmd-r-d3', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: reactiveSteerThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-on-t3" },
+                turnId: reactiveTurn3,
+              },
+            })}, '{}'
+          )
+      `;
+      yield* repository.insert({
+        obligationId: "work-admit-reactive-steer",
+        threadId: reactiveSteerThreadId,
+        sourceTurnId: reactiveTurn3,
+        kind: "agent-continuation",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isTrue(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: "work-admit-reactive-steer",
+          expectedAttempt: 1,
+          sourceMessageId: reactiveSourceMsg,
+          updatedAt: later,
+        }),
+      );
+
+      const reactiveBrokenThreadId = ThreadId.make("thread-work-admit-reactive-broken");
+      const reactiveBrokenSource = MessageId.make("message-work-admit-reactive-broken-source");
+      const reactiveBrokenTurn1 = TurnId.make("turn-work-admit-reactive-broken-1");
+      const reactiveBrokenIntervening = TurnId.make("turn-work-admit-reactive-broken-x");
+      const reactiveBrokenTurn3 = TurnId.make("turn-work-admit-reactive-broken-3");
+      yield* insertThread(reactiveBrokenThreadId);
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (
+            ${reactiveBrokenThreadId}, ${reactiveBrokenTurn1}, ${reactiveBrokenSource}, 'a-b1',
+            'completed', ${now}, ${now}, ${now}, '[]'
+          ),
+          (
+            ${reactiveBrokenThreadId}, ${reactiveBrokenIntervening}, 'message-intervening-bound', 'a-bx',
+            'completed', ${later}, ${later}, ${later}, '[]'
+          ),
+          (
+            ${reactiveBrokenThreadId}, ${reactiveBrokenTurn3}, NULL, 'a-b3',
+            'completed', ${later}, ${later}, ${later}, '[]'
+          )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          (
+            'evt-reactive-broken-source', 'thread', ${reactiveBrokenThreadId}, 1,
+            'thread.turn-start-requested', ${now}, 'cmd-rb-src', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveBrokenThreadId, messageId: reactiveBrokenSource })}, '{}'
+          ),
+          (
+            'evt-reactive-broken-steer', 'thread', ${reactiveBrokenThreadId}, 2,
+            'thread.turn-start-requested', ${later}, 'cmd-rb-steer', NULL, NULL, 'user',
+            ${encodeUnknownJson({ threadId: reactiveBrokenThreadId, messageId: "steer-broken" })}, '{}'
+          ),
+          (
+            'evt-reactive-broken-delivered', 'thread', ${reactiveBrokenThreadId}, 3,
+            'thread.activity-appended', ${later}, 'cmd-rb-delivered', NULL, NULL, 'system',
+            ${encodeUnknownJson({
+              threadId: reactiveBrokenThreadId,
+              activity: {
+                kind: "message.delivered",
+                payload: { messageId: "steer-broken" },
+                turnId: reactiveBrokenTurn1,
+              },
+            })}, '{}'
+          )
+      `;
+      yield* repository.insert({
+        obligationId: "work-admit-reactive-broken",
+        threadId: reactiveBrokenThreadId,
+        sourceTurnId: reactiveBrokenTurn3,
+        kind: "agent-continuation",
+        state: "executing",
+        providerInstanceId,
+        attempt: 1,
+        nextAttemptAt: null,
+        claimedAt: now,
+        leaseExpiresAt: later,
+        blockedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      assert.isFalse(
+        yield* repository.tryAdmitSyntheticDispatch({
+          obligationId: "work-admit-reactive-broken",
+          expectedAttempt: 1,
+          sourceMessageId: reactiveBrokenSource,
+          updatedAt: later,
+        }),
       );
 
       const missingSource = yield* seed({ suffix: "missing-source", includeSourceEvent: false });

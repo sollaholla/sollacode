@@ -205,3 +205,14 @@ export function restartSafePreviewUrl(rawUrl: string): string {
 
   return `${parsed.origin}/`;
 }
+
+/**
+ * Canonicalizes Space key aliases (`" "` and legacy `"Spacebar"`) to `"Space"`.
+ *
+ * Browsers report physical Space presses as `" "` in `KeyboardEvent.key`, while
+ * preview automation and older servers/desktop hosts expect trimmed key names
+ * like `"Space"`.
+ */
+export function normalizePreviewPressKey(key: string): string {
+  return key === " " || key === "Spacebar" ? "Space" : key;
+}

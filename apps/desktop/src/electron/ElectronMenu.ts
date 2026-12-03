@@ -78,6 +78,7 @@ function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextM
       label: sourceItem.label,
       destructive: sourceItem.destructive === true,
       disabled: sourceItem.disabled === true,
+      ...(sourceItem.separatorBefore === true ? { separatorBefore: true } : {}),
     };
 
     if (sourceItem.children) {
@@ -143,8 +144,15 @@ export const make = Effect.gen(function* () {
     let hasInsertedDestructiveSeparator = false;
 
     for (const item of entries) {
-      if (item.destructive && !hasInsertedDestructiveSeparator && template.length > 0) {
+      const needsDestructiveSeparator = item.destructive && !hasInsertedDestructiveSeparator;
+      if (
+        (item.separatorBefore === true || needsDestructiveSeparator) &&
+        template.length > 0 &&
+        template[template.length - 1]?.type !== "separator"
+      ) {
         template.push({ type: "separator" });
+      }
+      if (needsDestructiveSeparator) {
         hasInsertedDestructiveSeparator = true;
       }
 

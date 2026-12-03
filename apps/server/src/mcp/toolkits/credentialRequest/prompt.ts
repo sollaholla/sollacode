@@ -2,6 +2,7 @@ import {
   ApprovalRequestId,
   CommandId,
   EventId,
+  type OrchestrationThreadActivity,
   type ThreadId,
   type TurnId,
   type UserInputQuestion,
@@ -43,12 +44,14 @@ export class CredentialRequestPrompt extends Context.Service<
  * every mode carries at least the way to say no.
  */
 export function credentialRequestQuestion(input: CredentialRequest): UserInputQuestion {
-  const site = credentialRequestSiteName(input.origin);
-  if (input.mode === "person") {
+  if (input.mode === "person" || input.mode === "manual") {
     return {
       id: CREDENTIAL_REQUEST_QUESTION_ID,
       header: "Sign-in needed",
-      question: `Please finish signing in to ${site} on its browser tab. The agent has stopped and will not touch the page until you answer. It says: ${input.reason}`,
+      question:
+        input.mode === "manual"
+          ? "Open the service directly, sign in there, then confirm here."
+          : `Please finish signing in to ${credentialRequestSiteName(input.origin)} on its browser tab. The agent has stopped and will not touch the page until you answer. It says: ${input.reason}`,
       options: [
         {
           label: CREDENTIAL_SIGNED_IN_CHOICE,
@@ -62,6 +65,7 @@ export function credentialRequestQuestion(input: CredentialRequest): UserInputQu
       multiSelect: false,
     };
   }
+  const site = credentialRequestSiteName(input.origin);
   if (input.mode === "passkey") {
     return {
       id: CREDENTIAL_REQUEST_QUESTION_ID,
@@ -76,7 +80,8 @@ export function credentialRequestQuestion(input: CredentialRequest): UserInputQu
       multiSelect: false,
     };
   }
-  const wanted = input.mode === "code" ? "a code" : "a login";
+  const wanted =
+    input.mode === "code" ? "a code" : input.mode === "username" ? "your username" : "a login";
   return {
     id: CREDENTIAL_REQUEST_QUESTION_ID,
     header: "Sign-in needed",
@@ -88,6 +93,28 @@ export function credentialRequestQuestion(input: CredentialRequest): UserInputQu
       },
     ],
     multiSelect: false,
+  };
+}
+
+export function credentialRequestActivity(
+  input: CredentialRequest,
+  requestId: ApprovalRequestId,
+  id: EventId,
+  createdAt: string,
+): OrchestrationThreadActivity {
+  return {
+    id,
+    tone: "approval",
+    kind: "user-input.requested",
+    summary: "Sign-in requested",
+    payload: {
+      requestId,
+      questions: [credentialRequestQuestion(input)],
+      credentialRequest: input,
+    },
+    // The answer may arrive after the turn has ended.
+    turnId: null,
+    createdAt,
   };
 }
 
@@ -113,21 +140,12 @@ export const makeLayer = () =>
             type: "thread.activity.append",
             commandId: CommandId.make(yield* nextId("server:credential-request:requested")),
             threadId: scope.threadId,
-            activity: {
-              id: EventId.make(yield* nextId("credential-request:requested")),
-              tone: "approval",
-              kind: "user-input.requested",
-              summary: "Sign-in requested",
-              payload: {
-                requestId,
-                questions: [credentialRequestQuestion(input)],
-                credentialRequest: input,
-              },
-              // The answer arrives after this call and its turn have ended, so
-              // the request is intentionally owned by neither.
-              turnId: null,
+            activity: credentialRequestActivity(
+              input,
+              requestId,
+              EventId.make(yield* nextId("credential-request:requested")),
               createdAt,
-            },
+            ),
             createdAt,
           })
           .pipe(Effect.orDie);

@@ -104,6 +104,86 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
   );
 
   it.effect(
+    "prioritizes open tasks and newest timestamps when sequence is NULL on busy threads",
+    () =>
+      Effect.gen(function* () {
+        const query = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("busy-null-seq-tasks-thread");
+        yield* sql`INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at
+        ) VALUES ('busy-null-seq-project', 'Busy Tasks', '/tmp/busy-tasks', '[]',
+          '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z')`;
+        yield* sql`INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          created_at, updated_at
+        ) VALUES (${threadId}, 'busy-null-seq-project', 'Busy Tasks',
+          '{"instanceId":"claudeAgent","model":"claude-sonnet-4-6"}', 'full-access', 'agent',
+          '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z')`;
+        // An older open Monitor (`z-monitor-open`) plus 240 completed `a-task-*`
+        // rows and a newer completed Monitor (`z-monitor-done`), all with NULL
+        // sequence — the real shape of Claude and Antigravity task rows.
+        yield* sql`INSERT INTO projection_thread_activities (
+          activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at
+        ) VALUES (
+          'open-monitor-start', ${threadId}, 'info', 'task.started', 'local_monitor task started',
+          ${encodeUnknownJson({ taskId: "z-monitor-open", taskType: "local_monitor", detail: "Watch build" })},
+          NULL, '2026-09-16T00:01:00.000Z'
+        )`;
+        for (let index = 0; index < 240; index += 1) {
+          const taskId = `a-task-${String(index).padStart(3, "0")}`;
+          const totalSeconds = index * 2;
+          const startMin = 2 + Math.floor(totalSeconds / 60);
+          const startSec = totalSeconds % 60;
+          const endMin = 2 + Math.floor((totalSeconds + 1) / 60);
+          const endSec = (totalSeconds + 1) % 60;
+          const startIso = `2026-09-16T00:${String(startMin).padStart(2, "0")}:${String(startSec).padStart(2, "0")}.000Z`;
+          const endIso = `2026-09-16T00:${String(endMin).padStart(2, "0")}:${String(endSec).padStart(2, "0")}.000Z`;
+          yield* sql`INSERT INTO projection_thread_activities (
+            activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at
+          ) VALUES
+            (${`busy-start-${index}`}, ${threadId}, 'info', 'task.started', 'started',
+              ${encodeUnknownJson({ taskId, taskType: "local_bash" })}, NULL, ${startIso}),
+            (${`busy-end-${index}`}, ${threadId}, 'info', 'task.completed', 'completed',
+              ${encodeUnknownJson({ taskId, status: "completed" })}, NULL, ${endIso})`;
+        }
+        yield* sql`INSERT INTO projection_thread_activities (
+          activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at
+        ) VALUES
+          ('done-monitor-start', ${threadId}, 'info', 'task.started', 'local_monitor task started',
+            ${encodeUnknownJson({ taskId: "z-monitor-done", taskType: "local_monitor" })},
+            NULL, '2026-09-16T00:15:00.000Z'),
+          ('done-monitor-end', ${threadId}, 'info', 'task.completed', 'Task stopped',
+            ${encodeUnknownJson({ taskId: "z-monitor-done", status: "stopped" })},
+            NULL, '2026-09-16T00:16:00.000Z')`;
+        yield* sql`WITH RECURSIVE numbers(value) AS (
+          SELECT 1 UNION ALL SELECT value + 1 FROM numbers WHERE value < 210
+        ) INSERT INTO projection_thread_activities (
+          activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at
+        ) SELECT printf('busy-noise-%04d', value), ${threadId}, 'info',
+          'runtime.note', 'Activity', '{}', NULL, '2026-09-16T00:20:00.000Z' FROM numbers`;
+
+        const snapshot = yield* query.getThreadDetailSnapshot(threadId);
+        assert.isTrue(Option.isSome(snapshot));
+        if (Option.isNone(snapshot)) return;
+        const taskActivities = snapshot.value.thread.activities.filter((activity) =>
+          activity.kind.startsWith("task."),
+        );
+        const byTaskId = new Map<string, Set<string>>();
+        for (const activity of taskActivities) {
+          const taskId = (activity.payload as { taskId?: string } | null)?.taskId;
+          if (!taskId) continue;
+          const kinds = byTaskId.get(taskId) ?? new Set<string>();
+          kinds.add(activity.kind);
+          byTaskId.set(taskId, kinds);
+        }
+        assert.isTrue(byTaskId.get("z-monitor-open")?.has("task.started"));
+        assert.isTrue(byTaskId.get("z-monitor-done")?.has("task.completed"));
+        assert.equal(byTaskId.size, 200);
+      }),
+  );
+
+  it.effect(
     "finds durable explicit selections behind later server writes and unrelated metadata",
     () =>
       Effect.gen(function* () {
@@ -1012,6 +1092,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             updatedAt: "2026-02-24T00:00:07.000Z",
           },
           latestUserMessageAt: "2026-02-24T00:00:04.000Z",
+          latestToolSummary: null,
           hasPendingApprovals: true,
           hasPendingUserInput: false,
           hasActionableProposedPlan: false,
@@ -3816,6 +3897,350 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
+  it.effect("resolves inherited causal source and lineage steers for reactive turns", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const getThreadTurnStartContext = snapshotQuery.getThreadTurnStartContext;
+      const getThreadProviderTurnById = snapshotQuery.getThreadProviderTurnById;
+      if (getThreadTurnStartContext === undefined || getThreadProviderTurnById === undefined) {
+        return yield* Effect.die("turn context queries are not configured");
+      }
+
+      const projectId = ProjectId.make("project-reactive-lineage");
+      const threadId = ThreadId.make("thread-reactive-lineage");
+      const sourceMessageId = MessageId.make("user-reactive-lineage-source");
+      const steerMessageId = MessageId.make("user-reactive-lineage-steer");
+      const newerMessageId = MessageId.make("user-reactive-lineage-newer");
+      const boundTurnId = TurnId.make("turn-reactive-lineage-bound");
+      const reactiveTurnId = TurnId.make("turn-reactive-lineage-wakeup");
+      const orphanThreadId = ThreadId.make("thread-reactive-lineage-orphan");
+      const orphanTurnId = TurnId.make("turn-reactive-lineage-orphan");
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json, scripts_json,
+          created_at, updated_at, deleted_at
+        ) VALUES (
+          ${projectId}, 'Reactive Lineage', '/tmp/reactive-lineage', NULL, '[]',
+          '2026-08-25T23:00:00.000Z', '2026-08-25T23:00:00.000Z', NULL
+        )
+      `;
+      for (const id of [threadId, orphanThreadId]) {
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, branch, worktree_path, latest_turn_id,
+            created_at, updated_at, deleted_at
+          ) VALUES (
+            ${id}, ${projectId}, 'Reactive Lineage',
+            '{"instanceId":"codex","model":"gpt-5.6-sol"}', 'full-access', 'agent',
+            NULL, NULL, ${id === threadId ? reactiveTurnId : orphanTurnId},
+            '2026-08-25T23:00:00.000Z', '2026-08-25T23:00:00.000Z', NULL
+          )
+        `;
+      }
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, turn_id, role, text, input_origin,
+          is_streaming, created_at, updated_at
+        ) VALUES
+          (${sourceMessageId}, ${threadId}, NULL, 'user', 'Run task', 'user', 0,
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z'),
+          (${steerMessageId}, ${threadId}, NULL, 'user', 'Steer into reactive turn', 'user', 0,
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z'),
+          (${newerMessageId}, ${threadId}, NULL, 'user', 'Newer user request', 'user', 0,
+           '2026-08-25T23:03:00.000Z', '2026-08-25T23:03:00.000Z')
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${threadId}, ${boundTurnId}, ${sourceMessageId}, NULL, 'completed',
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:30.000Z', '[]'),
+          (${threadId}, ${reactiveTurnId}, NULL, NULL, 'completed',
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:30.000Z', '[]'),
+          (${orphanThreadId}, ${orphanTurnId}, NULL, NULL, 'completed',
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:30.000Z', '[]')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          ('evt-reactive-lineage-source', 'thread', ${threadId}, 1, 'thread.turn-start-requested',
+           '2026-08-25T23:01:00.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({
+             threadId,
+             messageId: sourceMessageId,
+             runtimeMode: "full-access",
+             interactionMode: "agent",
+             createdAt: "2026-08-25T23:01:00.000Z",
+           })}, '{}'),
+          ('evt-reactive-lineage-steer', 'thread', ${threadId}, 2, 'thread.turn-start-requested',
+           '2026-08-25T23:02:00.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({
+             threadId,
+             messageId: steerMessageId,
+             runtimeMode: "full-access",
+             interactionMode: "agent",
+             createdAt: "2026-08-25T23:02:00.000Z",
+           })}, '{}')
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'act-reactive-lineage-steer', ${threadId}, ${reactiveTurnId}, 'info',
+          'message.delivered', 'Delivered into reactive turn',
+          ${encodeUnknownJson({ messageId: steerMessageId })}, '2026-08-25T23:02:10.000Z'
+        )
+      `;
+
+      assert.deepStrictEqual(
+        Option.getOrNull(yield* getThreadProviderTurnById(threadId, reactiveTurnId)),
+        {
+          turnId: reactiveTurnId,
+          state: "completed",
+          sourceMessageId: null,
+          inheritedSourceMessageId: sourceMessageId,
+        },
+      );
+      assert.deepStrictEqual(
+        Option.getOrNull(yield* getThreadProviderTurnById(orphanThreadId, orphanTurnId)),
+        {
+          turnId: orphanTurnId,
+          state: "completed",
+          sourceMessageId: null,
+        },
+      );
+
+      const withReactiveSteer = Option.getOrThrow(
+        yield* getThreadTurnStartContext(threadId, sourceMessageId, reactiveTurnId),
+      );
+      assert.isFalse(withReactiveSteer.hasLaterRealUserTurn);
+
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES (
+          'evt-reactive-lineage-newer', 'thread', ${threadId}, 3, 'thread.turn-start-requested',
+          '2026-08-25T23:03:00.000Z', NULL, NULL, NULL, 'user',
+          ${encodeUnknownJson({
+            threadId,
+            messageId: newerMessageId,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            createdAt: "2026-08-25T23:03:00.000Z",
+          })}, '{}'
+        )
+      `;
+      const withUnabsorbedNewer = Option.getOrThrow(
+        yield* getThreadTurnStartContext(threadId, sourceMessageId, reactiveTurnId),
+      );
+      assert.isTrue(withUnabsorbedNewer.hasLaterRealUserTurn);
+
+      // Multi-hop reactive lineage (Turn 1 -> reactive Turn 2 -> reactive Turn 3)
+      // absorbs steers on all three turns; an intervening bound turn breaks lineage,
+      // and a clock-skewed earlier retry on Turn 1a does not leak into Turn 2.
+      const multiThreadId = ThreadId.make("thread-reactive-multi-hop");
+      const brokenThreadId = ThreadId.make("thread-reactive-broken-lineage");
+      const skewedThreadId = ThreadId.make("thread-reactive-skewed-retry");
+      for (const candidateThreadId of [multiThreadId, brokenThreadId, skewedThreadId]) {
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, model_selection_json, runtime_mode,
+            interaction_mode, branch, worktree_path, latest_turn_id,
+            created_at, updated_at, deleted_at
+          ) VALUES (
+            ${candidateThreadId}, 'project-reactive-lineage', 'Lineage Check',
+            '{"instanceId":"codex","model":"gpt-5.6-sol"}', 'full-access',
+            'agent', NULL, NULL, NULL,
+            '2026-08-25T23:00:00.000Z', '2026-08-25T23:00:00.000Z', NULL
+          )
+        `;
+      }
+
+      const multiSrc = MessageId.make("msg-multi-src");
+      const multiTurn1 = TurnId.make("turn-multi-1");
+      const multiTurn2 = TurnId.make("turn-multi-2");
+      const multiTurn3 = TurnId.make("turn-multi-3");
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, turn_id, role, text, input_origin,
+          is_streaming, created_at, updated_at
+        ) VALUES
+          (${multiSrc}, ${multiThreadId}, NULL, 'user', 'Run task', 'user', 0,
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z'),
+          ('msg-mh-s1', ${multiThreadId}, NULL, 'user', 'Steer 1', 'user', 0,
+           '2026-08-25T23:01:05.000Z', '2026-08-25T23:01:05.000Z'),
+          ('msg-mh-s2', ${multiThreadId}, NULL, 'user', 'Steer 2', 'user', 0,
+           '2026-08-25T23:02:05.000Z', '2026-08-25T23:02:05.000Z'),
+          ('msg-mh-s3', ${multiThreadId}, NULL, 'user', 'Steer 3', 'user', 0,
+           '2026-08-25T23:03:05.000Z', '2026-08-25T23:03:05.000Z')
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${multiThreadId}, ${multiTurn1}, ${multiSrc}, NULL, 'completed',
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:10.000Z', '[]'),
+          (${multiThreadId}, ${multiTurn2}, NULL, NULL, 'completed',
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:10.000Z', '[]'),
+          (${multiThreadId}, ${multiTurn3}, NULL, NULL, 'completed',
+           '2026-08-25T23:03:00.000Z', '2026-08-25T23:03:00.000Z', '2026-08-25T23:03:10.000Z', '[]')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          ('evt-mh-src', 'thread', ${multiThreadId}, 1, 'thread.turn-start-requested',
+           '2026-08-25T23:01:00.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: multiThreadId, messageId: multiSrc, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:00.000Z" })}, '{}'),
+          ('evt-mh-s1', 'thread', ${multiThreadId}, 2, 'thread.turn-start-requested',
+           '2026-08-25T23:01:05.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: multiThreadId, messageId: "msg-mh-s1", runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:05.000Z" })}, '{}'),
+          ('evt-mh-s2', 'thread', ${multiThreadId}, 3, 'thread.turn-start-requested',
+           '2026-08-25T23:02:05.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: multiThreadId, messageId: "msg-mh-s2", runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:02:05.000Z" })}, '{}'),
+          ('evt-mh-s3', 'thread', ${multiThreadId}, 4, 'thread.turn-start-requested',
+           '2026-08-25T23:03:05.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: multiThreadId, messageId: "msg-mh-s3", runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:03:05.000Z" })}, '{}')
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES
+          ('act-mh-s1', ${multiThreadId}, ${multiTurn1}, 'info', 'message.delivered', 'Delivered',
+           ${encodeUnknownJson({ messageId: "msg-mh-s1" })}, '2026-08-25T23:01:06.000Z'),
+          ('act-mh-s2', ${multiThreadId}, ${multiTurn2}, 'info', 'message.delivered', 'Delivered',
+           ${encodeUnknownJson({ messageId: "msg-mh-s2" })}, '2026-08-25T23:02:06.000Z'),
+          ('act-mh-s3', ${multiThreadId}, ${multiTurn3}, 'info', 'message.delivered', 'Delivered',
+           ${encodeUnknownJson({ messageId: "msg-mh-s3" })}, '2026-08-25T23:03:06.000Z')
+      `;
+      assert.isFalse(
+        Option.getOrThrow(yield* getThreadTurnStartContext(multiThreadId, multiSrc, multiTurn3))
+          .hasLaterRealUserTurn,
+      );
+
+      // Broken lineage: Turn 1 -> intervening bound Turn X -> reactive Turn 3.
+      // Even a steer delivered onto Turn 1 must NOT be absorbed for Turn 3.
+      const brokenSrc = MessageId.make("msg-broken-src");
+      const brokenTurn1 = TurnId.make("turn-broken-1");
+      const brokenTurnX = TurnId.make("turn-broken-x");
+      const brokenTurn3 = TurnId.make("turn-broken-3");
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, turn_id, role, text, input_origin,
+          is_streaming, created_at, updated_at
+        ) VALUES
+          (${brokenSrc}, ${brokenThreadId}, NULL, 'user', 'Run task', 'user', 0,
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z'),
+          ('msg-br-s1', ${brokenThreadId}, NULL, 'user', 'Steer on broken turn 1', 'user', 0,
+           '2026-08-25T23:01:05.000Z', '2026-08-25T23:01:05.000Z')
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${brokenThreadId}, ${brokenTurn1}, ${brokenSrc}, NULL, 'completed',
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:10.000Z', '[]'),
+          (${brokenThreadId}, ${brokenTurnX}, 'msg-broken-intervening', NULL, 'completed',
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:10.000Z', '[]'),
+          (${brokenThreadId}, ${brokenTurn3}, NULL, NULL, 'completed',
+           '2026-08-25T23:03:00.000Z', '2026-08-25T23:03:00.000Z', '2026-08-25T23:03:10.000Z', '[]')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          ('evt-br-src', 'thread', ${brokenThreadId}, 1, 'thread.turn-start-requested',
+           '2026-08-25T23:01:00.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: brokenThreadId, messageId: brokenSrc, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:00.000Z" })}, '{}'),
+          ('evt-br-s1', 'thread', ${brokenThreadId}, 2, 'thread.turn-start-requested',
+           '2026-08-25T23:01:05.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: brokenThreadId, messageId: "msg-br-s1", runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:05.000Z" })}, '{}')
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'act-br-s1', ${brokenThreadId}, ${brokenTurn1}, 'info', 'message.delivered', 'Delivered',
+          ${encodeUnknownJson({ messageId: "msg-br-s1" })}, '2026-08-25T23:01:06.000Z'
+        )
+      `;
+      assert.isTrue(
+        Option.getOrThrow(yield* getThreadTurnStartContext(brokenThreadId, brokenSrc, brokenTurn3))
+          .hasLaterRealUserTurn,
+      );
+
+      // Clock-skewed retry: Turn 1a has newer started_at than later row Turn 1b,
+      // followed by reactive Turn 2. A steer on superseded Turn 1a must NOT be
+      // absorbed into Turn 2's lineage (which anchors on Turn 1b by row_id).
+      const skewSrc = MessageId.make("msg-skew-src");
+      const skewTurn1a = TurnId.make("turn-skew-1a");
+      const skewTurn1b = TurnId.make("turn-skew-1b");
+      const skewTurn2 = TurnId.make("turn-skew-2");
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, turn_id, role, text, input_origin,
+          is_streaming, created_at, updated_at
+        ) VALUES
+          (${skewSrc}, ${skewedThreadId}, NULL, 'user', 'Run task', 'user', 0,
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z'),
+          ('msg-sk-s1a', ${skewedThreadId}, NULL, 'user', 'Steer on superseded retry', 'user', 0,
+           '2026-08-25T23:01:05.000Z', '2026-08-25T23:01:05.000Z')
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at, checkpoint_files_json
+        ) VALUES
+          (${skewedThreadId}, ${skewTurn1a}, ${skewSrc}, NULL, 'error',
+           '2026-08-25T23:05:00.000Z', '2026-08-25T23:05:00.000Z', '2026-08-25T23:05:10.000Z', '[]'),
+          (${skewedThreadId}, ${skewTurn1b}, ${skewSrc}, NULL, 'completed',
+           '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:00.000Z', '2026-08-25T23:01:10.000Z', '[]'),
+          (${skewedThreadId}, ${skewTurn2}, NULL, NULL, 'completed',
+           '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:00.000Z', '2026-08-25T23:02:10.000Z', '[]')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_events (
+          event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, command_id, causation_event_id, correlation_id,
+          actor_kind, payload_json, metadata_json
+        ) VALUES
+          ('evt-sk-src', 'thread', ${skewedThreadId}, 1, 'thread.turn-start-requested',
+           '2026-08-25T23:01:00.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: skewedThreadId, messageId: skewSrc, runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:00.000Z" })}, '{}'),
+          ('evt-sk-s1a', 'thread', ${skewedThreadId}, 2, 'thread.turn-start-requested',
+           '2026-08-25T23:01:05.000Z', NULL, NULL, NULL, 'user',
+           ${encodeUnknownJson({ threadId: skewedThreadId, messageId: "msg-sk-s1a", runtimeMode: "full-access", interactionMode: "agent", createdAt: "2026-08-25T23:01:05.000Z" })}, '{}')
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_activities (
+          activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (
+          'act-sk-s1a', ${skewedThreadId}, ${skewTurn1a}, 'info', 'message.delivered', 'Delivered',
+          ${encodeUnknownJson({ messageId: "msg-sk-s1a" })}, '2026-08-25T23:01:06.000Z'
+        )
+      `;
+      assert.isTrue(
+        Option.getOrThrow(yield* getThreadTurnStartContext(skewedThreadId, skewSrc, skewTurn2))
+          .hasLaterRealUserTurn,
+      );
+    }),
+  );
+
   it.effect("reads project statistics from counters, turns, artifacts, and turn usage", () =>
     Effect.gen(function* () {
       const query = yield* ProjectionSnapshotQuery;
@@ -3920,6 +4345,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             providerInstanceId: "claude-work",
             provider: "claudeAgent",
             day: "2026-10-10",
+            isAutomated: 0,
             turns: 2,
             inputTokens: 11,
             cachedInputTokens: 90,
@@ -3927,12 +4353,19 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             outputTokens: 22,
             reasoningTokens: 0,
             costUsd: 0.75,
+            adeMeasuredTurns: 0,
+            adeSessionPolicies: 0,
+            adeAgentContext: 0,
+            adeHostTools: 0,
+            adeAutomatedPrompts: 0,
+            unmeasuredAutomatedChars: 0,
           },
           {
             threadId: "stats-thread",
             providerInstanceId: "codex",
             provider: "codex",
             day: "2026-10-11",
+            isAutomated: 0,
             turns: 1,
             inputTokens: 300,
             cachedInputTokens: 0,
@@ -3940,6 +4373,12 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             outputTokens: 30,
             reasoningTokens: 7,
             costUsd: 0,
+            adeMeasuredTurns: 0,
+            adeSessionPolicies: 0,
+            adeAgentContext: 0,
+            adeHostTools: 0,
+            adeAutomatedPrompts: 0,
+            unmeasuredAutomatedChars: 0,
           },
         ],
       );

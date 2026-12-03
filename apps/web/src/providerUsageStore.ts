@@ -35,30 +35,12 @@ export interface PersistedProviderUsageWindow {
 
 export const PROVIDER_USAGE_WINDOW_STALE_AFTER_MS = 7 * 24 * 60 * 60_000;
 
-/**
- * A cold Codex app-server answers with unfilled stand-in windows: 0% used and
- * a reset sitting exactly one window-length after the report itself. The
- * server strips those before publishing (see `codexRateLimitPlaceholders`),
- * but clients persisted some before it did, and a window that was stored as
- * "0% used, resets a week from now" would otherwise sit on the card until a
- * real reading overwrote it. Same tolerance as the server.
- */
-export const CODEX_SYNTHETIC_WINDOW_TOLERANCE_MS = 90_000;
+import { isSyntheticCodexUsageWindow } from "@t3tools/shared/providerUsageWindows";
 
-export function isSyntheticCodexUsageWindow(
-  window: Pick<PersistedProviderUsageWindow, "usedPercent" | "resetAt" | "windowDurationMs">,
-  reportedAtMs: number,
-): boolean {
-  if (window.usedPercent !== 0) return false;
-  if (typeof window.resetAt !== "number" || typeof window.windowDurationMs !== "number") {
-    return false;
-  }
-  if (!Number.isFinite(reportedAtMs)) return false;
-  return (
-    Math.abs(window.resetAt - (reportedAtMs + window.windowDurationMs)) <=
-    CODEX_SYNTHETIC_WINDOW_TOLERANCE_MS
-  );
-}
+export {
+  CODEX_SYNTHETIC_WINDOW_TOLERANCE_MS,
+  isSyntheticCodexUsageWindow,
+} from "@t3tools/shared/providerUsageWindows";
 
 /** Drop persisted Codex stand-in windows (judged against when they were last seen). */
 export function retireSyntheticCodexWindows(

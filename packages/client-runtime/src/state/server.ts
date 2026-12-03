@@ -395,6 +395,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.subscribeHostVitals,
       idleTtlMs: 0,
     }),
+    appUpdate: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:app-update",
+      tag: WS_METHODS.subscribeAppUpdate,
+      idleTtlMs: 0,
+    }),
     resourceTelemetryHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:resource-telemetry-history",
       tag: WS_METHODS.serverGetResourceTelemetryHistory,
@@ -466,6 +471,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}:${input.switchId}`,
       },
     }),
+    appUpdateCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:app-update-command",
+      tag: WS_METHODS.appUpdateCommand,
+    }),
     updateProvider: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:update-provider",
       tag: WS_METHODS.serverUpdateProvider,
@@ -504,6 +513,16 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
+    // One request per chat at a time: a newer reply in the same chat replaces
+    // the ask, while other chats and windows keep their own.
+    followUpSuggestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:composer:follow-up-suggestion",
+      tag: WS_METHODS.composerFollowUpSuggestion,
+      concurrency: {
+        mode: "latest",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
+    }),
     signalProcess: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:signal-process",
       tag: WS_METHODS.serverSignalProcess,
@@ -532,6 +551,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:web-push-test",
       tag: WS_METHODS.webPushTest,
     }),
+    sparkStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:spark-status",
+      tag: WS_METHODS.sparkStatus,
+    }),
+    sparkDeviceRemove: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:spark-device-remove",
+      tag: WS_METHODS.sparkDeviceRemove,
+    }),
     startStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:start-storage-cleanup",
       tag: WS_METHODS.serverStartStorageCleanup,
@@ -540,10 +567,25 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
+    askChatsToCleanStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:ask-chats-to-clean-storage",
+      tag: WS_METHODS.serverAskChatsToCleanStorage,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     // Settings → Storage: the environment's state.sqlite and its compaction.
     databaseStorage: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:database-storage",
       tag: WS_METHODS.serverGetDatabaseStorage,
+    }),
+    previewChatHistoryCleanup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:preview-chat-history-cleanup",
+      tag: WS_METHODS.serverPreviewChatHistoryCleanup,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    deleteChatHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:delete-chat-history",
+      tag: WS_METHODS.serverDeleteChatHistory,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     // Schedule and cancel share one queue per environment, so a quick
     // schedule-then-cancel lands in the order it was asked.

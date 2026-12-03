@@ -414,6 +414,32 @@ describe("Web Push delivery", () => {
     );
   }
 
+  it.effect("strips AGENT_STOP tokens from push notification titles and bodies", () =>
+    scenario(({ push, sent, event }) =>
+      Effect.gen(function* () {
+        yield* push.subscribe(sessionId, {
+          subscription,
+          preferences: { ...preferences, includeDetails: true },
+        });
+        yield* push.publish({
+          ...(yield* event("notification:agent-stop")),
+          title: "Daily summary AGENT_STOP",
+          body: "Everything finished cleanly.\n\nAGENT_STOP",
+        });
+        yield* push.publish({
+          ...(yield* event("notification:agent-stop-title-only")),
+          title: "AGENT_STOP",
+          body: "AGENT_STOP",
+        });
+        yield* push.drain;
+        assert.strictEqual(sent[0]?.payload.title, "Daily summary");
+        assert.strictEqual(sent[0]?.payload.body, "Everything finished cleanly.");
+        assert.strictEqual(sent[1]?.payload.title, "Solla Code");
+        assert.strictEqual(sent[1]?.payload.body, "An agent sent you a notification.");
+      }),
+    ),
+  );
+
   it.effect("supports an explicit test and reports rejection without exposing the endpoint", () =>
     scenario(({ push, sent, setResponse }) =>
       Effect.gen(function* () {

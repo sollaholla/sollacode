@@ -1,5 +1,7 @@
-import { memo } from "react";
+import { CheckIcon, CopyIcon, FilePenLineIcon, FileTextIcon, TerminalIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { type PendingApproval } from "../../session-logic";
+import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 
 interface ComposerPendingApprovalPanelProps {
@@ -7,47 +9,123 @@ interface ComposerPendingApprovalPanelProps {
   pendingCount: number;
 }
 
+function approvalCopy(requestKind: PendingApproval["requestKind"]) {
+  switch (requestKind) {
+    case "command":
+      return {
+        title: "Run command",
+        subtitle: "Approve to let the agent run this command in the workspace.",
+        detailLabel: "Command",
+        Icon: TerminalIcon,
+      };
+    case "file-read":
+      return {
+        title: "Read file",
+        subtitle: "Approve to let the agent read this file.",
+        detailLabel: "File to read",
+        Icon: FileTextIcon,
+      };
+    case "file-change":
+      return {
+        title: "Edit file",
+        subtitle: "Approve to let the agent apply this file change.",
+        detailLabel: "File change",
+        Icon: FilePenLineIcon,
+      };
+  }
+}
+
 export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprovalPanel({
   approval,
   pendingCount,
 }: ComposerPendingApprovalPanelProps) {
-  const approvalSummary =
-    approval.requestKind === "command"
-      ? "Command approval requested"
-      : approval.requestKind === "file-read"
-        ? "File-read approval requested"
-        : "File-change approval requested";
-  const detailLabel =
-    approval.requestKind === "command"
-      ? "Command"
-      : approval.requestKind === "file-read"
-        ? "File to read"
-        : "File change";
+  const { title, subtitle, detailLabel, Icon } = approvalCopy(approval.requestKind);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCopied(false);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, [approval.requestId]);
+
+  const handleCopyDetail = useCallback(() => {
+    if (!approval.detail || typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(approval.detail).then(() => {
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    });
+  }, [approval.detail]);
 
   return (
-    <div className="px-4 py-3.5 sm:px-5 sm:py-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="uppercase text-sm tracking-[0.2em]">PENDING APPROVAL</span>
-        <span className="text-sm font-medium">{approvalSummary}</span>
+    <div className="px-4 py-4 sm:px-5 sm:py-4" data-composer-approval-panel="true">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <div
+            aria-hidden
+            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-600 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300"
+          >
+            <Icon className="size-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-600 dark:text-amber-300">
+              Permission needed
+            </p>
+            <p className="mt-0.5 text-sm font-semibold leading-snug text-foreground">{title}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{subtitle}</p>
+          </div>
+        </div>
         {pendingCount > 1 ? (
-          <span className="text-xs text-muted-foreground">1/{pendingCount}</span>
+          <span className="inline-flex h-6 shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+            1 of {pendingCount}
+          </span>
         ) : null}
       </div>
+
       {approval.detail ? (
-        <div className="mt-3 rounded-lg border border-border/65 bg-background/70 p-3">
-          <p className="text-xs font-medium text-muted-foreground">{detailLabel}</p>
+        <div className="mt-3.5 overflow-hidden rounded-xl border border-border/70 bg-background/85 shadow-xs">
+          <div className="flex items-center justify-between gap-2 border-b border-border/55 bg-muted/35 px-3 py-1.5">
+            <span className="text-[11px] font-medium text-muted-foreground">{detailLabel}</span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-6 gap-1 rounded-md px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              aria-label={`Copy ${detailLabel.toLowerCase()}`}
+              onClick={handleCopyDetail}
+            >
+              {copied ? (
+                <>
+                  <CheckIcon className="size-3 text-emerald-500" aria-hidden />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <CopyIcon className="size-3" aria-hidden />
+                  <span>Copy</span>
+                </>
+              )}
+            </Button>
+          </div>
           {/* A bare `overflow-auto` here scrolled on a desktop wheel and
               nowhere else: no visible scrollbar to say it could, and on a
               touch screen the drag was claimed before it reached this box.
-              Someone approving a long command could not read what they were
-              approving, and on a phone could not get down to the buttons.
-              ScrollArea is what the plan panel uses — real scrollbar,
-              `overscroll-contain` so the gesture stops here, and `touch-pan-y`
-              so a finger drag is unambiguously this element's to handle. */}
-          <ScrollArea className="mt-2 max-h-40 touch-pan-y">
+              ScrollArea provides a real scrollbar, `overscroll-contain` so
+              the gesture stops here, `touch-pan-y`, and the mobile touch
+              boundary marker so dragging scrolls reliably on touch devices. */}
+          <ScrollArea className="max-h-40 touch-pan-y" data-chat-composer-scroll-container="true">
             <pre
               aria-label={detailLabel}
-              className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground"
+              className="whitespace-pre-wrap break-words px-3.5 py-2.5 font-mono text-xs leading-relaxed text-foreground/95"
               data-approval-detail="complete"
             >
               {approval.detail}

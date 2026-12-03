@@ -68,6 +68,8 @@ export type ThreadMainSurface = "chat" | "terminal";
 
 export interface ChatImageAttachment extends ContractChatImageAttachment {
   readonly previewUrl?: string;
+  /** True when the host reported the image attachment missing or unreadable. */
+  readonly previewUnavailable?: boolean;
 }
 
 export type ChatAttachment =

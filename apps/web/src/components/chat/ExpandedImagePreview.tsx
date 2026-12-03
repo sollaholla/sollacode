@@ -7,6 +7,8 @@ export interface ExpandedImageAsset {
   readonly resource: AssetResource;
   /** Changes when the same path is read again, so the browser fetches the new bytes. */
   readonly revision: string;
+  /** Fetched when `resource` can't be, such as a read image's file behind its kept copy. */
+  readonly fallbackResource?: AssetResource | undefined;
   /** Shown when the asset can't be fetched, such as the copy a read tool returned. */
   readonly fallbackSrc?: string | undefined;
 }

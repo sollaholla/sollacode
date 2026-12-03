@@ -5,12 +5,18 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   LoaderCircleIcon,
+  SparklesIcon,
   XIcon,
 } from "lucide-react";
 
-import { useAssetUrlState, withAssetRevision } from "../../assets/assetUrls";
+import {
+  displayAssetThumbnailUrl,
+  useAssetUrlState,
+  withAssetRevision,
+} from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { ChatImageMarkup, type ImageMarkupProps } from "./ChatImageMarkup";
 import {
   expandedImageItemKey,
   type ExpandedImageAsset,
@@ -24,6 +30,7 @@ interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
   onClose: () => void;
   fullScreenMobile?: boolean;
+  onApplyMarkup?: ImageMarkupProps["onApply"];
 }
 
 const MOBILE_IMAGE_VIEWER_HISTORY_KEY = "__t3MobileImageViewer";
@@ -39,6 +46,24 @@ interface ImageViewProps {
   readonly surfaceClassName: string;
 }
 
+/**
+ * What the viewer loads for an image: a screen-sized copy rather than the
+ * original, which on a phone's data link took many seconds for a large
+ * render. The original comes only when someone zooms past the copy or asks.
+ * The smaller copies a tile may have loaded already are shown first.
+ */
+export function viewerImageSources(src: string) {
+  return {
+    src: displayAssetThumbnailUrl(src, "screen"),
+    originalSrc: src,
+    placeholderSrcs: [
+      displayAssetThumbnailUrl(src, "wide"),
+      displayAssetThumbnailUrl(src, "bubble"),
+      displayAssetThumbnailUrl(src, "tile"),
+    ].filter((candidate) => candidate !== src),
+  };
+}
+
 /** Tells the viewer, once, that an image can't be shown, so it leaves the gallery. */
 type ReportUnavailable = (itemKey: string) => void;
 
@@ -52,21 +77,53 @@ function useReportUnavailable(
   }, [itemKey, onUnavailable, unavailable]);
 }
 
-/** Where an asset image loads from: its file, else the copy a tool kept, else nowhere. */
+/**
+ * Where an asset image loads from: its resource, else its fallback resource,
+ * else the copy a tool kept, else nowhere.
+ */
 function useAssetImageSource(asset: ExpandedImageAsset) {
-  const state = useAssetUrlState(asset.environmentId, asset.resource);
+  const [onFallback, setOnFallback] = useState(false);
+  const fallbackLeft = !onFallback && asset.fallbackResource !== undefined;
+  const resource = onFallback && asset.fallbackResource ? asset.fallbackResource : asset.resource;
+  const state = useAssetUrlState(asset.environmentId, resource);
   const [failedSrcs, setFailedSrcs] = useState<ReadonlySet<string>>(() => new Set());
-  const preview = resolveReadImagePreview({
-    assetFailed: state._tag === "Failure",
-    assetUrl: state._tag === "Success" ? withAssetRevision(state.url, asset.revision) : null,
-    storedSrc: asset.fallbackSrc ?? null,
-    failedSrcs,
-  });
+  const assetUrl = state._tag === "Success" ? withAssetRevision(state.url, asset.revision) : null;
+  const failed = state._tag === "Failure" || (assetUrl !== null && failedSrcs.has(assetUrl));
+  const moveOn = fallbackLeft && failed;
+  useEffect(() => {
+    if (moveOn) setOnFallback(true);
+  }, [moveOn]);
+  const preview = moveOn
+    ? ({ _tag: "Loading" } as const)
+    : resolveReadImagePreview({
+        assetFailed: state._tag === "Failure",
+        assetUrl,
+        storedSrc: fallbackLeft ? null : (asset.fallbackSrc ?? null),
+        failedSrcs,
+      });
   const fail = useCallback(
     (src: string) => setFailedSrcs((previous) => new Set(previous).add(src)),
     [],
   );
   return { preview, fail };
+}
+
+function AssetImageMarkup({
+  asset,
+  ...props
+}: Omit<ImageMarkupProps, "src"> & { asset: ExpandedImageAsset }) {
+  const { preview, fail } = useAssetImageSource(asset);
+  const src = preview._tag === "Image" ? preview.src : null;
+  return (
+    <ChatImageMarkup
+      {...props}
+      src={src ? viewerImageSources(src).src : null}
+      loadFailed={preview._tag === "Unavailable"}
+      onImageError={() => {
+        if (src) fail(src);
+      }}
+    />
+  );
 }
 
 interface ItemProps {
@@ -85,7 +142,7 @@ function ExpandedImageContent({
   if ("src" in item) {
     return (
       <ZoomableImage
-        src={item.src}
+        {...viewerImageSources(item.src)}
         alt={item.name}
         className={view.className}
         surfaceClassName={view.surfaceClassName}
@@ -119,7 +176,7 @@ function ExpandedAssetImage({
     return (
       <ZoomableImage
         key={src}
-        src={src}
+        {...viewerImageSources(src)}
         alt={name}
         className={className}
         surfaceClassName={surfaceClassName}
@@ -140,14 +197,15 @@ function ExpandedAssetImage({
 }
 
 /**
- * Starts fetching a neighbouring image, so swiping to it shows it at once, and
+ * Starts fetching a neighbouring image's screen copy (never its original), so
+ * swiping to it shows it at once, and
  * finds out ahead of the swipe when it can't be shown.
  */
 function PreloadImage({ item, itemKey, onUnavailable }: ItemProps) {
   if ("src" in item) {
     return (
       <img
-        src={item.src}
+        src={viewerImageSources(item.src).src}
         alt=""
         aria-hidden
         className="hidden"
@@ -167,14 +225,24 @@ function PreloadAssetImage({
   useReportUnavailable(preview._tag === "Unavailable", itemKey, onUnavailable);
   if (preview._tag !== "Image") return null;
   const src = preview.src;
-  return <img src={src} alt="" aria-hidden className="hidden" onError={() => fail(src)} />;
+  return (
+    <img
+      src={viewerImageSources(src).src}
+      alt=""
+      aria-hidden
+      className="hidden"
+      onError={() => fail(src)}
+    />
+  );
 }
 
 export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   preview,
   onClose,
   fullScreenMobile = false,
+  onApplyMarkup,
 }: ExpandedImageDialogProps) {
+  const [editing, setEditing] = useState(false);
   // Which side the shown image came in from, so it slides in from there.
   const [enterFrom, setEnterFrom] = useState<-1 | 1 | null>(null);
   const [mobileHistoryEntryId] = useState(
@@ -250,9 +318,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        dismiss();
+        if (editing) setEditing(false);
+        else dismiss();
         return;
       }
+      if (editing) return;
       if (count <= 1) return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
@@ -267,7 +337,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [count, dismiss, navigateImage]);
+  }, [count, dismiss, editing, navigateImage]);
 
   // Nothing left that can be shown.
   useEffect(() => {
@@ -277,6 +347,32 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const shown = visible[index];
   if (!shown) return null;
   const { item, key: itemKey } = shown;
+  if (editing && onApplyMarkup) {
+    const markupProps = {
+      name: item.name,
+      onCancel: () => setEditing(false),
+      onApply: onApplyMarkup,
+      onDone: dismiss,
+    };
+    return "src" in item ? (
+      <ChatImageMarkup {...markupProps} src={viewerImageSources(item.src).src} />
+    ) : (
+      <AssetImageMarkup {...markupProps} asset={item.asset} />
+    );
+  }
+  const markupButton = onApplyMarkup ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      aria-label="Annotate image"
+      title="Annotate image"
+      className="pointer-events-auto z-20 size-9 shrink-0 rounded-full border border-white/20 bg-black/75 text-white hover:bg-neutral-800 hover:text-white"
+      onClick={() => setEditing(true)}
+    >
+      <SparklesIcon className="size-4" />
+    </Button>
+  ) : null;
   const neighbours =
     count > 1 ? [visible[(index + 1) % count], visible[(index - 1 + count) % count]] : [];
   const preloads = (
@@ -346,8 +442,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               item={item}
               itemKey={itemKey}
               onUnavailable={markUnavailable}
-              className="max-h-full max-w-full object-contain"
-              surfaceClassName="absolute inset-0 flex items-center justify-center overflow-hidden px-2"
+              // Fitted to the area from the picture's shape: a small image
+              // scales up and a huge one down, both to the same fit.
+              className="h-auto w-[min(100cqw,calc(100cqh*var(--image-aspect)))] object-contain"
+              surfaceClassName="absolute inset-0 flex items-center justify-center overflow-hidden px-2 [container-type:size]"
             />
           </SwipeableImageArea>
           {preloads}
@@ -365,6 +463,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
           )}
         </div>
 
+        <div className="mx-auto shrink-0">{markupButton}</div>
         <p className="shrink-0 truncate px-4 py-3 text-center text-xs text-white/70">
           {item.name}
           {count > 1 ? ` (${index + 1}/${count})` : ""}
@@ -386,62 +485,77 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         aria-label="Close image preview"
         onClick={dismiss}
       />
-      {count > 1 && (
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="absolute left-2 top-1/2 z-20 -translate-y-1/2 text-white/90 hover:bg-white/10 hover:text-white sm:left-6"
-          aria-label="Previous image"
-          onClick={() => navigateImage(-1)}
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        className="absolute right-3 top-3 z-20 bg-black/40 text-white/90 hover:bg-black/60 hover:text-white sm:right-5 sm:top-5 wco:top-[calc(var(--workspace-topbar-height,2.5rem)+0.5rem)]"
+        onClick={dismiss}
+        aria-label="Close image preview"
+      >
+        <XIcon className="size-5" />
+      </Button>
+      <div className="pointer-events-none relative isolate z-10 flex max-h-[92vh] max-w-[92vw] flex-col items-center">
+        <div
+          data-desktop-image-stage
+          className="flex max-w-full items-center justify-center gap-2 sm:gap-3"
         >
-          <ChevronLeftIcon className="size-5" />
-        </Button>
-      )}
-      <div className="relative isolate z-10 max-h-[92vh] max-w-[92vw]">
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          className="absolute right-2 top-2 z-10"
-          onClick={dismiss}
-          aria-label="Close image preview"
-        >
-          <XIcon />
-        </Button>
-        <SwipeableImageArea
-          enabled={count > 1}
-          onSwipe={navigateImage}
-          slideKey={itemKey}
-          enterFrom={enterFrom}
-        >
-          <ExpandedImageContent
-            key={itemKey}
-            item={item}
-            itemKey={itemKey}
-            onUnavailable={markUnavailable}
-            className="block max-h-[86vh] max-w-[92vw] object-contain"
-            surfaceClassName="overflow-hidden rounded-lg border border-border/70 bg-background shadow-2xl"
-          />
-        </SwipeableImageArea>
+          {count > 1 && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white/90 ring-1 ring-white/12 hover:bg-black/70 hover:text-white"
+              aria-label="Previous image"
+              onClick={() => navigateImage(-1)}
+            >
+              <ChevronLeftIcon className="size-5" />
+            </Button>
+          )}
+          <SwipeableImageArea
+            enabled={count > 1}
+            onSwipe={navigateImage}
+            slideKey={itemKey}
+            enterFrom={enterFrom}
+            className="pointer-events-auto flex min-w-0 justify-center"
+            contentClassName="flex max-w-full justify-center"
+          >
+            <ExpandedImageContent
+              key={itemKey}
+              item={item}
+              itemKey={itemKey}
+              onUnavailable={markUnavailable}
+              // One fitted size from the picture's shape, so a small copy
+              // shows at the same size as the original that replaces it.
+              className={cn(
+                "block h-auto max-h-[86vh] object-contain",
+                count > 1
+                  ? "w-[min(calc(92vw-6.5rem),calc(86vh*var(--image-aspect)))]"
+                  : "w-[min(92vw,calc(86vh*var(--image-aspect)))]",
+              )}
+              surfaceClassName="flex items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-background shadow-2xl"
+            />
+          </SwipeableImageArea>
+          {count > 1 && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white/90 ring-1 ring-white/12 hover:bg-black/70 hover:text-white"
+              aria-label="Next image"
+              onClick={() => navigateImage(1)}
+            >
+              <ChevronRightIcon className="size-5" />
+            </Button>
+          )}
+        </div>
         {preloads}
-        <p className="mt-2 max-w-[92vw] truncate text-center text-xs text-muted-foreground/80">
+        <div className="absolute bottom-7 left-1/2 z-20 -translate-x-1/2">{markupButton}</div>
+        <p className="pointer-events-auto mt-2 max-w-[92vw] truncate text-center text-xs text-muted-foreground/80">
           {item.name}
           {count > 1 ? ` (${index + 1}/${count})` : ""}
         </p>
       </div>
-      {count > 1 && (
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="absolute right-2 top-1/2 z-20 -translate-y-1/2 text-white/90 hover:bg-white/10 hover:text-white sm:right-6"
-          aria-label="Next image"
-          onClick={() => navigateImage(1)}
-        >
-          <ChevronRightIcon className="size-5" />
-        </Button>
-      )}
     </div>
   );
 });

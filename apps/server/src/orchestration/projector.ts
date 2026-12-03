@@ -1,3 +1,4 @@
+import { MESSAGE_ERASED_ACTIVITY_KIND, erasedMessageId } from "@t3tools/shared/messageErase";
 import type { OrchestrationEvent, OrchestrationReadModel, ThreadId } from "@t3tools/contracts";
 import {
   EventId,
@@ -11,6 +12,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { appendAgentStreamText } from "@t3tools/shared/agentMode";
+import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { toProjectorDecodeError, type OrchestrationProjectorDecodeError } from "./Errors.ts";
@@ -595,22 +597,38 @@ export function projectEvent(
 
     case "thread.meta-updated":
       return decodeForEvent(ThreadMetaUpdatedPayload, event.payload, event.type, "payload").pipe(
-        Effect.map((payload) => ({
-          ...nextBase,
-          threads: updateThread(nextBase.threads, payload.threadId, {
-            ...(payload.title !== undefined ? { title: payload.title } : {}),
-            ...(payload.isSideChat !== undefined ? { isSideChat: payload.isSideChat } : {}),
-            ...(payload.isSideChat === false
-              ? { isSideChat: false, sideChatParentThreadId: null, deletedAt: null }
-              : {}),
-            ...(payload.modelSelection !== undefined
-              ? { modelSelection: payload.modelSelection }
-              : {}),
-            ...(payload.branch !== undefined ? { branch: payload.branch } : {}),
-            ...(payload.worktreePath !== undefined ? { worktreePath: payload.worktreePath } : {}),
-            updatedAt: payload.updatedAt,
-          }),
-        })),
+        Effect.map((payload) => {
+          const existing = nextBase.threads.find((thread) => thread.id === payload.threadId);
+          const nextPreviousTitles =
+            payload.previousTitles !== undefined
+              ? payload.previousTitles
+              : existing !== undefined && payload.title !== undefined
+                ? recordPreviousThreadTitle({
+                    currentTitle: existing.title,
+                    nextTitle: payload.title,
+                    previousTitles: existing.previousTitles,
+                  })
+                : existing?.previousTitles;
+          return {
+            ...nextBase,
+            threads: updateThread(nextBase.threads, payload.threadId, {
+              ...(payload.title !== undefined ? { title: payload.title } : {}),
+              ...(nextPreviousTitles !== undefined && nextPreviousTitles.length > 0
+                ? { previousTitles: nextPreviousTitles }
+                : {}),
+              ...(payload.isSideChat !== undefined ? { isSideChat: payload.isSideChat } : {}),
+              ...(payload.isSideChat === false
+                ? { isSideChat: false, sideChatParentThreadId: null, deletedAt: null }
+                : {}),
+              ...(payload.modelSelection !== undefined
+                ? { modelSelection: payload.modelSelection }
+                : {}),
+              ...(payload.branch !== undefined ? { branch: payload.branch } : {}),
+              ...(payload.worktreePath !== undefined ? { worktreePath: payload.worktreePath } : {}),
+              updatedAt: payload.updatedAt,
+            }),
+          };
+        }),
       );
 
     case "thread.runtime-mode-set":
@@ -669,6 +687,7 @@ export function projectEvent(
             ...(payload.inputOrigin !== undefined ? { inputOrigin: payload.inputOrigin } : {}),
             ...(payload.delegationId !== undefined ? { delegationId: payload.delegationId } : {}),
             ...(payload.voiceTranscript === true ? { voiceTranscript: true } : {}),
+            ...(payload.replyTo !== undefined ? { replyTo: payload.replyTo } : {}),
             ...(payload.attachments !== undefined ? { attachments: payload.attachments } : {}),
             turnId: payload.turnId,
             streaming: payload.streaming,
@@ -1057,11 +1076,19 @@ export function projectEvent(
               }
             : payload.activity;
           const activities = insertThreadActivity(thread.activities, activity);
+          // A message the person erased leaves the chat with this marker.
+          const erased =
+            activity.kind === MESSAGE_ERASED_ACTIVITY_KIND
+              ? erasedMessageId(activity.payload)
+              : null;
 
           return {
             ...nextBase,
             threads: patchThreadAt(nextBase.threads, threadIndex, {
               activities,
+              ...(erased !== null
+                ? { messages: thread.messages.filter((message) => message.id !== erased) }
+                : {}),
               updatedAt: event.occurredAt,
             }),
           };

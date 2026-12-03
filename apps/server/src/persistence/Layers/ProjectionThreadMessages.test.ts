@@ -131,6 +131,44 @@ layer("ProjectionThreadMessageRepository", (it) => {
     }),
   );
 
+  it.effect("round-trips the message a reply answers and keeps it through rewrites", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectionThreadMessageRepository;
+      const threadId = ThreadId.make("thread-reply");
+      const messageId = MessageId.make("agent-reply:1");
+      const replyTo = {
+        messageId: MessageId.make("person-1"),
+        excerpt: "Can you check the login?",
+      };
+      const createdAt = "2026-11-19T10:00:00.000Z";
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "assistant",
+        text: "The button was disabled by a stale flag.",
+        replyTo,
+        isStreaming: false,
+        createdAt,
+        updatedAt: createdAt,
+      });
+      yield* repository.upsert({
+        messageId,
+        threadId,
+        turnId: null,
+        role: "assistant",
+        text: "The button was disabled by a stale flag.",
+        isStreaming: false,
+        createdAt,
+        updatedAt: "2026-11-19T10:00:01.000Z",
+      });
+      const row = yield* repository.getByMessageId({ messageId });
+      assert.deepEqual(row._tag === "Some" ? row.value.replyTo : null, replyTo);
+      const listed = yield* repository.listByThreadId({ threadId });
+      assert.deepEqual(listed[0]?.replyTo, replyTo);
+    }),
+  );
+
   it.effect("preserves existing attachments when upsert omits attachments", () =>
     Effect.gen(function* () {
       const repository = yield* ProjectionThreadMessageRepository;

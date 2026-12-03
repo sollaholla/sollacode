@@ -37,6 +37,30 @@ export function readVoiceNotePcm(bytes: Uint8Array) {
   return { pcm16: bytes.subarray(44), durationMs: Math.round((bytes.length - 44) / 32) };
 }
 
+/** 20 ms at 16 kHz, in bytes of 16-bit PCM. */
+const FRAME_BYTES = 640;
+/** Under a second of sound is not a voice note. */
+const MIN_SOUNDING_FRAMES = 50;
+
+/**
+ * True when the microphone sent essentially nothing: most 20 ms frames are
+ * exact digital zeros and under a second of the rest has any sound. A dead
+ * or wrong input device does this, sometimes after a blip as it opens.
+ * Recognizers invent words from such a capture ("you, you know"). A live
+ * microphone never sends exact zeros, even in a quiet room, so no loudness
+ * threshold is used and quiet speech always passes.
+ */
+export function isMostlyDigitalSilence(pcm16: Uint8Array): boolean {
+  let silent = 0;
+  let sounding = 0;
+  for (let start = 0; start < pcm16.length; start += FRAME_BYTES) {
+    const frame = pcm16.subarray(start, start + FRAME_BYTES);
+    if (frame.some((byte) => byte !== 0)) sounding += 1;
+    else silent += 1;
+  }
+  return sounding === 0 || (sounding < MIN_SOUNDING_FRAMES && silent > sounding);
+}
+
 export function makeVoiceNoteTranscriber(timeoutMs = 180_000) {
   let activeTranscription: Promise<string> | null = null;
   return function transcribeVoiceNote(
@@ -46,12 +70,10 @@ export function makeVoiceNoteTranscriber(timeoutMs = 180_000) {
     hostEnvironment: NodeJS.ProcessEnv,
   ): Promise<string> {
     const { pcm16 } = readVoiceNotePcm(bytes);
-    // Recognizers can hallucinate words from an empty capture. Reject only exact
-    // digital silence, without an amplitude threshold that could discard quiet speech.
-    if (!pcm16.some((byte) => byte !== 0))
+    if (isMostlyDigitalSilence(pcm16))
       return Promise.reject(
         new Error(
-          "The recording contains only silence. Check your microphone and record again. Your voice note has not been sent and remains in the draft.",
+          "Your microphone sent only silence, so there was nothing to transcribe. Check that the right microphone is plugged in and chosen as the input, then record again. Your voice note has not been sent and remains in the draft.",
         ),
       );
     if (activeTranscription)

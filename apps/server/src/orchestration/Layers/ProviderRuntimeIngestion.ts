@@ -42,6 +42,8 @@ import {
   decideBrowserTabCleanup,
   normalizeBrowserTabSet,
 } from "@t3tools/shared/browserTabCleanup";
+import { IDLE_COMPACTION_SUMMARY, idleCompactionReasonOf } from "@t3tools/shared/idleCompaction";
+import { hasResponseWaitingOnPerson } from "@t3tools/shared/responseApprovalPrompt";
 
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { isHistoryUnusableFailure } from "../../provider/historyUnusableFailure.ts";
@@ -53,7 +55,10 @@ import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionT
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
 import { BrowserTabCleanupStateStoreLive } from "../../persistence/Layers/BrowserTabCleanupState.ts";
 import { BrowserTabCleanupStateStore } from "../../persistence/Services/BrowserTabCleanupState.ts";
+import { ActivityFullOutputRepositoryLive } from "../../persistence/Layers/ActivityFullOutputs.ts";
+import { ActivityFullOutputRepository } from "../../persistence/Services/ActivityFullOutputs.ts";
 import { isGitRepository } from "../../git/Utils.ts";
+import { extractRuntimeEventFullOutput } from "../activityFullOutput.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
   ProjectionSnapshotQuery,
@@ -293,6 +298,12 @@ function assistantSegmentMessageId(baseKey: string, segmentIndex: number): Messa
     segmentIndex === 0 ? `assistant:${baseKey}` : `assistant:${baseKey}:segment:${segmentIndex}`,
   );
 }
+/** The compaction row's label: why it ran, when idle compaction asked for it. */
+export function contextCompactionSummary(detail: unknown): string {
+  const reason = idleCompactionReasonOf(detail);
+  return reason === undefined ? "Context compacted" : IDLE_COMPACTION_SUMMARY[reason];
+}
+
 function buildContextWindowActivityPayload(
   event: ProviderRuntimeEvent,
 ): ThreadTokenUsageSnapshot | undefined {
@@ -735,6 +746,7 @@ export function runtimeEventToActivities(
     }
 
     case "task.completed": {
+      const previewSource = event.payload.summary ?? event.payload.output;
       return [
         {
           id: taskLifecycleActivityId(event.threadId, event.payload.taskId),
@@ -756,10 +768,10 @@ export function runtimeEventToActivities(
             ...(event.payload.metadataOnly ? { metadataOnly: true } : {}),
             // summary + detail mirror task.progress: clients label the row from
             // summary and keep detail for the preview/expanded body.
-            ...(event.payload.summary
+            ...(previewSource
               ? {
-                  summary: truncateDetail(event.payload.summary),
-                  detail: truncateDetail(event.payload.summary),
+                  summary: truncateDetail(previewSource),
+                  detail: truncateDetail(previewSource),
                 }
               : {}),
             ...(event.payload.usage !== undefined ? { usage: event.payload.usage } : {}),
@@ -816,7 +828,7 @@ export function runtimeEventToActivities(
           createdAt: event.createdAt,
           tone: "info",
           kind: "context-compaction",
-          summary: "Context compacted",
+          summary: contextCompactionSummary(event.payload.detail),
           payload: {
             state: event.payload.state,
             ...(event.payload.detail !== undefined ? { detail: event.payload.detail } : {}),
@@ -918,6 +930,8 @@ export function runtimeEventToActivities(
               ...(event.payload.detail
                 ? { detail: truncateDetail(event.payload.detail, REASONING_DETAIL_LIMIT) }
                 : {}),
+              // The model's own working: clients fold it to one line.
+              ...(event.payload.folded === true ? { folded: true } : {}),
             },
             turnId: toTurnId(event.turnId) ?? null,
             ...maybeSequence,
@@ -1008,6 +1022,7 @@ const make = Effect.gen(function* () {
   const threadWorkScheduler = yield* ThreadWorkScheduler;
   const projectionTurnRepository = yield* ProjectionTurnRepository;
   const browserTabCleanupStateStore = yield* BrowserTabCleanupStateStore;
+  const activityFullOutputRepository = yield* ActivityFullOutputRepository;
   const previewManager = yield* PreviewManager;
   const serverSettingsService = yield* ServerSettingsService;
   const serverConfig = yield* ServerConfig;
@@ -1174,6 +1189,27 @@ const make = Effect.gen(function* () {
           !(projectedTurn.value.state === "completed" && projectedTurn.value.completedAt !== null))
       ) {
         return { _tag: "None" } as const;
+      }
+
+      // Skip browser tab cleanup when the completing turn's final reply is
+      // explicitly waiting on the person (sign-in or Waiting on you):
+      // ResponseApprovalReactor may not have projected its card yet, and a
+      // housekeeping turn must never stomp over a human handoff.
+      if (
+        projectedTurn.value.assistantMessageId !== null &&
+        projectionSnapshotQuery.getThreadMessageById
+      ) {
+        const assistantMessage = yield* projectionSnapshotQuery.getThreadMessageById(
+          input.thread.id,
+          projectedTurn.value.assistantMessageId,
+        );
+        if (
+          Option.isSome(assistantMessage) &&
+          !assistantMessage.value.streaming &&
+          hasResponseWaitingOnPerson(assistantMessage.value.text)
+        ) {
+          return { _tag: "None" } as const;
+        }
       }
 
       const currentTabIds = yield* listBrowserTabIds(input.thread.id);
@@ -1682,6 +1718,22 @@ const make = Effect.gen(function* () {
       yield* clearBufferedProposedPlan(input.planId);
     });
 
+  /**
+   * Drops a finished turn's AGENT_STOP parser state. It was kept until its
+   * two-hour expiry, one entry per assistant segment, and long-lived sessions
+   * never reach `session.exited`: under a few busy agents that was thousands of
+   * entries, each holding a finished fiber.
+   */
+  const forgetAgentStopStreamState = (threadId: ThreadId, turnId: TurnId) =>
+    Effect.gen(function* () {
+      const turnKey = providerTurnKey(threadId, turnId);
+      yield* Cache.invalidate(emittedAgentStopByTurnKey, turnKey);
+      const prefix = `${turnKey}:`;
+      for (const key of yield* Cache.keys(agentStopStreamStateByTurnKey)) {
+        if (key.startsWith(prefix)) yield* Cache.invalidate(agentStopStreamStateByTurnKey, key);
+      }
+    });
+
   const clearTurnStateForSession = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const prefix = `${threadId}:`;
@@ -1768,6 +1820,15 @@ const make = Effect.gen(function* () {
       return session?.activeTurnId;
     },
   );
+
+  const liveProviderRunsTurn = Effect.fn("liveProviderRunsTurn")(function* (
+    threadId: ThreadId,
+    turnId: TurnId,
+  ) {
+    const sessions = yield* providerService.listSessions();
+    const session = sessions.find((entry) => entry.threadId === threadId);
+    return session?.status === "running" && sameId(session.activeTurnId, turnId);
+  });
 
   const getSourceProposedPlanReferenceForAcceptedTurnStart = Effect.fn(
     "getSourceProposedPlanReferenceForAcceptedTurnStart",
@@ -1919,7 +1980,24 @@ const make = Effect.gen(function* () {
         thread.latestTurn?.state === "interrupted" &&
         !hasPendingTurnStart &&
         (activeTurnId === null || sameId(activeTurnId, thread.latestTurn.turnId));
-      const lifecycleWasStopped = stoppedWithoutPendingStart || interruptedCurrentTurn;
+      // The pending row is not the only proof of a server-owned start. Send now
+      // stops the running turn (clearing every pending row) and then starts the
+      // queued message, and a supervisor that settles its obligation clears the
+      // row too. The new turn's start then arrived here as if it were a
+      // flushed event from the stopped turn, was dropped, and the chat read
+      // "interrupted" while the provider worked on (2026-11-13, Codex, after
+      // "Stop and send now"; every later message hit the same wall). A start
+      // for a different turn that the live provider is running right now is
+      // that new turn, not the cancelled one.
+      const startsLiveSuccessorTurn =
+        event.type === "turn.started" &&
+        (stoppedWithoutPendingStart || interruptedCurrentTurn) &&
+        eventTurnId !== undefined &&
+        !sameId(thread.latestTurn?.turnId ?? null, eventTurnId)
+          ? yield* liveProviderRunsTurn(thread.id, eventTurnId)
+          : false;
+      const lifecycleWasStopped =
+        (stoppedWithoutPendingStart || interruptedCurrentTurn) && !startsLiveSuccessorTurn;
 
       // A replaced process can flush lifecycle events after the target session
       // has been installed. Its exit must not stop the new provider (or clear
@@ -1978,8 +2056,17 @@ const make = Effect.gen(function* () {
           : null;
       const turnEmittedAgentStop =
         event.type === "turn.completed" && eventTurnId !== undefined
-          ? yield* Cache.get(emittedAgentStopByTurnKey, providerTurnKey(thread.id, eventTurnId))
+          ? Option.getOrElse(
+              yield* Cache.getOption(
+                emittedAgentStopByTurnKey,
+                providerTurnKey(thread.id, eventTurnId),
+              ),
+              () => false,
+            )
           : false;
+      if (event.type === "turn.completed" && eventTurnId !== undefined) {
+        yield* forgetAgentStopStreamState(thread.id, eventTurnId);
+      }
       const browserTabCleanupPlan =
         event.type === "turn.completed" &&
         shouldApplyThreadLifecycle &&
@@ -2027,20 +2114,40 @@ const make = Effect.gen(function* () {
         event.type === "turn.started" ||
         event.type === "turn.completed"
       ) {
+        const hasPersistedErrorPause =
+          thread.session?.status === "error" &&
+          thread.session.activeTurnId === null &&
+          Boolean(thread.session.lastError?.trim());
         const status = (() => {
           switch (event.type) {
             case "session.state.changed": {
               const runtimeStatus = orchestrationSessionStatusFromRuntimeState(event.payload.state);
+              // A trailing `session_state:idle` after a failed turn must not
+              // erase the paused error state back to `ready`.
+              if (
+                runtimeStatus === "ready" &&
+                event.payload.reason === "session_state:idle" &&
+                hasPersistedErrorPause
+              ) {
+                return "error";
+              }
               return runtimeStatus;
             }
             case "turn.started":
               return "running";
             case "session.exited":
-              return "stopped";
-            case "turn.completed":
-              return normalizeRuntimeTurnState(event.payload.state) === "failed"
+              // Idle reaping stops the subprocess after 30 minutes to free RAM,
+              // but a chat already paused on an error (e.g. a usage limit) stays
+              // paused until the person resumes, switches models, or resets it.
+              return hasPersistedErrorPause ? "error" : "stopped";
+            case "turn.completed": {
+              const turnState = normalizeRuntimeTurnState(event.payload.state);
+              return turnState === "failed"
                 ? "error"
-                : "ready";
+                : turnState === "interrupted" || turnState === "cancelled"
+                  ? "interrupted"
+                  : "ready";
+            }
             case "session.started":
             case "thread.started":
               // Native session readiness and durable pending input are separate:
@@ -2070,7 +2177,7 @@ const make = Effect.gen(function* () {
                   // during every backoff.
                   null
                 : (event.payload.errorMessage ?? thread.session?.lastError ?? "Turn failed")
-              : status === "ready"
+              : status === "ready" || status === "interrupted"
                 ? null
                 : (thread.session?.lastError ?? null);
         const failureKind =
@@ -2080,7 +2187,8 @@ const make = Effect.gen(function* () {
             : event.type === "turn.started" ||
                 event.type === "session.started" ||
                 event.type === "thread.started" ||
-                status === "ready"
+                status === "ready" ||
+                status === "interrupted"
               ? null
               : (thread.session?.failureKind ?? null);
 
@@ -2710,14 +2818,55 @@ const make = Effect.gen(function* () {
             attachmentsDir: serverConfig.attachmentsDir,
           }),
         ]).pipe(
-          Effect.flatMap(([commandId, storedActivity]) =>
-            orchestrationEngine.dispatch({
-              type: "thread.activity.append",
-              commandId,
-              threadId: thread.id,
-              activity: storedActivity,
-              ...(event.historicalReplay ? { historicalReplay: true as const } : {}),
-              createdAt: activity.createdAt,
+          Effect.flatMap(([commandId, imageStoredActivity]) =>
+            Effect.gen(function* () {
+              const fullOutput = extractRuntimeEventFullOutput(event, imageStoredActivity);
+              let storedActivity = imageStoredActivity;
+              if (fullOutput !== null) {
+                const persisted = yield* activityFullOutputRepository
+                  .upsert({
+                    threadId: thread.id,
+                    activityId: imageStoredActivity.id,
+                    content: fullOutput.content,
+                    format: fullOutput.format,
+                    createdAt: imageStoredActivity.createdAt,
+                  })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause)
+                        : Effect.logWarning("activity full output could not be stored", {
+                            threadId: thread.id,
+                            activityId: imageStoredActivity.id,
+                            cause: Cause.pretty(cause),
+                          }).pipe(Effect.as(false)),
+                    ),
+                  );
+                if (
+                  persisted &&
+                  imageStoredActivity.payload !== null &&
+                  typeof imageStoredActivity.payload === "object" &&
+                  !Array.isArray(imageStoredActivity.payload)
+                ) {
+                  storedActivity = {
+                    ...imageStoredActivity,
+                    payload: {
+                      ...(imageStoredActivity.payload as Record<string, unknown>),
+                      hasFullOutput: true,
+                      outputFormat: fullOutput.format,
+                    },
+                  };
+                }
+              }
+              return yield* orchestrationEngine.dispatch({
+                type: "thread.activity.append",
+                commandId,
+                threadId: thread.id,
+                activity: storedActivity,
+                ...(event.historicalReplay ? { historicalReplay: true as const } : {}),
+                createdAt: storedActivity.createdAt,
+              });
             }),
           ),
         ),
@@ -2818,5 +2967,11 @@ export const ProviderRuntimeIngestionLive = Layer.effect(
   ProviderRuntimeIngestionService,
   make,
 ).pipe(
-  Layer.provide(Layer.mergeAll(ProjectionTurnRepositoryLive, BrowserTabCleanupStateStoreLive)),
+  Layer.provide(
+    Layer.mergeAll(
+      ProjectionTurnRepositoryLive,
+      BrowserTabCleanupStateStoreLive,
+      ActivityFullOutputRepositoryLive,
+    ),
+  ),
 );

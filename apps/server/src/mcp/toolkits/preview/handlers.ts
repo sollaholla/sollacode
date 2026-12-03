@@ -1,4 +1,16 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { normalizePreviewPressKey } from "@t3tools/shared/preview";
+import {
+  isAgentsProjectId,
+  PREVIEW_EVALUATE_SAVE_MAX_BYTES,
+  PreviewAutomationSaveRefusedError,
+  type PreviewAutomationEvaluateInput,
+} from "@t3tools/contracts";
 import type {
   PreviewAutomationCloseResult,
   PreviewAutomationCredentialFillResult,
@@ -18,8 +30,17 @@ import type {
   PreviewTabId,
 } from "@t3tools/contracts";
 
+import * as ServerConfig from "../../../config.ts";
+import { agentAttachmentRoots } from "../../../messages/messagesAttachments.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import {
+  evaluationFileContents,
+  realRoots,
+  resolveSaveTarget,
+  SaveTargetRefused,
+} from "./savedEvaluation.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
 export function normalizePreviewOpenInput(
@@ -86,6 +107,74 @@ export function boundedPreviewWaitMs(requested: number | undefined, fallback: nu
   return Math.min(Math.max(1, Math.floor(wanted)), PREVIEW_WAIT_SLICE_MS);
 }
 
+/**
+ * The folders `preview_evaluate` may save into for the calling chat: its
+ * project folder (not the shared folder every agent lives under), its
+ * worktree or agent folder, and the temp folder.
+ */
+const saveRootsForThisChat = Effect.fn("PreviewToolkit.saveRootsForThisChat")(function* () {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const projection = yield* ProjectionSnapshotQuery;
+  const config = yield* ServerConfig.ServerConfig;
+  const folders: Array<string> = [];
+  const thread = yield* projection
+    .getThreadShellById(invocation.threadId)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  if (Option.isSome(thread)) {
+    if (thread.value.worktreePath !== null) folders.push(thread.value.worktreePath);
+    const project = yield* projection
+      .getProjectShellById(thread.value.projectId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(project) && !isAgentsProjectId(project.value.id)) {
+      folders.push(project.value.workspaceRoot);
+    }
+  }
+  return [
+    ...realRoots(folders),
+    ...agentAttachmentRoots({
+      agentsWorkspaceDir: config.agentsWorkspaceDir,
+      agentThreadId: invocation.threadId,
+    }),
+  ];
+});
+
+const describeFailure = (cause: unknown): string =>
+  cause instanceof Error && cause.message.length > 0 ? cause.message : String(cause);
+
+/** `preview_evaluate` with `saveTo`: checks the path, evaluates, writes the file. */
+const evaluateToFile = Effect.fn("PreviewToolkit.evaluateToFile")(function* (
+  input: PreviewAutomationEvaluateInput,
+  saveTo: string,
+) {
+  const refused = (reason: string) =>
+    new PreviewAutomationSaveRefusedError({ path: saveTo, reason });
+  const roots = yield* saveRootsForThisChat();
+  // Before evaluating, so a refused path never runs the page's code.
+  const target = yield* Effect.try({
+    try: () => resolveSaveTarget(saveTo, roots),
+    catch: (cause) =>
+      refused(cause instanceof SaveTargetRefused ? cause.message : describeFailure(cause)),
+  });
+  const result = yield* invokeTargeted<unknown>("evaluate", input);
+  const file = evaluationFileContents(result);
+  if (file.bytes.length === 0) {
+    return yield* refused("the expression returned nothing to save.");
+  }
+  if (file.bytes.length > PREVIEW_EVALUATE_SAVE_MAX_BYTES) {
+    return yield* refused(
+      `the result is ${Math.ceil(file.bytes.length / (1024 * 1024))} MB; the limit is ${PREVIEW_EVALUATE_SAVE_MAX_BYTES / (1024 * 1024)} MB.`,
+    );
+  }
+  yield* Effect.tryPromise({
+    try: async () => {
+      await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
+      await NodeFSP.writeFile(target, file.bytes);
+    },
+    catch: (cause) => refused(describeFailure(cause)),
+  });
+  return { savedTo: target, bytes: file.bytes.length, contentType: file.contentType };
+});
+
 const DOWNLOAD_WAIT_DEFAULT_MS = 120_000;
 const PAGE_WAIT_DEFAULT_MS = 15_000;
 
@@ -112,10 +201,17 @@ const handlers = {
     invokeTargeted<PreviewAutomationUploadResult>("upload", input, input.timeoutMs),
   preview_select_option: (input) =>
     invokeTargeted<PreviewAutomationSelectOptionResult>("selectOption", input, input.timeoutMs),
-  preview_press: (input) => invokeTargeted<void>("press", input).pipe(Effect.as({})),
+  preview_press: (input) => {
+    const key = normalizePreviewPressKey(input.key);
+    return invokeTargeted<void>("press", key === input.key ? input : { ...input, key }).pipe(
+      Effect.as({}),
+    );
+  },
   preview_scroll: (input) => invokeTargeted<void>("scroll", input).pipe(Effect.as({})),
   preview_evaluate: (input) =>
-    invokeTargeted<unknown>("evaluate", input).pipe(Effect.map((result) => result ?? null)),
+    input.saveTo === undefined
+      ? invokeTargeted<unknown>("evaluate", input).pipe(Effect.map((result) => result ?? null))
+      : evaluateToFile(input, input.saveTo),
   preview_wait_for: (input) => {
     const timeoutMs = boundedPreviewWaitMs(input.timeoutMs, PAGE_WAIT_DEFAULT_MS);
     return invokeTargeted<void>("waitFor", { ...input, timeoutMs }, timeoutMs).pipe(Effect.as({}));

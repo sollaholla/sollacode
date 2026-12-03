@@ -172,6 +172,13 @@ const buildCmd = Command.make(
       } else {
         yield* Effect.logWarning("[cli] Web dist not found — skipping client bundle.");
       }
+
+      // Claude skills loaded through Solla's plugin; see sollaSkills.ts.
+      yield* fs.copy(
+        path.join(serverDir, "resources/claude-skills"),
+        path.join(serverDir, "dist/claude-skills"),
+      );
+      yield* Effect.log("[cli] Bundled Claude skills into dist/claude-skills");
     }),
 ).pipe(Command.withDescription("Build the server package (tsdown + bundle web client)."));
 

@@ -20,6 +20,9 @@ export interface MenuBarLine {
 /** One line for the top of the menu. */
 export function menuBarSummary(stats: DesktopMenuBarStats): string {
   const parts = [
+    (stats.notificationCount ?? 0) > 0
+      ? `${stats.notificationCount} ${stats.notificationCount === 1 ? "notification" : "notifications"}`
+      : null,
     stats.working > 0 ? `${stats.working} working` : null,
     stats.waiting > 0 ? `${stats.waiting} waiting on you` : null,
     stats.paused > 0 ? `${stats.paused} paused` : null,
@@ -50,9 +53,10 @@ export function menuBarChatLines(stats: DesktopMenuBarStats): ReadonlyArray<Menu
   return hidden > 0 ? [...lines, { label: `and ${hidden} more` }] : lines;
 }
 
-/** The count beside the icon: work in motion, or nothing at all. */
+/** Older renderers still supply the working count without an inbox count. */
 export function menuBarTitle(stats: DesktopMenuBarStats): string {
-  return stats.working > 0 ? String(stats.working) : "";
+  const count = stats.notificationCount ?? stats.working;
+  return count > 0 ? String(count) : "";
 }
 
 function formatMemory(bytes: number): string {

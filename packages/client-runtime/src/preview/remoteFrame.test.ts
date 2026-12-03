@@ -91,4 +91,11 @@ describe("mergeRemoteSnapshot", () => {
     expect(mergeRemoteSnapshot(held, unchanged({ frameId: "frame-b", tabId: "tab-2" }))).toBe(held);
     expect(mergeRemoteSnapshot(null, unchanged())).toBeNull();
   });
+
+  it("clears a spent saved-login prompt even when the picture is unchanged", () => {
+    const held = full({ savedLogins: [{ promptId: "one-time-choice", accountHint: "wa…" }] });
+    const next = mergeRemoteSnapshot(held, unchanged());
+    expect(next?.screenshot).toBe(held.screenshot);
+    expect(next?.savedLogins).toBeUndefined();
+  });
 });

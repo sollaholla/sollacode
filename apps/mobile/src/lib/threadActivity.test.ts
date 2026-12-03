@@ -1,3 +1,7 @@
+import {
+  buildSollaToolUpdatePrompt,
+  SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+} from "@t3tools/shared/sollaToolUpdate";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -14,6 +18,7 @@ import {
 import {
   buildThreadFeed,
   derivePendingApprovals,
+  derivePendingUserInputs,
   deriveThreadFeedPresentation,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
@@ -327,6 +332,107 @@ describe("buildThreadFeed", () => {
     expect(thought).toMatchObject({
       turnId,
       text: "Checking whether the live run cleared preflight.",
+      folded: false,
+    });
+  });
+
+  it("shows a picture Antigravity read in its row, as it does for other providers", () => {
+    const thread = makeThread({
+      id: ThreadId.make("thread-agy-image"),
+      projectId: ProjectId.make("project-1"),
+      title: "Antigravity image read",
+      activities: [
+        makeActivity({
+          id: EventId.make("antigravity:agy:read-1"),
+          kind: "tool.completed",
+          tone: "tool",
+          summary: "read_file",
+          createdAt: "2026-04-01T00:00:02.000Z",
+          turnId: TurnId.make("turn-agy"),
+          // As Antigravity sends it, and as rows stored before it was read.
+          payload: {
+            itemType: "dynamic_tool_call",
+            title: "read_file",
+            data: { name: "read_file", arguments: { Path: "/Users/me/site/out/crops.png" } },
+          },
+        }),
+      ],
+    });
+    const group = buildThreadFeed(thread).find((entry) => entry.type === "activity-group");
+    expect(group?.type === "activity-group" ? group.activities[0] : null).toMatchObject({
+      readImagePath: "/Users/me/site/out/crops.png",
+    });
+  });
+
+  it("merges folded turns with nothing drawn between them into one row", () => {
+    const turnIds = ["turn-a", "turn-b", "turn-c"].map((id) => TurnId.make(id));
+    const thread = makeThread({
+      id: ThreadId.make("thread-merged-folds"),
+      projectId: ProjectId.make("project-1"),
+      title: "Merged folds",
+      activities: turnIds.flatMap((turnId, turn) =>
+        [1, 3].map((second) =>
+          makeActivity({
+            id: EventId.make(`tool-${turnId}-${second}`),
+            kind: "tool.completed",
+            tone: "tool",
+            summary: "Read files",
+            createdAt: `2026-04-01T00:00:${turn}${second}.000Z`,
+            turnId,
+            payload: { title: "Read files", itemType: "file_read", status: "completed" },
+          }),
+        ),
+      ),
+    });
+    const folds = (expanded: ReadonlyArray<TurnId>) =>
+      deriveThreadFeedPresentation(buildThreadFeed(thread), null, new Set(expanded)).flatMap(
+        (entry) => (entry.type === "turn-fold" ? [entry] : []),
+      );
+
+    const [merged, ...others] = folds([]);
+    expect(others).toEqual([]);
+    // Keyed by the first turn, so it stays the same row as turns join it.
+    expect(merged).toMatchObject({ id: "turn-fold:turn-a", turnIds, expanded: false });
+    // It adds up the time of the turns it stands for, and stays one header when opened together.
+    expect(merged?.label).toMatch(/^Worked for /);
+    const [expandedMerged, ...expandedOthers] = folds(turnIds);
+    expect(expandedOthers).toEqual([]);
+    expect(expandedMerged).toMatchObject({
+      id: "turn-fold:turn-a",
+      turnIds,
+      expanded: true,
+      elapsedMs: merged?.elapsedMs,
+    });
+    expect(folds([turnIds[0]!]).map((entry) => [entry.turnIds, entry.expanded])).toEqual([
+      [[turnIds[0]], true],
+      [[turnIds[1], turnIds[2]], false],
+    ]);
+  });
+
+  it("marks a model's raw thinking as a folded thought", () => {
+    const thread = makeThread({
+      id: ThreadId.make("thread-folded-thought"),
+      projectId: ProjectId.make("project-1"),
+      title: "Folded thoughts",
+      activities: [
+        makeActivity({
+          id: EventId.make("folded-thought"),
+          kind: "reasoning.updated",
+          summary: "Thinking",
+          turnId: TurnId.make("turn-folded"),
+          createdAt: "2026-04-01T00:00:02.000Z",
+          payload: {
+            itemType: "reasoning",
+            detail: "Reading the build log before touching the linker flags.",
+            folded: true,
+          },
+        }),
+      ],
+    });
+
+    expect(buildThreadFeed(thread).find((entry) => entry.type === "thought")).toMatchObject({
+      folded: true,
+      text: "Reading the build log before touching the linker flags.",
     });
   });
 
@@ -718,6 +824,121 @@ describe("buildThreadFeed", () => {
     ]);
   });
 
+  it("merges consecutive plain folds both collapsed and expanded, ignores invisible markers, and splits across unrelated turns", () => {
+    const turn1 = TurnId.make("turn-1");
+    const turn2 = TurnId.make("turn-2");
+    const turnOther = TurnId.make("turn-other");
+    const makeToolActivity = (
+      id: string,
+      turnId: TurnId,
+      createdAt: string,
+      sourceActivityKind?: string,
+    ): ThreadFeedActivity => ({
+      ...(sourceActivityKind ? { sourceActivityKind } : {}),
+      id,
+      createdAt,
+      turnId,
+      summary: `Tool ${id}`,
+      detail: null,
+      canExpand: false,
+      getFullDetail: () => null,
+      getCopyText: () => id,
+      icon: "command",
+      toolLike: true,
+      status: "success",
+    });
+
+    const feed: ThreadFeedEntry[] = [
+      {
+        type: "activity-group",
+        id: "g1a",
+        createdAt: "2026-04-01T00:00:01.000Z",
+        turnId: turn1,
+        activities: [makeToolActivity("a1", turn1, "2026-04-01T00:00:01.000Z")],
+      },
+      {
+        type: "activity-group",
+        id: "g1b",
+        createdAt: "2026-04-01T00:00:03.000Z",
+        turnId: turn1,
+        activities: [makeToolActivity("a2", turn1, "2026-04-01T00:00:03.000Z")],
+      },
+      {
+        type: "activity-group",
+        id: "g-invisible",
+        createdAt: "2026-04-01T00:00:04.000Z",
+        turnId: null,
+        activities: [
+          makeToolActivity("m1", turn1, "2026-04-01T00:00:04.000Z", "queue.message-removed"),
+        ],
+      },
+      {
+        type: "activity-group",
+        id: "g2a",
+        createdAt: "2026-04-01T00:00:10.000Z",
+        turnId: turn2,
+        activities: [makeToolActivity("b1", turn2, "2026-04-01T00:00:10.000Z")],
+      },
+      {
+        type: "activity-group",
+        id: "g2b",
+        createdAt: "2026-04-01T00:00:14.000Z",
+        turnId: turn2,
+        activities: [makeToolActivity("b2", turn2, "2026-04-01T00:00:14.000Z")],
+      },
+    ];
+
+    const collapsed = deriveThreadFeedPresentation(feed, null, new Set());
+    expect(collapsed.filter((e) => e.type === "turn-fold")).toMatchObject([
+      {
+        id: "turn-fold:turn-1",
+        turnIds: [turn1, turn2],
+        expanded: false,
+        label: "Worked for 6.0s",
+      },
+    ]);
+
+    const expanded = deriveThreadFeedPresentation(feed, null, new Set([turn1, turn2]));
+    expect(expanded.filter((e) => e.type === "turn-fold")).toMatchObject([
+      { id: "turn-fold:turn-1", turnIds: [turn1, turn2], expanded: true, label: "Worked for 6.0s" },
+    ]);
+
+    // Interleaved visible entry from an unrelated (non-mergeable) expanded turn must break the merge chain.
+    const interleaved: ThreadFeedEntry[] = [
+      {
+        type: "activity-group",
+        id: "go1",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        turnId: turnOther,
+        activities: [
+          makeToolActivity("o1", turnOther, "2026-04-01T00:00:00.000Z"),
+          makeToolActivity("o-follow", turnOther, "2026-04-01T00:00:00.500Z", "turn.follow-up"),
+        ],
+      },
+      ...feed.slice(0, 2),
+      {
+        type: "activity-group",
+        id: "go2",
+        createdAt: "2026-04-01T00:00:05.000Z",
+        turnId: turnOther,
+        activities: [makeToolActivity("o2", turnOther, "2026-04-01T00:00:05.000Z")],
+      },
+      ...feed.slice(3),
+    ];
+    const expandedInterleaved = deriveThreadFeedPresentation(
+      interleaved,
+      null,
+      new Set([turnOther, turn1, turn2]),
+    );
+    expect(
+      expandedInterleaved.filter((e) => e.type === "turn-fold").map((e) => [e.turnIds, e.expanded]),
+    ).toEqual([
+      [[turnOther], true],
+      [[turn1], true],
+      [[turn2], true],
+    ]);
+  });
+
   it("measures a steer-superseded turn from its user boundary through trailing work", () => {
     const firstTurnId = TurnId.make("turn-1");
     const secondTurnId = TurnId.make("turn-2");
@@ -796,7 +1017,10 @@ describe("buildThreadFeed", () => {
     });
   });
 
-  it("keeps the follow-up label after the next turn starts", () => {
+  it.each([
+    ["turn.follow-up", "Continued with your follow-up after 12s"],
+    ["queue.message-send-now", "Paused for your queued message after 12s"],
+  ] as const)("holds a turn open after %s until the replacement settles", (kind, label) => {
     const firstTurnId = TurnId.make("turn-1");
     const secondTurnId = TurnId.make("turn-2");
     const thread = makeThread({
@@ -852,7 +1076,7 @@ describe("buildThreadFeed", () => {
       activities: [
         makeActivity({
           id: EventId.make("work-1"),
-          kind: "turn.follow-up",
+          kind,
           tone: "info",
           summary: "Continuing with your follow-up",
           createdAt: "2026-04-01T00:00:12.000Z",
@@ -867,10 +1091,47 @@ describe("buildThreadFeed", () => {
     });
 
     const feed = buildThreadFeed(thread);
-    const collapsed = deriveThreadFeedPresentation(feed, thread.latestTurn, new Set());
-    expect(collapsed.find((entry) => entry.type === "turn-fold")).toMatchObject({
+    // While the turn that replaced it works, the cut-short turn stays open.
+    const live = deriveThreadFeedPresentation(
+      feed,
+      thread.latestTurn,
+      new Set(),
+      new Set(),
+      "2026-04-01T00:00:15.000Z",
+    );
+    expect(live.some((entry) => entry.type === "turn-fold")).toBe(false);
+    expect(
+      live.some((entry) => entry.type === "message" && entry.id === "assistant-commentary"),
+    ).toBe(true);
+
+    // The gap before the replacement turn has an id: still open.
+    const gap = deriveThreadFeedPresentation(
+      feed.filter((entry) => entry.id !== "assistant-next"),
+      {
+        ...thread.latestTurn!,
+        turnId: firstTurnId,
+        state: "completed",
+        completedAt: "2026-04-01T00:00:12.000Z",
+      },
+      new Set(),
+      new Set(),
+      "2026-04-01T00:00:14.000Z",
+    );
+    expect(gap.some((entry) => entry.type === "turn-fold")).toBe(false);
+
+    // Once that work settles it folds, and keeps its own label.
+    const settled = deriveThreadFeedPresentation(
+      feed.map((entry) =>
+        entry.type === "message" && entry.message.streaming
+          ? { ...entry, message: { ...entry.message, streaming: false } }
+          : entry,
+      ),
+      { ...thread.latestTurn!, state: "completed", completedAt: "2026-04-01T00:00:20.000Z" },
+      new Set(),
+    );
+    expect(settled.find((entry) => entry.type === "turn-fold")).toMatchObject({
       turnId: firstTurnId,
-      label: "Continued with your follow-up after 12s",
+      label,
     });
   });
 
@@ -1044,5 +1305,276 @@ describe("settings transition separators", () => {
     });
     expect(complete).toHaveLength(1);
     expect(complete[0]).toMatchObject({ id: message.id, settingsUpdate: { completed: true } });
+  });
+});
+
+describe("file edit work-log presentation on mobile", () => {
+  it("prioritizes filename-first preview and extracts bounded fileChangeDiff", () => {
+    const thread = makeThread({
+      id: ThreadId.make("mobile-edit-thread"),
+      projectId: ProjectId.make("project"),
+      title: "Edits",
+      activities: [
+        makeActivity({
+          id: EventId.make("edit-1"),
+          kind: "tool.completed",
+          tone: "tool",
+          summary: "Edit file",
+          createdAt: "2026-04-01T00:00:01.000Z",
+          payload: {
+            itemType: "file_change",
+            title: "Edit file",
+            data: {
+              name: "edit_file",
+              arguments: {
+                Path: "/Users/me/repo/crates/core/tests/all/actions.rs",
+                Target: "fn before() {}\n",
+                Replacement: "fn after() {}\nfn extra() {}\n",
+              },
+              changes: [{ path: "/Users/me/repo/crates/core/tests/all/actions.rs" }],
+            },
+          },
+        }),
+        makeActivity({
+          id: EventId.make("edit-noop"),
+          kind: "tool.completed",
+          tone: "tool",
+          summary: "Edit file",
+          createdAt: "2026-04-01T00:00:02.000Z",
+          payload: {
+            itemType: "file_change",
+            title: "Edit file",
+            data: {
+              name: "edit_file",
+              arguments: {
+                Path: "/Users/me/repo/src/lib.rs",
+                Target: "pub fn ok() {}\n",
+                Replacement: "pub fn ok() {}\n",
+              },
+            },
+          },
+        }),
+      ],
+    });
+
+    const [group] = buildThreadFeed(thread);
+    expect(group?.type).toBe("activity-group");
+    if (group?.type !== "activity-group") throw new Error("Expected activity group");
+
+    expect(group.activities[0]).toMatchObject({
+      summary: "Edit file",
+      isFileChange: true,
+      canExpand: true,
+      filePreview: {
+        fileName: "actions.rs",
+        directory: "/Users/me/repo/crates/core/tests/all",
+        extraFileCount: 0,
+      },
+      fileChangeDiff: {
+        additions: 2,
+        deletions: 1,
+      },
+    });
+    expect(group.activities[1]).toMatchObject({
+      summary: "Edit file",
+      isFileChange: true,
+      canExpand: true,
+      filePreview: {
+        fileName: "lib.rs",
+        directory: "/Users/me/repo/src",
+        extraFileCount: 0,
+      },
+      fileChangeDiff: {
+        additions: 0,
+        deletions: 0,
+        noChanges: true,
+      },
+    });
+  });
+
+  it("does not misclassify Claude Read dynamic_tool_call rows as file edits", () => {
+    const thread = makeThread({
+      id: ThreadId.make("mobile-read-thread"),
+      projectId: ProjectId.make("project"),
+      title: "Reads",
+      activities: [
+        makeActivity({
+          id: EventId.make("claude-read-1"),
+          kind: "tool.completed",
+          tone: "tool",
+          summary: "Tool call",
+          createdAt: "2026-04-01T00:00:01.000Z",
+          payload: {
+            itemType: "dynamic_tool_call",
+            title: "Tool call",
+            detail: 'Read: {"file_path":"/Users/me/repo/src/app.ts"}',
+            data: {
+              toolName: "Read",
+              input: { file_path: "/Users/me/repo/src/app.ts" },
+            },
+          },
+        }),
+      ],
+    });
+    const [group] = buildThreadFeed(thread);
+    expect(group?.type).toBe("activity-group");
+    if (group?.type !== "activity-group") throw new Error("Expected activity group");
+    expect(group.activities[0]).toMatchObject({
+      summary: "Tool call",
+      detail: 'Read: {"file_path":"/Users/me/repo/src/app.ts"}',
+      icon: "hammer",
+    });
+    expect(group.activities[0]?.fileChangeDiff).toBeUndefined();
+    expect(group.activities[0]?.fileChangePaths).toBeUndefined();
+    expect(group.activities[0]?.isFileChange).toBeUndefined();
+  });
+
+  it("renders solla.tools.updated activities as standalone collapsed chip entries outside activity groups and turn folds", () => {
+    const turnId = TurnId.make("turn-tools-mobile");
+    const prompt = buildSollaToolUpdatePrompt({
+      tools: [
+        { name: "present_ship_it", summary: "Show Ship it CTA." },
+        { name: "thread_artifact", summary: "Publish durable previews." },
+      ],
+      hasShellBridge: false,
+    });
+    const thread = makeThread({
+      id: ThreadId.make("mobile-tools-thread"),
+      projectId: ProjectId.make("project"),
+      title: "Tool updates",
+      messages: [
+        {
+          id: MessageId.make("m-user"),
+          role: "user",
+          text: "Continue please",
+          turnId: null,
+          streaming: false,
+          createdAt: "2026-04-01T00:00:00.000Z",
+          updatedAt: "2026-04-01T00:00:00.000Z",
+        },
+        {
+          id: MessageId.make("m-assistant"),
+          role: "assistant",
+          text: "All set.",
+          turnId,
+          streaming: false,
+          createdAt: "2026-04-01T00:00:05.000Z",
+          updatedAt: "2026-04-01T00:00:05.000Z",
+        },
+      ],
+      activities: [
+        makeActivity({
+          id: EventId.make("act-tools-mobile"),
+          kind: SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+          summary: "2 new Solla tools: present_ship_it, thread_artifact",
+          turnId,
+          createdAt: "2026-04-01T00:00:00.000Z",
+          payload: {
+            toolNames: ["present_ship_it", "thread_artifact"],
+            prompt,
+          },
+        }),
+        makeActivity({
+          id: EventId.make("act-read-mobile"),
+          kind: "tool.completed",
+          tone: "tool",
+          summary: "Read file",
+          turnId,
+          createdAt: "2026-04-01T00:00:01.000Z",
+          payload: { itemType: "command_execution", detail: "cat README.md" },
+        }),
+      ],
+    });
+
+    const feed = buildThreadFeed(thread);
+    const presented = deriveThreadFeedPresentation(
+      feed,
+      {
+        turnId,
+        state: "completed",
+        startedAt: "2026-04-01T00:00:00.000Z",
+        completedAt: "2026-04-01T00:00:05.000Z",
+      },
+      new Set(),
+    );
+
+    expect(presented.map((entry) => entry.type)).toEqual([
+      "message",
+      "solla-tool-update",
+      "turn-fold",
+      "message",
+    ]);
+    expect(presented[1]).toEqual({
+      type: "solla-tool-update",
+      id: "act-tools-mobile",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      label: "2 new Solla tools: present_ship_it, thread_artifact",
+      toolNames: ["present_ship_it", "thread_artifact"],
+      prompt,
+    });
+  });
+
+  it("drops malformed empty solla.tools.updated activities instead of leaking them into activity groups", () => {
+    const thread = makeThread({
+      id: ThreadId.make("mobile-tools-empty"),
+      projectId: ProjectId.make("project"),
+      title: "Malformed tool updates",
+      activities: [
+        makeActivity({
+          id: EventId.make("act-tools-mobile-empty"),
+          kind: SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+          summary: "",
+          turnId: TurnId.make("turn-tools-mobile-empty"),
+          createdAt: "2026-04-01T00:00:00.000Z",
+          payload: { prompt: "<solla_tool_update> </solla_tool_update>" },
+        }),
+      ],
+    });
+    expect(buildThreadFeed(thread)).toEqual([]);
+  });
+
+  it("derives responseApproval metadata on pending user inputs and clears on resolution", () => {
+    const requestId = "response-approval:assistant:msg-9";
+    const prompt = {
+      messageId: "assistant:msg-9",
+      question: "Which option do you want?",
+      context: "Option 1 or Option 2.\n\nWhich option do you want?",
+    };
+    const requested = makeActivity({
+      id: EventId.make("act-resp-req"),
+      kind: "user-input.requested",
+      tone: "approval",
+      summary: "Waiting for approval",
+      turnId: null,
+      createdAt: "2026-04-01T00:00:00.000Z",
+      payload: {
+        requestId,
+        responseApproval: prompt,
+        questions: [
+          {
+            id: "t3_response_approval",
+            header: "Waiting for approval",
+            question: prompt.context,
+            options: [
+              { label: "Approve", description: "Approve" },
+              { label: "Dismiss", description: "Dismiss" },
+            ],
+          },
+        ],
+      },
+    });
+    const open = derivePendingUserInputs([requested]);
+    expect(open).toHaveLength(1);
+    expect(open[0]?.responseApproval).toEqual(prompt);
+
+    const resolved = makeActivity({
+      id: EventId.make("act-resp-res"),
+      kind: "user-input.resolved",
+      summary: "Approval answered",
+      turnId: null,
+      createdAt: "2026-04-01T00:01:00.000Z",
+      payload: { requestId, answers: { t3_response_approval: "Approve" } },
+    });
+    expect(derivePendingUserInputs([requested, resolved])).toEqual([]);
   });
 });

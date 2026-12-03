@@ -6,15 +6,56 @@ import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const webRequire = NodeModule.createRequire(new URL("../apps/web/package.json", import.meta.url));
+const mobileRequire = NodeModule.createRequire(
+  new URL("../apps/mobile/package.json", import.meta.url),
+);
 const packageDir =
   process.env.SOLLA_LEGEND_PATCH_DIR ??
   NodePath.dirname(webRequire.resolve("@legendapp/list/react"));
+const allBuilds = [
+  { file: "react.mjs", directory: packageDir },
+  { file: "react.js", directory: packageDir },
+  {
+    file: "react-native.mjs",
+    directory:
+      process.env.SOLLA_LEGEND_PATCH_DIR ??
+      NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
+  },
+  {
+    file: "react-native.js",
+    directory:
+      process.env.SOLLA_LEGEND_PATCH_DIR ??
+      NodePath.dirname(mobileRequire.resolve("@legendapp/list/react-native")),
+  },
+] as const;
 const cleanups: Array<() => void> = [];
+
+// The distributed helpers that size rows and place their containers, run at a
+// chosen device pixel ratio.
+function loadRowPlacement(file: "react.mjs" | "react.js", devicePixelRatio = 1) {
+  const source = NodeFS.readFileSync(NodePath.join(packageDir, file), "utf8");
+  const placementSource = source.slice(
+    source.indexOf("function getDevicePixelRatio("),
+    source.indexOf("function isNullOrUndefined("),
+  );
+  return new Function(
+    "window",
+    "POSITION_OUT_OF_VIEW",
+    `${placementSource}; return { roundSize, snapPosition };`,
+  )({ devicePixelRatio }, -1e7) as {
+    roundSize: (size: number) => number;
+    snapPosition: (position: number) => number;
+  };
+}
 
 // Run the distributed ScrollAdjust hook itself, with its native event targets
 // and signal subscriptions. Layout is represented by the same adjustment signal
 // used by LegendList's data, item-size, and header-size paths.
-function mountScrollAdjust(file: "react.mjs" | "react.js", enabled = true) {
+function mountScrollAdjust(
+  file: "react.mjs" | "react.js",
+  enabled = true,
+  options: { readonly supportsScrollEnd?: boolean } = {},
+) {
   const source = NodeFS.readFileSync(NodePath.join(packageDir, file), "utf8");
   const hookSource = source.slice(
     source.indexOf("function getScrollAdjustAxis("),
@@ -49,6 +90,7 @@ function mountScrollAdjust(file: "react.mjs" | "react.js", enabled = true) {
         reconcileNativeRequest();
       },
     ),
+    ...(options.supportsScrollEnd ? { onscrollend: null } : {}),
   });
   const state: {
     props: {
@@ -116,6 +158,7 @@ function mountScrollAdjust(file: "react.mjs" | "react.js", enabled = true) {
     "baseCss",
     "React3",
     "React3__namespace",
+    "snapPosition",
     `${positionSource};return PositionViewState;`,
   )(
     (component: unknown) => component,
@@ -125,6 +168,7 @@ function mountScrollAdjust(file: "react.mjs" | "react.js", enabled = true) {
     {},
     { createElement: (_tag: unknown, props: unknown) => ({ props }) },
     { createElement: (_tag: unknown, props: unknown) => ({ props }) },
+    loadRowPlacement(file).snapPosition,
   );
   const bottomSource = source.slice(
     source.indexOf("function checkAtBottom("),
@@ -305,6 +349,8 @@ function mountScrollAdjust(file: "react.mjs" | "react.js", enabled = true) {
     updateScroll,
     touchStart: () => element.dispatchEvent(new Event("touchstart")),
     touchEnd: () => windowTarget.dispatchEvent(new Event("touchend")),
+    wheel: (deltaY: number, deltaX = 0) =>
+      element.dispatchEvent(Object.assign(new Event("wheel"), { deltaY, deltaX })),
     scrollEnd: () => element.dispatchEvent(new Event("scrollend")),
     scrollTo: (offset: number) => {
       element.scrollTop = state.scroll = offset;
@@ -549,6 +595,48 @@ describe.each(["react.mjs", "react.js"] as const)("LegendList %s touch adjustmen
     expect(view.scrollWrites).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for native scrollend across long render pauses during touch momentum", () => {
+    const view = mountScrollAdjust(file, true, { supportsScrollEnd: true });
+    view.touchStart();
+    view.scrollTo(950);
+    view.touchEnd();
+    view.scrollTo(800);
+    view.adjust(-300);
+    // Main-thread render stalls >150ms on mobile must never flush a scrollTo mid-glide.
+    vi.advanceTimersByTime(450);
+    expect(view.scrollWrites).not.toHaveBeenCalled();
+    view.scrollTo(700);
+    vi.advanceTimersByTime(300);
+    expect(view.scrollWrites).not.toHaveBeenCalled();
+    view.scrollEnd();
+    expect(view.scrollWrites).toHaveBeenCalledTimes(1);
+    expect(view.element.scrollTop).toBe(400);
+  });
+
+  it("still settles a tap without scrolling after 150ms when scrollend is supported", () => {
+    const view = mountScrollAdjust(file, true, { supportsScrollEnd: true });
+    view.touchStart();
+    view.adjust(80);
+    view.touchEnd();
+    vi.advanceTimersByTime(149);
+    expect(view.scrollWrites).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(view.scrollWrites).toHaveBeenCalledTimes(1);
+    expect(view.element.scrollTop).toBe(1_080);
+  });
+
+  it("clamps a negative settled target offset to zero instead of going negative", () => {
+    const view = mountScrollAdjust(file, true, { supportsScrollEnd: true });
+    view.element.scrollTop = 200;
+    view.touchStart();
+    view.scrollTo(150);
+    view.adjust(-500);
+    view.touchEnd();
+    view.scrollEnd();
+    expect(view.element.scrollTop).toBe(0);
+    expect(view.state.scroll).toBe(0);
+  });
+
   it("discards obsolete pending corrections when an explicit scroll supersedes them", () => {
     const view = mountScrollAdjust(file);
     view.touchStart();
@@ -676,5 +764,521 @@ describe.each(["react.mjs", "react.js"] as const)("LegendList %s touch adjustmen
     vi.advanceTimersByTime(1_000);
     expect(view.scrollWrites).not.toHaveBeenCalled();
     expect(view.state.cancelDeferredScrollAdjust).toBeUndefined();
+  });
+
+  it.each([300, -250])(
+    "defers wheel adjustments by %i without scrollBy writes and applies relative to final offset",
+    (delta) => {
+      const view = mountScrollAdjust(file);
+      const initialTop = view.rowViewportTop();
+      const initialExtent = view.renderedExtent();
+      view.wheel(40);
+      view.remeasureAbove(delta);
+      expect(view.rowViewportTop()).toBe(initialTop);
+      expect(view.renderedExtent()).toBe(initialExtent);
+      expect(view.scrollWrites).not.toHaveBeenCalled();
+      view.scrollTo(1_250);
+      expect(view.rowViewportTop()).toBe(initialTop - 250);
+      view.scrollEnd();
+      expect(view.rowViewportTop()).toBe(initialTop - 250);
+      expect(view.renderedExtent()).toBe(initialExtent + delta);
+      expect(view.element.scrollTop).toBe(1_250 + delta);
+      expect(view.scrollWrites).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("rebases pending positive adjustment when continuous upward wheel reaches the top", () => {
+    const view = mountScrollAdjust(file);
+    view.scrollTo(40);
+    const initialTop = view.rowViewportTop();
+    view.wheel(-40);
+    view.remeasureAbove(200);
+    expect(view.scrollWrites).not.toHaveBeenCalled();
+    view.scrollTo(0);
+    expect(view.rowViewportTop()).toBe(initialTop + 40);
+    // Reaching scrollTop 0 with pending positive content above rebases right away
+    // so continued upward wheeling does not hit a premature top wall.
+    view.wheel(-40);
+    expect(view.element.scrollTop).toBe(200);
+    expect(view.rowViewportTop()).toBe(initialTop + 40);
+    expect(view.scrollWrites).toHaveBeenCalledOnce();
+  });
+
+  it("applies immediate fallback adjustment relative to live scrollTop when state.scroll lags", () => {
+    const view = mountScrollAdjust(file, false);
+    // Simulate downward scrolling whose rAF emitScroll has not updated state.scroll yet.
+    view.element.scrollTop = 1_180;
+    view.adjust(40);
+    expect(view.element.scrollBy).toHaveBeenCalledExactlyOnceWith({
+      behavior: "auto",
+      left: 0,
+      top: 40,
+    });
+    expect(view.element.scrollTop).toBe(1_220);
+    expect(view.state.scroll).toBe(1_220);
+    expect(view.state.scrollPending).toBe(1_220);
+  });
+});
+
+describe.each(allBuilds)("LegendList $file downward scroll stability", (build) => {
+  it("keeps downward draw-distance buffer when scroll velocity resets to 0 mid-scroll", () => {
+    const source = NodeFS.readFileSync(NodePath.join(build.directory, build.file), "utf8");
+    const fnSrc = source.slice(
+      source.indexOf("function calculateItemsInView("),
+      source.indexOf("// src/core/updateAnchoredEndSpace.ts"),
+    );
+    const count = 400;
+    const rowSize = 100;
+    const data = Array.from({ length: count }, (_, index) => ({ id: `row-${index}` }));
+    const positions = Array.from({ length: count }, (_, index) => index * rowSize);
+    const idCache = data.map((row) => row.id);
+    const indexByKey = new Map(data.map((row, index) => [row.id, index]));
+    const sizes = new Map(data.map((row) => [row.id, rowSize]));
+    const values = new Map<string, unknown>([
+      ["numContainers", 200],
+      ["numColumns", 1],
+      ["stylePaddingTop", 0],
+      ["alignItemsAtEndPadding", 0],
+      ["headerSize", 0],
+      ["totalSize", count * rowSize],
+      ["activeStickyIndex", -1],
+    ]);
+    const state: Record<string, unknown> = {
+      columns: Array.from({ length: count }, () => 1),
+      containerItemKeys: new Set<string>(),
+      enableScrollForNextCalculateItemsInView: false,
+      idCache,
+      indexByKey,
+      minIndexSizeChanged: undefined,
+      positions,
+      props: {
+        alwaysRenderIndicesArr: [],
+        alwaysRenderIndicesSet: new Set<number>(),
+        data,
+        getItemType: undefined,
+        keyExtractor: (item: { id: string }) => item.id,
+        onStickyHeaderChange: undefined,
+        stickyHeaderIndicesArr: [],
+        stickyHeaderIndicesSet: new Set<number>(),
+      },
+      queuedInitialLayout: true,
+      scroll: 20_000,
+      scrollForNextCalculateItemsInView: undefined,
+      scrollLength: 800,
+      sizes,
+      sizesKnown: new Map(sizes),
+      startBufferedId: undefined,
+      stickyContainerPool: new Set<number>(),
+      viewabilityConfigCallbackPairs: undefined,
+    };
+    const ctx = { state };
+    const calculateItemsInView = new Function(
+      "Platform",
+      "batchedUpdates",
+      "getEffectiveDrawDistance",
+      "peek$",
+      "set$",
+      "getContentSize",
+      "getScrollVelocity",
+      "hasActiveInitialScroll",
+      "resolveInitialScrollOffset",
+      "getPendingScrollAdjust",
+      "findCurrentStickyIndex",
+      "resetLayoutCachesForDataChange",
+      "prepareMVCP",
+      "updateItemPositions",
+      "checkMVCP",
+      "getId",
+      "getItemSize",
+      "isNullOrUndefined",
+      "POSITION_OUT_OF_VIEW",
+      "findFirstVisibleIndexInCachedRange",
+      "getIdsInVisibleRange",
+      "trackVisibleRange",
+      "maybeEmitFirstVisibleItemChanged",
+      "updateViewabilityForCachedRange",
+      "updateViewableItems",
+      "getItemType",
+      "isInMVCPActiveMode",
+      "handleStickyRecycling",
+      "findAvailableContainers",
+      "getExpandedContainerPoolSize",
+      "syncMountedContainer",
+      "handleStickyActivation",
+      "checkAllSizesKnown",
+      "setDidLayout",
+      "evaluateBootstrapInitialScroll",
+      "handleInitialScrollLayoutReady",
+      `${fnSrc}\nreturn calculateItemsInView;`,
+    )(
+      { OS: build.file.startsWith("react-native") ? "ios" : "web" },
+      (fn: () => void) => fn(),
+      () => 6_000,
+      (_c: unknown, key: string) => values.get(key),
+      (_c: unknown, key: string, value: unknown) => values.set(key, value),
+      () => count * rowSize,
+      () => 0,
+      () => false,
+      () => 0,
+      () => 0,
+      () => -1,
+      () => {},
+      () => undefined,
+      () => {},
+      () => {},
+      (_s: unknown, index: number) => idCache[index],
+      () => rowSize,
+      (v: unknown) => v === null || v === undefined,
+      -1e7,
+      () => -1,
+      () => [],
+      (
+        range: { startNoBuffer: number | null; endNoBuffer: number | null },
+        index: number,
+        top: number,
+        size: number,
+        scroll: number,
+        scrollBottom: number,
+      ) => {
+        if (top + size > scroll && top < scrollBottom) {
+          range.startNoBuffer ??= index;
+          range.endNoBuffer = index;
+        }
+      },
+      () => {},
+      () => {},
+      () => {},
+      () => "default",
+      () => false,
+      () => {},
+      () => [],
+      () => 200,
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+    ) as (ctx: unknown, params?: { scrollVelocity?: number }) => void;
+
+    calculateItemsInView(ctx, { scrollVelocity: 1 });
+    const downRange = [state.startBuffered, state.endBuffered];
+    expect(downRange).toEqual([170, 298]);
+
+    // Clearing scrollHistory resets velocity to 0; downward buffer must not flip upward.
+    calculateItemsInView(ctx, { scrollVelocity: 0 });
+    expect([state.startBuffered, state.endBuffered]).toEqual(downRange);
+
+    // Explicitly scrolling upward switches to the upward-biased buffer and holds it at speed 0.
+    calculateItemsInView(ctx, { scrollVelocity: -1 });
+    const upRange = [state.startBuffered, state.endBuffered];
+    expect(upRange).toEqual([110, 238]);
+    calculateItemsInView(ctx, { scrollVelocity: 0 });
+    expect([state.startBuffered, state.endBuffered]).toEqual(upRange);
+  });
+
+  it("keeps item positions monotonic and updates totalSize when a row grows while scrolling down", () => {
+    const source = NodeFS.readFileSync(NodePath.join(build.directory, build.file), "utf8");
+    const fnSrc = source.slice(
+      source.indexOf("function updateItemPositions("),
+      source.indexOf("// src/core/viewability.ts"),
+    );
+    const runScenario = (count: number) => {
+      const data = Array.from({ length: count }, (_, index) => ({ id: `row-${index}` }));
+      const positions = Array.from({ length: count }, (_, index) => index * 100);
+      const sizesKnown = new Map(data.map((row) => [row.id, 100]));
+      const indexByKey = new Map(data.map((row, index) => [row.id, index]));
+      const idCache = data.map((row) => row.id);
+      let totalSizeUpdates = 0;
+      const state: Record<string, unknown> = {
+        columns: [],
+        columnSpans: [],
+        indexByKey,
+        positions,
+        idCache,
+        sizesKnown,
+        props: { data, overrideItemLayout: undefined, snapToIndices: undefined },
+        scrollingTo: undefined,
+        lastScrollDelta: 0,
+        scrollLength: 800,
+        scrollAdjustHandler: { getAdjust: () => 0 },
+      };
+      const updateItemPositions = new Function(
+        "peek$",
+        "IS_DEV",
+        "getScrollVelocity",
+        "getId",
+        "getItemSize",
+        "notifyPosition$",
+        "updateTotalSize",
+        "updateSnapToOffsets",
+        "prepareColumnStartState",
+        `${fnSrc}\nreturn updateItemPositions;`,
+      )(
+        (_c: unknown, key: string) => (key === "numColumns" ? 1 : 0),
+        false,
+        () => 1,
+        (_s: unknown, index: number) => data[index]!.id,
+        (_c: unknown, id: string) => sizesKnown.get(id) ?? 100,
+        () => {},
+        () => {
+          totalSizeUpdates += 1;
+        },
+        () => {},
+        () => ({ startIndex: 0, currentRowTop: 0 }),
+      ) as (ctx: unknown, dataChanged: boolean, options: Record<string, unknown>) => void;
+      return {
+        ctx: { state, positionListeners: new Set() },
+        positions,
+        sizesKnown,
+        state,
+        getTotalSizeUpdates: () => totalSizeUpdates,
+        updateItemPositions,
+      };
+    };
+
+    // Normal chat size (<= 4000 rows): never breaks early, stays strictly monotonic.
+    const chat = runScenario(300);
+    chat.sizesKnown.set("row-50", 600);
+    chat.updateItemPositions(chat.ctx, false, {
+      doMVCP: true,
+      forceFullUpdate: false,
+      optimizeForVisibleWindow: false,
+      scrollBottomBuffered: 10_000,
+      scrollVelocity: 1,
+      startIndex: 50,
+    });
+    expect(chat.getTotalSizeUpdates()).toBe(1);
+    for (let index = 51; index < 300; index += 1) {
+      expect(chat.positions[index]).toBe(index * 100 + 500);
+    }
+
+    // Very large list (> 4000 rows): early break records positionsStaleFromIndex so
+    // a later resize past the break point repairs the gap instead of overlapping.
+    const huge = runScenario(4_200);
+    huge.sizesKnown.set("row-50", 600);
+    huge.updateItemPositions(huge.ctx, false, {
+      doMVCP: true,
+      forceFullUpdate: false,
+      optimizeForVisibleWindow: false,
+      scrollBottomBuffered: 10_000,
+      scrollVelocity: 1,
+      startIndex: 50,
+    });
+    const staleFrom = huge.state.positionsStaleFromIndex as number;
+    expect(staleFrom).toBeGreaterThan(50);
+    const laterIndex = staleFrom + 5;
+    huge.sizesKnown.set(`row-${laterIndex}`, 120);
+    huge.updateItemPositions(huge.ctx, false, {
+      doMVCP: true,
+      forceFullUpdate: false,
+      optimizeForVisibleWindow: false,
+      scrollBottomBuffered: 20_000,
+      scrollVelocity: 1,
+      startIndex: laterIndex,
+    });
+    expect(huge.positions[laterIndex]).toBe(laterIndex * 100 + 500);
+    expect(huge.positions[laterIndex + 1]).toBe((laterIndex + 1) * 100 + 520);
+  });
+});
+
+describe.each(["react.mjs", "react.js"] as const)("LegendList %s container slot reuse", (file) => {
+  it("resets lastSize and cancels a pending shrink rAF when itemKey changes", () => {
+    const source = NodeFS.readFileSync(NodePath.join(packageDir, file), "utf8");
+    const cSrc = source.slice(
+      source.indexOf("var Container ="),
+      source.indexOf("// src/components/ContainerSlot.tsx"),
+    );
+    const updates: Array<{ itemKey: string; height: number }> = [];
+    let domHeight = 950;
+    const domElement = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ width: 400, height: domHeight }),
+    };
+    const refs: Array<{ current: unknown }> = [];
+    let refCursor = 0;
+    let capturedOnLayoutChange:
+      | ((rect: { width: number; height: number }, fromLayoutEffect: boolean) => void)
+      | null = null;
+    const ctx = {
+      columnWrapperStyle: undefined,
+      animatedScrollY: undefined,
+      viewRefs: new Map(),
+      containerLayoutTriggers: new Map(),
+      state: {
+        props: {
+          contentContainerAlignItems: undefined,
+          positionComponentInternal: undefined,
+          stickyPositionComponentInternal: undefined,
+        },
+      },
+    };
+    const useRefStub = (initial: unknown) => {
+      const idx = refCursor++;
+      if (!refs[idx]) refs[idx] = { current: initial };
+      return refs[idx];
+    };
+    const useStateStub = (initial: unknown) => [initial, () => {}];
+    const useMemoStub = (fn: () => unknown) => fn();
+    const useCallbackStub = (fn: unknown) => fn;
+    const useLayoutEffectStub = () => {};
+    const reactStub = {
+      createElement: () => null,
+      useCallback: useCallbackStub,
+      useLayoutEffect: useLayoutEffectStub,
+      useMemo: useMemoStub,
+      useRef: useRefStub,
+      useState: useStateStub,
+    };
+    const Container = new Function(
+      "typedMemo",
+      "useStateContext",
+      "isHorizontalRTL",
+      "useArr$",
+      "useRef",
+      "useState",
+      "useMemo",
+      "getContainerPositionStyle",
+      "useCallback",
+      "isNullOrUndefined",
+      "roundSize",
+      "updateItemSizes",
+      "isInMVCPActiveMode",
+      "useLayoutEffect",
+      "useOnLayoutSync",
+      "PositionView",
+      "PositionViewSticky",
+      "ContextContainer",
+      "Separator",
+      "React3",
+      "React3__namespace",
+      `${cSrc}\nreturn Container;`,
+    )(
+      (component: unknown) => component,
+      () => ctx,
+      () => false,
+      () => [0, 1, {}, 1, undefined, false],
+      useRefStub,
+      useStateStub,
+      useMemoStub,
+      () => ({}),
+      useCallbackStub,
+      (v: unknown) => v === null || v === undefined,
+      (v: number) => Math.floor(v),
+      (_c: unknown, payload: { itemKey: string; size: { height: number } }) => {
+        updates.push({ itemKey: payload.itemKey, height: payload.size.height });
+      },
+      () => false,
+      useLayoutEffectStub,
+      ({
+        onLayoutChange,
+        ref,
+      }: {
+        onLayoutChange: typeof capturedOnLayoutChange;
+        ref: { current: unknown };
+      }) => {
+        capturedOnLayoutChange = onLayoutChange;
+        ref.current = domElement;
+        return { onLayout: () => {} };
+      },
+      "PositionView",
+      "PositionViewSticky",
+      { Provider: "ContextContainer.Provider" },
+      "Separator",
+      reactStub,
+      reactStub,
+    ) as (props: Record<string, unknown>) => unknown;
+
+    const renderSlot = (itemKey: string) => {
+      refCursor = 0;
+      Container({
+        id: 0,
+        itemKey,
+        recycleItems: false,
+        horizontal: false,
+        getRenderedItem: () => ({ index: 0, item: {}, renderedItem: null }),
+        ItemSeparatorComponent: undefined,
+        stickyHeaderConfig: undefined,
+      });
+    };
+
+    // 1. Slot renders a tall row (950px), then is reassigned to a short row (60px).
+    //    The short row must measure synchronously rather than deferring as a shrink.
+    renderSlot("row-tall");
+    capturedOnLayoutChange!({ width: 400, height: 950 }, false);
+    expect(updates).toEqual([{ itemKey: "row-tall", height: 950 }]);
+
+    renderSlot("row-short");
+    domHeight = 60;
+    capturedOnLayoutChange!({ width: 400, height: 60 }, false);
+    expect(updates).toEqual([
+      { itemKey: "row-tall", height: 950 },
+      { itemKey: "row-short", height: 60 },
+    ]);
+
+    // 2. row-short shrinks in place (60 -> 40, deferred to rAF), and before rAF fires
+    //    the slot is reassigned to a tall row (920px). The stale rAF must NOT write 920px
+    //    under row-short's key.
+    capturedOnLayoutChange!({ width: 400, height: 40 }, false);
+    expect(updates).toHaveLength(2);
+    domHeight = 920;
+    renderSlot("row-next-tall");
+    vi.advanceTimersByTime(32);
+    expect(updates).toEqual([
+      { itemKey: "row-tall", height: 950 },
+      { itemKey: "row-short", height: 60 },
+    ]);
+  });
+});
+
+// Rows that share a background (one assistant turn drawn as a card, row by row)
+// must never paint apart. The browser snaps a box to device pixels either as
+// one rectangle or as a top and a height separately, depending on how the row
+// is composited, so both have to come out without a gap.
+describe.each(["react.mjs", "react.js"] as const)("LegendList %s row placement", (file) => {
+  const ratios = [1, 1.25, 1.5, 2, 2.2, 3, 0.9128709435462952];
+  // Heights as layout produces them: any 1/64 of a device pixel.
+  const heights = Array.from({ length: 400 }, (_, index) => 20 + ((index * 7919) % 20_000) / 64);
+
+  it.each(ratios)("stacks rows without a painted gap at %fx", (ratio) => {
+    const { roundSize, snapPosition } = loadRowPlacement(file, ratio);
+    // Unmeasured rows above and a header put the first row anywhere.
+    for (const origin of [0, 0.37, 0.5, 0.984]) {
+      let position = 1_551.5;
+      for (const cssHeight of heights.map((height) => height / ratio)) {
+        const next = position + roundSize(cssHeight);
+        const top = origin + snapPosition(position) * ratio;
+        const nextTop = origin + snapPosition(next) * ratio;
+        const height = cssHeight * ratio;
+        const separately = Math.round(top) + Math.round(height) - Math.round(nextTop);
+        const together = Math.round(top + height) - Math.round(nextTop);
+        expect(separately).toBeGreaterThanOrEqual(0);
+        expect(separately).toBeLessThanOrEqual(1);
+        expect(together).toBeGreaterThanOrEqual(0);
+        expect(together).toBeLessThanOrEqual(1);
+        position = next;
+      }
+    }
+  });
+
+  it("keeps half a CSS pixel on a 2x display instead of rounding it up", () => {
+    const { roundSize } = loadRowPlacement(file, 2);
+    // Rounded to 101, the next row started half a pixel below this one: a
+    // one-device-pixel line of page colour across the card.
+    expect(roundSize(100.5)).toBe(100.5);
+    expect(roundSize(100.74)).toBe(100.5);
+    expect(loadRowPlacement(file, 1).roundSize(100.5)).toBe(100);
+  });
+
+  it("places containers on device pixels and leaves parked ones alone", () => {
+    for (const ratio of ratios) {
+      const { snapPosition } = loadRowPlacement(file, ratio);
+      for (const position of [0, 12.3, 1_551.5, 98_765.4321]) {
+        const pixel = snapPosition(position) * ratio;
+        expect(pixel - Math.floor(pixel + 1e-9)).toBeLessThan(1 / 128);
+        expect(Math.abs(snapPosition(position) - position)).toBeLessThanOrEqual(0.5 / ratio + 0.01);
+      }
+      expect(snapPosition(-1e7)).toBe(-1e7);
+    }
   });
 });

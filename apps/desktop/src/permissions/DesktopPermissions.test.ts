@@ -7,6 +7,7 @@ import * as Scope from "effect/Scope";
 import { vi } from "vite-plus/test";
 
 import {
+  messagesAutomationStatusFromTcc,
   openMacPermissionSettings,
   probeFullDiskAccess,
   readMacPermissionStates,
@@ -21,6 +22,8 @@ function runtime(overrides: Partial<MacPermissionRuntime> = {}): MacPermissionRu
     askForMicrophoneAccess: async () => true,
     requestScreenRecordingAccess: async () => undefined,
     isTrustedAccessibilityClient: () => false,
+    messagesAutomationStatus: async () => "not-determined",
+    askMessagesAutomation: async () => undefined,
     openExternal: async () => undefined,
     ...overrides,
   };
@@ -62,7 +65,7 @@ describe("DesktopPermissions", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("returns the four app-owned permission states without prompting", () =>
+  it.effect("returns the app-owned permission states without prompting", () =>
     Effect.gen(function* () {
       const accessibility = vi.fn(() => false);
       const states = yield* readMacPermissionStates(
@@ -89,6 +92,12 @@ describe("DesktopPermissions", () => {
           requiresRestart: true,
         },
         { id: "accessibility", status: "denied", canRequest: true, requiresRestart: true },
+        {
+          id: "messages-automation",
+          status: "not-determined",
+          canRequest: true,
+          requiresRestart: false,
+        },
       ]);
       assert.deepEqual(accessibility.mock.calls, [[false]]);
     }).pipe(Effect.provide(NodeServices.layer)),
@@ -127,4 +136,40 @@ describe("DesktopPermissions", () => {
     assert.match(openExternal.mock.calls[0]?.[0] ?? "", /Privacy_Microphone/u);
     assert.match(openExternal.mock.calls[1]?.[0] ?? "", /\?Privacy$/u);
   });
+
+  it("reads the Messages Automation decision from TCC without prompting", () => {
+    assert.equal(messagesAutomationStatusFromTcc(null), "not-determined");
+    assert.equal(messagesAutomationStatusFromTcc(""), "not-determined");
+    assert.equal(messagesAutomationStatusFromTcc("2"), "granted");
+    // A prompt nobody answered is stored as denied.
+    assert.equal(messagesAutomationStatusFromTcc("0"), "denied");
+    assert.equal(messagesAutomationStatusFromTcc("3"), "unknown");
+  });
+
+  it.effect("asks for Messages only when macOS never asked, else opens Automation", () =>
+    Effect.gen(function* () {
+      const ask = vi.fn(async () => undefined);
+      const open = vi.fn(async (_url: string) => undefined);
+      yield* Effect.promise(() =>
+        requestMacPermission(
+          runtime({ askMessagesAutomation: ask, openExternal: open }),
+          "messages-automation",
+        ),
+      );
+      assert.equal(ask.mock.calls.length, 1);
+      assert.equal(open.mock.calls.length, 0);
+      yield* Effect.promise(() =>
+        requestMacPermission(
+          runtime({
+            messagesAutomationStatus: async () => "denied",
+            askMessagesAutomation: ask,
+            openExternal: open,
+          }),
+          "messages-automation",
+        ),
+      );
+      assert.equal(ask.mock.calls.length, 1);
+      assert.include(open.mock.calls[0]?.[0] ?? "", "Privacy_Automation");
+    }),
+  );
 });

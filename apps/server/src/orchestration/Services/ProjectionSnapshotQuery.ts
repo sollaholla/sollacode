@@ -23,6 +23,7 @@ import type {
   OrchestrationShellSnapshot,
   OrchestrationThread,
   OrchestrationThreadActivity,
+  OrchestrationThreadActivityContent,
   OrchestrationThreadDetailSnapshot,
   OrchestrationThreadHistoryPage,
   OrchestrationThreadHistoryPageInput,
@@ -99,6 +100,11 @@ export interface ProjectionProviderTurnForMessage {
   readonly state: OrchestrationLatestTurn["state"];
   /** Immutable user message that launched this turn, when the projection has one. */
   readonly sourceMessageId?: MessageId | null;
+  /**
+   * Causal user message inherited from the most recent prior bound turn when
+   * this turn was started reactively by the provider (`sourceMessageId === null`).
+   */
+  readonly inheritedSourceMessageId?: MessageId | null;
 }
 
 /**
@@ -301,6 +307,7 @@ export interface ProjectionSnapshotQueryShape {
   readonly getThreadTurnStartContext?: (
     threadId: ThreadId,
     messageId: MessageId,
+    targetTurnId?: TurnId,
   ) => Effect.Effect<Option.Option<ProjectionPersistedTurnStartContext>, ProjectionRepositoryError>;
 
   /**
@@ -405,6 +412,26 @@ export interface ProjectionSnapshotQueryShape {
     threadId: ThreadId,
     input: OrchestrationThreadHistoryPageInput,
   ) => Effect.Effect<Option.Option<OrchestrationThreadHistoryPage>, ProjectionRepositoryError>;
+
+  /**
+   * Read one projected message by `(threadId, messageId)` without scanning the
+   * thread's recent message window. Optional for compatibility with narrow test
+   * doubles.
+   */
+  readonly getThreadMessageById?: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<Option.Option<OrchestrationMessage>, ProjectionRepositoryError>;
+
+  /**
+   * Load the full output content of one activity on demand, preferring the
+   * dedicated off-band store (decompressing gzip when old) and falling back to
+   * unprojected tool payload text for historical rows.
+   */
+  readonly getThreadActivityContent?: (
+    threadId: ThreadId,
+    activityId: EventId,
+  ) => Effect.Effect<Option.Option<OrchestrationThreadActivityContent>, ProjectionRepositoryError>;
 }
 
 /**

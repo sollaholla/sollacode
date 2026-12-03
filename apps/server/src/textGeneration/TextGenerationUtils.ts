@@ -1,4 +1,8 @@
-import { TextGenerationError } from "@t3tools/contracts";
+import { FOLLOW_UP_SUGGESTION_MAX_CHARS, TextGenerationError } from "@t3tools/contracts";
+import {
+  isProviderAuthenticationFailure,
+  isTerminalProviderRefusal,
+} from "@t3tools/shared/agentMode";
 import * as Schema from "effect/Schema";
 
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -98,6 +102,93 @@ export function sanitizeThreadTitle(raw: string): string {
   }
 
   return `${normalized.slice(0, 47).trimEnd()}...`;
+}
+
+/**
+ * The text of a one-field answer, when a model put the whole JSON object
+ * inside that field (`{"summary": "..."}` as the summary). Small models do
+ * this most when the text itself has quotes, sometimes without escaping them,
+ * so a strict parse is tried first and a shape match second.
+ */
+export function unwrapJsonStringField(raw: string, key: string): string {
+  let text = raw.trim();
+  for (let depth = 0; depth < 2 && text.startsWith("{"); depth += 1) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return text;
+      const value: unknown = (parsed as Record<string, unknown>)[key];
+      if (typeof value !== "string") return text;
+      text = value.trim();
+      continue;
+    } catch {
+      const match = new RegExp(`^\\{\\s*"${key}"\\s*:\\s*"([\\s\\S]*)"\\s*\\}$`, "u").exec(text);
+      if (match === null) return text;
+      text = (match[1] ?? "")
+        .replace(/\\n/g, "\n")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\")
+        .trim();
+    }
+  }
+  return text;
+}
+
+/**
+ * Keep a drafted follow-up only when it can sit in the composer as one short
+ * line. Labels and wrapping quotes models like to add are removed; anything
+ * too long to be a quick reply is dropped rather than cut mid-sentence.
+ */
+export function sanitizeFollowUpSuggestion(raw: string): string {
+  const normalized = unwrapJsonStringField(raw, "suggestion")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:me|user|you|person|suggestion|reply)\s*:\s*/i, "")
+    .replace(/^["'`\u201c\u2018]+|["'`\u201d\u2019]+$/g, "")
+    .trim();
+  if (normalized.length === 0 || normalized.length > FOLLOW_UP_SUGGESTION_MAX_CHARS) return "";
+  return normalized;
+}
+
+export const MESSAGE_SUMMARY_MAX_CHARS = 400;
+export const PROVIDER_HANDOFF_PROMPT_MIN_CHARS = 40;
+export const PROVIDER_HANDOFF_PROMPT_MAX_CHARS = 12_000;
+const PROVIDER_HANDOFF_SHORT_REFUSAL_MAX_CHARS = 400;
+const PROVIDER_HANDOFF_SHORT_REFUSAL_PATTERN =
+  /unusual activity|try again (?:later|in a)|too many (?:concurrent )?requests|usage limit|rate[- ]limited|rate limit[\s_-]+(?:reached|exceeded)|at capacity|you(?:'|\u2019)?ve reached your|resource_exhausted|(?:http|status|code|error)\s*429\b|quota[\s_-]+(?:exceeded|exhausted|limit|reached)|usage balance exhausted|insufficient[_ ]quota|out of (?:usage|credits|quota)|credit balance(?: is)? too low|billing limit/i;
+
+/** A summary short enough for a text bubble, or empty when the model ran long. */
+export function sanitizeMessageSummary(raw: string): string {
+  const normalized = unwrapJsonStringField(raw, "summary")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim()
+    .replace(/^summary\s*:\s*/i, "")
+    .replace(/^["\u201c]+|["\u201d]+$/g, "")
+    .trim();
+  if (normalized.length === 0 || normalized.length > MESSAGE_SUMMARY_MAX_CHARS) return "";
+  return normalized;
+}
+
+/**
+ * Normalize an outgoing-provider-authored handoff prompt, rejecting empty,
+ * trivially short, or provider-refusal outputs so callers fall back cleanly
+ * to the deterministic context digest.
+ */
+export function sanitizeProviderHandoffPrompt(raw: string): string {
+  const normalized = unwrapJsonStringField(raw, "handoffPrompt").replace(/\r\n/g, "\n").trim();
+  if (
+    normalized.length < PROVIDER_HANDOFF_PROMPT_MIN_CHARS ||
+    isProviderAuthenticationFailure(normalized) ||
+    isTerminalProviderRefusal(normalized) ||
+    (normalized.length <= PROVIDER_HANDOFF_SHORT_REFUSAL_MAX_CHARS &&
+      PROVIDER_HANDOFF_SHORT_REFUSAL_PATTERN.test(normalized))
+  ) {
+    return "";
+  }
+  if (normalized.length <= PROVIDER_HANDOFF_PROMPT_MAX_CHARS) {
+    return normalized;
+  }
+  return `${normalized.slice(0, PROVIDER_HANDOFF_PROMPT_MAX_CHARS - 1).trimEnd()}…`;
 }
 
 export function sanitizeCorrectedVoiceTranscript(generated: string, original: string): string {

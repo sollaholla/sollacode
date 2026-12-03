@@ -3,6 +3,7 @@ import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -14,6 +15,7 @@ import {
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import {
   ThreadDeletionReactor,
   type ThreadDeletionReactorShape,
@@ -48,6 +50,7 @@ export const logCleanupCauseUnlessInterrupted = <R, E>({
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const orchestrationEngine = yield* OrchestrationEngineService;
+  const projection = yield* ProjectionSnapshotQuery;
   const providerService = yield* ProviderService;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const threadArtifacts = yield* ThreadArtifactService;
@@ -87,6 +90,19 @@ const make = Effect.gen(function* () {
     yield* purgeThreadPersistence(threadId);
   });
 
+  const closeArchivedSideChatTerminals = (threadId: ThreadId) =>
+    logCleanupCauseUnlessInterrupted({
+      effect: projection
+        .getThreadShellById(threadId)
+        .pipe(
+          Effect.flatMap((active) =>
+            Option.isNone(active) ? terminalManager.close({ threadId }) : Effect.void,
+          ),
+        ),
+      message: "archive cleanup skipped closing side-chat terminals",
+      threadId,
+    });
+
   const processThreadDeletedSafely = (threadId: ThreadId) =>
     processThreadDeleted(threadId).pipe(
       Effect.catchCause((cause) => {
@@ -101,14 +117,19 @@ const make = Effect.gen(function* () {
     );
 
   const worker = yield* makeThreadDeletionWorker(processThreadDeletedSafely);
+  const archiveWorker = yield* makeDrainableWorker(closeArchivedSideChatTerminals);
 
   const start: ThreadDeletionReactorShape["start"] = Effect.fn("start")(function* () {
     yield* Effect.forkScoped(
       Stream.runForEach(orchestrationEngine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.deleted") {
-          return Effect.void;
+        if (event.type === "thread.deleted") return worker.enqueue(event.payload.threadId);
+        if (
+          event.type === "thread.archived" &&
+          event.payload.archivedWithParentThreadId !== undefined
+        ) {
+          return archiveWorker.enqueue(event.payload.threadId);
         }
-        return worker.enqueue(event.payload.threadId);
+        return Effect.void;
       }),
     );
     // The stream offers each deletion once. One whose cleanup a restart cut
@@ -127,7 +148,7 @@ const make = Effect.gen(function* () {
 
   return {
     start,
-    drain: worker.drain,
+    drain: worker.drain.pipe(Effect.andThen(archiveWorker.drain)),
   } satisfies ThreadDeletionReactorShape;
 });
 

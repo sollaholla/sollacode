@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { installSignInCapture, type SignInCaptureSink } from "./signInCapture.ts";
 
@@ -9,6 +9,14 @@ function fire(target: EventTarget, event: Event, trusted = true): void {
   target.dispatchEvent(event);
 }
 
+/** happy-dom leaves getClientRects() empty; stub a non-zero box for visible fields. */
+function markVisible(selector: string): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>(selector);
+  if (!input) throw new Error(`no ${selector}`);
+  Object.defineProperty(input, "offsetParent", { configurable: true, value: document.body });
+  return input;
+}
+
 function setup(html: string, secure = true) {
   document.body.innerHTML = html;
   const sink = {
@@ -16,13 +24,13 @@ function setup(html: string, secure = true) {
     attempt: vi.fn<SignInCaptureSink["attempt"]>(),
     page: vi.fn<SignInCaptureSink["page"]>(),
   };
-  installSignInCapture({
+  const handle = installSignInCapture({
     document,
     origin: () => "https://app.example.com",
     isSecure: () => secure,
     sink,
   });
-  return sink;
+  return { ...sink, handle };
 }
 
 const type = (selector: string, value: string, trusted = true) => {
@@ -38,6 +46,10 @@ const FORM = `<form><input type="email" id="name"><input type="password" id="pas
 describe("installSignInCapture", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("reports nothing until the person submits", () => {
@@ -107,5 +119,84 @@ describe("installSignInCapture", () => {
     fire(pass, new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(sink.attempt).not.toHaveBeenCalled();
     expect(sink.username).not.toHaveBeenCalled();
+  });
+
+  it("reports the page immediately when focusing a visible password or username input", () => {
+    const sink = setup(FORM);
+    const email = markVisible("#name");
+    const pass = markVisible("#pass");
+
+    fire(email, new FocusEvent("focusin", { bubbles: true }));
+    expect(sink.page).toHaveBeenCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: true,
+    });
+
+    sink.page.mockClear();
+    fire(pass, new FocusEvent("focusin", { bubbles: true }));
+    expect(sink.page).toHaveBeenCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: true,
+    });
+  });
+
+  it("falls back to reading a prefilled visible username when submitting password alone", () => {
+    const sink = setup(FORM);
+    const email = markVisible("#name");
+    email.value = "prefilled@example.com";
+    const pass = type("#pass", "hunter2");
+
+    fire(pass, new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(sink.attempt).toHaveBeenCalledWith({
+      origin: "https://app.example.com",
+      username: "prefilled@example.com",
+      password: "hunter2",
+    });
+  });
+
+  it("re-checks the page after step-1 username submit, client-side navigation, and slow logins", () => {
+    vi.useFakeTimers();
+    const sink = setup(`<input type="email" id="name"><button id="go">Next</button>`);
+    vi.advanceTimersByTime(2_000);
+    sink.page.mockClear();
+
+    // Step 1 submits username and mounts a password input in-place.
+    type("#name", "me@example.com");
+    fire(document.getElementById("go") as HTMLElement, new MouseEvent("click", { bubbles: true }));
+    document.body.innerHTML = FORM;
+    markVisible("#pass");
+    vi.advanceTimersByTime(1_500);
+    expect(sink.page).toHaveBeenLastCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: true,
+    });
+
+    // Submitting a slow login keeps the password box at 1.5s, then removes it before 4s.
+    sink.page.mockClear();
+    const pass = type("#pass", "hunter2");
+    fire(pass, new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    vi.advanceTimersByTime(1_500);
+    expect(sink.page).toHaveBeenLastCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: true,
+    });
+
+    document.body.innerHTML = `<main>Signed in</main>`;
+    vi.advanceTimersByTime(2_500);
+    expect(sink.page).toHaveBeenLastCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: false,
+    });
+
+    // Client-side SPA navigation triggers recheck().
+    sink.page.mockClear();
+    document.body.innerHTML = FORM;
+    markVisible("#pass");
+    sink.handle.recheck();
+    vi.advanceTimersByTime(1_500);
+    expect(sink.page).toHaveBeenCalledWith({
+      origin: "https://app.example.com",
+      hasPasswordField: true,
+    });
   });
 });

@@ -1,0 +1,149 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { ORCHESTRATOR_THREAD_ID, ThreadId } from "@t3tools/contracts";
+import { SOLLA_MCP_TOOL_NAMES } from "@t3tools/shared/sollaToolCall";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { describe, expect } from "vite-plus/test";
+
+import { DEFAULT_MCP_CAPABILITIES } from "./McpSessionRegistry.ts";
+import {
+  buildSollaToolMentionContext,
+  computeAddedMcpTools,
+  listAllCatalogMcpTools,
+  mcpToolsForThreadScope,
+  summarizeMcpToolDescription,
+} from "./McpToolCatalog.ts";
+
+describe("McpToolCatalog", () => {
+  it("resolves specific and category mentions to the current chat's tools", () => {
+    const scope = mcpToolsForThreadScope({
+      threadId: ThreadId.make("tool-mentions"),
+      capabilities: new Set(["preview"]),
+    });
+    const text = "Use @t3-preview/open, @t3-preview/preview_status and @t3-artifacts.";
+    const prompt = buildSollaToolMentionContext(text, scope);
+    expect(prompt).toContain("@t3-preview/open maps to t3-code MCP: preview_open.");
+    expect(prompt).toContain("@t3-preview/preview_status maps to t3-code MCP: preview_status.");
+    expect(prompt).toContain("@t3-artifacts refers to t3-code MCP tools unavailable");
+    expect(prompt).not.toContain("thread_artifact");
+    expect(buildSollaToolMentionContext("Use (@t3-preview).", scope)).toContain("preview_snapshot");
+    expect(
+      buildSollaToolMentionContext("Install @expo/ui or inspect @t3-preview/file.ts.", scope),
+    ).toBeUndefined();
+    expect(buildSollaToolMentionContext("Use @t3-preview/no_such_tool.", scope)).toBeUndefined();
+  });
+
+  it("has a work-log presentation for every tool it registers", () => {
+    // A tool missing from SOLLA_MCP_TOOL_NAMES shows as a raw `mcp__t3-code__…`
+    // string in every chat: add it there and give it a sentence and icon.
+    expect([...SOLLA_MCP_TOOL_NAMES].toSorted()).toEqual(
+      listAllCatalogMcpTools()
+        .map((tool) => tool.name)
+        .toSorted(),
+    );
+  });
+
+  it("scopes capability-gated tools per thread", () => {
+    const regularThreadId = ThreadId.make("thread-regular");
+    const defaultTools = mcpToolsForThreadScope({
+      threadId: regularThreadId,
+      capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
+    }).map((tool) => tool.name);
+
+    expect(defaultTools).toContain("present_ship_it");
+    expect(defaultTools).toContain("thread_artifact");
+    expect(defaultTools).toContain("thread_history_query");
+    expect(defaultTools).toContain("workspace_consult");
+    expect(defaultTools).toContain("preview_snapshot");
+    expect(defaultTools).toContain("preview_request_credentials");
+    expect(defaultTools).not.toContain("agent_workspace");
+    expect(defaultTools).not.toContain("agent_builder");
+
+    const vmTools = mcpToolsForThreadScope({
+      threadId: regularThreadId,
+      capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "vm"]),
+    }).map((tool) => tool.name);
+    expect(vmTools).toContain("agent_workspace");
+    expect(vmTools).not.toContain("agent_builder");
+
+    const builderTools = mcpToolsForThreadScope({
+      threadId: regularThreadId,
+      capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "agent-builder"]),
+    }).map((tool) => tool.name);
+    expect(builderTools).toContain("agent_builder");
+    expect(builderTools).not.toContain("agent_workspace");
+
+    // Orchestrator always holds workspace_orchestration even without "collaboration".
+    const orchestratorTools = mcpToolsForThreadScope({
+      threadId: ORCHESTRATOR_THREAD_ID,
+      capabilities: new Set(),
+    }).map((tool) => tool.name);
+    expect(orchestratorTools).toContain("workspace_orchestration");
+    expect(orchestratorTools).not.toContain("workspace_consult");
+  });
+
+  it("computes only newly added tools relative to a known baseline", () => {
+    const current = mcpToolsForThreadScope({
+      threadId: ThreadId.make("thread-delta"),
+      capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
+    });
+    const baselineWithoutTwo = current
+      .map((tool) => tool.name)
+      .filter((name) => name !== "present_ship_it" && name !== "thread_artifact");
+
+    const added = computeAddedMcpTools(baselineWithoutTwo, current);
+    expect(added.map((tool) => tool.name)).toEqual(["present_ship_it", "thread_artifact"]);
+    expect(
+      computeAddedMcpTools(
+        current.map((tool) => tool.name),
+        current,
+      ),
+    ).toEqual([]);
+  });
+
+  it("summarizes tool descriptions to a clean single line", () => {
+    expect(
+      summarizeMcpToolDescription(
+        "  Publish durable previews.\n\nSecond sentence with extra details. ",
+      ),
+    ).toBe("Publish durable previews.");
+    const longSentence = "A".repeat(240);
+    const summarized = summarizeMcpToolDescription(longSentence);
+    expect(summarized.length).toBeLessThanOrEqual(180);
+    expect(summarized.endsWith("…")).toBe(true);
+  });
+
+  it.effect("covers every toolkit registered in McpHttpServer", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const httpPath = yield* path.fromFileUrl(new URL("./McpHttpServer.ts", import.meta.url));
+      const catalogPath = yield* path.fromFileUrl(new URL("./McpToolCatalog.ts", import.meta.url));
+      const [httpServerSource, catalogSource] = yield* Effect.all([
+        fs.readFileString(httpPath),
+        fs.readFileString(catalogPath),
+      ]);
+
+      const registeredToolkitNames = [
+        ...new Set(
+          Array.from(
+            httpServerSource.matchAll(/McpServer\.toolkit\(\s*([A-Za-z0-9_]+)\s*,?\s*\)/gu),
+          )
+            .map((match) => match[1])
+            .filter((name): name is string => Boolean(name)),
+        ),
+      ];
+      expect(registeredToolkitNames.length).toBeGreaterThan(10);
+      for (const toolkitName of registeredToolkitNames) {
+        expect(
+          catalogSource,
+          `${toolkitName} is registered in McpHttpServer.ts but missing from McpToolCatalog.ts`,
+        ).toContain(toolkitName);
+      }
+      // PreviewSnapshotTool is registered imperatively in McpHttpServer.ts.
+      expect(listAllCatalogMcpTools().map((tool) => tool.name)).toContain("preview_snapshot");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

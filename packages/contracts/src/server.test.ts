@@ -5,6 +5,7 @@ import {
   ProviderUsageResetInput,
   ServerConfig,
   ServerProvider,
+  ServerProviderUpdateInput,
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 
@@ -59,6 +60,16 @@ describe("ServerProvider", () => {
     });
 
     expect(parsed.versionAdvisory?.canUpdate).toBe(false);
+    // A host too old to plan an uninstall says nothing, so none is offered.
+    expect(parsed.versionAdvisory?.uninstall).toBeNull();
+  });
+
+  it("accepts uninstall as a maintenance action and rejects ones it does not know", () => {
+    const decodeInput = Schema.decodeUnknownSync(ServerProviderUpdateInput);
+    expect(decodeInput({ provider: "codex", action: "uninstall" }).action).toBe("uninstall");
+    // An older host that has never heard of an action refuses it outright
+    // instead of falling back to its default, which is `update`.
+    expect(() => decodeInput({ provider: "codex", action: "purge" })).toThrow();
   });
 
   it("decodes continuation group metadata", () => {

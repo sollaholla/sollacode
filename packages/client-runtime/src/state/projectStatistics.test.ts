@@ -3,8 +3,10 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
   type OrchestrationProjectFolderUsage,
   type OrchestrationProjectStatistics,
+  type OrchestrationProviderUsageAnalytics,
   type OrchestrationTokenUsageTotals,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -12,20 +14,31 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
 import {
+  adeInjectionSummary,
+  agentUsageBarSegments,
+  cacheEfficiencySummary,
+  categoryUsageBarSegments,
   dailyTokenSeries,
   distinctFolderBytes,
   filterProjectOverviews,
   folderUsageNotes,
   formatByteSize,
+  formatPercent,
   formatTokenCount,
   formatUsdAmount,
   joinProjectStatistics,
+  mergeUsageAnalytics,
   projectStatisticsStatus,
   projectStorageBytes,
+  projectUsageBarSegments,
+  providerUsageBarSegments,
   providerUsageRows,
+  selectProviderUsageAnalytics,
+  type ProjectStatisticsEnvironmentState,
   sortProjectOverviews,
   storageSegments,
   summarizeProjectOverviews,
+  tokenTrackingNote,
   isBuiltInProject,
   storageCleanupThreads,
 } from "./projectStatistics.ts";
@@ -228,9 +241,10 @@ describe("Solla Code's own workspaces", () => {
     workspaceRoot: "/Users/me/.solla/maintenance/storage-cleanup",
   };
 
-  it("treats the Orchestrator, Agents and Storage cleanup as not projects", () => {
+  it("treats the Orchestrator, Agents, Quick chat and Storage cleanup as not projects", () => {
     expect(isBuiltInProject({ id: "solla-orchestrator", workspaceRoot: "/a" })).toBe(true);
     expect(isBuiltInProject({ id: "solla-agents", workspaceRoot: "/a" })).toBe(true);
+    expect(isBuiltInProject({ id: "solla-quick-chat", workspaceRoot: "/a" })).toBe(true);
     expect(isBuiltInProject(cleanupRoot)).toBe(true);
     expect(
       isBuiltInProject({
@@ -416,6 +430,469 @@ describe("formatting", () => {
       "<$0.01",
       "$1.50",
       "$12,346",
+    ]);
+  });
+
+  it("describes token tracking without naming a stale subset of providers", () => {
+    const initial = tokenTrackingNote(null);
+    const tracked = tokenTrackingNote("2026-10-10T00:00:00.000Z");
+    expect(initial).toContain("providers that report usage");
+    expect(tracked).toContain("providers that report usage");
+    expect(initial).not.toContain("Claude");
+    expect(tracked).not.toContain("Claude");
+  });
+
+  it("formats compact percentages cleanly", () => {
+    expect([0, 0.002, 0.046, 0.784, 1].map(formatPercent)).toEqual([
+      "0%",
+      "<1%",
+      "5%",
+      "78%",
+      "100%",
+    ]);
+  });
+});
+
+describe("advanced usage analytics selectors", () => {
+  it("builds project bar segments, category segments, cache efficiency, and ADE injection summary", () => {
+    const analyticsWindow = {
+      totals: {
+        turns: 10,
+        inputTokens: 20_000,
+        cachedInputTokens: 60_000,
+        cacheWriteTokens: 5_000,
+        outputTokens: 15_000,
+        reasoningTokens: 3_000,
+        costUsd: 2.4,
+      },
+      cache: {
+        directInputTokens: 20_000,
+        directCachedInputTokens: 60_000,
+        directCacheWriteTokens: 5_000,
+        directOutputTokens: 15_000,
+        estimatedInputTokens: 2_000,
+        estimatedCachedInputTokens: 8_000,
+        estimatedCacheWriteTokens: 1_000,
+        estimatedOutputTokens: 1_000,
+        reportedTurns: 10,
+        estimatedTurns: 2,
+        source: "mixed" as const,
+      },
+      adeInjection: {
+        sessionPolicies: 6_000,
+        agentAndSideChatContext: 2_000,
+        hostToolsHints: 1_200,
+        automatedPrompts: 800,
+        totalTokens: 10_000,
+        source: "measured" as const,
+      },
+      byCategory: [
+        { category: "projectChats" as const, usage: usage(70_000, 1.5), estimatedTokens: 5_000 },
+        { category: "sideChats" as const, usage: usage(20_000, 0.5), estimatedTokens: 0 },
+        { category: "automated" as const, usage: usage(10_000, 0.4), estimatedTokens: 7_000 },
+      ],
+    };
+
+    const merged = mergeUsageAnalytics(
+      [
+        {
+          environmentId,
+          result: {
+            generatedAt: "2026-10-10T12:00:00.000Z",
+            tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+            projects: [],
+            analytics: { allTime: analyticsWindow, last30Days: analyticsWindow },
+          },
+          folders: null,
+          agentFolders: [],
+          error: null,
+          isLoading: false,
+        },
+      ],
+      overviews,
+      "last30Days",
+    );
+
+    const categories = categoryUsageBarSegments(merged);
+    expect(categories.map((entry) => [entry.key, entry.tokens])).toEqual([
+      ["projectChats", 75_000],
+      ["sideChats", 20_000],
+      ["automated", 17_000],
+    ]);
+
+    const cache = cacheEfficiencySummary(merged);
+    expect(cache.sourceLabel).toBe("Reported + est.");
+    expect(cache.cachedInputTokens).toBe(68_000);
+    expect(cache.totalInputTokens).toBe(96_000);
+    expect(Math.round(cache.hitRate * 100)).toBe(71);
+
+    const ade = adeInjectionSummary(merged);
+    expect(ade.sourceLabel).toBe("Measured");
+    expect(ade.totalTokens).toBe(10_000);
+    expect(ade.rows.map((row) => row.key)).toEqual([
+      "sessionPolicies",
+      "agentAndSideChatContext",
+      "hostToolsHints",
+      "automatedPrompts",
+    ]);
+
+    const projectBar = projectUsageBarSegments(overviews, "last30Days");
+    expect(projectBar.map((entry) => [entry.label, entry.tokens])).toEqual([
+      ["Custom agents", 9_000],
+      ["Alpha", 500],
+      ["beta", 50],
+    ]);
+    expect(projectBar[1]?.projectRef).toEqual({ environmentId, projectId: "alpha" });
+    expect(projectBar[0]?.projectRef).toBeNull();
+  });
+
+  it("merges per-provider analytics across environments and filters bars and cards by provider", () => {
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const codexDriver = ProviderDriverKind.make("codex");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+
+    const claudeSlice = {
+      provider: claudeDriver,
+      totals: {
+        turns: 4,
+        inputTokens: 1_000,
+        cachedInputTokens: 9_000,
+        cacheWriteTokens: 0,
+        outputTokens: 500,
+        reasoningTokens: 0,
+        costUsd: 0.4,
+      },
+      cache: {
+        directInputTokens: 1_000,
+        directCachedInputTokens: 9_000,
+        directCacheWriteTokens: 0,
+        directOutputTokens: 500,
+        estimatedInputTokens: 0,
+        estimatedCachedInputTokens: 0,
+        estimatedCacheWriteTokens: 0,
+        estimatedOutputTokens: 0,
+        reportedTurns: 4,
+        estimatedTurns: 0,
+        source: "direct" as const,
+      },
+      adeInjection: {
+        sessionPolicies: 1_000,
+        agentAndSideChatContext: 0,
+        hostToolsHints: 0,
+        automatedPrompts: 0,
+        totalTokens: 1_000,
+        source: "measured" as const,
+      },
+      byCategory: [
+        { category: "projectChats" as const, usage: usage(10_500, 0.4), estimatedTokens: 0 },
+      ],
+    };
+
+    const codexSlice = {
+      provider: codexDriver,
+      totals: {
+        turns: 2,
+        inputTokens: 3_000,
+        cachedInputTokens: 1_000,
+        cacheWriteTokens: 0,
+        outputTokens: 500,
+        reasoningTokens: 0,
+        costUsd: 0,
+      },
+      cache: {
+        directInputTokens: 3_000,
+        directCachedInputTokens: 1_000,
+        directCacheWriteTokens: 0,
+        directOutputTokens: 500,
+        estimatedInputTokens: 0,
+        estimatedCachedInputTokens: 0,
+        estimatedCacheWriteTokens: 0,
+        estimatedOutputTokens: 0,
+        reportedTurns: 2,
+        estimatedTurns: 0,
+        source: "direct" as const,
+      },
+      adeInjection: {
+        sessionPolicies: 400,
+        agentAndSideChatContext: 0,
+        hostToolsHints: 0,
+        automatedPrompts: 0,
+        totalTokens: 400,
+        source: "measured" as const,
+      },
+      byCategory: [{ category: "sideChats" as const, usage: usage(4_500, 0), estimatedTokens: 0 }],
+    };
+
+    const agySlice = {
+      provider: agyDriver,
+      totals: usage(0),
+      cache: {
+        directInputTokens: 0,
+        directCachedInputTokens: 0,
+        directCacheWriteTokens: 0,
+        directOutputTokens: 0,
+        estimatedInputTokens: 500,
+        estimatedCachedInputTokens: 1_500,
+        estimatedCacheWriteTokens: 0,
+        estimatedOutputTokens: 500,
+        reportedTurns: 0,
+        estimatedTurns: 2,
+        source: "estimated" as const,
+      },
+      adeInjection: {
+        sessionPolicies: 300,
+        agentAndSideChatContext: 0,
+        hostToolsHints: 200,
+        automatedPrompts: 0,
+        totalTokens: 500,
+        source: "estimated" as const,
+      },
+      byCategory: [{ category: "projectChats" as const, usage: usage(0), estimatedTokens: 2_500 }],
+    };
+
+    const makeWindow = (byProvider: ReadonlyArray<OrchestrationProviderUsageAnalytics>) => ({
+      totals: claudeSlice.totals,
+      cache: claudeSlice.cache,
+      adeInjection: claudeSlice.adeInjection,
+      byCategory: claudeSlice.byCategory,
+      byProvider: [...byProvider],
+    });
+
+    const alphaWindow = makeWindow([claudeSlice, agySlice]);
+    const betaWindow = makeWindow([codexSlice]);
+    const envTwo = EnvironmentId.make("env-2");
+
+    const merged = mergeUsageAnalytics(
+      [
+        {
+          environmentId,
+          result: {
+            generatedAt: "2026-10-10T12:00:00.000Z",
+            tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+            projects: [],
+            analytics: { allTime: alphaWindow, last30Days: alphaWindow },
+          },
+          folders: null,
+          agentFolders: [],
+          error: null,
+          isLoading: false,
+        },
+        {
+          environmentId: envTwo,
+          result: {
+            generatedAt: "2026-10-10T12:00:00.000Z",
+            tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+            projects: [],
+            analytics: { allTime: betaWindow, last30Days: betaWindow },
+          },
+          folders: null,
+          agentFolders: [],
+          error: null,
+          isLoading: false,
+        },
+      ],
+      [],
+      "last30Days",
+    );
+
+    const segments = providerUsageBarSegments(merged);
+    expect(segments.map((entry) => [entry.provider, entry.label, entry.tokens])).toEqual([
+      ["claudeAgent", "Claude", 10_500],
+      ["codex", "Codex", 4_500],
+      ["antigravity", "Antigravity", 2_500],
+    ]);
+    expect(Math.round(segments[0]!.hitRate * 100)).toBe(90);
+    expect(Math.round(segments[1]!.hitRate * 100)).toBe(25);
+    expect(Math.round(segments[2]!.hitRate * 100)).toBe(75);
+
+    const codexScoped = selectProviderUsageAnalytics(merged, codexDriver);
+    expect(cacheEfficiencySummary(codexScoped).cachedInputTokens).toBe(1_000);
+    expect(adeInjectionSummary(codexScoped).totalTokens).toBe(400);
+    expect(categoryUsageBarSegments(codexScoped).map((entry) => entry.key)).toEqual(["sideChats"]);
+
+    const missingScoped = selectProviderUsageAnalytics(merged, ProviderDriverKind.make("grok"));
+    expect(cacheEfficiencySummary(missingScoped).totalTokens).toBe(0);
+
+    const projectOverviews = joinProjectStatistics(
+      [project("alpha", "Alpha"), project("beta", "Beta")],
+      [
+        {
+          environmentId,
+          result: {
+            generatedAt: "2026-10-10T12:00:00.000Z",
+            tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+            projects: [
+              {
+                ...statistics("alpha", { storage: 10, tokens: 10_500, lastActivityAt: null }),
+                analytics: { allTime: alphaWindow, last30Days: alphaWindow },
+              },
+              {
+                ...statistics("beta", { storage: 10, tokens: 4_500, lastActivityAt: null }),
+                analytics: { allTime: betaWindow, last30Days: betaWindow },
+              },
+            ],
+          },
+          folders: null,
+          agentFolders: [],
+          error: null,
+          isLoading: false,
+        },
+      ],
+    );
+
+    expect(
+      projectUsageBarSegments(projectOverviews, "last30Days", 5, codexDriver).map((entry) => [
+        entry.label,
+        entry.tokens,
+      ]),
+    ).toEqual([["Beta", 4_500]]);
+    expect(
+      projectUsageBarSegments(projectOverviews, "last30Days", 5, agyDriver).map((entry) => [
+        entry.label,
+        entry.tokens,
+      ]),
+    ).toEqual([["Alpha", 2_500]]);
+  });
+
+  it("breaks Custom agents usage down by each agent and filters by provider", () => {
+    const codexDriver = ProviderDriverKind.make("codex");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const zeroStorage = { historyBytes: 0, attachmentBytes: 0, artifactBytes: 0, worktrees: 0 };
+    const zeroTotals = {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      turns: 0,
+    };
+    const makeWindow = (entries: ReadonlyArray<[ProviderDriverKind, number]>) => {
+      const total = entries.reduce((sum, [, tokens]) => sum + tokens, 0);
+      return {
+        totals: { ...zeroTotals, inputTokens: total, turns: entries.length },
+        cache: {
+          directInputTokens: total,
+          directCachedInputTokens: 0,
+          directCacheWriteTokens: 0,
+          directOutputTokens: 0,
+          estimatedInputTokens: 0,
+          estimatedCachedInputTokens: 0,
+          estimatedCacheWriteTokens: 0,
+          estimatedOutputTokens: 0,
+          reportedTurns: entries.length,
+          estimatedTurns: 0,
+          source: "direct" as const,
+        },
+        adeInjection: {
+          sessionPolicies: 0,
+          agentAndSideChatContext: 0,
+          hostToolsHints: 0,
+          automatedPrompts: 0,
+          totalTokens: 0,
+          source: "none" as const,
+        },
+        byCategory: [],
+        byProvider: entries.map(([provider, tokens]) => ({
+          provider,
+          totals: { ...zeroTotals, inputTokens: tokens, turns: 1 },
+          cache: {
+            directInputTokens: tokens,
+            directCachedInputTokens: 0,
+            directCacheWriteTokens: 0,
+            directOutputTokens: 0,
+            estimatedInputTokens: 0,
+            estimatedCachedInputTokens: 0,
+            estimatedCacheWriteTokens: 0,
+            estimatedOutputTokens: 0,
+            reportedTurns: 1,
+            estimatedTurns: 0,
+            source: "direct" as const,
+          },
+          adeInjection: {
+            sessionPolicies: 0,
+            agentAndSideChatContext: 0,
+            hostToolsHints: 0,
+            automatedPrompts: 0,
+            totalTokens: 0,
+            source: "none" as const,
+          },
+          byCategory: [],
+        })),
+      };
+    };
+
+    const environments: ReadonlyArray<ProjectStatisticsEnvironmentState> = [
+      {
+        environmentId: EnvironmentId.make("env-1"),
+        result: {
+          generatedAt: "2026-12-01T12:00:00.000Z",
+          tokenTrackingSince: "2026-11-01T00:00:00.000Z",
+          projects: [],
+          agents: [
+            {
+              threadId: ThreadId.make("agent-1"),
+              name: "Nova",
+              activeThreads: 1,
+              archivedThreads: 0,
+              lastActivityAt: "2026-12-01T11:00:00.000Z",
+              storage: zeroStorage,
+              tokensLast30Days: { ...zeroTotals, inputTokens: 8_000, turns: 2 },
+              tokensAllTime: { ...zeroTotals, inputTokens: 8_000, turns: 2 },
+              analytics: {
+                allTime: makeWindow([
+                  [claudeDriver, 6_000],
+                  [codexDriver, 2_000],
+                ]),
+                last30Days: makeWindow([
+                  [claudeDriver, 6_000],
+                  [codexDriver, 2_000],
+                ]),
+              },
+            },
+            {
+              threadId: ThreadId.make("agent-2"),
+              name: "Scout",
+              activeThreads: 1,
+              archivedThreads: 0,
+              lastActivityAt: "2026-12-01T11:00:00.000Z",
+              storage: zeroStorage,
+              tokensLast30Days: { ...zeroTotals, inputTokens: 4_000, turns: 1 },
+              tokensAllTime: { ...zeroTotals, inputTokens: 4_000, turns: 1 },
+              analytics: {
+                allTime: makeWindow([[codexDriver, 4_000]]),
+                last30Days: makeWindow([[codexDriver, 4_000]]),
+              },
+            },
+          ],
+        },
+        folders: null,
+        agentFolders: [],
+        error: null,
+        isLoading: false,
+      },
+    ];
+
+    expect(
+      agentUsageBarSegments(environments, "last30Days").map((entry) => [entry.label, entry.tokens]),
+    ).toEqual([
+      ["Nova", 8_000],
+      ["Scout", 4_000],
+    ]);
+    expect(
+      agentUsageBarSegments(environments, "last30Days", 5, claudeDriver).map((entry) => [
+        entry.label,
+        entry.tokens,
+      ]),
+    ).toEqual([["Nova", 6_000]]);
+    expect(
+      agentUsageBarSegments(environments, "last30Days", 5, codexDriver).map((entry) => [
+        entry.label,
+        entry.tokens,
+      ]),
+    ).toEqual([
+      ["Scout", 4_000],
+      ["Nova", 2_000],
     ]);
   });
 });

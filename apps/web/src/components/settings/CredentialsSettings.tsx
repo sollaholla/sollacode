@@ -10,6 +10,7 @@ import {
 import {
   HashIcon,
   KeyRoundIcon,
+  UserRoundIcon,
   LockKeyholeIcon,
   PencilIcon,
   PlusIcon,
@@ -17,6 +18,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { previewEnvironment } from "~/state/preview";
@@ -35,6 +37,13 @@ import { previewBridge } from "../preview/previewBridge";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { confirmInApp } from "../ui/appConfirm";
 import { Button } from "../ui/button";
+import {
+  ACCOUNTS_CONFIRM_ACTION,
+  ACCOUNTS_CONFIRM_DESCRIPTION,
+  AccountsAccessConfirmDialog,
+  isAccountsPageAccessGranted,
+  revokeAccountsPageAccess,
+} from "./accountsAccessGate";
 import { AccountsSections, type AccountsSource } from "./AccountsSections";
 import { PasskeysSection, type PasskeysSource } from "./PasskeysSection";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
@@ -54,6 +63,64 @@ export type CredentialsVault = Pick<
  * the tailnet, asks this environment's server to relay the change to it.
  */
 export function CredentialsSettingsPanel() {
+  const navigate = useNavigate();
+  const [unlocked, setUnlocked] = useState(() => isAccountsPageAccessGranted());
+  const [confirmOpen, setConfirmOpen] = useState(() => !isAccountsPageAccessGranted());
+
+  // Leaving the Accounts route revokes the one-visit grant so the next opening
+  // asks for confirmation again before displaying plain-text details.
+  useEffect(() => {
+    return () => {
+      revokeAccountsPageAccess();
+    };
+  }, []);
+
+  if (!unlocked) {
+    return (
+      <SettingsPageContainer>
+        <div
+          data-testid="accounts-locked-gate"
+          className="mx-auto my-8 flex w-full max-w-md flex-col items-center rounded-2xl border border-border bg-card px-6 py-8 text-center"
+        >
+          <div className="inline-flex size-11 items-center justify-center rounded-xl border border-[var(--gold-line)] bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
+            <LockKeyholeIcon className="size-5" aria-hidden />
+          </div>
+          <h2 className="mt-4 text-base font-semibold tracking-[-0.015em] text-foreground">
+            Accounts protected
+          </h2>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+            {ACCOUNTS_CONFIRM_DESCRIPTION}
+          </p>
+          <div className="mt-5 flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void navigate({ to: "/settings/general", replace: true })}
+            >
+              Back to General
+            </Button>
+            <Button type="button" size="sm" onClick={() => setConfirmOpen(true)}>
+              {ACCOUNTS_CONFIRM_ACTION}
+            </Button>
+          </div>
+        </div>
+        <AccountsAccessConfirmDialog
+          open={confirmOpen}
+          onConfirm={() => {
+            setConfirmOpen(false);
+            setUnlocked(true);
+          }}
+          onCancel={() => setConfirmOpen(false)}
+        />
+      </SettingsPageContainer>
+    );
+  }
+
+  return <UnlockedCredentialsSettingsPanel />;
+}
+
+function UnlockedCredentialsSettingsPanel() {
   const desktopVault = previewBridge?.credentials;
   const desktopAccounts = previewBridge?.accounts;
   const desktopPasskeys = previewBridge?.passkeys;
@@ -247,13 +314,19 @@ export function CredentialsSettingsView({
           <li key={credential.id} className="flex items-center gap-3 px-4 py-2.5">
             {credentialKindOf(credential) === "code" ? (
               <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : credentialKindOf(credential) === "username" ? (
+              <UserRoundIcon className="size-4 shrink-0 text-muted-foreground" />
             ) : (
               <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" />
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{credential.label}</p>
               <p className="truncate text-xs text-muted-foreground">
-                {credentialKindOf(credential) === "code" ? "PIN or code · " : ""}
+                {credentialKindOf(credential) === "code"
+                  ? "PIN or code · "
+                  : credentialKindOf(credential) === "username"
+                    ? "Protected username · "
+                    : ""}
                 {credential.username ? `${credential.username} · ` : ""}
                 {credential.origin}
               </p>
@@ -299,7 +372,7 @@ export function CredentialsSettingsView({
           ) : null
         }
       >
-        <p className="mb-3 max-w-2xl px-3 text-sm text-muted-foreground sm:px-4">
+        <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
           Logins, PINs, and codes agents can use on the exact site they're saved for. Agents never
           see the secret, only the label and username. Saved Google passwords only you can fill.
         </p>

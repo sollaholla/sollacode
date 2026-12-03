@@ -35,6 +35,15 @@ export const purgeDeletedThreadPersistence = Effect.fn("purgeDeletedThreadPersis
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* deleteInBatches(sql`
+    DELETE FROM activity_full_outputs
+    WHERE rowid IN (
+      SELECT rowid FROM activity_full_outputs
+      WHERE thread_id = ${threadId}
+      LIMIT ${PURGE_BATCH_ROWS}
+    )
+    RETURNING 1 AS "removed"
+  `);
+  yield* deleteInBatches(sql`
     DELETE FROM projection_thread_activities
     WHERE rowid IN (
       SELECT rowid FROM projection_thread_activities
@@ -74,6 +83,7 @@ export const purgeDeletedThreadPersistence = Effect.fn("purgeDeletedThreadPersis
   `);
   yield* sql.withTransaction(
     Effect.gen(function* () {
+      yield* sql`DELETE FROM activity_full_outputs WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM browser_tab_cleanup_turn_receipts WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM browser_tab_cleanup_state WHERE thread_id = ${threadId}`;
       yield* sql`DELETE FROM checkpoint_diff_blobs WHERE thread_id = ${threadId}`;

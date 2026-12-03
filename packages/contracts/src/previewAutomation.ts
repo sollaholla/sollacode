@@ -7,10 +7,13 @@ import {
   PreviewAgentPointer,
   PreviewContextMenuCommand,
   PreviewContextMenuTarget,
+  PreviewPressKey,
   PreviewRemoteFrameDemand,
   PreviewMediaDemand,
   PreviewRenderedViewportSize,
+  PreviewRemoteSavedLogins,
   PreviewTabAudioTarget,
+  PreviewTabController,
   PreviewTabId,
   PreviewViewportPresetId,
   PreviewViewportSetting,
@@ -56,10 +59,36 @@ export const PREVIEW_AUTOMATION_OPERATIONS = [
   "selectOption",
   "drag",
   "answerDownloadApproval",
+  "fillSavedLogin",
   "credentialList",
   "credentialFill",
   "contextMenu",
 ] as const;
+
+/**
+ * Operations that act on a page and so need the tab's control: an agent's
+ * call takes control of the tab, and is refused while the person holds it.
+ * Everything else only observes (status, snapshot, waits, recording, the
+ * saved-login list) and works whoever holds the tab. `evaluate` is here
+ * because a script can click and type as well as read.
+ */
+export const PREVIEW_AGENT_CONTROL_OPERATIONS: ReadonlySet<string> = new Set([
+  "open",
+  "navigate",
+  "click",
+  "drag",
+  "type",
+  "press",
+  "scroll",
+  "evaluate",
+  "upload",
+  "selectOption",
+  "credentialFill",
+  "resize",
+  "setColorScheme",
+  "close",
+  "contextMenu",
+]);
 
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -240,6 +269,14 @@ export const PreviewAutomationTabSummary = Schema.Struct({
    * this tab through automation.
    */
   heldBy: Schema.optional(PreviewAutomationTabHolder),
+  /**
+   * Filled by the server. "user": the person has taken this tab over and
+   * actions on it are refused until `userControlUntil`. "agent": agents drive
+   * it. Absent: no agent has driven it yet.
+   */
+  controller: Schema.optional(PreviewTabController),
+  /** While `controller` is "user": when control returns if the person stops touching the page. */
+  userControlUntil: Schema.optional(Schema.String),
 });
 export type PreviewAutomationTabSummary = typeof PreviewAutomationTabSummary.Type;
 
@@ -277,6 +314,13 @@ export const PreviewAutomationStatus = Schema.Struct({
    * actual requests.
    */
   downloadApprovalRequired: Schema.optional(Schema.Boolean),
+  /**
+   * Filled by the server for the selected tab. "user" means the person has
+   * taken it over: page actions on it are refused until `userControlUntil`
+   * (status and snapshot still work). See the tab summary fields.
+   */
+  controller: Schema.optional(PreviewTabController),
+  userControlUntil: Schema.optional(Schema.String),
 });
 export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
@@ -781,11 +825,13 @@ export type PreviewCredentialId = typeof PreviewCredentialId.Type;
 /**
  * `password` fills only `<input type="password">`. `code` is a PIN or similar
  * short secret, which sites also collect in plain text, tel, number, or search
- * boxes, so it may fill those too. Entries saved without a kind are passwords.
+ * boxes, so it may fill those too. `username` is an account name the person
+ * chose to protect: it fills text and email boxes, and the agent never sees it.
+ * Entries saved without a kind are passwords.
  */
-export const PreviewCredentialKind = Schema.Literals(["password", "code"]).annotate({
+export const PreviewCredentialKind = Schema.Literals(["password", "code", "username"]).annotate({
   description:
-    "password fills only password inputs; code (a PIN or similar) also fills text, tel, number, and search inputs. Absent means password.",
+    "password fills only password inputs; code (a PIN or similar) also fills text, tel, number, and search inputs; username (an account name the person protected) fills text and email inputs. Absent means password.",
 });
 export type PreviewCredentialKind = typeof PreviewCredentialKind.Type;
 
@@ -859,9 +905,11 @@ export type PreviewCredentialRemoveInput = typeof PreviewCredentialRemoveInput.T
 
 export const PreviewAutomationCredentialRequestInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  kind: Schema.optional(Schema.Literals(["password", "code", "person", "passkey"])).annotate({
+  kind: Schema.optional(
+    Schema.Literals(["password", "code", "username", "person", "passkey"]),
+  ).annotate({
     description:
-      "password (the default) asks for a username and password; code asks for a PIN or one-time code; passkey asks to turn on passkeys Solla holds for this site, when it wants a passkey; person asks them to finish on the page themselves, for single sign-on, a phone approval, or anything with nothing to type. Google sign-in pages always use person.",
+      "password (the default) asks for a username and password; username asks only for the account name, for a site that asks for it on a page of its own before the password; code asks for a PIN or one-time code; passkey asks to turn on passkeys Solla holds for this site, when it wants a passkey; person asks them to finish on the page themselves, for single sign-on, a phone approval, or anything with nothing to type. Google sign-in pages always use person.",
   }),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
     description:
@@ -936,7 +984,7 @@ export const PreviewAutomationCredentialFillInput = Schema.Struct({
   )
   .annotate({
     description:
-      "Fills one field from OS-encrypted desktop storage without sending its secret through the server or tool call: a password input for a password entry, or a single-line text, tel, number, search, or password input for a PIN or code entry.",
+      "Fills one field from OS-encrypted desktop storage without sending its secret through the server or tool call: a password input for a password entry, a single-line text, tel, number, search, or password input for a PIN or code entry, or a text or email input for a protected username.",
   });
 export type PreviewAutomationCredentialFillInput = typeof PreviewAutomationCredentialFillInput.Type;
 
@@ -1054,17 +1102,10 @@ export type PreviewAutomationSelectOptionResult = typeof PreviewAutomationSelect
 
 export const PreviewAutomationPressInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  key: Schema.String.check(Schema.isTrimmed())
-    .check(
-      Schema.isNonEmpty({
-        description:
-          "Keyboard key name such as Enter, Escape, Tab, ArrowDown, Backspace, or a single character.",
-      }),
-    )
-    .annotateKey({
-      description:
-        "Keyboard key name such as Enter, Escape, Tab, ArrowDown, Backspace, or a single character.",
-    }),
+  key: PreviewPressKey.annotateKey({
+    description:
+      "Keyboard key name such as Enter, Escape, Tab, ArrowDown, Backspace, Space, or a single character.",
+  }),
   modifiers: Schema.optional(
     Schema.Array(Schema.Literals(["Alt", "Control", "Meta", "Shift"])).annotate({
       description: "Modifier keys held while pressing key.",
@@ -1148,10 +1189,22 @@ export const PreviewAutomationEvaluateInput = Schema.Struct({
         "Serialize and return the value instead of a remote object reference. Defaults to true.",
     }),
   ),
+  saveTo: Schema.optional(
+    Schema.String.check(Schema.isTrimmed())
+      .check(Schema.isNonEmpty())
+      .check(Schema.isMaxLength(4_096))
+      .annotate({
+        description:
+          "Absolute path of a file to write the result to, instead of returning it. A data: URL (canvas.toDataURL(), or a Blob read with FileReader) is written as its decoded bytes, any other string as text, anything else as JSON. Up to 32 MB, in the chat's project folder, its agent folder, or the temp folder; missing folders are created and an existing file is replaced.",
+      }),
+  ),
 }).annotate({
   description:
     "Evaluates JavaScript in the page. Prefer snapshot and semantic actions; use evaluate for inspection or unsupported interactions.",
 });
+
+/** The largest result `preview_evaluate` writes to a file with `saveTo`. */
+export const PREVIEW_EVALUATE_SAVE_MAX_BYTES = 32 * 1024 * 1024;
 export type PreviewAutomationEvaluateInput = typeof PreviewAutomationEvaluateInput.Type;
 
 export const PreviewAutomationWaitForInput = Schema.Struct({
@@ -1290,6 +1343,7 @@ export const PreviewAutomationSnapshot = Schema.Struct({
    * mistake the `downloads` field above exists to prevent.
    */
   pendingDownloadApprovals: Schema.optional(Schema.Array(PreviewDownloadApproval)),
+  savedLogins: Schema.optional(PreviewRemoteSavedLogins),
   /**
    * Which tab this snapshot was actually taken of.
    *
@@ -1410,6 +1464,8 @@ export const PreviewAutomationRequest = Schema.Struct({
   threadId: ThreadId,
   tabId: Schema.optional(PreviewTabId),
   tabIdExplicit: Schema.optional(Schema.Boolean),
+  /** Stamped by the server for input from an authenticated remote viewer. */
+  remoteUserInput: Schema.optionalKey(Schema.Literal(true)),
   operation: PreviewAutomationOperation,
   input: Schema.Unknown,
   timeoutMs: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -1666,6 +1722,71 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
   }
 }
 
+/**
+ * How long an agent's refused page action waits for the person to hand the tab
+ * back before it answers. Under the 50-second preview_wait_for bound, so no
+ * provider's tool-call timeout cuts it short.
+ */
+export const PREVIEW_USER_CONTROL_WAIT_MS = 40_000;
+
+/**
+ * `controlReturned` is what the broker's wait found: true once the person
+ * handed the tab back, false when they still held it after the wait, and
+ * undefined where no wait ran (the desktop's own refusal, before the broker).
+ */
+export function previewUserInControlErrorMessage(
+  tabId: string | undefined,
+  operation: string,
+  userControlUntil: string | undefined,
+  interrupted = false,
+  controlReturned?: boolean,
+): string {
+  const tab = tabId ? `tab ${tabId}` : "this tab";
+  const what = interrupted
+    ? `The person took control of ${tab} while ${operation} was queued or running, so it was stopped; part of it may already have reached the page.`
+    : `The person has taken control of ${tab}, so ${operation} was not run and nothing on the page changed.`;
+  if (controlReturned === true) {
+    return `${what} They have handed it back now, so carry on in this tab: take a preview_snapshot first, since they may have changed the page, then retry.`;
+  }
+  const seconds = PREVIEW_USER_CONTROL_WAIT_MS / 1000;
+  const stillUsing =
+    controlReturned === false ? ` They were still using it after a ${seconds}-second wait.` : "";
+  const until = userControlUntil
+    ? ` Control returns to agents at ${userControlUntil} if they stop using the page, or sooner if they give it back.`
+    : " Control returns when they give it back.";
+  const retry = interrupted
+    ? "Keep waiting for this tab: once control returns, take a preview_snapshot before retrying, since part of it may have run. Calling a page action again waits up to"
+    : "Keep waiting for this tab: call the same action again, and it waits up to";
+  return `${what}${stillUsing}${until} ${retry} ${seconds} seconds for the tab to come back. Do not open a new tab (preview_open) or reach this page another way to redo this work, and do not give up, end your turn or reply AGENT_STOP while the person has the tab: they expect you to carry on in it once they hand it back. The one exception is a page waiting on them because you asked (a sign-in, verification or download answer): then end your turn as that request said. A new tab for unrelated work, or one you were going to open anyway, is fine. preview_status and preview_snapshot keep working meanwhile.`;
+}
+
+/**
+ * The person took the tab over. Raised before anything reaches the page, so
+ * it is safe to retry the identical call once control returns.
+ */
+export class PreviewAutomationUserInControlError extends Schema.TaggedErrorClass<PreviewAutomationUserInControlError>()(
+  "PreviewAutomationUserInControlError",
+  {
+    ...PreviewAutomationScopeErrorFields,
+    tabId: Schema.optional(PreviewTabId),
+    userControlUntil: Schema.optional(Schema.String),
+    /** Stopped mid-way by the takeover, rather than refused before it started. */
+    interrupted: Schema.optional(Schema.Boolean),
+    /** What the broker's wait for the tab found; see previewUserInControlErrorMessage. */
+    controlReturned: Schema.optional(Schema.Boolean),
+  },
+) {
+  override get message(): string {
+    return previewUserInControlErrorMessage(
+      this.tabId,
+      this.operation,
+      this.userControlUntil,
+      this.interrupted ?? false,
+      this.controlReturned,
+    );
+  }
+}
+
 export class PreviewAutomationHumanVerificationRequiredError extends Schema.TaggedErrorClass<PreviewAutomationHumanVerificationRequiredError>()(
   "PreviewAutomationHumanVerificationRequiredError",
   {
@@ -1846,6 +1967,19 @@ export class PreviewAutomationViewportUnavailableError extends Schema.TaggedErro
   }
 }
 
+/** `preview_evaluate` with `saveTo` could not write its result to that path. */
+export class PreviewAutomationSaveRefusedError extends Schema.TaggedErrorClass<PreviewAutomationSaveRefusedError>()(
+  "PreviewAutomationSaveRefusedError",
+  {
+    path: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Couldn't save the result to ${this.path}: ${this.reason}`;
+  }
+}
+
 export const PreviewAutomationError = Schema.Union([
   PreviewAutomationUnavailableError,
   PreviewAutomationNoAvailableHostError,
@@ -1855,6 +1989,7 @@ export const PreviewAutomationError = Schema.Union([
   PreviewAutomationTimeoutError,
   PreviewAutomationControlInterruptedError,
   PreviewAutomationHumanVerificationRequiredError,
+  PreviewAutomationUserInControlError,
   PreviewAutomationExecutionError,
   PreviewAutomationInvalidSelectorError,
   PreviewAutomationTargetNotEditableError,
@@ -1865,6 +2000,7 @@ export const PreviewAutomationError = Schema.Union([
   PreviewAutomationMalformedResponseError,
   PreviewAutomationScreenshotUnavailableError,
   PreviewAutomationViewportUnavailableError,
+  PreviewAutomationSaveRefusedError,
 ]);
 export type PreviewAutomationError = typeof PreviewAutomationError.Type;
 

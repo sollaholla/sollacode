@@ -25,8 +25,7 @@ export interface ArchivedThreadSnapshotsState {
 export interface ArchivedThreadCleanupGroup {
   readonly environmentId: EnvironmentId;
   readonly threads: ReadonlyArray<{ readonly threadId: ThreadId; readonly archivedAt: string }>;
-  /** The newest archive time shown, so a chat archived after that is left alone. */
-  readonly archivedBefore: string;
+  readonly snapshotSequence: number;
 }
 
 export function planArchivedThreadCleanup(
@@ -36,14 +35,9 @@ export function planArchivedThreadCleanup(
     const threads = snapshot.threads.flatMap((thread) =>
       thread.archivedAt === null ? [] : [{ threadId: thread.id, archivedAt: thread.archivedAt }],
     );
-    const newest = threads.reduce<string | null>(
-      (latest, thread) =>
-        latest === null || Date.parse(thread.archivedAt) > Date.parse(latest)
-          ? thread.archivedAt
-          : latest,
-      null,
-    );
-    return newest === null ? [] : [{ environmentId, threads, archivedBefore: newest }];
+    return threads.length === 0
+      ? []
+      : [{ environmentId, threads, snapshotSequence: snapshot.snapshotSequence }];
   });
 }
 

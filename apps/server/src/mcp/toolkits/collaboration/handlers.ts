@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { startedChatInteractionMode } from "../../../agentMode/agentModeSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -203,7 +204,7 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
         source.isSideChat === true ? (source.sideChatParentThreadId ?? source.id) : source.id;
       const modelSelection = input.modelSelection ?? source.modelSelection;
       const runtimeMode = input.runtimeMode ?? source.runtimeMode;
-      const interactionMode = input.interactionMode ?? "agent";
+      const interactionMode = input.interactionMode ?? (yield* startedChatInteractionMode);
       const title = input.title ?? "Side task";
       yield* validateModel(modelSelection, input.modelSelection !== undefined);
       const sideChatThreadId = ThreadId.make(yield* randomId);

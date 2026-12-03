@@ -19,8 +19,11 @@ import { TextGenerationError } from "@t3tools/contracts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
+  buildFollowUpSuggestionPrompt,
+  buildMessageSummaryPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildProviderHandoffPrompt,
   buildThreadTitlePrompt,
   buildPlanRefreshPrompt,
   buildVoiceTranscriptCorrectionPrompt,
@@ -32,6 +35,9 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
+  sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
   toCodexJsonSchemaObject,
 } from "./TextGenerationUtils.ts";
@@ -106,7 +112,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt",
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff",
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -128,7 +137,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt",
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff",
     attachments: TextGeneration.BranchNameGenerationInput["attachments"],
   ): Effect.fn.Return<MaterializedImageAttachments, TextGenerationError> {
     if (!attachments || attachments.length === 0) {
@@ -173,7 +185,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateThreadTitle"
       | "generatePlanRefresh"
       | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt";
+      | "generateVmAgentTaskPrompt"
+      | "generateFollowUpSuggestion"
+      | "generateMessageSummary"
+      | "generateProviderHandoff";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -463,6 +478,45 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       });
     });
 
+  const generateFollowUpSuggestion: TextGeneration.TextGeneration["Service"]["generateFollowUpSuggestion"] =
+    Effect.fn("CodexTextGeneration.generateFollowUpSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildFollowUpSuggestionPrompt(input);
+      const generated = yield* runCodexJson({
+        operation: "generateFollowUpSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
+    });
+
+  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
+    Effect.fn("CodexTextGeneration.generateMessageSummary")(function* (input) {
+      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
+      const generated = yield* runCodexJson({
+        operation: "generateMessageSummary",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { summary: sanitizeMessageSummary(generated.summary) };
+    });
+
+  const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
+    Effect.fn("CodexTextGeneration.generateProviderHandoff")(function* (input) {
+      const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
+      const generated = yield* runCodexJson({
+        operation: "generateProviderHandoff",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { handoffPrompt: sanitizeProviderHandoffPrompt(generated.handoffPrompt) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -471,5 +525,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     correctVoiceTranscript,
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
+    generateFollowUpSuggestion,
+    generateMessageSummary,
+    generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

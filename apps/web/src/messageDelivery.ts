@@ -16,6 +16,10 @@ export type MessageDeliveryState = "pending" | "sent" | "read";
 
 export const MESSAGE_DELIVERED_ACTIVITY_KIND = "message.delivered";
 export const QUEUED_MESSAGES_PROMOTED_ACTIVITY_KIND = "provider.queue.promoted";
+/** A queued message handed to the running turn: no longer cancellable. */
+export const QUEUED_MESSAGE_STEERED_ACTIVITY_KIND = "provider.queue.steered";
+/** The hand-off failed and the message is waiting in the queue again. */
+export const QUEUED_MESSAGE_STEER_RETURNED_ACTIVITY_KIND = "provider.queue.steer-returned";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -224,4 +228,42 @@ export function deriveUnsentMessage(input: {
     unsent = payload.deliveryCancelled === true ? { messageId: message.id, detail } : null;
   }
   return unsent;
+}
+
+/**
+ * Queued messages currently handed to the running turn.
+ *
+ * Between the hand-off and the provider's receipt the server has already
+ * committed the message, so Cancel and Edit can only fail. A hand-off only
+ * holds while the turn it joined is still running: if that turn ends (Stop,
+ * completion, a restart) before the agent read the message, the server puts it
+ * back in the queue, and so does this. An explicit return (the hand-off itself
+ * failed) does the same while the turn runs on.
+ */
+export function deriveSteeredQueuedMessageIds(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  runningTurnId: string | null,
+): ReadonlySet<string> {
+  const steered = new Set<string>();
+  if (runningTurnId === null) return steered;
+  const handoffs = activities
+    .filter(
+      (activity) =>
+        activity.kind === QUEUED_MESSAGE_STEERED_ACTIVITY_KIND ||
+        activity.kind === QUEUED_MESSAGE_STEER_RETURNED_ACTIVITY_KIND,
+    )
+    .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  for (const activity of handoffs) {
+    const messageIds = asRecord(activity.payload).messageIds;
+    if (!Array.isArray(messageIds)) continue;
+    for (const messageId of messageIds) {
+      if (typeof messageId !== "string" || messageId.length === 0) continue;
+      if (activity.kind === QUEUED_MESSAGE_STEER_RETURNED_ACTIVITY_KIND) {
+        steered.delete(messageId);
+      } else if (activity.turnId === runningTurnId) {
+        steered.add(messageId);
+      }
+    }
+  }
+  return steered;
 }

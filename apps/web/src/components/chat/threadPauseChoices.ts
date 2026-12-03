@@ -1,9 +1,10 @@
 import type { ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 
+import { percentLeftForModel } from "@t3tools/shared/providerUsageWindows";
+
 import type { ProviderUsageSummary, ProviderUsageWindow } from "./ProviderUsageBar";
 
-/** Quota pools that belong to one model family rather than the whole account. */
-const MODEL_FAMILIES = ["fable", "opus", "sonnet", "haiku", "gemini", "claude"] as const;
+export { percentLeftForModel };
 
 export interface ThreadPauseModelChoice {
   readonly instanceId: ProviderInstanceId;
@@ -24,35 +25,6 @@ export interface ThreadPauseAccountChoice {
   readonly label: string;
   readonly model: string;
   readonly percentLeft: number | null;
-}
-
-function familyOf(text: string): string | null {
-  const lower = text.toLowerCase();
-  return MODEL_FAMILIES.find((family) => lower.includes(family)) ?? null;
-}
-
-/** Whether a quota window is one this model draws on. */
-function windowCoversModel(window: ProviderUsageWindow, model: string): boolean {
-  const family = familyOf(`${window.key} ${window.label}`);
-  return family === null || model.toLowerCase().includes(family);
-}
-
-/**
- * The tightest reading across the windows a model draws on. A window that has
- * already reset says nothing about now, and no reading at all stays unknown
- * instead of reading as full.
- */
-export function percentLeftForModel(
-  windows: ReadonlyArray<ProviderUsageWindow>,
-  model: string,
-  nowMs: number,
-): number | null {
-  const used = windows
-    .filter((window) => window.resetAt === null || window.resetAt > nowMs)
-    .filter((window) => windowCoversModel(window, model))
-    .flatMap((window) => (window.usedPercent === null ? [] : [window.usedPercent]));
-  if (used.length === 0) return null;
-  return Math.max(0, Math.round(100 - Math.max(...used)));
 }
 
 function usableProvider(provider: ServerProvider): boolean {

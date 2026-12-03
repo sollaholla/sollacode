@@ -35,6 +35,7 @@ We need to be on the same page with terminology. When communicating, use this la
 Everything committed here is published, and you read private things all day: the names of the person's projects, agents, computers and customers, their paths and addresses, and what is in their chats. None of it belongs in code, comments, tests, docs, commit messages or screenshots.
 
 - Use made-up names in fixtures and comments: `Studio Mac`, `Acme`, `/Users/me`, `work@example.com`. Real reports get a date, not a project name.
+- **Redact IPs and emails in the UI.** Never render email addresses, IP addresses, or private host addresses in plain text on screen. Either censor them with `RedactedSensitiveText` (blur + click-to-reveal confirmation) or gate the surface behind an explicit confirmation dialog (as Settings → Accounts does).
 - `scripts/check-public-safety.ts` runs on commit, on push and in CI. Never skip it with `--no-verify`. If it stops you, change the text. It can't read images, so check screenshots yourself.
 - When a new private name comes up that it doesn't catch, add its hash (`--hash <word>`).
 
@@ -126,6 +127,8 @@ Full glossary with file links: `docs/reference/encyclopedia.md`
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
 
 ## Additional tips
+
+- Desktop builds can run concurrently: a Mac and a Windows build take turns only for their short build phase, then package in parallel. Give each its own `--output-dir` (`release/mac/`, `release/win/`). See [Running desktop builds at the same time](docs/reference/scripts.md#running-desktop-builds-at-the-same-time).
 
 - Don't verify with browsers or computer use unless the user explicitly agrees or requests it.
 - Security is important, but should not be over-indexed on, especially for dev mode/maintainer-only features.

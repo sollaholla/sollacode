@@ -45,30 +45,23 @@ function nameLines(lead: string, names: ReadonlyArray<string>): string[] {
 
 /**
  * What the voice is told, silently, once the device has the call's roster:
- * the exact phrases this device acts on, then who it can transfer the person
- * to or add. Each line fits one instructions append, and the phrases come
- * first, so even a long roster never cuts them off. Empty for an empty
- * roster. A device that can't act on the phrases never sends them, so its
- * voice never claims a transfer or an add that won't happen.
+ * the exact phrases this device acts on, then the agents it can transfer the
+ * person to or add. Each line fits one instructions append, and the phrases
+ * come first, so even a long roster never cuts them off. Empty when the
+ * roster has no agents. A device that can't act on the phrases never sends
+ * them, so its voice never claims a transfer or an add that won't happen.
  */
 export function callRosterInstructions(
   entries: ReadonlyArray<Pick<AgentCallRosterEntry, "name" | "vmAgentId">>,
 ): string[] {
-  if (entries.length === 0) return [];
+  // Only agents join calls; an older host's roster can still list plain chats.
   const agents = entries.filter((entry) => entry.vmAgentId !== null).map((entry) => entry.name);
+  if (agents.length === 0) return [];
   return [
-    ...(agents.length === 0
-      ? []
-      : [
-          "If the person asks to talk to, be transferred to, or be put through to one of the agents on your transfer list, say exactly 'Transferring you to <Name>.' and nothing after it; the call moves to them at once. Moving the call is yours alone, never your work's: never delegate a transfer or start work for one. If they ask for someone not on that list, say you can't reach them.",
-          ...nameLines("Your transfer list:", agents),
-        ]),
-    "You can also bring anyone on your call list onto this call yourself, never by starting work. To add someone, end what you say with exactly 'Adding <Name> to the call.', one sentence for each person. To drop someone, end with exactly 'Removing <Name> from the call.'",
+    "If the person asks to talk to, be transferred to, or be put through to one of the agents on your call list, say exactly 'Transferring you to <Name>.' and nothing after it; the call moves to them at once. Moving the call is yours alone, never your work's: never delegate a transfer or start work for one. If they ask for someone not on that list, say you can't reach them.",
+    "You can also bring an agent on your call list onto this call yourself, never by starting work. Only those agents can join; plain chats can't. To add one, end what you say with exactly 'Adding <Name> to the call.', one sentence for each. To drop someone, end with exactly 'Removing <Name> from the call.'",
     "Once someone is on the call, what the person says to them by name, or to everyone, goes to them too, and their replies come back with their name. Read those out as theirs.",
-    ...nameLines(
-      "Your call list:",
-      entries.map((entry) => entry.name),
-    ),
+    ...nameLines("Your call list:", agents),
   ];
 }
 

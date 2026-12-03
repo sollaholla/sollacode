@@ -7,6 +7,7 @@ import {
   CREDENTIAL_SIGNED_IN_CHOICE,
   credentialProvidedAnswers,
   credentialRequestAnswerFromUnknown,
+  credentialUsernameAnswers,
   isPersonOnlySignInOrigin,
   parseCredentialRequest,
 } from "./credentialRequest.ts";
@@ -50,6 +51,20 @@ describe("credentialRequestAnswerFromUnknown", () => {
         credentialProvidedAnswers({ credentialId: "id-2", saved: false }),
       ),
     ).toEqual({ status: "provided", credentialId: "id-2", saved: false });
+  });
+
+  it("reads an unprotected username as the username itself", () => {
+    expect(
+      credentialRequestAnswerFromUnknown(credentialUsernameAnswers(" ada@example.com ")),
+    ).toEqual({ status: "username", username: "ada@example.com" });
+  });
+
+  it("accepts a username-only request", () => {
+    expect(
+      parseCredentialRequest({
+        credentialRequest: { origin: "https://example.com", mode: "username", reason: "x" },
+      })?.mode,
+    ).toBe("username");
   });
 
   it("tells the choices and a typed reply apart", () => {

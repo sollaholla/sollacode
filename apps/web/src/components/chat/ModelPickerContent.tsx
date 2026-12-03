@@ -29,6 +29,12 @@ import {
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { describeProviderModelAccess } from "./providerModelAccess";
+import {
+  accountMeterWindows,
+  deriveProviderUsageSummaries,
+  ProviderUsageAccountMeters,
+} from "./ProviderUsageBar";
+import { useProviderUsageStore } from "../../providerUsageStore";
 
 type ModelPickerItem = {
   slug: string;
@@ -56,6 +62,58 @@ function splitInstanceModelKey(key: string): { instanceId: ProviderInstanceId; s
     instanceId: key.slice(0, colonIndex) as ProviderInstanceId,
     slug: key.slice(colonIndex + 1),
   };
+}
+
+/**
+ * Pick the tab that should be active when the model picker opens.
+ *
+ * When the thread's current provider instance is unknown, disabled, or
+ * unavailable on this environment, opening on that missing id leaves no tab
+ * selected and an empty model list. Fall back to Favorites (when at least one
+ * favorite is selectable) or to the first compatible selectable/visible
+ * provider so the user can immediately switch away from the unavailable one.
+ */
+export function resolveInitialModelPickerInstanceId(input: {
+  readonly activeInstanceId: ProviderInstanceId;
+  readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly lockedProvider: ProviderDriverKind | null;
+  readonly lockedContinuationGroupKey?: string | null;
+  readonly hasFavorites: boolean;
+  readonly hasSelectableFavorites?: boolean;
+}): ProviderInstanceId | "favorites" {
+  const matchesLock = (entry: ProviderInstanceEntry): boolean => {
+    if (input.lockedProvider === null) return true;
+    if (entry.driverKind !== input.lockedProvider) return false;
+    if (!input.lockedContinuationGroupKey) return true;
+    return entry.continuationGroupKey === input.lockedContinuationGroupKey;
+  };
+  const activeEntry = input.instanceEntries.find(
+    (entry) => entry.instanceId === input.activeInstanceId,
+  );
+  const activeIsSelectable =
+    activeEntry !== undefined &&
+    isProviderInstancePickerSelectable(activeEntry) &&
+    matchesLock(activeEntry);
+  const activeIsVisible =
+    activeEntry !== undefined &&
+    isProviderInstancePickerVisible(activeEntry) &&
+    matchesLock(activeEntry);
+  const fallbackInstanceId =
+    input.instanceEntries.find(
+      (entry) => isProviderInstancePickerSelectable(entry) && matchesLock(entry),
+    )?.instanceId ??
+    input.instanceEntries.find(
+      (entry) => isProviderInstancePickerVisible(entry) && matchesLock(entry),
+    )?.instanceId ??
+    input.activeInstanceId;
+
+  if (input.lockedProvider !== null) {
+    return activeIsSelectable || activeIsVisible ? input.activeInstanceId : fallbackInstanceId;
+  }
+  if (input.hasFavorites && (activeIsSelectable || input.hasSelectableFavorites !== false)) {
+    return "favorites";
+  }
+  return activeIsSelectable ? input.activeInstanceId : fallbackInstanceId;
 }
 
 export const ModelPickerContent = memo(function ModelPickerContent(props: {
@@ -109,14 +167,21 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const modelListRef = useRef<LegendListRef | null>(null);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const favorites = useClientSettings((s) => s.favorites ?? []);
+  const persistedUsageByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
-      if (props.lockedProvider !== null) {
-        // When locked, prime the sidebar to the currently-active instance
-        // so jumping into the picker keeps the focused instance visible.
-        return props.activeInstanceId;
-      }
-      return favorites.length > 0 ? "favorites" : props.activeInstanceId;
+      const selectableIds = new Set(
+        instanceEntries.filter(isProviderInstancePickerSelectable).map((entry) => entry.instanceId),
+      );
+      const hasSelectableFavorites = favorites.some((fav) => selectableIds.has(fav.provider));
+      return resolveInitialModelPickerInstanceId({
+        activeInstanceId: props.activeInstanceId,
+        instanceEntries,
+        lockedProvider: props.lockedProvider,
+        lockedContinuationGroupKey: props.lockedContinuationGroupKey ?? null,
+        hasFavorites: favorites.length > 0,
+        hasSelectableFavorites,
+      });
     },
   );
   const keybindings = useMemo<ResolvedKeybindingsConfig>(
@@ -572,6 +637,23 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   }, [filteredModelKeys, updateModelListScrollFades]);
 
+  const currentModelKey = `${props.activeInstanceId}:${props.model}`;
+  const comboboxValue = allModelKeys.includes(currentModelKey) ? currentModelKey : null;
+  // The selected account's limits sit above its models, so choosing between
+  // two logins of one provider shows which has room without leaving the picker.
+  const selectedUsageEntry =
+    selectedInstanceId === "favorites" || isSearching
+      ? undefined
+      : entryByInstanceId.get(selectedInstanceId);
+  const selectedUsage =
+    selectedUsageEntry === undefined
+      ? undefined
+      : deriveProviderUsageSummaries(
+          [selectedUsageEntry.snapshot],
+          [],
+          persistedUsageByAccountKey,
+        ).find((summary) => accountMeterWindows(summary).length > 0);
+
   return (
     <TooltipProvider delay={0}>
       <div
@@ -592,7 +674,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           autoHighlight
           open
           virtualized
-          value={`${props.activeInstanceId}:${props.model}`}
+          value={comboboxValue}
           onItemHighlighted={(modelKey, eventDetails) => {
             highlightedModelKeyRef.current = typeof modelKey === "string" ? modelKey : null;
             if (eventDetails.reason === "keyboard" && eventDetails.index >= 0) {
@@ -670,6 +752,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   : {})}
               />
             )}
+            {selectedUsage ? (
+              <div
+                className={cn("px-3 pb-2.5", props.fullScreen && "px-4 pb-3")}
+                data-model-picker-usage={selectedUsage.provider.instanceId}
+              >
+                <ProviderUsageAccountMeters summary={selectedUsage} />
+              </div>
+            ) : null}
           </div>
 
           {/* Model list. When a provider's pane is empty for a reason worth

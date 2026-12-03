@@ -19,7 +19,7 @@ const resolveMlx = vi.hoisted(() => vi.fn());
 vi.mock("./voiceNoteMlx.ts", () => ({ transcribeVoiceMlx: mlx }));
 vi.mock("./voiceNoteMlxRuntime.ts", () => ({ resolveVoiceMlxRuntime: resolveMlx }));
 
-import { voiceWavFixture } from "./voiceNote.test-fixture.ts";
+import { soundingVoiceWavFixture, voiceWavFixture } from "./voiceNote.test-fixture.ts";
 
 beforeEach(() => {
   native.mockReset();
@@ -27,10 +27,16 @@ beforeEach(() => {
   mlx.mockReset();
   resolveMlx.mockReset().mockResolvedValue(null);
 });
-function quietVoiceWavFixture() {
-  const bytes = voiceWavFixture();
-  // The smallest nonzero PCM sample must not be classified as digital silence.
-  new DataView(bytes.buffer).setInt16(44, 1, true);
+const quietVoiceWavFixture = soundingVoiceWavFixture;
+/** A microphone that blips as it opens, then sends only zeros for the rest. */
+function deadAfterBlipWavFixture() {
+  const bytes = new Uint8Array(44 + 10 * 32_000);
+  bytes.set(voiceWavFixture().subarray(0, 44));
+  const view = new DataView(bytes.buffer);
+  view.setUint32(4, bytes.length - 8, true);
+  view.setUint32(40, bytes.length - 44, true);
+  // About 0.4 s of faint sound at the start.
+  for (let offset = 44; offset < 44 + 0.4 * 32_000; offset += 2) view.setInt16(offset, 300, true);
   return bytes;
 }
 
@@ -42,12 +48,20 @@ describe("voice note host transcription", () => {
       fallback.mockResolvedValue("you know.");
       await expect(
         transcribeVoiceNote(voiceWavFixture(), "/tmp/voice-unit-test", platform, {}),
-      ).rejects.toThrow("recording contains only silence");
+      ).rejects.toThrow("microphone sent only silence");
       expect(native).not.toHaveBeenCalled();
       expect(fallback).not.toHaveBeenCalled();
       expect(resolveMlx).not.toHaveBeenCalled();
     },
   );
+  it("rejects a microphone that went dead after a blip, where recognizers invent words", async () => {
+    mlx.mockResolvedValue("you, you know");
+    native.mockResolvedValue({ status: "success", text: "you, you know" });
+    await expect(
+      transcribeVoiceNote(deadAfterBlipWavFixture(), "/tmp/voice-unit-test", "win32", {}),
+    ).rejects.toThrow("remains in the draft");
+    expect(native).not.toHaveBeenCalled();
+  });
   it("preserves even the quietest nonzero audio for recognition", async () => {
     native.mockResolvedValue({ status: "success", text: "Quiet voice note." });
     await expect(

@@ -10,7 +10,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import type { PreviewAutomationInvokeInput } from "../mcp/PreviewAutomationBroker.ts";
-import { dispatchRemotePreviewInput } from "./RemotePreviewInput.ts";
+import { READ_SELECTION_EXPRESSION, dispatchRemotePreviewInput } from "./RemotePreviewInput.ts";
 
 const environmentId = EnvironmentId.make("environment-mobile-input");
 const sessionId = AuthSessionId.make("session-mobile-input");
@@ -52,6 +52,21 @@ function run(
 }
 
 describe("dispatchRemotePreviewInput", () => {
+  it.effect("sends only the chosen saved-login prompt to the exact browser tab", () =>
+    Effect.gen(function* () {
+      const { effect, requests } = run({ kind: "fillSavedLogin", promptId: "login-choice" });
+      const result = yield* effect;
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        operation: "fillSavedLogin",
+        tabId,
+        scope: { threadId, providerInstanceId: "mobileBrowser" },
+        input: { promptId: "login-choice" },
+      });
+      expect(result).toEqual({ deliveredAt: "2026-08-31T00:00:00.000Z" });
+    }),
+  );
+
   it.effect("turns a press-and-hold into a held drag in place", () =>
     Effect.gen(function* () {
       const { effect, requests } = run({
@@ -216,6 +231,18 @@ describe("dispatchRemotePreviewInput", () => {
     }),
   );
 
+  it.effect("normalizes literal and legacy Space key presses for desktop hosts", () =>
+    Effect.gen(function* () {
+      for (const rawKey of [" ", "Spacebar", "Space"]) {
+        const { effect, requests } = run({ kind: "press", key: rawKey });
+        yield* effect;
+
+        expect(requests.map((request) => request.operation)).toEqual(["press"]);
+        expect(requests[0]).toMatchObject({ input: { key: "Space" } });
+      }
+    }),
+  );
+
   it.effect("maps history actions onto fixed main-frame evaluate expressions", () =>
     Effect.gen(function* () {
       const back = run({ kind: "history", action: "back" });
@@ -226,6 +253,26 @@ describe("dispatchRemotePreviewInput", () => {
       const reload = run({ kind: "history", action: "reload" });
       yield* reload.effect;
       expect(reload.requests[0]).toMatchObject({ input: { expression: "location.reload()" } });
+    }),
+  );
+
+  it.effect("reads the page's selection for the viewer's Copy, without measuring", () =>
+    Effect.gen(function* () {
+      const copied = run({ kind: "readSelection" }, { actionResult: "Selected words" });
+      expect(yield* copied.effect).toEqual({
+        selectionText: "Selected words",
+        deliveredAt: "2026-08-31T00:00:00.000Z",
+      });
+      expect(copied.requests.map((request) => request.operation)).toEqual(["evaluate"]);
+      expect(copied.requests[0]).toMatchObject({
+        input: { expression: READ_SELECTION_EXPRESSION },
+      });
+
+      // Whatever the page returns, the viewer gets bounded text.
+      const odd = run({ kind: "readSelection" }, { actionResult: { not: "text" } });
+      expect((yield* odd.effect).selectionText).toBe("");
+      const long = run({ kind: "readSelection" }, { actionResult: "x".repeat(30_000) });
+      expect((yield* long.effect).selectionText).toHaveLength(20_000);
     }),
   );
 
@@ -257,4 +304,53 @@ describe("dispatchRemotePreviewInput", () => {
       expect(requests.map((request) => request.operation)).toEqual(["status"]);
     }),
   );
+});
+
+describe("READ_SELECTION_EXPRESSION", () => {
+  class FakeField {
+    readonly value: string;
+    readonly selectionStart: number | null;
+    readonly selectionEnd: number | null;
+    readonly type: string;
+    constructor(value: string, start: number | null, end: number | null, type = "text") {
+      this.value = value;
+      this.selectionStart = start;
+      this.selectionEnd = end;
+      this.type = type;
+    }
+  }
+  class FakeTextArea extends FakeField {}
+  class FakeInput extends FakeField {}
+  const readSelection = (activeElement: unknown, pageSelection: string) =>
+    new Function(
+      "document",
+      "window",
+      "HTMLTextAreaElement",
+      "HTMLInputElement",
+      `return ${READ_SELECTION_EXPRESSION};`,
+    )(
+      { activeElement },
+      { getSelection: () => ({ toString: () => pageSelection }) },
+      FakeTextArea,
+      FakeInput,
+    ) as string;
+
+  it("prefers the focused field's selection over the page's", () => {
+    expect(readSelection(new FakeTextArea("hello world", 6, 11), "page text")).toBe("world");
+    expect(readSelection(new FakeInput("abc", 1, 1), "page text")).toBe("page text");
+    expect(readSelection(null, "page text")).toBe("page text");
+  });
+
+  it("follows focus into shadow roots", () => {
+    const inner = new FakeInput("deep value", 0, 4);
+    expect(readSelection({ shadowRoot: { activeElement: inner } }, "")).toBe("deep");
+  });
+
+  it("never copies out of a password field", () => {
+    expect(readSelection(new FakeInput("hunter2", 0, 7, "password"), "page text")).toBe("");
+  });
+
+  it("cuts long text short in the page", () => {
+    expect(readSelection(null, "y".repeat(25_000))).toHaveLength(20_000);
+  });
 });

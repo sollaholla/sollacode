@@ -31,6 +31,7 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useProjectOverviews } from "../../state/projectStatistics";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsSection } from "./components/SettingsSection";
+import { MobileUsageAnalyticsSection } from "./components/UsageAnalyticsCard";
 
 /**
  * Settings → Projects on the phone: every project across connected
@@ -40,7 +41,7 @@ import { SettingsSection } from "./components/SettingsSection";
 export function SettingsProjectsRouteScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const { overviews, agents, isLoading, error, tokenTrackingSince, refresh } =
+  const { overviews, agents, environments, isLoading, error, tokenTrackingSince, refresh } =
     useProjectOverviews();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [query, setQuery] = useState("");
@@ -98,6 +99,19 @@ export function SettingsProjectsRouteScreen() {
             value={hasStatistics ? formatUsdAmount(summary.costLast30DaysUsd) : "—"}
           />
         </View>
+
+        {hasStatistics ? (
+          <MobileUsageAnalyticsSection
+            environments={environments}
+            overviews={overviews}
+            onOpenProject={({ environmentId, projectId }) =>
+              navigation.navigate("SettingsSheet", {
+                screen: "SettingsProjectDetail",
+                params: { environmentId, projectId },
+              })
+            }
+          />
+        ) : null}
 
         {error && !hasStatistics ? (
           <Pressable

@@ -1,5 +1,3 @@
-import { isWorkspaceMediaPreviewPath } from "@t3tools/shared/filePreview";
-
 import { resolveMarkdownFileLinkTarget } from "../../markdown-links";
 import { resolvePathLinkTarget } from "../../terminal-links";
 
@@ -85,6 +83,8 @@ export type LinkedFilePrimaryAction =
   | "editor"
   /** Hand the file to whatever application the OS has registered for it. */
   | "default-app"
+  /** Open a file or folder outside the workspace in the in-app Preview tab via a signed host link. */
+  | "host-preview"
   /** The chip's own link: the host's file viewer, in a browser tab on this device. */
   | "viewer"
   /** A short-lived link signed by the host, for a device its viewer's cookie can't reach. */
@@ -97,37 +97,28 @@ export function resolveLinkedFilePrimaryAction(input: {
   readonly hasBrowserAction: boolean;
   readonly canRevealOnThisDevice: boolean;
   readonly canOpenInDefaultApp?: boolean;
+  readonly canOpenHostInPreview?: boolean;
   readonly canOpenViewerTab?: boolean;
   readonly canOpenHostLink?: boolean;
 }): LinkedFilePrimaryAction {
   if (input.hasImageAction) return "image";
   if (input.workspaceRelativePath === null) {
-    if (input.canRevealOnThisDevice) return "reveal";
+    // Prefer the in-app Preview tab for files and folders outside the workspace
+    // (local or remote) instead of opening Finder or an external browser.
+    if (input.canOpenHostInPreview === true) return "host-preview";
     // The panel only reads inside the workspace, and "editor" opens the file on
     // the host, which shows nothing where a person on another device is looking.
     if (input.canOpenViewerTab === true) return "viewer";
-    return input.canOpenHostLink === true ? "host-link" : "editor";
-  }
-  // Stays ahead of the media check: on desktop a PDF has an integrated-browser
-  // action and that remains the better reader. The runtime offers it only where
-  // it works, so a phone falls through to the panel below.
-  if (input.hasBrowserAction) return "browser";
-  // Video, audio, and PDF render in the panel now, so they are no longer
-  // "binary" in the sense that matters here. This has to precede the reveal
-  // table, which still lists mp4/mov/webm (and mp3/wav) from when nothing
-  // could display them - and which sent a phone, where revealing is
-  // impossible, down an editor branch that quietly did nothing. That was the
-  // reported dead click.
-  if (isWorkspaceMediaPreviewPath(input.filePath)) return "preview";
-  if (shouldRevealLinkedFileByDefault(input.filePath)) {
-    // Opening beats locating: the user asked for the file, not for its folder.
-    if (input.canOpenInDefaultApp === true) return "default-app";
+    if (input.canOpenHostLink === true) return "host-link";
     if (input.canRevealOnThisDevice) return "reveal";
-    // Neither is possible - a phone, or a path in another environment. The
-    // panel cannot render it either, but it CAN name the file and say why,
-    // which is the difference between a dead click and an answer.
-    return "preview";
+    return "editor";
   }
+  // Stays ahead of the panel check: HTML and PDF render directly in the
+  // integrated browser preview tab when available.
+  if (input.hasBrowserAction) return "browser";
+  // Inside the workspace, default to the in-app file editor/viewer panel
+  // rather than handing off to native OS apps or Finder. Native app and
+  // explorer actions remain available in the context menu.
   return "preview";
 }
 

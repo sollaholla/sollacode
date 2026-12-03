@@ -26,6 +26,8 @@ export type HostPathsExistRunner = (input: {
 }) => Promise<AtomCommandResult<FilesystemPathsExistResult, unknown>>;
 
 export const HOST_PATH_TTL_MS = 60 * 60 * 1000;
+/** Missing paths expire quickly so newly generated files become clickable without waiting an hour. */
+export const HOST_PATH_MISSING_TTL_MS = 30 * 1000;
 /** Matches the RPC's batch bound; see `FILESYSTEM_PATHS_EXIST_MAX_PATHS`. */
 export const HOST_PATH_BATCH_SIZE = 64;
 export const HOST_PATH_CACHE_LIMIT = 4000;
@@ -66,12 +68,14 @@ export function createHostPathExistenceStore(
   options: {
     readonly now?: () => number;
     readonly ttlMs?: number;
+    readonly missingTtlMs?: number;
     readonly schedule?: (flush: () => void) => void;
     readonly storage?: Pick<Storage, "getItem" | "setItem"> | null;
   } = {},
 ): HostPathExistenceStore {
   const now = options.now ?? (() => Date.now());
   const ttlMs = options.ttlMs ?? HOST_PATH_TTL_MS;
+  const missingTtlMs = Math.min(ttlMs, options.missingTtlMs ?? HOST_PATH_MISSING_TTL_MS);
   const schedule = options.schedule ?? ((flush) => window.setTimeout(flush, FLUSH_DELAY_MS));
   const storage =
     options.storage === undefined
@@ -100,7 +104,7 @@ export function createHostPathExistenceStore(
         if (!Array.isArray(item) || item.length !== 3) continue;
         const [key, kind, at] = item as [unknown, unknown, unknown];
         if (typeof key !== "string" || typeof at !== "number" || at < cutoff) continue;
-        if (kind !== "file" && kind !== "directory" && kind !== "missing") continue;
+        if (kind !== "file" && kind !== "directory") continue;
         known.set(key, { kind, at });
       }
     } catch {
@@ -112,7 +116,11 @@ export function createHostPathExistenceStore(
     try {
       storage.setItem(
         STORAGE_KEY,
-        JSON.stringify([...known.entries()].map(([key, entry]) => [key, entry.kind, entry.at])),
+        JSON.stringify(
+          [...known.entries()]
+            .filter(([, entry]) => entry.kind !== "missing")
+            .map(([key, entry]) => [key, entry.kind, entry.at]),
+        ),
       );
     } catch {
       // Quota or privacy mode: the in-memory cache still does its job.
@@ -124,7 +132,7 @@ export function createHostPathExistenceStore(
     for (const [key] of oldest.slice(0, known.size - HOST_PATH_CACHE_LIMIT)) known.delete(key);
   };
   const fresh = (entry: CacheEntry | undefined): entry is CacheEntry =>
-    entry !== undefined && now() - entry.at < ttlMs;
+    entry !== undefined && now() - entry.at < (entry.kind === "missing" ? missingTtlMs : ttlMs);
 
   load();
 

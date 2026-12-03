@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./toolFileReferences": {
+      "types": "./src/toolFileReferences.ts",
+      "import": "./src/toolFileReferences.ts"
+    },
     "./modelAccessPolicy": {
       "types": "./src/modelAccessPolicy.ts",
       "import": "./src/modelAccessPolicy.ts"
@@ -31,6 +35,10 @@
       "types": "./src/projectFavicon.ts",
       "import": "./src/projectFavicon.ts"
     },
+    "./providerDriver": {
+      "types": "./src/providerDriver.ts",
+      "import": "./src/providerDriver.ts"
+    },
     "./model": {
       "types": "./src/model.ts",
       "import": "./src/model.ts"
@@ -55,17 +63,61 @@
       "types": "./src/agentAwareness.ts",
       "import": "./src/agentAwareness.ts"
     },
+    "./senderIntroduction": {
+      "types": "./src/senderIntroduction.ts",
+      "import": "./src/senderIntroduction.ts"
+    },
+    "./incomingMessagesDisplay": {
+      "types": "./src/incomingMessagesDisplay.ts",
+      "import": "./src/incomingMessagesDisplay.ts"
+    },
+    "./messageEdit": {
+      "types": "./src/messageEdit.ts",
+      "import": "./src/messageEdit.ts"
+    },
+    "./shipIt": {
+      "types": "./src/shipIt.ts",
+      "import": "./src/shipIt.ts"
+    },
+    "./chatLoadOverlay": {
+      "types": "./src/chatLoadOverlay.ts",
+      "import": "./src/chatLoadOverlay.ts"
+    },
+    "./composerQuote": {
+      "types": "./src/composerQuote.ts",
+      "import": "./src/composerQuote.ts"
+    },
     "./agentMode": {
       "types": "./src/agentMode.ts",
       "import": "./src/agentMode.ts"
+    },
+    "./autoEffort": {
+      "types": "./src/autoEffort.ts",
+      "import": "./src/autoEffort.ts"
+    },
+    "./idleCompaction": {
+      "types": "./src/idleCompaction.ts",
+      "import": "./src/idleCompaction.ts"
     },
     "./actionApproval": {
       "types": "./src/actionApproval.ts",
       "import": "./src/actionApproval.ts"
     },
+    "./responseApprovalPrompt": {
+      "types": "./src/responseApprovalPrompt.ts",
+      "import": "./src/responseApprovalPrompt.ts"
+    },
+    "./userQuestionPrompt": {
+      "types": "./src/userQuestionPrompt.ts",
+      "import": "./src/userQuestionPrompt.ts"
+    },
     "./agentCallBridge": {
       "types": "./src/agentCallBridge.ts",
       "import": "./src/agentCallBridge.ts"
+    },
+    "./agentCallReply": {
+      "types": "./src/agentCallReply.ts",
+      "import": "./src/agentCallReply.ts"
     },
     "./agentCallVoice": {
       "types": "./src/agentCallVoice.ts",
@@ -134,6 +186,18 @@
     "./toolActivity": {
       "types": "./src/toolActivity.ts",
       "import": "./src/toolActivity.ts"
+    },
+    "./toolChangeDiff": {
+      "types": "./src/toolChangeDiff.ts",
+      "import": "./src/toolChangeDiff.ts"
+    },
+    "./spawnedChats": {
+      "types": "./src/spawnedChats.ts",
+      "import": "./src/spawnedChats.ts"
+    },
+    "./antigravityTools": {
+      "types": "./src/antigravityTools.ts",
+      "import": "./src/antigravityTools.ts"
     },
     "./Struct": {
       "types": "./src/Struct.ts",
@@ -235,6 +299,22 @@
       "types": "./src/composerInlineTokens.ts",
       "import": "./src/composerInlineTokens.ts"
     },
+    "./composerReferences": {
+      "types": "./src/composerReferences.ts",
+      "import": "./src/composerReferences.ts"
+    },
+    "./userMessagePresentation": {
+      "types": "./src/userMessagePresentation.ts",
+      "import": "./src/userMessagePresentation.ts"
+    },
+    "./sollaToolMentions": {
+      "types": "./src/sollaToolMentions.ts",
+      "import": "./src/sollaToolMentions.ts"
+    },
+    "./composerReferenceSearch": {
+      "types": "./src/composerReferenceSearch.ts",
+      "import": "./src/composerReferenceSearch.ts"
+    },
     "./terminalLabels": {
       "types": "./src/terminalLabels.ts",
       "import": "./src/terminalLabels.ts"
@@ -255,6 +335,30 @@
       "types": "./src/browserTabCleanup.ts",
       "import": "./src/browserTabCleanup.ts"
     },
+    "./projectCheck": {
+      "types": "./src/projectCheck.ts",
+      "import": "./src/projectCheck.ts"
+    },
+    "./automaticMessages": {
+      "types": "./src/automaticMessages.ts",
+      "import": "./src/automaticMessages.ts"
+    },
+    "./artifactRequestPrompt": {
+      "types": "./src/artifactRequestPrompt.ts",
+      "import": "./src/artifactRequestPrompt.ts"
+    },
+    "./sollaToolUpdate": {
+      "types": "./src/sollaToolUpdate.ts",
+      "import": "./src/sollaToolUpdate.ts"
+    },
+    "./noSlop": {
+      "types": "./src/noSlop.ts",
+      "import": "./src/noSlop.ts"
+    },
+    "./messageErase": {
+      "types": "./src/messageErase.ts",
+      "import": "./src/messageErase.ts"
+    },
     "./previewViewport": {
       "types": "./src/previewViewport.ts",
       "import": "./src/previewViewport.ts"
@@ -262,6 +366,10 @@
     "./filePreview": {
       "types": "./src/filePreview.ts",
       "import": "./src/filePreview.ts"
+    },
+    "./glbParser": {
+      "types": "./src/glbParser.ts",
+      "import": "./src/glbParser.ts"
     },
     "./chatList": {
       "types": "./src/chatList.ts",
@@ -295,6 +403,10 @@
       "types": "./src/previewComputerControl.ts",
       "import": "./src/previewComputerControl.ts"
     },
+    "./sollaToolCall": {
+      "types": "./src/sollaToolCall.ts",
+      "import": "./src/sollaToolCall.ts"
+    },
     "./interruptedTasksNotice": {
       "types": "./src/interruptedTasksNotice.ts",
       "import": "./src/interruptedTasksNotice.ts"
@@ -311,6 +423,10 @@
     "./threadWorking": {
       "types": "./src/threadWorking.ts",
       "import": "./src/threadWorking.ts"
+    },
+    "./threadPause": {
+      "types": "./src/threadPause.ts",
+      "import": "./src/threadPause.ts"
     },
     "./turnUsage": {
       "types": "./src/turnUsage.ts",
@@ -336,6 +452,10 @@
       "types": "./src/kimiUsage.ts",
       "import": "./src/kimiUsage.ts"
     },
+    "./providerUsageWindows": {
+      "types": "./src/providerUsageWindows.ts",
+      "import": "./src/providerUsageWindows.ts"
+    },
     "./base64": {
       "types": "./src/base64.ts",
       "import": "./src/base64.ts"
@@ -343,6 +463,18 @@
     "./mediaPacket": {
       "types": "./src/mediaPacket.ts",
       "import": "./src/mediaPacket.ts"
+    },
+    "./threadTitleAliases": {
+      "types": "./src/threadTitleAliases.ts",
+      "import": "./src/threadTitleAliases.ts"
+    },
+    "./referencedLinks": {
+      "types": "./src/referencedLinks.ts",
+      "import": "./src/referencedLinks.ts"
+    },
+    "./contactChangeRequest": {
+      "types": "./src/contactChangeRequest.ts",
+      "import": "./src/contactChangeRequest.ts"
     }
   },
   "scripts": {

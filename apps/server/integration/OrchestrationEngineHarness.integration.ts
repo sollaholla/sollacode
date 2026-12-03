@@ -20,6 +20,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
@@ -31,6 +32,7 @@ import { ProjectionPendingApprovalRepositoryLive } from "../src/persistence/Laye
 import { ProviderSessionRuntimeRepositoryLive } from "../src/persistence/Layers/ProviderSessionRuntime.ts";
 import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "../src/persistence/Layers/ThreadWorkObligations.ts";
+import { ThreadPendingWorkSignal } from "../src/persistence/Services/ThreadPendingWorkSignal.ts";
 import { ProjectionCheckpointRepository } from "../src/persistence/Services/ProjectionCheckpoints.ts";
 import { ProjectionPendingApprovalRepository } from "../src/persistence/Services/ProjectionPendingApprovals.ts";
 import { makeAdapterRegistryMock } from "../src/provider/testUtils/providerAdapterRegistryMock.ts";
@@ -64,6 +66,7 @@ import {
   type OrchestrationEngineShape,
 } from "../src/orchestration/Services/OrchestrationEngine.ts";
 import { ThreadDeletionReactor } from "../src/orchestration/Services/ThreadDeletionReactor.ts";
+import { IdleCompactionService } from "../src/orchestration/IdleCompactionService.ts";
 import { OrchestrationReactor } from "../src/orchestration/Services/OrchestrationReactor.ts";
 import { ProjectionSnapshotQuery } from "../src/orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ThreadWorkScheduler } from "../src/orchestration/Services/ThreadWorkScheduler.ts";
@@ -223,13 +226,30 @@ export interface OrchestrationIntegrationHarness {
       timeoutMs?: number,
     ): Effect.Effect<Receipt, never>;
   };
+  /**
+   * Runs an effect with the harness's own services, in its scope, so a service
+   * that sits beside the engine can be started against the real one.
+   */
+  readonly run: <A, E>(
+    effect: Effect.Effect<A, E, OrchestrationIntegrationServices | Scope.Scope>,
+  ) => Effect.Effect<A>;
   readonly dispose: Effect.Effect<void, never>;
 }
 
 interface MakeOrchestrationIntegrationHarnessOptions {
   readonly provider?: ProviderDriverKind;
   readonly realCodex?: boolean;
+  /** The test provider cannot take a message mid-turn, as Antigravity cannot. */
+  readonly liveSteeringUnsupported?: boolean;
 }
+
+/** What `OrchestrationIntegrationHarness.run` provides to the effect it runs. */
+export type OrchestrationIntegrationServices =
+  | SqlClient.SqlClient
+  | OrchestrationEngineService
+  | ProjectionSnapshotQuery
+  | ProviderService
+  | ThreadPendingWorkSignal;
 
 export const makeOrchestrationIntegrationHarness = (
   options?: MakeOrchestrationIntegrationHarnessOptions,
@@ -244,6 +264,7 @@ export const makeOrchestrationIntegrationHarness = (
       ? null
       : yield* makeTestProviderAdapterHarness({
           provider,
+          ...(options?.liveSteeringUnsupported === true ? { liveSteeringUnsupported: true } : {}),
         });
     const fakeRegistry = adapterHarness
       ? Layer.succeed(
@@ -344,6 +365,7 @@ export const makeOrchestrationIntegrationHarness = (
       generateBranchName: () => Effect.succeed({ branch: "update" }),
       generateThreadTitle: () => Effect.succeed({ title: "New thread" }),
       generatePlanRefresh: () => Effect.succeed({ steps: [] }),
+      generateProviderHandoff: () => Effect.succeed({ handoffPrompt: "" }),
     } as unknown as TextGenerationShape);
     const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
       Layer.provideMerge(ActionApprovalBroker.layer),
@@ -392,6 +414,7 @@ export const makeOrchestrationIntegrationHarness = (
           drain: Effect.void,
         }),
       ),
+      Layer.provideMerge(Layer.succeed(IdleCompactionService, { start: () => Effect.void })),
     );
     const layer = Layer.empty.pipe(
       Layer.provideMerge(runtimeServicesLayer),
@@ -543,6 +566,11 @@ export const makeOrchestrationIntegrationHarness = (
       );
     }
 
+    const run: OrchestrationIntegrationHarness["run"] = (effect) =>
+      tryRuntimePromise("run with harness services", () =>
+        runtime.runPromise(effect.pipe(Scope.provide(scope))),
+      ).pipe(Effect.orDie);
+
     let disposed = false;
     const dispose = Effect.gen(function* () {
       if (disposed) {
@@ -583,6 +611,7 @@ export const makeOrchestrationIntegrationHarness = (
       waitForDomainEvent,
       waitForPendingApproval,
       waitForReceipt,
+      run,
       dispose,
     } satisfies OrchestrationIntegrationHarness;
   });

@@ -4,10 +4,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-const confirmInApp = vi.hoisted(() => vi.fn<(message: string) => Promise<boolean>>());
+const { confirmInApp, navigate } = vi.hoisted(() => ({
+  confirmInApp: vi.fn<(message: string) => Promise<boolean>>(),
+  navigate: vi.fn(),
+}));
 vi.mock("../ui/appConfirm", () => ({ confirmInApp }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 
-import { CredentialsSettingsView } from "./CredentialsSettings";
+import {
+  grantAccountsPageAccess,
+  isAccountsPageAccessGranted,
+  revokeAccountsPageAccess,
+} from "./accountsAccessGate";
+import { CredentialsSettingsPanel, CredentialsSettingsView } from "./CredentialsSettings";
 
 type CredentialsBridge = DesktopPreviewBridge["credentials"];
 
@@ -218,4 +227,39 @@ it("waits for a connection before offering anything", async () => {
   await act(async () => root.render(<CredentialsSettingsView bridge={undefined} />));
   expect(container.textContent).toContain("Loading saved credentials");
   expect(container.querySelector("button")).toBeNull();
+});
+
+it("asks for confirmation before revealing Accounts on direct entry and revokes access on leave", async () => {
+  revokeAccountsPageAccess();
+  await act(async () => root.render(<CredentialsSettingsPanel />));
+
+  expect(document.body.textContent).toContain("Open Accounts?");
+  expect(document.body.textContent).toContain("plain text");
+  expect(container.querySelector('[data-testid="accounts-locked-gate"]')).not.toBeNull();
+  expect(container.textContent).not.toContain("Loading saved credentials");
+
+  await act(async () => button("Cancel").click());
+  expect(container.querySelector('[data-testid="accounts-locked-gate"]')).not.toBeNull();
+
+  // Reopen the confirmation dialog from the locked view and confirm.
+  await act(async () => button("Open Accounts").click());
+  const confirmButtons = [...document.body.querySelectorAll("button")].filter(
+    (item) => item.textContent?.trim() === "Open Accounts",
+  );
+  await act(async () => confirmButtons.at(-1)!.click());
+  expect(container.querySelector('[data-testid="accounts-locked-gate"]')).toBeNull();
+
+  await act(async () => root.unmount());
+  expect(isAccountsPageAccessGranted()).toBe(false);
+});
+
+it("opens immediately when navigation already confirmed Accounts and revokes access on leave", async () => {
+  grantAccountsPageAccess();
+  await act(async () => root.render(<CredentialsSettingsPanel />));
+
+  expect(container.querySelector('[data-testid="accounts-locked-gate"]')).toBeNull();
+  expect(document.body.querySelector('[data-testid="accounts-access-confirm-dialog"]')).toBeNull();
+
+  await act(async () => root.unmount());
+  expect(isAccountsPageAccessGranted()).toBe(false);
 });

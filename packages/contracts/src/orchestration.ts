@@ -185,7 +185,7 @@ export const ChatImageAttachment = Schema.Struct({
 });
 export type ChatImageAttachment = typeof ChatImageAttachment.Type;
 
-const UploadChatImageAttachment = Schema.Struct({
+export const UploadChatImageAttachment = Schema.Struct({
   type: Schema.Literal("image"),
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
   mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100), Schema.isPattern(/^image\//i)),
@@ -243,6 +243,11 @@ export const ProjectScript = Schema.Struct({
   icon: ProjectScriptIcon,
   runOnWorktreeCreate: Schema.Boolean,
   /**
+   * The project's check: the agent runs it when it is about to finish a turn
+   * that edited files, and keeps working while it fails. One per project.
+   */
+  checkBeforeDone: Schema.optional(Schema.Boolean),
+  /**
    * URL to open in the in-app browser preview when this script runs (or
    * when the user explicitly requests a preview). Optional; only honored on
    * the desktop build.
@@ -255,6 +260,21 @@ export const ProjectScript = Schema.Struct({
   autoOpenPreview: Schema.optional(Schema.Boolean),
 });
 export type ProjectScript = typeof ProjectScript.Type;
+
+/** Activity kind recorded when an agent saves a project action, which notifies the person. */
+export const PROJECT_ACTION_SAVED_ACTIVITY_KIND = "project-action.saved";
+
+/** Activity kind recorded when an agent presents a glowing "Ship it" deploy CTA above the chat. */
+export const SHIP_IT_CTA_ACTIVITY_KIND = "cta.ship-it";
+
+/**
+ * Activity kind recorded when another chat moves this chat's model or effort
+ * (`workspace_orchestration` `set_thread_model`). Its payload carries
+ * `previousModelSelection`, `modelSelection`, `byThreadId` and an optional
+ * `reason`; clients adopt `modelSelection` in the composer so the person's next
+ * message does not send the old model back.
+ */
+export const THREAD_MODEL_SWITCHED_ACTIVITY_KIND = "thread.model-switched";
 
 export const OrchestrationProject = Schema.Struct({
   id: ProjectId,
@@ -276,6 +296,19 @@ export type OrchestrationMessageRole = typeof OrchestrationMessageRole.Type;
 export const OrchestrationMessageInputOrigin = Schema.Literals(["transcription", "agent-loop"]);
 export type OrchestrationMessageInputOrigin = typeof OrchestrationMessageInputOrigin.Type;
 
+/**
+ * The person's message an agent message answers, with a short excerpt of it
+ * so the reply can say what it answers even when that message is not loaded.
+ */
+export const OrchestrationMessageReplyTo = Schema.Struct({
+  messageId: MessageId,
+  excerpt: Schema.String,
+});
+export type OrchestrationMessageReplyTo = typeof OrchestrationMessageReplyTo.Type;
+
+/** Longest excerpt of the answered message a reply keeps. */
+export const MESSAGE_REPLY_EXCERPT_MAX_CHARS = 160;
+
 export const OrchestrationMessage = Schema.Struct({
   id: MessageId,
   role: OrchestrationMessageRole,
@@ -290,6 +323,8 @@ export const OrchestrationMessage = Schema.Struct({
   // growth breaks old clients' decode of the whole thread, an optional key is
   // silently dropped by them.
   voiceTranscript: Schema.optional(Schema.Boolean),
+  /** Agent messages posted with reply_to_message: the person's message they answer. */
+  replyTo: Schema.optional(OrchestrationMessageReplyTo),
   /**
    * Held (queued) user messages only: where the delivery got to.
    *
@@ -484,6 +519,8 @@ export const OrchestrationThread = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
+  /** Previous titles before renames, newest first (original title last). Absent when never renamed or from older servers. */
+  previousTitles: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Thread that caused this conversation to be created. Present for
       agent-created conversations, including orchestrator-created work. */
   createdByThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
@@ -562,6 +599,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
+  /** Previous titles before renames, newest first (original title last). Absent when never renamed or from older servers. */
+  previousTitles: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   createdByThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   browserProfileThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   isSideChat: Schema.optionalKey(Schema.Boolean),
@@ -590,6 +629,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   backgroundTasks: Schema.optional(Schema.NullOr(OrchestrationThreadBackgroundTasks)),
   session: Schema.NullOr(OrchestrationSession),
   latestUserMessageAt: Schema.NullOr(IsoDateTime),
+  /** Single-line summary of the thread's most recent tool call, if any. */
+  latestToolSummary: Schema.optional(Schema.NullOr(Schema.String)),
   hasPendingApprovals: Schema.Boolean,
   hasPendingUserInput: Schema.Boolean,
   hasActionableProposedPlan: Schema.Boolean,
@@ -765,6 +806,20 @@ export const OrchestrationThreadHistoryPage = Schema.Struct({
 });
 export type OrchestrationThreadHistoryPage = typeof OrchestrationThreadHistoryPage.Type;
 
+export const OrchestrationThreadActivityContentFormat = Schema.Literals(["markdown", "plain"]);
+export type OrchestrationThreadActivityContentFormat =
+  typeof OrchestrationThreadActivityContentFormat.Type;
+
+export const OrchestrationThreadActivityContent = Schema.Struct({
+  activityId: EventId,
+  content: Schema.String,
+  format: OrchestrationThreadActivityContentFormat,
+  truncated: Schema.Boolean,
+  byteLength: NonNegativeInt,
+  compressed: Schema.Boolean,
+});
+export type OrchestrationThreadActivityContent = typeof OrchestrationThreadActivityContent.Type;
+
 export const ProjectCreateCommand = Schema.Struct({
   type: Schema.Literal("project.create"),
   commandId: CommandId,
@@ -844,6 +899,12 @@ const ThreadDeleteCommand = Schema.Struct({
   threadId: ThreadId,
   /** Retention deletes must still be archived before this cutoff when dispatched. */
   archivedBefore: Schema.optionalKey(IsoDateTime),
+  /** Bulk cleanup may only delete the archive revision visible at this sequence. */
+  archiveSnapshotSequence: Schema.optionalKey(NonNegativeInt),
+  /** History cleanup may delete only a chat whose reviewed revision is still idle. */
+  historyCleanup: Schema.optionalKey(
+    Schema.Struct({ cutoff: IsoDateTime, snapshotSequence: NonNegativeInt }),
+  ),
 });
 
 const ThreadArchiveCommand = Schema.Struct({
@@ -961,6 +1022,12 @@ export const ThreadTurnStartCommand = Schema.Struct({
       sessionUpdatedAt: IsoDateTime,
     }),
   ),
+  /**
+   * Starts only while this is still the chat's running turn. A chat whose turn
+   * ended, or moved on to another turn, refuses the command: a model move
+   * meant for work in progress must never restart a chat that has since stopped.
+   */
+  expectedActiveTurnId: Schema.optional(TurnId),
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
@@ -986,6 +1053,12 @@ const ClientThreadTurnStartCommand = Schema.Struct({
   type: Schema.Literal("thread.turn.start"),
   commandId: CommandId,
   threadId: ThreadId,
+  /**
+   * Starts only while this is still the chat's running turn. A chat whose turn
+   * ended, or moved on to another turn, refuses the command: a model move
+   * meant for work in progress must never restart a chat that has since stopped.
+   */
+  expectedActiveTurnId: Schema.optional(TurnId),
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
@@ -1004,6 +1077,18 @@ const ClientThreadTurnStartCommand = Schema.Struct({
 
 const ThreadQueuedMessageRemoveCommand = Schema.Struct({
   type: Schema.Literal("thread.queued-message.remove"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  createdAt: IsoDateTime,
+});
+
+/**
+ * Deletes one message for good: from the chat, Solla's history, and the
+ * provider transcripts on this computer. Refused while the chat is working.
+ */
+const ThreadMessageEraseCommand = Schema.Struct({
+  type: Schema.Literal("thread.message.erase"),
   commandId: CommandId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -1177,6 +1262,7 @@ const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadTurnInterruptCommand,
   ThreadQueuedTurnPromoteCommand,
   ThreadQueuedMessageRemoveCommand,
+  ThreadMessageEraseCommand,
   ThreadQueuedMessageSendNowCommand,
   ThreadTaskStopCommand,
   ThreadApprovalRespondCommand,
@@ -1211,6 +1297,7 @@ export const ClientOrchestrationCommand = Schema.Union([
   ThreadTurnInterruptCommand,
   ThreadQueuedTurnPromoteCommand,
   ThreadQueuedMessageRemoveCommand,
+  ThreadMessageEraseCommand,
   ThreadQueuedMessageSendNowCommand,
   ThreadTaskStopCommand,
   ThreadApprovalRespondCommand,
@@ -1273,6 +1360,22 @@ const ThreadMessageAssistantCompleteCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
+/**
+ * An agent's answer to one of the person's messages, posted as its own agent
+ * message outside any turn (like a voice transcript), so nothing that reads a
+ * turn's final reply mistakes it for one.
+ */
+const ThreadMessageReplyPostCommand = Schema.Struct({
+  type: Schema.Literal("thread.message.reply.post"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  text: TrimmedNonEmptyString,
+  replyTo: OrchestrationMessageReplyTo,
+  createdAt: IsoDateTime,
+});
+export type ThreadMessageReplyPostCommand = typeof ThreadMessageReplyPostCommand.Type;
+
 const ThreadProposedPlanUpsertCommand = Schema.Struct({
   type: Schema.Literal("thread.proposed-plan.upsert"),
   commandId: CommandId,
@@ -1316,6 +1419,7 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadSessionSetCommand,
   ThreadMessageAssistantDeltaCommand,
   ThreadMessageAssistantCompleteCommand,
+  ThreadMessageReplyPostCommand,
   ThreadProposedPlanUpsertCommand,
   ThreadTurnDiffCompleteCommand,
   ThreadActivityAppendCommand,
@@ -1438,6 +1542,7 @@ export const ThreadArchivedPayload = Schema.Struct({
   threadId: ThreadId,
   archivedAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  archivedWithParentThreadId: Schema.optionalKey(ThreadId),
 });
 
 export const ThreadUnarchivedPayload = Schema.Struct({
@@ -1477,6 +1582,7 @@ export const ThreadUnsnoozedPayload = Schema.Struct({
 export const ThreadMetaUpdatedPayload = Schema.Struct({
   threadId: ThreadId,
   title: Schema.optional(TrimmedNonEmptyString),
+  previousTitles: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   isSideChat: Schema.optionalKey(Schema.Boolean),
   modelSelection: Schema.optional(ModelSelection),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -1510,6 +1616,7 @@ export const ThreadMessageSentPayload = Schema.Struct({
   senderThreadTitle: Schema.optional(Schema.String),
   delegationId: Schema.optional(VmAgentDelegationId),
   voiceTranscript: Schema.optional(Schema.Boolean),
+  replyTo: Schema.optional(OrchestrationMessageReplyTo),
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
   turnId: Schema.NullOr(TurnId),
   streaming: Schema.Boolean,
@@ -1945,6 +2052,96 @@ export const OrchestrationTokenUsageTotals = Schema.Struct({
 });
 export type OrchestrationTokenUsageTotals = typeof OrchestrationTokenUsageTotals.Type;
 
+/** Whether a metric came directly from provider accounting, estimation, or a mix. */
+export const OrchestrationUsageSource = Schema.Literals(["direct", "mixed", "estimated", "none"]);
+export type OrchestrationUsageSource = typeof OrchestrationUsageSource.Type;
+
+/** Whether ADE injection counts were measured at dispatch time, estimated from history, or mixed. */
+export const OrchestrationAdeInjectionSource = Schema.Literals([
+  "measured",
+  "mixed",
+  "estimated",
+  "none",
+]);
+export type OrchestrationAdeInjectionSource = typeof OrchestrationAdeInjectionSource.Type;
+
+/** App aspect where tokens were spent. Mutually exclusive so shares sum to 100%. */
+export const OrchestrationUsageCategoryKey = Schema.Literals([
+  "projectChats",
+  "sideChats",
+  "agents",
+  "orchestrator",
+  "automated",
+]);
+export type OrchestrationUsageCategoryKey = typeof OrchestrationUsageCategoryKey.Type;
+
+/**
+ * Input tokens spent on Solla's own ADE prompt and session injections.
+ * These are a subset of input tokens, not added on top of total usage.
+ */
+export const OrchestrationAdeInjectionTotals = Schema.Struct({
+  sessionPolicies: NonNegativeInt,
+  agentAndSideChatContext: NonNegativeInt,
+  hostToolsHints: NonNegativeInt,
+  automatedPrompts: NonNegativeInt,
+  totalTokens: NonNegativeInt,
+  source: OrchestrationAdeInjectionSource,
+});
+export type OrchestrationAdeInjectionTotals = typeof OrchestrationAdeInjectionTotals.Type;
+
+/**
+ * Direct provider-reported vs estimated token & cache breakdown.
+ * Keeps reported figures cleanly separated from estimates when a provider
+ * omits turn usage or cache accounting.
+ */
+export const OrchestrationCacheUsageBreakdown = Schema.Struct({
+  directInputTokens: NonNegativeInt,
+  directCachedInputTokens: NonNegativeInt,
+  directCacheWriteTokens: NonNegativeInt,
+  directOutputTokens: NonNegativeInt,
+  estimatedInputTokens: NonNegativeInt,
+  estimatedCachedInputTokens: NonNegativeInt,
+  estimatedCacheWriteTokens: NonNegativeInt,
+  estimatedOutputTokens: NonNegativeInt,
+  reportedTurns: NonNegativeInt,
+  estimatedTurns: NonNegativeInt,
+  source: OrchestrationUsageSource,
+});
+export type OrchestrationCacheUsageBreakdown = typeof OrchestrationCacheUsageBreakdown.Type;
+
+export const OrchestrationUsageCategoryBreakdown = Schema.Struct({
+  category: OrchestrationUsageCategoryKey,
+  usage: OrchestrationTokenUsageTotals,
+  /** Estimated total tokens from turns that had no provider usage report. */
+  estimatedTokens: NonNegativeInt,
+});
+export type OrchestrationUsageCategoryBreakdown = typeof OrchestrationUsageCategoryBreakdown.Type;
+
+export const OrchestrationProviderUsageAnalytics = Schema.Struct({
+  provider: ProviderDriverKind,
+  totals: OrchestrationTokenUsageTotals,
+  cache: OrchestrationCacheUsageBreakdown,
+  adeInjection: OrchestrationAdeInjectionTotals,
+  byCategory: Schema.Array(OrchestrationUsageCategoryBreakdown),
+});
+export type OrchestrationProviderUsageAnalytics = typeof OrchestrationProviderUsageAnalytics.Type;
+
+export const OrchestrationUsageAnalyticsWindow = Schema.Struct({
+  totals: OrchestrationTokenUsageTotals,
+  cache: OrchestrationCacheUsageBreakdown,
+  adeInjection: OrchestrationAdeInjectionTotals,
+  byCategory: Schema.Array(OrchestrationUsageCategoryBreakdown),
+  /** Per-provider breakdown of totals, cache, ADE injections, and categories. Absent on older environments. */
+  byProvider: Schema.optional(Schema.Array(OrchestrationProviderUsageAnalytics)),
+});
+export type OrchestrationUsageAnalyticsWindow = typeof OrchestrationUsageAnalyticsWindow.Type;
+
+export const OrchestrationUsageAnalytics = Schema.Struct({
+  allTime: OrchestrationUsageAnalyticsWindow,
+  last30Days: OrchestrationUsageAnalyticsWindow,
+});
+export type OrchestrationUsageAnalytics = typeof OrchestrationUsageAnalytics.Type;
+
 export const OrchestrationProjectProviderUsage = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   provider: ProviderDriverKind,
@@ -2000,6 +2197,8 @@ export const OrchestrationProjectStatistics = Schema.Struct({
   }),
   /** The largest live threads, at most 50; the counts above cover every one. */
   threads: Schema.Array(OrchestrationProjectThreadStatistics),
+  /** Per-project category, cache, and ADE injection analytics. Absent on older environments. */
+  analytics: Schema.optional(OrchestrationUsageAnalytics),
 });
 export type OrchestrationProjectStatistics = typeof OrchestrationProjectStatistics.Type;
 
@@ -2013,6 +2212,10 @@ export const OrchestrationAgentStatistics = Schema.Struct({
   lastActivityAt: Schema.NullOr(IsoDateTime),
   storage: OrchestrationProjectStorage,
   tokensLast30Days: OrchestrationTokenUsageTotals,
+  /** All-time token totals for this agent. Absent on older environments. */
+  tokensAllTime: Schema.optional(OrchestrationTokenUsageTotals),
+  /** Per-agent category, cache, provider, and ADE analytics. Absent on older environments. */
+  analytics: Schema.optional(OrchestrationUsageAnalytics),
 });
 export type OrchestrationAgentStatistics = typeof OrchestrationAgentStatistics.Type;
 
@@ -2044,9 +2247,14 @@ export const OrchestrationStopResumingThreadsResult = Schema.Struct({
   stopped: Schema.Boolean,
 });
 
-export const OrchestrationDeleteArchivedThreadsInput = Schema.Struct({
-  archivedBefore: IsoDateTime,
-});
+export const ARCHIVED_THREAD_DELETE_BATCH_SIZE = 256;
+export const OrchestrationDeleteArchivedThreadsInput = Schema.Union([
+  Schema.Struct({
+    snapshotSequence: NonNegativeInt,
+    threadIds: Schema.Array(ThreadId).check(Schema.isMaxLength(ARCHIVED_THREAD_DELETE_BATCH_SIZE)),
+  }),
+  Schema.Struct({ archivedBefore: IsoDateTime }),
+]);
 export type OrchestrationDeleteArchivedThreadsInput =
   typeof OrchestrationDeleteArchivedThreadsInput.Type;
 
@@ -2069,6 +2277,8 @@ export const OrchestrationGetProjectStatisticsResult = Schema.Struct({
   projects: Schema.Array(OrchestrationProjectStatistics),
   /** Absent from environments older than per-agent statistics. */
   agents: Schema.optional(Schema.Array(OrchestrationAgentStatistics)),
+  /** Environment-wide category, cache, and ADE injection analytics. Absent on older environments. */
+  analytics: Schema.optional(OrchestrationUsageAnalytics),
 });
 export type OrchestrationGetProjectStatisticsResult =
   typeof OrchestrationGetProjectStatisticsResult.Type;

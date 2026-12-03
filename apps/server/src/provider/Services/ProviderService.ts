@@ -50,6 +50,11 @@ export interface ProviderServiceNativeDispatchRoute {
   readonly messageDeliveryReceipts: boolean;
 }
 
+export interface DeliveredSollaToolUpdate {
+  readonly toolNames: ReadonlyArray<string>;
+  readonly prompt: string;
+}
+
 export interface ProviderServiceSendTurnOptions {
   /**
    * Runs after routing and live-target gates succeed, immediately before each
@@ -71,6 +76,11 @@ export interface ProviderServiceSendTurnOptions {
    * which case `sendTurn` resolving is the admission boundary.
    */
   readonly onNativeDispatch?: Effect.Effect<void>;
+  /**
+   * Runs once after the provider accepts a turn that carried a newly added
+   * Solla MCP tool delta so orchestration can project the collapsed chip.
+   */
+  readonly onSollaToolUpdateDelivered?: (update: DeliveredSollaToolUpdate) => void;
 }
 
 /**
@@ -164,6 +174,16 @@ export interface ProviderServiceShape {
     /** Why the history is unusable; carried into the next session's recovery prompt. */
     readonly reason?: string;
   }) => Effect.Effect<ProviderHistoryRecoveryOutcome, ProviderServiceError>;
+
+  /**
+   * Compact an idle thread's provider session between turns, ahead of its
+   * prompt cache lapsing. Brings the session back from its saved cursor when
+   * it has been reaped. Resolves false when the thread has no binding, its
+   * provider has no such compaction, or the session was busy or declined.
+   */
+  readonly compactIdleSession: (input: {
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<boolean, ProviderServiceError>;
 
   /**
    * List active provider sessions.

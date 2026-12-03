@@ -10,6 +10,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { isPausedFailedSession } from "@t3tools/shared/threadPause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -34,12 +35,7 @@ export type ResumeOutcome = "working" | "refused";
 /** A thread still paused: stopped by a provider, nothing running, no work queued. */
 export const isPausedShell = (
   shell: Pick<OrchestrationThreadShell, "session" | "pendingWork" | "archivedAt">,
-) =>
-  shell.archivedAt === null &&
-  shell.pendingWork == null &&
-  shell.session?.status === "error" &&
-  shell.session.activeTurnId === null &&
-  Boolean(shell.session.lastError?.trim());
+) => shell.archivedAt === null && isPausedFailedSession(shell);
 
 /** What an event says about a chat just resumed; null when it says nothing yet. */
 export function resumeOutcomeOf(event: OrchestrationEvent): ResumeOutcome | null {

@@ -5,8 +5,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { Combobox, ComboboxListVirtualized } from "../ui/combobox";
 import { ModelListRow } from "./ModelListRow";
+import { resolveInitialModelPickerInstanceId } from "./ModelPickerContent";
 import { ModelPickerProviderTabs } from "./ModelPickerProviderTabs";
-import { ProviderModelPicker } from "./ProviderModelPicker";
+import { canOpenModelPickerForSelection, ProviderModelPicker } from "./ProviderModelPicker";
+import { describeProviderModelAccess } from "./providerModelAccess";
 
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const model = {
@@ -67,6 +69,136 @@ describe("ProviderModelPicker", () => {
 
     expect(button).toBeDefined();
     expect(button).not.toContain("disabled");
+  });
+
+  it("keeps the picker enabled with a warning icon when the selected provider is unknown", () => {
+    const unknownInstanceId = ProviderInstanceId.make("unknown_provider");
+    const entries = deriveProviderInstanceEntries([provider]);
+
+    const iconOnlyMarkup = renderToStaticMarkup(
+      <ProviderModelPicker
+        activeInstanceId={unknownInstanceId}
+        model="retired-model"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, [model]]])}
+        unavailableLabel="Legacy Provider unavailable"
+        iconOnly
+        onInstanceModelChange={() => undefined}
+      />,
+    );
+    const iconButton = iconOnlyMarkup.match(
+      /<button[^>]*data-chat-provider-model-picker="true"[^>]*>/u,
+    )?.[0];
+    expect(iconButton).toBeDefined();
+    expect(iconButton).not.toMatch(/\sdisabled(?:=|\s|>)/u);
+    expect(iconButton).toContain('data-chat-provider-unavailable="true"');
+    expect(iconButton).toContain(
+      'aria-label="Choose provider, currently Legacy Provider unavailable"',
+    );
+    expect(iconOnlyMarkup.match(/<svg/gu)).toHaveLength(1);
+
+    const fullMarkup = renderToStaticMarkup(
+      <ProviderModelPicker
+        activeInstanceId={unknownInstanceId}
+        model="retired-model"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map([[instanceId, [model]]])}
+        unavailableLabel="Legacy Provider unavailable"
+        onInstanceModelChange={() => undefined}
+      />,
+    );
+    expect(fullMarkup).toContain("Legacy Provider unavailable");
+    expect(fullMarkup).not.toContain("retired-model");
+  });
+
+  it("allows opening the picker when the current provider is unknown or unavailable but another provider is enabled", () => {
+    const unknownInstanceId = ProviderInstanceId.make("unknown_provider");
+    const unavailableProvider: ServerProvider = {
+      ...provider,
+      instanceId: ProviderInstanceId.make("unavailable_provider"),
+      displayName: "Unavailable",
+      availability: "unavailable",
+    };
+    const entriesWithAlternative = deriveProviderInstanceEntries([provider, unavailableProvider]);
+    const entriesWithoutAlternative = deriveProviderInstanceEntries([unavailableProvider]);
+
+    expect(
+      canOpenModelPickerForSelection({
+        activeInstanceId: unknownInstanceId,
+        activeProviderAvailable: false,
+        instanceEntries: entriesWithAlternative,
+        lockedProvider: null,
+      }),
+    ).toBe(true);
+    expect(
+      canOpenModelPickerForSelection({
+        activeInstanceId: unavailableProvider.instanceId,
+        activeProviderAvailable: false,
+        instanceEntries: entriesWithAlternative,
+        lockedProvider: null,
+      }),
+    ).toBe(true);
+    expect(
+      canOpenModelPickerForSelection({
+        activeInstanceId: unavailableProvider.instanceId,
+        activeProviderAvailable: false,
+        instanceEntries: entriesWithoutAlternative,
+        lockedProvider: null,
+      }),
+    ).toBe(false);
+    expect(
+      canOpenModelPickerForSelection({
+        activeInstanceId: unknownInstanceId,
+        activeProviderAvailable: false,
+        instanceEntries: [],
+        lockedProvider: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("opens on a selectable provider tab instead of a missing or unavailable provider", () => {
+    const unknownInstanceId = ProviderInstanceId.make("unknown_provider");
+    const entries = deriveProviderInstanceEntries([provider]);
+
+    expect(
+      resolveInitialModelPickerInstanceId({
+        activeInstanceId: unknownInstanceId,
+        instanceEntries: entries,
+        lockedProvider: null,
+        hasFavorites: false,
+        hasSelectableFavorites: false,
+      }),
+    ).toBe(instanceId);
+
+    // Favorites pointing only at unavailable/removed instances should not trap
+    // the user in an empty Favorites tab when switching away from an unknown provider.
+    expect(
+      resolveInitialModelPickerInstanceId({
+        activeInstanceId: unknownInstanceId,
+        instanceEntries: entries,
+        lockedProvider: null,
+        hasFavorites: true,
+        hasSelectableFavorites: false,
+      }),
+    ).toBe(instanceId);
+
+    expect(
+      resolveInitialModelPickerInstanceId({
+        activeInstanceId: unknownInstanceId,
+        instanceEntries: entries,
+        lockedProvider: null,
+        hasFavorites: true,
+        hasSelectableFavorites: true,
+      }),
+    ).toBe("favorites");
+
+    const notice = describeProviderModelAccess(
+      { ...provider, availability: "unavailable" },
+      { canSwitchAccount: false },
+    );
+    expect(notice?.title).toBe("Claude unavailable");
   });
 });
 

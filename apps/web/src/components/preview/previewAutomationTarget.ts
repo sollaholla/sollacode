@@ -1,4 +1,9 @@
-import type { PreviewSessionSnapshot } from "@t3tools/contracts";
+import { isPreviewTabHeldByUser } from "@t3tools/client-runtime/preview/tab-control";
+import {
+  PREVIEW_AGENT_CONTROL_OPERATIONS,
+  type PreviewAutomationOperation,
+  type PreviewSessionSnapshot,
+} from "@t3tools/contracts";
 
 interface PreviewAutomationSessionIndex {
   readonly snapshot: PreviewSessionSnapshot | null;
@@ -46,6 +51,9 @@ export function previewAutomationDomainKey(url: string): string | null {
   }
 }
 
+const isSimulatorSession = (snapshot: PreviewSessionSnapshot | null | undefined): boolean =>
+  snapshot?.simulator !== undefined;
+
 export function findPreviewAutomationDomainTabs(
   state: PreviewAutomationSessionIndex,
   requestedUrl: string,
@@ -55,6 +63,7 @@ export function findPreviewAutomationDomainTabs(
   const knownSessions = { ...state.hostedSessions, ...state.sessions };
   return Object.values(knownSessions)
     .flatMap((session): PreviewAutomationDomainTab[] => {
+      if (isSimulatorSession(session)) return [];
       if (session.navStatus._tag === "Idle") return [];
       if (previewAutomationDomainKey(session.navStatus.url) !== requestedDomain) return [];
       return [
@@ -86,7 +95,9 @@ export function resolvePreviewAutomationTarget(
 ): { readonly tabId: string | null; readonly snapshot: PreviewSessionSnapshot | null } {
   const snapshot = requestedTabId
     ? (state.sessions[requestedTabId] ?? state.hostedSessions?.[requestedTabId] ?? null)
-    : state.snapshot;
+    : isSimulatorSession(state.snapshot)
+      ? null
+      : state.snapshot;
   return { tabId: snapshot?.tabId ?? null, snapshot };
 }
 
@@ -118,15 +129,59 @@ export function resolvePreviewAutomationOpenTab(
       state.sessions[requestedTabId]?.tabId ?? state.hostedSessions?.[requestedTabId]?.tabId ?? null
     );
   }
-  if (
-    visibleTabId !== undefined &&
-    (state.sessions[visibleTabId] !== undefined ||
-      state.hostedSessions?.[visibleTabId] !== undefined)
-  ) {
-    return visibleTabId;
+  if (visibleTabId !== undefined) {
+    const visibleSession = state.sessions[visibleTabId] ?? state.hostedSessions?.[visibleTabId];
+    if (visibleSession !== undefined && !isSimulatorSession(visibleSession)) {
+      return visibleTabId;
+    }
   }
+  const activeBrowserTabId = !isSimulatorSession(state.snapshot)
+    ? (state.snapshot?.tabId ?? null)
+    : null;
+  if (activeBrowserTabId !== null) return activeBrowserTabId;
+  if (retainedTabId) {
+    const retainedSession = state.sessions[retainedTabId] ?? state.hostedSessions?.[retainedTabId];
+    if (retainedSession !== undefined && !isSimulatorSession(retainedSession)) {
+      return retainedSession.tabId;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether this host must refuse a request because it resolved, implicitly, to
+ * a tab the person has taken over. The server already refuses named tabs; a
+ * request that named none (only agents send those; a remote viewer always
+ * names its tab) is only resolved here. `open` is never refused: it skips a
+ * held tab and opens a new one instead (see `skipHeldPreviewOpenTab`).
+ */
+export function refusesImplicitActionOnHeldTab(input: {
+  readonly requestedTabId: string | undefined;
+  readonly operation: PreviewAutomationOperation;
+  readonly target: PreviewSessionSnapshot | undefined;
+  readonly nowMs: number;
+}): boolean {
   return (
-    state.snapshot?.tabId ??
-    (retainedTabId ? (state.hostedSessions?.[retainedTabId]?.tabId ?? null) : null)
+    input.requestedTabId === undefined &&
+    input.operation !== "open" &&
+    PREVIEW_AGENT_CONTROL_OPERATIONS.has(input.operation) &&
+    isPreviewTabHeldByUser(input.target, input.nowMs)
   );
+}
+
+/**
+ * An `open` that did not name its tab must not reuse (and navigate) a tab the
+ * person holds; it opens a new one. A tabId the broker filled in from the
+ * caller's last tab is a reuse hint, not a name: only `tabIdExplicit` is.
+ */
+export function skipHeldPreviewOpenTab(input: {
+  readonly tabNamedByCaller: boolean;
+  readonly reuseTabId: string | null;
+  readonly sessions: Readonly<Record<string, PreviewSessionSnapshot>>;
+  readonly nowMs: number;
+}): string | null {
+  if (input.tabNamedByCaller || input.reuseTabId === null) return input.reuseTabId;
+  return isPreviewTabHeldByUser(input.sessions[input.reuseTabId], input.nowMs)
+    ? null
+    : input.reuseTabId;
 }

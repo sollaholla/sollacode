@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type * as SchemaAST from "effect/SchemaAST";
 
 import * as CodexError from "../errors.ts";
 
@@ -21,6 +22,7 @@ export const decodeOptionalPayload = <A, I>(
   method: string,
   schema: Schema.Codec<A, I> | undefined,
   raw: unknown,
+  options?: SchemaAST.ParseOptions,
 ): Effect.Effect<A, CodexError.CodexAppServerRequestError> => {
   if (!schema) {
     if (raw === undefined) {
@@ -31,7 +33,7 @@ export const decodeOptionalPayload = <A, I>(
     );
   }
 
-  return Schema.decodeUnknownEffect(schema)(raw).pipe(
+  return Schema.decodeUnknownEffect(schema)(raw, options).pipe(
     Effect.mapError((error) =>
       CodexError.CodexAppServerRequestError.invalidPayload(method, "decode-payload", error),
     ),
@@ -64,7 +66,16 @@ export const decodeNotificationPayload = <A, I>(
   schema: Schema.Codec<A, I> | undefined,
   raw: unknown,
 ): Effect.Effect<A, CodexError.CodexAppServerProtocolParseError> =>
-  decodeOptionalPayload(method, schema, raw).pipe(
+  // Codex adds async question metadata to agent-message items independently
+  // of our generated protocol snapshot. Consumers validate those fields.
+  decodeOptionalPayload(
+    method,
+    schema,
+    raw,
+    method === "item/started" || method === "item/completed"
+      ? { onExcessProperty: "preserve" }
+      : undefined,
+  ).pipe(
     Effect.mapError((error) =>
       CodexError.CodexAppServerProtocolParseError.fromRequestError(
         "decode-notification-payload",

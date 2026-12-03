@@ -117,3 +117,122 @@ export function stopStream(stream: MediaStream | null): void {
   if (!stream) return;
   for (const track of stream.getTracks()) track.stop();
 }
+
+export interface SecureDesktopCapturedFrame {
+  readonly width: number;
+  readonly height: number;
+  readonly mimeType: "image/jpeg";
+  readonly data: string;
+  readonly displayId: string;
+  readonly displays: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly width: number;
+    readonly height: number;
+    readonly isPrimary: boolean;
+    readonly scaleFactor?: number | undefined;
+  }>;
+}
+
+const SECURE_DESKTOP_FRAME_INTERVAL_MS = 100;
+
+async function decodeJpegFrame(base64: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.addEventListener("load", () => resolve(img), { once: true });
+    img.addEventListener(
+      "error",
+      () => reject(new Error("Could not decode secure-desktop frame.")),
+      {
+        once: true,
+      },
+    );
+    img.src = `data:image/jpeg;base64,${base64}`;
+  });
+}
+
+/**
+ * Opens a live MediaStream backed by `SollaElevationService` JPEG captures of
+ * `WinSta0\Winlogon`. Feeding those frames into a `<canvas>` lets WebCodecs,
+ * MediaRecorder, and every viewer client (desktop, web, mobile) render UAC and
+ * secure-desktop prompts seamlessly with zero viewer protocol changes.
+ */
+export async function openSecureDesktopStream(
+  captureFrame: () => Promise<SecureDesktopCapturedFrame>,
+): Promise<{
+  readonly stream: MediaStream;
+  readonly displayId: string;
+  readonly displays: SecureDesktopCapturedFrame["displays"];
+  readonly close: () => void;
+}> {
+  const first = await captureFrame();
+  const firstImage = await decodeJpegFrame(first.data);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, first.width);
+  canvas.height = Math.max(1, first.height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Could not initialize secure-desktop capture canvas.");
+  }
+  ctx.drawImage(firstImage, 0, 0, canvas.width, canvas.height);
+
+  const stream = canvas.captureStream(15);
+  const track = stream.getVideoTracks()[0] as
+    | (MediaStreamTrack & { readonly requestFrame?: () => void })
+    | undefined;
+  track?.requestFrame?.();
+
+  const state = { closed: false };
+  let timer: number | null = null;
+  let consecutiveFailures = 0;
+
+  const pump = async () => {
+    while (!state.closed) {
+      const startedAt = performance.now();
+      try {
+        const next = await captureFrame();
+        if (state.closed) return;
+        const img = await decodeJpegFrame(next.data);
+        if (state.closed) return;
+        if (canvas.width !== next.width || canvas.height !== next.height) {
+          canvas.width = Math.max(1, next.width);
+          canvas.height = Math.max(1, next.height);
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        track?.requestFrame?.();
+        consecutiveFailures = 0;
+      } catch {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 5) {
+          stopStream(stream);
+          return;
+        }
+      }
+      const waitMs = Math.max(
+        16,
+        SECURE_DESKTOP_FRAME_INTERVAL_MS - (performance.now() - startedAt),
+      );
+      await new Promise<void>((resolve) => {
+        timer = window.setTimeout(() => {
+          timer = null;
+          resolve();
+        }, waitMs);
+      });
+    }
+  };
+  void pump();
+
+  return {
+    stream,
+    displayId: first.displayId,
+    displays: first.displays,
+    close: () => {
+      state.closed = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      stopStream(stream);
+    },
+  };
+}

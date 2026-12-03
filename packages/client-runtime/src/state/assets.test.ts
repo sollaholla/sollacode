@@ -5,6 +5,8 @@ import { Atom } from "effect/unstable/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
+  ASSET_CREATE_URL_TIMEOUT_MS,
+  AssetUrlTimeoutError,
   assetThumbnailUrl,
   holdArtifactUrl,
   createAssetEnvironmentAtoms,
@@ -24,6 +26,20 @@ describe("asset thumbnail URLs", () => {
     expect(assetThumbnailUrl("https://host/a.png?thumbnail=1")).toBe(
       "https://host/a.png?thumbnail=1",
     );
+  });
+
+  it("asks for a larger copy by size, and leaves local previews alone", () => {
+    expect(assetThumbnailUrl("https://host/api/assets/t/a.png", "bubble")).toBe(
+      "https://host/api/assets/t/a.png?thumbnail=640",
+    );
+    expect(assetThumbnailUrl("http://host/api/assets/t/a.png?x=1", "wide")).toBe(
+      "http://host/api/assets/t/a.png?x=1&thumbnail=1024",
+    );
+    expect(assetThumbnailUrl("https://host/api/assets/t/a.png", "screen")).toBe(
+      "https://host/api/assets/t/a.png?thumbnail=2048",
+    );
+    expect(assetThumbnailUrl("blob:https://host/1234", "bubble")).toBe("blob:https://host/1234");
+    expect(assetThumbnailUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
   });
 });
 
@@ -179,5 +195,19 @@ describe("holdArtifactUrl", () => {
   it("takes the first link there is", () => {
     const first = link("first", hour);
     expect(holdArtifactUrl(null, first, 0)).toBe(first);
+  });
+});
+
+describe("AssetUrlTimeoutError", () => {
+  it("reports a bounded transient timeout error for stalled asset link RPCs", () => {
+    const resource = { _tag: "attachment" as const, attachmentId: "attachment-1" };
+    const error = new AssetUrlTimeoutError({
+      resource,
+      timeoutMs: ASSET_CREATE_URL_TIMEOUT_MS,
+    });
+    expect(ASSET_CREATE_URL_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(error._tag).toBe("AssetUrlTimeoutError");
+    expect(error.resource).toEqual(resource);
+    expect(error.message).toContain(`${ASSET_CREATE_URL_TIMEOUT_MS} ms`);
   });
 });

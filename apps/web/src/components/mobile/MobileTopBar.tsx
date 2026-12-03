@@ -1,15 +1,40 @@
+import { NotificationBell } from "../NotificationBell";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { memo } from "react";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronLeftIcon, MenuIcon, XIcon } from "lucide-react";
 
 import { APP_BASE_NAME } from "../../branding";
 import { cn } from "../../lib/utils";
 import { useCloseSettings } from "../settings/closeSettings";
 import { useSettingsMobileTabs } from "../settings/SettingsMobileTabs";
+import {
+  SETTINGS_NAV_ITEMS,
+  isSettingsSectionActive,
+  type SettingsSectionPath,
+} from "../settings/SettingsSidebarNav";
 import { SidebarTrigger } from "../ui/sidebar";
 import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { useMobileTopBarTrailingSlot } from "./mobileTopBarSlot";
 import { useTopBarEnvironmentId } from "./topBarEnvironment";
+
+function resolveMobileSettingsBackTarget(pathname: string): {
+  readonly to: "/settings" | SettingsSectionPath;
+  readonly label: string;
+} {
+  // Nested sub-pages (e.g. /settings/projects/:envId/:projectId) step up to
+  // their parent section instead of discarding context back to Settings home.
+  const activeSection = SETTINGS_NAV_ITEMS.find((item) =>
+    isSettingsSectionActive(pathname, item.to),
+  );
+  if (
+    activeSection &&
+    pathname !== activeSection.to &&
+    pathname.startsWith(`${activeSection.to}/`)
+  ) {
+    return { to: activeSection.to, label: activeSection.label };
+  }
+  return { to: "/settings", label: "Settings" };
+}
 
 /**
  * The phone shell's top bar keeps the brand and navigation sheet trigger on
@@ -24,12 +49,15 @@ export const MobileTopBar = memo(function MobileTopBar({
   const location = useLocation();
   const closeSettings = useCloseSettings();
   const navigate = useNavigate();
-  // Settings on a portrait phone has its own home screen, so the drawer has
-  // nothing left to offer there and its trigger becomes Back: a section returns
-  // to that list, and the list closes settings. Landscape still lists sections in
-  // the drawer, so the trigger stays there.
-  const showBack = useSettingsMobileTabs() && location.pathname.startsWith("/settings");
+  const onSettings =
+    location.pathname === "/settings" || location.pathname.startsWith("/settings/");
+  const usesSettingsHome = useSettingsMobileTabs() && onSettings;
   const onSettingsHome = location.pathname === "/settings" || location.pathname === "/settings/";
+  const activeSettingsSection = onSettings
+    ? SETTINGS_NAV_ITEMS.find((item) => isSettingsSectionActive(location.pathname, item.to))
+    : undefined;
+  const SettingsSectionIcon = activeSettingsSection?.icon;
+  const backTarget = resolveMobileSettingsBackTarget(location.pathname);
   const setTrailingSlot = useMobileTopBarTrailingSlot((state) => state.setElement);
   const environmentId = useTopBarEnvironmentId();
 
@@ -41,37 +69,77 @@ export const MobileTopBar = memo(function MobileTopBar({
         className,
       )}
     >
-      {showBack ? (
-        <button
-          aria-label={onSettingsHome ? "Close settings" : "Back to settings"}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover"
-          onClick={() => {
-            if (onSettingsHome) closeSettings();
-            else void navigate({ to: "/settings", replace: true });
-          }}
-          type="button"
-        >
-          <ArrowLeftIcon className="size-4" />
-        </button>
+      {usesSettingsHome ? (
+        onSettingsHome ? (
+          <button
+            aria-label="Close settings"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
+            onClick={closeSettings}
+            type="button"
+          >
+            <ArrowLeftIcon className="size-4" aria-hidden />
+            <span>Back</span>
+          </button>
+        ) : (
+          <button
+            aria-label={`Back to ${backTarget.label}`}
+            className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-sm font-medium text-gold-600 outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover dark:text-gold-400"
+            onClick={() => void navigate({ to: backTarget.to, replace: true })}
+            type="button"
+          >
+            <ChevronLeftIcon className="size-4" aria-hidden />
+            <span>{backTarget.label}</span>
+          </button>
+        )
       ) : (
-        <SidebarTrigger aria-label="Open navigation" />
-      )}
-      <Link
-        aria-label={`${APP_BASE_NAME} home`}
-        className="inline-flex h-8 min-w-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2"
-        to="/"
-      >
-        <img
-          alt=""
-          aria-hidden
-          className="size-6 shrink-0 object-contain"
-          src="/solla-code-mark.png"
+        <SidebarTrigger
+          aria-label="Open navigation"
+          {...(onSettings ? { closedIcon: <MenuIcon /> } : {})}
         />
-      </Link>
+      )}
+      {onSettings ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {!onSettingsHome && SettingsSectionIcon ? (
+            <SettingsSectionIcon
+              className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400"
+              aria-hidden
+            />
+          ) : null}
+          <span className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+            {onSettingsHome ? "Settings" : (activeSettingsSection?.label ?? "Settings")}
+          </span>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Link
+            aria-label={`${APP_BASE_NAME} home`}
+            className="inline-flex h-8 min-w-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2"
+            to="/"
+          >
+            <img
+              alt=""
+              aria-hidden
+              className="size-6 shrink-0 object-contain"
+              src="/solla-code-mark-96.png"
+            />
+          </Link>
+          <NotificationBell />
+        </div>
+      )}
       {/* The far right: the remote machine's battery and disk, then whatever a
           screen parks here (see mobileTopBarSlot) -- an agent's avatar lands
           to the right of the chip, never under it. */}
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        {onSettings && !onSettingsHome ? (
+          <button
+            aria-label="Close settings"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
+            onClick={closeSettings}
+            type="button"
+          >
+            <XIcon className="size-4" aria-hidden />
+          </button>
+        ) : null}
         {environmentId ? <HostVitalsChip environmentId={environmentId} /> : null}
         {/* Never `hidden`: the agent fold gesture measures this element to
             steer the avatar, and display:none measures as a 0x0 rect in the

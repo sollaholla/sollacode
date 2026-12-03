@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import {
   ChatAttachment,
+  MessageId,
   ThreadId,
   OrchestrationMessageInputOrigin,
   VmAgentDelegationId,
@@ -17,13 +18,14 @@ import {
   GetProjectionThreadMessageInput,
   ProjectionThreadMessageRepository,
   type ProjectionThreadMessageRepositoryShape,
+  DeleteProjectionThreadMessageInput,
   DeleteProjectionThreadMessagesInput,
   ListProjectionThreadMessagesInput,
   ProjectionThreadMessage,
 } from "../Services/ProjectionThreadMessages.ts";
 
-const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields(
-  Struct.assign({
+const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields((fields) =>
+  Struct.assign(Struct.omit(fields, ["replyTo"]), {
     isStreaming: Schema.Number,
     attachments: Schema.NullOr(Schema.fromJsonString(Schema.Array(ChatAttachment))),
     inputOrigin: Schema.NullOr(OrchestrationMessageInputOrigin),
@@ -31,6 +33,8 @@ const ProjectionThreadMessageDbRowSchema = ProjectionThreadMessage.mapFields(
     senderThreadTitle: Schema.NullOr(Schema.String),
     delegationId: Schema.NullOr(VmAgentDelegationId),
     voiceTranscript: Schema.Number,
+    replyToMessageId: Schema.NullOr(MessageId),
+    replyToExcerpt: Schema.NullOr(Schema.String),
   }),
 );
 
@@ -48,6 +52,9 @@ function toProjectionThreadMessage(
     ...(row.senderThreadTitle != null ? { senderThreadTitle: row.senderThreadTitle } : {}),
     ...(row.delegationId !== null ? { delegationId: row.delegationId } : {}),
     ...(row.voiceTranscript === 1 ? { voiceTranscript: true } : {}),
+    ...(row.replyToMessageId != null
+      ? { replyTo: { messageId: row.replyToMessageId, excerpt: row.replyToExcerpt ?? "" } }
+      : {}),
     isStreaming: row.isStreaming === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -75,6 +82,8 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
           sender_thread_title,
           delegation_id,
           voice_transcript,
+          reply_to_message_id,
+          reply_to_excerpt,
           attachments_json,
           is_streaming,
           created_at,
@@ -91,6 +100,8 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
           ${row.senderThreadTitle ?? null},
           ${row.delegationId ?? null},
           ${row.voiceTranscript === true ? 1 : 0},
+          ${row.replyTo?.messageId ?? null},
+          ${row.replyTo?.excerpt ?? null},
           COALESCE(
             ${nextAttachmentsJson},
             (
@@ -120,6 +131,14 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
             excluded.voice_transcript,
             projection_thread_messages.voice_transcript
           ),
+          reply_to_message_id = COALESCE(
+            excluded.reply_to_message_id,
+            projection_thread_messages.reply_to_message_id
+          ),
+          reply_to_excerpt = COALESCE(
+            excluded.reply_to_excerpt,
+            projection_thread_messages.reply_to_excerpt
+          ),
           attachments_json = COALESCE(
             excluded.attachments_json,
             projection_thread_messages.attachments_json
@@ -147,6 +166,8 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
           sender_thread_title AS "senderThreadTitle",
           delegation_id AS "delegationId",
           voice_transcript AS "voiceTranscript",
+          reply_to_message_id AS "replyToMessageId",
+          reply_to_excerpt AS "replyToExcerpt",
           attachments_json AS "attachments",
           is_streaming AS "isStreaming",
           created_at AS "createdAt",
@@ -173,6 +194,8 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
           sender_thread_title AS "senderThreadTitle",
           delegation_id AS "delegationId",
           voice_transcript AS "voiceTranscript",
+          reply_to_message_id AS "replyToMessageId",
+          reply_to_excerpt AS "replyToExcerpt",
           attachments_json AS "attachments",
           is_streaming AS "isStreaming",
           created_at AS "createdAt",
@@ -189,6 +212,15 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
       sql`
         DELETE FROM projection_thread_messages
         WHERE thread_id = ${threadId}
+      `,
+  });
+
+  const deleteProjectionThreadMessageRow = SqlSchema.void({
+    Request: DeleteProjectionThreadMessageInput,
+    execute: ({ threadId, messageId }) =>
+      sql`
+        DELETE FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND message_id = ${messageId}
       `,
   });
 
@@ -220,11 +252,19 @@ const makeProjectionThreadMessageRepository = Effect.gen(function* () {
       ),
     );
 
+  const deleteByMessageId: ProjectionThreadMessageRepositoryShape["deleteByMessageId"] = (input) =>
+    deleteProjectionThreadMessageRow(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlError("ProjectionThreadMessageRepository.deleteByMessageId:query"),
+      ),
+    );
+
   return {
     upsert,
     getByMessageId,
     listByThreadId,
     deleteByThreadId,
+    deleteByMessageId,
   } satisfies ProjectionThreadMessageRepositoryShape;
 });
 

@@ -64,6 +64,24 @@ export function workspaceAudioMimeType(path: string): string | null {
 
 export const WORKSPACE_PDF_PREVIEW_EXTENSIONS = [".pdf"] as const;
 
+export const WORKSPACE_MODEL_PREVIEW_EXTENSIONS = [".glb"] as const;
+
+const MODEL_MIME_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
+  ".glb": "model/gltf-binary",
+};
+
+export function isWorkspaceModelPreviewPath(path: string): boolean {
+  return hasPreviewExtension(path, WORKSPACE_MODEL_PREVIEW_EXTENSIONS);
+}
+
+export function workspaceModelMimeType(path: string): string | null {
+  const pathWithoutQuery = normalizedPreviewPath(path);
+  for (const [extension, mimeType] of Object.entries(MODEL_MIME_TYPE_BY_EXTENSION)) {
+    if (pathWithoutQuery.endsWith(extension)) return mimeType;
+  }
+  return null;
+}
+
 /** MIME type for a previewable video, so the `<source>` hint matches the file. */
 const VIDEO_MIME_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".m4v": "video/mp4",
@@ -122,21 +140,31 @@ export function isWorkspaceMediaPreviewPath(path: string): boolean {
     isWorkspaceImagePreviewPath(path) ||
     isWorkspaceVideoPreviewPath(path) ||
     isWorkspaceAudioPreviewPath(path) ||
-    isWorkspacePdfPreviewPath(path)
+    isWorkspacePdfPreviewPath(path) ||
+    isWorkspaceModelPreviewPath(path)
   );
+}
+
+/**
+ * Whether a path names a raster image a tool row can show: the formats an
+ * `<img>` draws without running anything. SVG and URLs are left out on purpose.
+ */
+export function isRasterImagePath(path: string): boolean {
+  const trimmed = path.trim();
+  if (
+    ["\r", "\n", String.fromCharCode(0)].some((character) => trimmed.includes(character)) ||
+    !/\.(?:avif|gif|ico|jpe?g|png|webp)$/iu.test(trimmed)
+  ) {
+    return false;
+  }
+  // Browser URLs and file URLs are not workspace paths. Windows drive paths are.
+  return !/^[a-z][a-z\d+.-]*:/iu.test(trimmed) || /^[a-z]:[\\/]/iu.test(trimmed);
 }
 
 function rasterFilePath(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const path = value.trim();
-  if (
-    ["\r", "\n", String.fromCharCode(0)].some((character) => path.includes(character)) ||
-    !/\.(?:avif|gif|ico|jpe?g|png|webp)$/iu.test(path)
-  )
-    return null;
-  // Browser URLs and file URLs are not workspace paths. Windows drive paths are.
-  if (/^[a-z][a-z\d+.-]*:/iu.test(path) && !/^[a-z]:[\\/]/iu.test(path)) return null;
-  return path;
+  return isRasterImagePath(path) ? path : null;
 }
 
 /** Reads both provider image items and the compact file list sent to clients. */
@@ -368,7 +396,13 @@ export type PreviewSnapshotImage =
   | { readonly kind: "attachment"; readonly attachmentId: string }
   | { readonly kind: "inline"; readonly src: string };
 
-function snapshotImageAttachmentId(payload: object): string | null {
+/**
+ * The attachment a tool result's image was stored as, or null. The server
+ * moves images out of tool results into attachment files (see
+ * `snapshotImageAttachments.ts`) and leaves `{ type: "image", attachmentId }`.
+ */
+export function toolResultImageAttachmentId(payload: unknown): string | null {
+  if (payload === null || typeof payload !== "object") return null;
   const seen = new Set<unknown>();
   const walk = (value: unknown, depth: number): string | null => {
     if (depth > 6 || value === null || typeof value !== "object" || seen.has(value)) return null;
@@ -403,7 +437,7 @@ export function previewSnapshotImage(
   summary?: string,
 ): PreviewSnapshotImage | null {
   if (!isPreviewSnapshotToolCall(payload, summary)) return null;
-  const attachmentId = snapshotImageAttachmentId(payload as object);
+  const attachmentId = toolResultImageAttachmentId(payload);
   if (attachmentId) return { kind: "attachment", attachmentId };
   const src = inlineToolImageDataUrl(payload);
   return src ? { kind: "inline", src } : null;

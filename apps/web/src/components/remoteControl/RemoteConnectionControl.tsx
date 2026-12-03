@@ -14,7 +14,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { Button } from "../ui/button";
+import { ToolbarControl } from "../ui/toolbar-control";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RemoteControlViewerDialog } from "./RemoteControlViewerDialog";
@@ -108,11 +108,10 @@ export function RemoteConnectionControl(props: {
       <Tooltip>
         <TooltipTrigger
           render={
-            <Button
-              size="xs"
-              variant="outline"
+            <ToolbarControl
+              // Square like the panel toggle beside it until the label shows.
               className={cn(
-                "bg-transparent dark:bg-transparent [:hover,[data-pressed]]:bg-transparent dark:[:hover,[data-pressed]]:bg-transparent hover:border-foreground/40 before:shadow-none dark:before:shadow-none",
+                "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0",
                 props.className,
               )}
               aria-label={label}

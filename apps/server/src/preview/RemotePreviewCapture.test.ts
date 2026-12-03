@@ -99,6 +99,30 @@ describe("captureRemotePreviewSnapshot", () => {
     }),
   );
 
+  it.effect("forwards the passive thumbnail flag to the desktop host", () =>
+    Effect.gen(function* () {
+      const requests: PreviewAutomationInvokeInput[] = [];
+      yield* captureRemotePreviewSnapshot({
+        broker: {
+          invoke: <A = unknown>(request: PreviewAutomationInvokeInput) => {
+            requests.push(request);
+            return Effect.succeed(snapshot as A);
+          },
+        },
+        environmentId: EnvironmentId.make("environment-mobile-preview"),
+        sessionId: AuthSessionId.make("session-mobile-preview"),
+        request: {
+          threadId: ThreadId.make("thread-mobile-preview"),
+          tabId: PreviewTabId.make("tab-mobile-preview"),
+          thumbnail: true,
+        },
+        issuedAt: Date.parse("2026-08-26T00:00:00.000Z"),
+      });
+
+      expect(requests[0]?.input).toEqual({ includeAgentPointer: true, thumbnail: true });
+    }),
+  );
+
   const capture = (
     unchangedSince: string | undefined,
     next: PreviewAutomationSnapshot = snapshot,

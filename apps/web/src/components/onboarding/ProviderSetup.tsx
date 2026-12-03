@@ -25,6 +25,7 @@ import { usePrimaryEnvironment } from "../../state/environments";
 import { primaryServerProvidersAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderSettingsAuthDialog } from "../settings/ProviderSettingsSignIn";
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -36,7 +37,7 @@ import {
   deriveProviderSetupNeed,
   deriveProviderSetupOptions,
   describeProviderSetupDetection,
-  isProviderDetected,
+  providerSetupDetectedAccount,
   type ProviderSetupNeed,
   type ProviderSetupOption,
 } from "./providerSetup.logic";
@@ -155,7 +156,7 @@ function ProviderChoiceRow({
   readonly checked: boolean;
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
-  const detected = isProviderDetected(option);
+  const detectedAccount = providerSetupDetectedAccount(option);
   return (
     <li>
       <label className="flex cursor-pointer items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
@@ -169,13 +170,29 @@ function ProviderChoiceRow({
               </Badge>
             ) : null}
           </span>
-          <span
-            className={cn(
-              "mt-0.5 block truncate text-xs",
-              detected ? "text-success-foreground" : "text-muted-foreground",
+          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
+            {detectedAccount ? (
+              <>
+                <span>Signed in as</span>
+                <span
+                  className="inline-flex min-w-0"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }}
+                >
+                  <RedactedSensitiveText
+                    value={detectedAccount}
+                    ariaLabel={`Toggle ${option.definition.label} account visibility`}
+                    revealTooltip="Click to reveal account"
+                    hideTooltip="Click to hide account"
+                    confirmationMessage={`Reveal the ${option.definition.label} account? Make sure nobody else can see your screen.`}
+                  />
+                </span>
+              </>
+            ) : (
+              <span className="truncate">{describeProviderSetupDetection(option)}</span>
             )}
-          >
-            {describeProviderSetupDetection(option)}
           </span>
         </span>
         <Checkbox
@@ -386,9 +403,22 @@ function ProviderSignInRow({
       break;
     case "ready":
       detail = (
-        <span className="inline-flex items-center gap-1.5 text-success-foreground">
-          <CheckIcon aria-hidden className="size-3.5" />
-          {need.account ? `Signed in as ${need.account}` : "Ready"}
+        <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground">
+          <CheckIcon aria-hidden className="size-3.5 text-gold-600 dark:text-gold-400" />
+          {need.account ? (
+            <>
+              <span>Signed in as</span>
+              <RedactedSensitiveText
+                value={need.account}
+                ariaLabel={`Toggle ${label} account visibility`}
+                revealTooltip="Click to reveal account"
+                hideTooltip="Click to hide account"
+                confirmationMessage={`Reveal the ${label} account? Make sure nobody else can see your screen.`}
+              />
+            </>
+          ) : (
+            "Ready"
+          )}
         </span>
       );
       break;

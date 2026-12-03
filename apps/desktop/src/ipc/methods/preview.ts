@@ -99,7 +99,8 @@ const installAccountForwarding = Effect.fn("desktop.ipc.preview.installAccountFo
           }).pipe(Effect.withSpan("desktop.preview.accountPrompts")),
         );
       },
-      fillForPerson: (tabId, secret) => runPromise(manager.fillPasswordForPerson(tabId, secret)),
+      fillForPerson: (tabId, origin, secret, username) =>
+        runPromise(manager.fillPasswordForPerson(tabId, origin, secret, username)),
       profileKindOf: manager.browserProfileKind,
       findLiveElsewhere: accounts.findLiveElsewhere,
       linkAccount: accounts.link,
@@ -299,6 +300,16 @@ export const openDevTools = tabMethod(
   "desktop.ipc.preview.openDevTools",
   (manager, tabId) => manager.openDevTools(tabId),
 );
+export const toggleDevTools = tabMethod(
+  IpcChannels.PREVIEW_TOGGLE_DEVTOOLS_CHANNEL,
+  "desktop.ipc.preview.toggleDevTools",
+  (manager, tabId) => manager.toggleDevTools(tabId),
+);
+export const clearDiagnostics = tabMethod(
+  IpcChannels.PREVIEW_CLEAR_DIAGNOSTICS_CHANNEL,
+  "desktop.ipc.preview.clearDiagnostics",
+  (manager, tabId) => manager.clearDiagnostics(tabId),
+);
 export const cancelPickElement = tabMethod(
   IpcChannels.PREVIEW_CANCEL_PICK_ELEMENT_CHANNEL,
   "desktop.ipc.preview.cancelPickElement",
@@ -442,9 +453,25 @@ export const accountsAnswerPrompt = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_ACCOUNTS_ANSWER_PROMPT_CHANNEL,
   payload: DesktopPreviewAccountPromptAnswerInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.accountsAnswerPrompt")(function* ({ id, answer }) {
+  handler: Effect.fn("desktop.ipc.preview.accountsAnswerPrompt")(function* ({
+    id,
+    answer,
+    fillForTab,
+  }) {
     const prompts = signInPrompts;
     if (prompts === null) return;
+    if (fillForTab !== undefined) {
+      yield* Effect.tryPromise(() => prompts.answer(id, answer, fillForTab)).pipe(
+        Effect.catch(() =>
+          Effect.die(
+            new Error(
+              "The saved login could not be filled. Check that this tab is still on the password page.",
+            ),
+          ),
+        ),
+      );
+      return;
+    }
     yield* Effect.tryPromise(() => prompts.answer(id, answer)).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not act on a sign-in answer.", { cause }),
@@ -483,6 +510,19 @@ export const answerPreviewDownloadApproval = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.preview.answerDownloadApproval")(function* ({ id, decision }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* manager.answerDownloadApproval(id, decision);
+  }),
+});
+
+export const setTabController = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_SET_TAB_CONTROLLER_CHANNEL,
+  payload: Schema.Struct({
+    tabId: Schema.String,
+    controller: Schema.NullOr(Schema.Literals(["agent", "user"])),
+  }),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.preview.setTabController")(function* ({ tabId, controller }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    yield* manager.setTabController(tabId, controller);
   }),
 });
 
@@ -613,11 +653,14 @@ export const automationStatus = DesktopIpc.makeIpcMethod({
 
 export const automationSnapshot = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_AUTOMATION_SNAPSHOT_CHANNEL,
-  payload: DesktopPreviewTabInputSchema,
+  payload: DesktopPreviewTabInputSchema.mapFields((fields) => ({
+    ...fields,
+    thumbnail: Schema.optionalKey(Schema.Literal(true)),
+  })),
   result: PreviewAutomationSnapshot,
-  handler: Effect.fn("desktop.ipc.preview.automationSnapshot")(function* ({ tabId }) {
+  handler: Effect.fn("desktop.ipc.preview.automationSnapshot")(function* ({ tabId, thumbnail }) {
     const manager = yield* PreviewManager.PreviewManager;
-    return yield* manager.automationSnapshot(tabId);
+    return yield* manager.automationSnapshot(tabId, thumbnail);
   }),
 });
 
@@ -669,13 +712,14 @@ export const automationClick = DesktopIpc.makeIpcMethod({
     tabId,
     input,
     expiresAt,
+    remoteUserInput,
   }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* runAutomationInputBeforeExpiry({
       operation: "click",
       tabId,
       expiresAt,
-      effect: manager.automationClick(tabId, input, { expiresAt }),
+      effect: manager.automationClick(tabId, input, { expiresAt, remoteUserInput }),
     });
   }),
 });
@@ -684,13 +728,18 @@ export const automationDrag = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_AUTOMATION_DRAG_CHANNEL,
   payload: DesktopPreviewAutomationDragInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.automationDrag")(function* ({ tabId, input, expiresAt }) {
+  handler: Effect.fn("desktop.ipc.preview.automationDrag")(function* ({
+    tabId,
+    input,
+    expiresAt,
+    remoteUserInput,
+  }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* runAutomationInputBeforeExpiry({
       operation: "drag",
       tabId,
       expiresAt,
-      effect: manager.automationDrag(tabId, input, { expiresAt }),
+      effect: manager.automationDrag(tabId, input, { expiresAt, remoteUserInput }),
     });
   }),
 });
@@ -703,13 +752,14 @@ export const automationContextMenu = DesktopIpc.makeIpcMethod({
     tabId,
     input,
     expiresAt,
+    remoteUserInput,
   }) {
     const manager = yield* PreviewManager.PreviewManager;
     return yield* runAutomationInputBeforeExpiry({
       operation: "contextMenu",
       tabId,
       expiresAt,
-      effect: manager.automationContextMenu(tabId, input, { expiresAt }),
+      effect: manager.automationContextMenu(tabId, input, { expiresAt, remoteUserInput }),
     });
   }),
 });
@@ -718,13 +768,18 @@ export const automationType = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_AUTOMATION_TYPE_CHANNEL,
   payload: DesktopPreviewAutomationTypeInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.automationType")(function* ({ tabId, input, expiresAt }) {
+  handler: Effect.fn("desktop.ipc.preview.automationType")(function* ({
+    tabId,
+    input,
+    expiresAt,
+    remoteUserInput,
+  }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* runAutomationInputBeforeExpiry({
       operation: "type",
       tabId,
       expiresAt,
-      effect: manager.automationType(tabId, input, { expiresAt }),
+      effect: manager.automationType(tabId, input, { expiresAt, remoteUserInput }),
     });
   }),
 });
@@ -890,13 +945,14 @@ export const automationPress = DesktopIpc.makeIpcMethod({
     tabId,
     input,
     expiresAt,
+    remoteUserInput,
   }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* runAutomationInputBeforeExpiry({
       operation: "press",
       tabId,
       expiresAt,
-      effect: manager.automationPress(tabId, input, { expiresAt }),
+      effect: manager.automationPress(tabId, input, { expiresAt, remoteUserInput }),
     });
   }),
 });
@@ -966,12 +1022,15 @@ export const methods = [
   hardReload,
   setColorScheme,
   openDevTools,
+  toggleDevTools,
+  clearDiagnostics,
   clearCookies,
   clearCache,
   getPreviewConfig,
   setPreviewDownloadDirectory,
   revealPreviewDownload,
   answerPreviewDownloadApproval,
+  setTabController,
   reconcileBrowserProfiles,
   accountsSnapshot,
   accountsSignOut,

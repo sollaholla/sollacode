@@ -36,6 +36,7 @@ import * as ElectronWindow from "./electron/ElectronWindow.ts";
 import * as DesktopApp from "./app/DesktopApp.ts";
 import { disabledCaptureFeatures } from "./app/DesktopCaptureCompatibility.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
+import * as DesktopLaunchAtStartup from "./app/DesktopLaunchAtStartup.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
 import * as DesktopMenuBar from "./window/DesktopMenuBar.ts";
@@ -293,6 +294,7 @@ const desktopLanDiscoveryLayer = DesktopLanDiscovery.layer.pipe(
 
 const desktopApplicationLayer = Layer.mergeAll(
   DesktopLifecycle.layer,
+  DesktopLaunchAtStartup.layer,
   DesktopApplicationMenu.layer,
   DesktopShellEnvironment.layer,
   desktopSshLayer,

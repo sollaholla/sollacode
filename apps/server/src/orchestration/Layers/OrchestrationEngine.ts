@@ -5,6 +5,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { OrchestrationCommand } from "@t3tools/contracts";
+import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
@@ -28,9 +29,12 @@ import {
   orchestrationCommandsTotal,
   orchestrationCommandDuration,
 } from "../../observability/Metrics.ts";
+import { canDeleteChatHistoryCandidate } from "../../persistence/ChatHistoryCleanup.ts";
 import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts.ts";
+import { ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
+import { activeTurnWorkSourceId } from "../agentModeContinuation.ts";
 import {
   OrchestrationCommandIdConflictError,
   OrchestrationCommandInvariantError,
@@ -197,6 +201,80 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             Effect.gen(function* () {
               const committedEvents: OrchestrationEvent[] = [];
               let nextCommandReadModel = commandReadModel;
+              const command = envelope.command;
+
+              if (command.type === "thread.queued-message.remove") {
+                const [delivery] = yield* sql<{ state: string; blockedReason: string | null }>`
+                  SELECT state, blocked_reason AS "blockedReason"
+                  FROM thread_work_obligations
+                  WHERE thread_id = ${command.threadId}
+                    AND source_turn_id = ${activeTurnWorkSourceId(command.messageId)}
+                    AND kind = 'active-turn-recovery'
+                `;
+                if (
+                  delivery?.state === "completed" ||
+                  (delivery?.state === "executing" &&
+                    delivery.blockedReason !== ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON)
+                ) {
+                  return yield* new OrchestrationCommandInvariantError({
+                    commandType: command.type,
+                    detail: "This message is already being sent or has been delivered.",
+                  });
+                }
+              }
+
+              if (
+                command.type === "thread.delete" &&
+                command.archiveSnapshotSequence !== undefined
+              ) {
+                const [archive] = yield* sql<{ sequence: number }>`
+                  SELECT sequence FROM orchestration_events
+                  WHERE aggregate_kind = 'thread' AND stream_id = ${command.threadId}
+                    AND event_type = 'thread.archived'
+                  ORDER BY sequence DESC LIMIT 1
+                `;
+                if (!archive || archive.sequence > command.archiveSnapshotSequence) {
+                  return yield* new OrchestrationCommandInvariantError({
+                    commandType: command.type,
+                    detail: "The chat was archived after this cleanup was prepared.",
+                  });
+                }
+              }
+
+              if (
+                command.type === "thread.delete" &&
+                command.historyCleanup !== undefined &&
+                !(yield* canDeleteChatHistoryCandidate(sql, command.historyCleanup.cutoff, {
+                  threadId: command.threadId,
+                  snapshotSequence: command.historyCleanup.snapshotSequence,
+                }))
+              ) {
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: command.type,
+                  detail: "The chat changed or is no longer eligible for history cleanup.",
+                });
+              }
+
+              for (const event of eventBases) {
+                if (
+                  event.type !== "thread.archived" ||
+                  event.payload.archivedWithParentThreadId === undefined
+                ) {
+                  continue;
+                }
+                const shell = yield* projectionSnapshotQuery.getThreadShellById(
+                  event.payload.threadId,
+                );
+                if (Option.isSome(shell) && isThreadWorking(shell.value, processingStartedAtMs)) {
+                  return yield* new OrchestrationCommandInvariantError({
+                    commandType: envelope.command.type,
+                    detail:
+                      command.type === "thread.delete"
+                        ? "A side chat is still working. Wait for it to finish or stop it before deleting the parent chat."
+                        : "A side chat is still working. Wait for it to finish or stop it before archiving the parent chat.",
+                  });
+                }
+              }
 
               for (const nextEvent of eventBases) {
                 const savedEvent = yield* eventStore.append(nextEvent);
@@ -210,15 +288,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               if (lastSavedEvent === null) {
                 // Conditional lifecycle writes can lose to a newer session.
                 // Acknowledge that stale command without emitting a status
-                // event that would disconnect the replacement provider.
+                // event that would disconnect the replacement provider. A
+                // second archive of an archived thread is done already too.
                 if (
-                  envelope.command.type === "thread.session.set" &&
-                  envelope.command.expectedSession !== undefined
+                  (envelope.command.type === "thread.session.set" &&
+                    envelope.command.expectedSession !== undefined) ||
+                  envelope.command.type === "thread.archive"
                 ) {
                   yield* commandReceiptRepository.upsert({
                     commandId: envelope.command.commandId,
                     ...aggregateRef,
-                    acceptedAt: envelope.command.createdAt,
+                    acceptedAt:
+                      envelope.command.type === "thread.session.set"
+                        ? envelope.command.createdAt
+                        : yield* nowIso,
                     resultSequence: commandReadModel.snapshotSequence,
                     status: "accepted",
                     error: null,
@@ -237,8 +320,12 @@ const makeOrchestrationEngine = Effect.gen(function* () {
 
               yield* commandReceiptRepository.upsert({
                 commandId: envelope.command.commandId,
-                aggregateKind: lastSavedEvent.aggregateKind,
-                aggregateId: lastSavedEvent.aggregateId,
+                ...(envelope.command.type === "thread.archive"
+                  ? aggregateRef
+                  : {
+                      aggregateKind: lastSavedEvent.aggregateKind,
+                      aggregateId: lastSavedEvent.aggregateId,
+                    }),
                 acceptedAt: lastSavedEvent.occurredAt,
                 resultSequence: lastSavedEvent.sequence,
                 status: "accepted",

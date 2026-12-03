@@ -1,6 +1,7 @@
 import type { ModelCapabilities, ModelSelection } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
+  EFFORT_OPTION_DESCRIPTOR_IDS,
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 
@@ -43,7 +44,7 @@ export function selectModelWithHighEffort(
     selections: next.options,
   }).map((descriptor) =>
     descriptor.type === "select" &&
-    ["reasoningEffort", "effort", "reasoning", "variant"].includes(descriptor.id) &&
+    EFFORT_OPTION_DESCRIPTOR_IDS.includes(descriptor.id) &&
     descriptor.options.some((option) => option.id === "high")
       ? { ...descriptor, currentValue: "high" }
       : descriptor,

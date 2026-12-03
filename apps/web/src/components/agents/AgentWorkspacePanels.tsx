@@ -7,7 +7,7 @@ import type {
   VmAgentWorkspaceSnapshot,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { CalendarClockIcon, CheckIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { CalendarClockIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { vmAgentEnvironment } from "~/state/vmAgents";
@@ -269,8 +269,8 @@ export function AgentArtifactPanel(props: { readonly workspace: VmAgentWorkspace
 }
 
 /**
- * Auto-approval for agent-scheduled work: on by default, honored only while
- * the agent's chat runs in Agent mode (VmAgentWorkspace.autoApprovesTasks).
+ * Auto-approval for agent-scheduled work: on by default, in any interaction
+ * mode (VmAgentWorkspace.autoApprovesTasks).
  */
 function TaskAutoApprovalControl(props: {
   readonly environmentId: EnvironmentId;
@@ -286,8 +286,8 @@ function TaskAutoApprovalControl(props: {
       <span className="min-w-0">
         <span className="block text-sm font-medium">Auto-approve new agent tasks</span>
         <span className="block text-xs text-muted-foreground">
-          While this chat runs in Agent mode, work the agent schedules for itself activates without
-          waiting for approval.
+          Work the agent schedules activates without waiting for you, even while another chat is
+          talking to it. Turn off to approve every task it adds.
         </span>
       </span>
       <Switch

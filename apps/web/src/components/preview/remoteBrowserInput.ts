@@ -1,5 +1,6 @@
 import type { PreviewContextMenuTarget } from "@t3tools/contracts";
-import { isPublicWebPreviewUrl } from "@t3tools/shared/preview";
+import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
+import { isPublicWebPreviewUrl, normalizePreviewPressKey } from "@t3tools/shared/preview";
 
 import type { TouchAction, TouchMenuState, TouchPoint } from "../remoteControl/touchActionMenu";
 
@@ -91,6 +92,20 @@ export type RemoteKeyboardEntry =
   | { readonly kind: "key"; readonly key: string };
 
 /**
+ * Resolves a browser `KeyboardEvent.key` into the key name forwarded to the
+ * remote preview tab, or null when the key should stay local.
+ */
+export function resolveRemotePressKey(
+  key: string,
+  forwardedKeys: ReadonlySet<string>,
+): string | null {
+  const normalized = normalizePreviewPressKey(key);
+  if (normalized === "Space" || forwardedKeys.has(normalized)) return normalized;
+  if (normalized.length === 1 && normalized.trim() === normalized) return normalized;
+  return null;
+}
+
+/**
  * Orders on-screen keyboard input for the mirrored tab. Each entry is a server
  * round trip, so characters typed while one is in flight ride together in the
  * next `type` rather than queueing a request apiece; keys stay in their place
@@ -121,11 +136,8 @@ export function createRemoteKeyboardQueue(send: (entry: RemoteKeyboardEntry) => 
       ) {
         pending[pending.length - 1] = { kind: "text", text: last.text + entry.text };
       } else if (entry.kind === "text" && entry.text.length > REMOTE_TYPE_MAX_CHARS) {
-        for (let index = 0; index < entry.text.length; index += REMOTE_TYPE_MAX_CHARS) {
-          pending.push({
-            kind: "text",
-            text: entry.text.slice(index, index + REMOTE_TYPE_MAX_CHARS),
-          });
+        for (const text of splitTextRuns(entry.text, REMOTE_TYPE_MAX_CHARS)) {
+          pending.push({ kind: "text", text });
         }
       } else {
         pending.push(entry);

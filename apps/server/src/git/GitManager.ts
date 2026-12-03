@@ -1501,8 +1501,12 @@ export const make = Effect.gen(function* () {
     // back to what the remote itself records before assuming a name. A repository
     // whose default branch is master would otherwise get a base branch that does
     // not exist.
-    const defaultFromRemote = yield* gitCore.resolvePrimaryRemoteName(cwd).pipe(
-      Effect.flatMap((remoteName) => gitCore.resolveDefaultBranchName(cwd, remoteName)),
+    const defaultFromRemote = yield* gitCore.findPrimaryRemoteName(cwd).pipe(
+      Effect.flatMap((remoteName) =>
+        remoteName === null
+          ? Effect.succeed(null)
+          : gitCore.resolveDefaultBranchName(cwd, remoteName),
+      ),
       Effect.orElseSucceed(() => null),
     );
     if (defaultFromRemote) {
@@ -1517,7 +1521,7 @@ export const make = Effect.gen(function* () {
     baseBranch: string,
   ) {
     const remoteName = yield* gitCore
-      .resolvePrimaryRemoteName(cwd)
+      .findPrimaryRemoteName(cwd)
       .pipe(Effect.orElseSucceed(() => null));
     if (!remoteName) return baseBranch;
 

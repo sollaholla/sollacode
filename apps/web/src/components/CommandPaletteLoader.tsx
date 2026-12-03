@@ -1,16 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, type ReactNode } from "react";
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
+import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { resolveShortcutCommand } from "../keybindings";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
-import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPanelStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { resolveThreadRouteTarget } from "../threadRoutes";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
 
@@ -84,10 +83,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   const openNewThreadIn = useCallback(() => dispatch({ _tag: "OpenNewThreadIn" }), []);
   const clearOpenIntent = useCallback(() => dispatch({ _tag: "ClearOpenIntent" }), []);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const routeTarget = useParams({
-    strict: false,
-    select: (params) => resolveThreadRouteTarget(params),
-  });
+  const routeTarget = useRouteThreadTarget();
   const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
   const terminalOpen = useTerminalUiStateStore((storeState) =>
     routeThreadRef
@@ -97,7 +93,9 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   );
   const previewOpen = useRightPanelStore((storeState) =>
     routeThreadRef
-      ? selectActiveRightPanel(storeState.byThreadKey, routeThreadRef) === "preview"
+      ? selectVisibleRightPanelSurfaces(storeState.byThreadKey, routeThreadRef).some(
+          (surface) => surface.kind === "preview",
+        )
       : false,
   );
 

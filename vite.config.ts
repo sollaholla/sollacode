@@ -47,6 +47,8 @@ export default defineConfig({
       "apps/web/public/mockServiceWorker.js",
       "apps/web/src/lib/vendor/qrcodegen.ts",
       "apps/mobile/uniwind-types.d.ts",
+      // Vendored from anthropics/skills; see its README.
+      "apps/server/resources/claude-skills/*/**",
       "*.icon/**",
     ],
     sortPackageJson: {},
@@ -72,6 +74,7 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      "apps/server/resources/claude-skills/*/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-t3code/index.ts"],

@@ -10,9 +10,11 @@ export interface ThreadComposerPrimaryAction {
 export function resolveThreadComposerSubmitAction(input: {
   readonly hasContent: boolean;
   readonly hasQueuedSendNow: boolean;
-}): "promote-queued" | "send-draft" | null {
+  readonly allowEmptyResume?: boolean;
+}): "promote-queued" | "send-draft" | "send-resume" | null {
   if (input.hasContent) return "send-draft";
-  return input.hasQueuedSendNow ? "promote-queued" : null;
+  if (input.hasQueuedSendNow) return "promote-queued";
+  return input.allowEmptyResume === true ? "send-resume" : null;
 }
 
 export function resolveThreadComposerPrimaryAction(input: {
@@ -22,14 +24,23 @@ export function resolveThreadComposerPrimaryAction(input: {
   readonly hasQueuedSendNow: boolean;
   readonly isPromotingQueued: boolean;
   readonly queueCount: number;
+  readonly canResumeOnEmpty?: boolean;
 }): ThreadComposerPrimaryAction {
+  const isEmptyResume =
+    !input.hasContent &&
+    input.canResumeOnEmpty === true &&
+    !input.activeThreadBusy &&
+    !input.hasQueuedSendNow;
   return {
-    canSend: input.hasContent,
+    canSend: input.hasContent || isEmptyResume,
     canPromoteQueued:
       input.hasQueuedSendNow && input.connectionConnected && !input.isPromotingQueued,
     queuedPromotionLabel: input.isPromotingQueued ? "Sending queued messages" : "Send queued now",
-    sendLabel:
-      !input.connectionConnected || input.activeThreadBusy || input.queueCount > 0
+    sendLabel: isEmptyResume
+      ? !input.connectionConnected || input.queueCount > 0
+        ? "Queue resume"
+        : "Resume"
+      : !input.connectionConnected || input.activeThreadBusy || input.queueCount > 0
         ? "Queue"
         : "Send",
     showQueuedPromotionAction: false,

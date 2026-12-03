@@ -13,7 +13,10 @@ export function useEnvironmentAgentCalls(
   environmentId: EnvironmentId | null,
 ): ReadonlyArray<AgentCall> | null {
   const atom = useMemo(
-    () => (environmentId === null ? null : vmAgentEnvironment.calls({ environmentId, input: {} })),
+    () =>
+      environmentId === null
+        ? null
+        : vmAgentEnvironment.calls({ environmentId, input: { presentComposerCalls: true } }),
     [environmentId],
   );
   const latest = useEnvironmentQuery(atom).data;

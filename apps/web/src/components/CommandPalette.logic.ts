@@ -4,6 +4,7 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
 import type { SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { type ReactNode } from "react";
@@ -173,7 +174,14 @@ export function buildProjectActionItems(input: {
 
 export type BuildThreadActionItemsThread = Pick<
   SidebarThreadSummary,
-  "archivedAt" | "branch" | "createdAt" | "environmentId" | "id" | "projectId" | "title"
+  | "archivedAt"
+  | "branch"
+  | "createdAt"
+  | "environmentId"
+  | "id"
+  | "previousTitles"
+  | "projectId"
+  | "title"
 > & {
   updatedAt: string;
   latestUserMessageAt?: string | null;
@@ -210,6 +218,10 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     if (thread.branch) {
       descriptionParts.push(`#${thread.branch}`);
     }
+    const aliasSummary = formatPreviousThreadTitlesTooltip(thread.previousTitles);
+    if (aliasSummary) {
+      descriptionParts.push(aliasSummary);
+    }
     if (thread.id === input.activeThreadId) {
       descriptionParts.push("Current thread");
     }
@@ -224,6 +236,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         value: `thread:${thread.id}`,
         searchTerms: [
           thread.title,
+          ...(thread.previousTitles ?? []),
           projectTitle ?? ``,
           thread.branch ?? ``,
           contentMatch?.snippet ?? ``,

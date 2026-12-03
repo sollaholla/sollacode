@@ -1,5 +1,6 @@
 import type {
   DesktopBridge,
+  DesktopPasskeyVerificationRequest,
   DesktopPreviewHumanVerificationSignal,
   DesktopOrchestratorBubbleState,
   DesktopPreviewPointerEvent,
@@ -186,6 +187,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL, enabled),
   setWslDistro: (distro) => ipcRenderer.invoke(IpcChannels.SET_WSL_DISTRO_CHANNEL, distro),
   setWslOnly: (enabled) => ipcRenderer.invoke(IpcChannels.SET_WSL_ONLY_CHANNEL, enabled),
+  getLaunchAtStartupState: () =>
+    ipcRenderer.invoke(IpcChannels.GET_LAUNCH_AT_STARTUP_STATE_CHANNEL),
+  setLaunchAtStartupEnabled: (enabled) =>
+    ipcRenderer.invoke(IpcChannels.SET_LAUNCH_AT_STARTUP_ENABLED_CHANNEL, enabled),
   pickFolder: (options) => ipcRenderer.invoke(IpcChannels.PICK_FOLDER_CHANNEL, options),
   confirm: (message) => ipcRenderer.invoke(IpcChannels.CONFIRM_CHANNEL, message),
   setTheme: (theme) => ipcRenderer.invoke(IpcChannels.SET_THEME_CHANNEL, theme),
@@ -214,6 +219,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.invoke(IpcChannels.REMOTE_CONTROL_SEND_INPUT_CHANNEL, payload),
   resetRemoteControlInput: () =>
     ipcRenderer.invoke(IpcChannels.REMOTE_CONTROL_RESET_INPUT_CHANNEL, {}),
+  copyRemoteControlSelection: () =>
+    ipcRenderer.invoke(IpcChannels.REMOTE_CONTROL_COPY_SELECTION_CHANNEL, {}),
   readRemoteControlPointerLock: () =>
     ipcRenderer.invoke(IpcChannels.REMOTE_CONTROL_POINTER_LOCK_CHANNEL, {}),
   startFileDrag: (path) => ipcRenderer.invoke(IpcChannels.START_FILE_DRAG_CHANNEL, path),
@@ -290,6 +297,10 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_COLOR_SCHEME_CHANNEL, { tabId, colorScheme }),
     openDevTools: (tabId) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
+    toggleDevTools: (tabId) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_TOGGLE_DEVTOOLS_CHANNEL, { tabId }),
+    clearDiagnostics: (tabId) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_CLEAR_DIAGNOSTICS_CHANNEL, { tabId }),
     clearCookies: () => ipcRenderer.invoke(IpcChannels.PREVIEW_CLEAR_COOKIES_CHANNEL),
     clearCache: () => ipcRenderer.invoke(IpcChannels.PREVIEW_CLEAR_CACHE_CHANNEL),
     forgetDownloadDomains: () =>
@@ -325,8 +336,12 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.invoke(IpcChannels.PREVIEW_ACCOUNTS_SNAPSHOT_CHANNEL, input ?? {}),
       signOut: (input) => ipcRenderer.invoke(IpcChannels.PREVIEW_ACCOUNTS_SIGN_OUT_CHANNEL, input),
       link: (input) => ipcRenderer.invoke(IpcChannels.PREVIEW_ACCOUNTS_LINK_CHANNEL, input),
-      answerPrompt: (id, answer) =>
-        ipcRenderer.invoke(IpcChannels.PREVIEW_ACCOUNTS_ANSWER_PROMPT_CHANNEL, { id, answer }),
+      answerPrompt: (id, answer, fillForTab) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_ACCOUNTS_ANSWER_PROMPT_CHANNEL, {
+          id,
+          answer,
+          ...(fillForTab === undefined ? {} : { fillForTab }),
+        }),
       onEvent: (listener) => {
         const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
           listener(event as Parameters<typeof listener>[0]);
@@ -369,6 +384,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.PREVIEW_REVEAL_DOWNLOAD_CHANNEL, { path }),
     answerPreviewDownloadApproval: (id, decision) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_ANSWER_DOWNLOAD_APPROVAL_CHANNEL, { id, decision }),
+    setTabController: (tabId, controller) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_SET_TAB_CONTROLLER_CHANNEL, { tabId, controller }),
     copyArtifactToClipboard: (path) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_COPY_ARTIFACT_CHANNEL, { path }),
     pictureInPicture: {
@@ -420,41 +437,49 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_RENEW_FOREGROUND_CHANNEL),
       status: (tabId) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_STATUS_CHANNEL, { tabId }),
-      snapshot: (tabId) =>
-        ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_SNAPSHOT_CHANNEL, { tabId }),
-      click: (tabId, input, expiresAt) =>
+      snapshot: (tabId, thumbnail) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_SNAPSHOT_CHANNEL, {
+          tabId,
+          ...(thumbnail ? { thumbnail } : {}),
+        }),
+      click: (tabId, input, expiresAt, remoteUserInput) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_CLICK_CHANNEL, {
           tabId,
           input,
           ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(remoteUserInput ? { remoteUserInput } : {}),
         }),
-      drag: (tabId, input, expiresAt) =>
+      drag: (tabId, input, expiresAt, remoteUserInput) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_DRAG_CHANNEL, {
           tabId,
           input,
           ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(remoteUserInput ? { remoteUserInput } : {}),
         }),
-      contextMenu: (tabId, input, expiresAt) =>
+      contextMenu: (tabId, input, expiresAt, remoteUserInput) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_CONTEXT_MENU_CHANNEL, {
           tabId,
           input,
           ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(remoteUserInput ? { remoteUserInput } : {}),
         }),
-      type: (tabId, input, expiresAt) =>
+      type: (tabId, input, expiresAt, remoteUserInput) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_TYPE_CHANNEL, {
           tabId,
           input,
           ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(remoteUserInput ? { remoteUserInput } : {}),
         }),
       upload: (tabId, input) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_UPLOAD_CHANNEL, { tabId, input }),
       selectOption: (tabId, input) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_SELECT_OPTION_CHANNEL, { tabId, input }),
-      press: (tabId, input, expiresAt) =>
+      press: (tabId, input, expiresAt, remoteUserInput) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_PRESS_CHANNEL, {
           tabId,
           input,
           ...(expiresAt === undefined ? {} : { expiresAt }),
+          ...(remoteUserInput ? { remoteUserInput } : {}),
         }),
       scroll: (tabId, input) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_SCROLL_CHANNEL, { tabId, input }),
@@ -555,5 +580,37 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       return () =>
         ipcRenderer.removeListener(IpcChannels.ORCHESTRATOR_VOICE_TOGGLE_CHANNEL, wrappedListener);
     },
+  },
+  hostElevation: {
+    getStatus: () => ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_GET_STATUS_CHANNEL, {}),
+    installWindowsService: () =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_INSTALL_WINDOWS_SERVICE_CHANNEL, {}),
+    uninstallWindowsService: () =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_UNINSTALL_WINDOWS_SERVICE_CHANNEL, {}),
+    pollPrompt: (options) =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_POLL_PROMPT_CHANNEL, options ?? {}),
+    applyPromptResponse: (input) =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_APPLY_RESPONSE_CHANNEL, input),
+    setPasskeyApprovalRequired: (required) =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_SET_PASSKEY_APPROVAL_REQUIRED_CHANNEL, {
+        required,
+      }),
+    onPasskeyVerificationRequested: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
+        if (typeof request !== "object" || request === null) return;
+        listener(request as DesktopPasskeyVerificationRequest);
+      };
+      ipcRenderer.on(IpcChannels.HOST_ELEVATION_PASSKEY_REQUESTED_CHANNEL, wrappedListener);
+      return () =>
+        ipcRenderer.removeListener(
+          IpcChannels.HOST_ELEVATION_PASSKEY_REQUESTED_CHANNEL,
+          wrappedListener,
+        );
+    },
+    resolvePasskeyVerification: (requestId, approved) =>
+      ipcRenderer.invoke(IpcChannels.HOST_ELEVATION_RESOLVE_PASSKEY_VERIFICATION_CHANNEL, {
+        requestId,
+        approved,
+      }),
   },
 } satisfies DesktopBridge);

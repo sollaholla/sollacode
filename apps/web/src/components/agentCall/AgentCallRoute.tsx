@@ -7,11 +7,14 @@ import { useEffect, useRef, useState } from "react";
 import { useAgentRecord, useEnvironmentAgentCalls } from "../../agentCall/agentCallData";
 import { endedAgentCallTitle, isAgentCallPhaseOpen } from "../../agentCall/agentCallLogic";
 import { useAgentCallContext } from "../../agentCall/AgentCallProvider";
+import { isPhoneAppWebView } from "../../agentCall/phoneAppBridge";
+import { useOpenAgentCallRequest } from "../../agentCall/useOpenAgentCallRequest";
 import { AgentGlyph } from "../agents/AgentGlyph";
 import { Button } from "../ui/button";
 import { agentCallNeedsKeyHint, useAgentCallsAvailable } from "./AgentCallButton";
 import { CallRoundButton } from "./AgentCallScreen";
 import { IncomingCallSheet } from "./IncomingCallSheet";
+import { answersOnOpen, isEmbeddedCallPage } from "./embeddedCall";
 
 /**
  * `/call/$environmentId/$callId`: where a call notification and the phone
@@ -23,12 +26,19 @@ import { IncomingCallSheet } from "./IncomingCallSheet";
  * offers Call back. `?embedded=1` is the phone app hosting this page in its
  * own call screen: no app chrome, a call that app placed is joined straight
  * away, and this page answers only its own call (the overlay never rings in
- * the phone app) and never places another (no Call back).
+ * the phone app) and never places another (no Call back). `&answer=1` is a
+ * native app that already rang the person and got their Answer (Spark): the
+ * page answers the ringing call once, without a second tap.
  */
 export function AgentCallRoute() {
   const params = useParams({ from: "/call/$environmentId/$callId" });
-  const search = useSearch({ strict: false }) as { readonly embedded?: unknown };
-  const embedded = search.embedded === true || search.embedded === "1" || search.embedded === 1;
+  const search = useSearch({ strict: false }) as {
+    readonly embedded?: unknown;
+    readonly answer?: unknown;
+    readonly openRequest?: unknown;
+  };
+  const embedded = isEmbeddedCallPage("/call/", search);
+  const answerOnOpen = answersOnOpen(search);
   const environmentId = EnvironmentId.make(params.environmentId);
   const callId = params.callId;
   const api = useAgentCallContext();
@@ -39,6 +49,9 @@ export function AgentCallRoute() {
   const navigate = useNavigate();
   const router = useRouter();
   const canGoBack = useCanGoBack();
+  const openRequest = useOpenAgentCallRequest();
+  const canOpenRequest =
+    !isPhoneAppWebView() || search.openRequest === 1 || search.openRequest === "1";
 
   const active = api?.activeCall ?? null;
   const isThisCall =
@@ -128,6 +141,13 @@ export function AgentCallRoute() {
     !isThisCall &&
     !declinedHere &&
     !overlayRingsIt;
+
+  const answeredOnOpen = useRef(false);
+  useEffect(() => {
+    if (!answerOnOpen || !showIncoming || answeredOnOpen.current) return;
+    answeredOnOpen.current = true;
+    api.answer(environmentId, call, agent);
+  }, [agent, answerOnOpen, api, call, environmentId, showIncoming]);
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-background text-foreground">
@@ -222,6 +242,24 @@ export function AgentCallRoute() {
             setDeclinedHere(true);
             api.decline(environmentId, call.callId);
           }}
+          onReply={() => {
+            setDeclinedHere(true);
+            api.startReply(environmentId, call);
+          }}
+          {...(canOpenRequest
+            ? {
+                onOpenChat: () =>
+                  openRequest({
+                    environmentId,
+                    call,
+                    agentName: name,
+                    decline: () => {
+                      setDeclinedHere(true);
+                      api.decline(environmentId, call.callId);
+                    },
+                  }),
+              }
+            : {})}
         />
       ) : null}
     </div>

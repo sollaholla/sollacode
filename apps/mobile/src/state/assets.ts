@@ -6,6 +6,7 @@ import {
   type HeldArtifactUrl,
 } from "@t3tools/client-runtime/state/assets";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { useEffect, useState } from "react";
 
@@ -23,7 +24,7 @@ export function useAssetUrlState(
   resource: AssetResource | null,
 ):
   | { _tag: "Loading" }
-  | { _tag: "Failure" }
+  | { _tag: "Failure"; readonly notFound?: boolean }
   | { _tag: "Success"; url: string; expiresAt: number; baseUrl: string } {
   const preparedConnection = usePreparedConnection(environmentId);
   const result = useAtomValue(
@@ -31,7 +32,19 @@ export function useAssetUrlState(
       ? EMPTY_ASSET_URL_ATOM
       : assetEnvironment.createUrl({ environmentId, input: { resource } }),
   );
-  if (result._tag === "Failure") return { _tag: "Failure" };
+  if (result._tag === "Failure") {
+    if (result.waiting) {
+      return { _tag: "Loading" };
+    }
+    const cause: unknown = Cause.squash(result.cause);
+    const notFound =
+      typeof cause === "object" &&
+      cause !== null &&
+      "_tag" in cause &&
+      (cause._tag === "AssetWorkspaceAssetNotFoundError" ||
+        cause._tag === "AssetAttachmentNotFoundError");
+    return { _tag: "Failure", notFound };
+  }
   if (preparedConnection._tag === "None" || result._tag !== "Success") {
     return { _tag: "Loading" };
   }

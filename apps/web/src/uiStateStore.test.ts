@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   legacyProjectCwdPreferenceKey,
+  markThreadsVisited,
   markThreadUnread,
   markThreadVisited,
   parsePersistedState,
@@ -31,10 +32,18 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     defaultAdvertisedEndpointKey: null,
     showProviderUsageBar: true,
     settledShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    sidebarV2ViewMode: "simple",
+    sidebarV2GroupExpanded: {
+      working: true,
+      finished: true,
+      idle: true,
+    },
     agentsSectionExpanded: true,
     collapsedAgentEnvironmentIds: [],
     threadsSectionExpanded: true,
     agentHeaderCollapsed: false,
+    chatOverviewPanelCollapsed: false,
     ...overrides,
   };
 }
@@ -48,6 +57,33 @@ describe("uiStateStore pure functions", () => {
     expect(visited.threadLastVisitedAtById[threadId]).toBe("2026-02-25T12:30:00.700Z");
     expect(markThreadVisited(visited, threadId, "2026-02-25T12:30:00.000Z")).toBe(visited);
     expect(markThreadVisited(visited, threadId, "not-a-date")).toBe(visited);
+  });
+
+  it("marks multiple threads visited in one update without moving backwards", () => {
+    const first = ThreadId.make("thread-1");
+    const second = ThreadId.make("thread-2");
+    const initialState = makeUiState({
+      threadLastVisitedAtById: {
+        [first]: "2026-02-25T12:30:00.000Z",
+      },
+    });
+
+    expect(markThreadsVisited(initialState, [])).toBe(initialState);
+    expect(
+      markThreadsVisited(initialState, [
+        { threadId: first, visitedAt: "2026-02-25T12:29:00.000Z" },
+        { threadId: second, visitedAt: "not-a-date" },
+      ]),
+    ).toBe(initialState);
+
+    const updated = markThreadsVisited(initialState, [
+      { threadId: first, visitedAt: "2026-02-25T12:35:00.000Z" },
+      { threadId: second, visitedAt: "2026-02-25T12:31:00.000Z" },
+    ]);
+    expect(updated.threadLastVisitedAtById).toEqual({
+      [first]: "2026-02-25T12:35:00.000Z",
+      [second]: "2026-02-25T12:31:00.000Z",
+    });
   });
 
   it("marks a completed thread unread using the server completion timestamp", () => {
@@ -163,6 +199,10 @@ describe("parsePersistedState", () => {
     expect(parsePersistedState({ settledShelfExpanded: true }).settledShelfExpanded).toBe(true);
     expect(parsePersistedState({}).agentHeaderCollapsed).toBe(false);
     expect(parsePersistedState({ agentHeaderCollapsed: true }).agentHeaderCollapsed).toBe(true);
+    expect(parsePersistedState({}).chatOverviewPanelCollapsed).toBe(false);
+    expect(
+      parsePersistedState({ chatOverviewPanelCollapsed: true }).chatOverviewPanelCollapsed,
+    ).toBe(true);
   });
 
   it("defaults the Agents and Threads sections open and preserves an explicit collapse", () => {
@@ -226,10 +266,18 @@ describe("parsePersistedState", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       showProviderUsageBar: true,
       settledShelfExpanded: false,
+      snoozedShelfExpanded: false,
+      sidebarV2ViewMode: "simple",
+      sidebarV2GroupExpanded: {
+        working: true,
+        finished: true,
+        idle: true,
+      },
       agentsSectionExpanded: true,
       collapsedAgentEnvironmentIds: [],
       threadsSectionExpanded: true,
       agentHeaderCollapsed: false,
+      chatOverviewPanelCollapsed: false,
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
           "turn-1": false,
@@ -362,10 +410,18 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       showProviderUsageBar: true,
       settledShelfExpanded: false,
+      snoozedShelfExpanded: false,
+      sidebarV2ViewMode: "simple",
+      sidebarV2GroupExpanded: {
+        working: true,
+        finished: true,
+        idle: true,
+      },
       agentsSectionExpanded: true,
       collapsedAgentEnvironmentIds: [],
       threadsSectionExpanded: true,
       agentHeaderCollapsed: false,
+      chatOverviewPanelCollapsed: false,
       threadChangedFilesExpansionVersion: 1,
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
@@ -415,6 +471,36 @@ describe("uiStateStore persistence", () => {
     expect(parsePersistedState(persisted)).toMatchObject({
       agentsSectionExpanded: false,
       threadsSectionExpanded: true,
+    });
+  });
+
+  it("remembers sidebar v2 view mode and dropdown expansion states across restarts", () => {
+    persistState(
+      makeUiState({
+        sidebarV2ViewMode: "grouped",
+        sidebarV2GroupExpanded: {
+          working: true,
+          finished: false,
+          idle: true,
+        },
+        snoozedShelfExpanded: true,
+        settledShelfExpanded: true,
+      }),
+    );
+
+    const persisted = JSON.parse(
+      localStorageStub.getItem(PERSISTED_STATE_KEY) ?? "{}",
+    ) as PersistedUiState;
+
+    expect(parsePersistedState(persisted)).toMatchObject({
+      sidebarV2ViewMode: "grouped",
+      sidebarV2GroupExpanded: {
+        working: true,
+        finished: false,
+        idle: true,
+      },
+      snoozedShelfExpanded: true,
+      settledShelfExpanded: true,
     });
   });
 

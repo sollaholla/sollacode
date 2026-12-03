@@ -30,6 +30,7 @@ const DesktopSettingsPatch = Schema.Struct({
   wslDistro: Schema.optionalKey(Schema.NullOr(Schema.String)),
   wslOnly: Schema.optionalKey(Schema.Boolean),
   permissionSetupVersion: Schema.optionalKey(Schema.Number),
+  launchAtStartup: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
 });
 
 const decodeDesktopSettingsPatch = Schema.decodeEffect(Schema.fromJsonString(DesktopSettingsPatch));
@@ -117,6 +118,7 @@ describe("DesktopSettings", () => {
           wslDistro: null,
           orchestratorBubblePosition: null,
           permissionSetupVersion: 0,
+          launchAtStartup: null,
         } satisfies DesktopAppSettings.DesktopSettings);
 
         const exposure = yield* settings.setServerExposureMode("local-only");
@@ -214,6 +216,7 @@ describe("DesktopSettings", () => {
           wslDistro: null,
           orchestratorBubblePosition: null,
           permissionSetupVersion: 0,
+          launchAtStartup: null,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
     ),
@@ -278,6 +281,7 @@ describe("DesktopSettings", () => {
           wslDistro: null,
           orchestratorBubblePosition: null,
           permissionSetupVersion: 0,
+          launchAtStartup: null,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
     ),
@@ -391,6 +395,36 @@ describe("DesktopSettings", () => {
         const loaded = yield* settings.load;
         assert.equal(loaded.wslBackendEnabled, true);
         assert.equal(loaded.wslDistro, null);
+      }),
+    ),
+  );
+
+  it.effect("persists launchAtStartup preference cleanly", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+
+        const enabled = yield* settings.setLaunchAtStartup(true);
+        assert.isTrue(enabled.changed);
+        assert.equal(enabled.settings.launchAtStartup, true);
+
+        const unchanged = yield* settings.setLaunchAtStartup(true);
+        assert.isFalse(unchanged.changed);
+
+        const persisted = yield* decodeDesktopSettingsPatch(
+          yield* fileSystem.readFileString(environment.desktopSettingsPath),
+        );
+        assert.equal(persisted.launchAtStartup, true);
+
+        const reloaded = yield* settings.load;
+        assert.equal(reloaded.launchAtStartup, true);
+
+        const disabled = yield* settings.setLaunchAtStartup(false);
+        assert.isTrue(disabled.changed);
+        assert.equal(disabled.settings.launchAtStartup, false);
+        assert.equal((yield* settings.load).launchAtStartup, false);
       }),
     ),
   );

@@ -5,7 +5,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
-import type { ScopedThreadRef, TurnId } from "@t3tools/contracts";
+import type { FileDiffMetadata } from "@pierre/diffs/types";
+import type { EnvironmentId, ScopedThreadRef, TurnId } from "@t3tools/contracts";
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -14,17 +15,26 @@ import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   Columns2Icon,
+  FileCodeIcon,
+  PanelLeftIcon,
   PilcrowIcon,
   Rows3Icon,
   SearchIcon,
   TextWrapIcon,
+  Undo2Icon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { type DraftId } from "../composerDraftStore";
-import { openDiffFilePrimaryAction } from "../diffFileActions";
+import { openDiffFilePrimaryAction, resolveDiffPathForWorkspace } from "../diffFileActions";
 import { useCheckpointDiff } from "~/lib/checkpointDiffState";
-import { cn } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import {
+  clearProjectFileQueryData,
+  getProjectEntriesQueryAtom,
+  getProjectFileQueryAtom,
+} from "./files/projectFilesQueryState";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../diffPanelStore";
 import { useTheme } from "../hooks/useTheme";
 import {
@@ -34,6 +44,7 @@ import {
   getRenderablePatch,
   resolveFileDiffPath,
 } from "../lib/diffRendering";
+import { syncDiffTokenContrast } from "../lib/diffTokenContrast";
 import { areAllDiffFilesCollapsed, toggleAllDiffFiles } from "../lib/diffCollapse";
 import { useTurnDiffSummaries } from "../hooks/useTurnDiffSummaries";
 import { useProject, useThread } from "../state/entities";
@@ -43,9 +54,23 @@ import { formatShortTimestamp } from "../timestampFormat";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
+import { DiffFileListRail } from "./diffs/DiffFileListRail";
+import { DiffFindBar } from "./diffs/DiffFindBar";
+import { findDiffMatches } from "./diffs/diffFind";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { ToggleGroup, Toggle } from "./ui/toggle-group";
 import { Switch } from "./ui/switch";
+import { stackedThreadToast, toastManager } from "./ui/toast";
+import { useAtomCommand } from "~/state/use-atom-command";
 import {
   Combobox,
   ComboboxEmpty,
@@ -181,14 +206,23 @@ const DIFF_PANEL_UNSAFE_CSS = `
 
 interface DiffPanelProps {
   mode?: DiffPanelMode;
+  threadRef?: ScopedThreadRef | null;
   composerDraftTarget: ScopedThreadRef | DraftId;
   initialGitScope: "branch" | "unstaged";
+}
+
+export function resolveDiffPanelThreadRef(
+  explicitThreadRef: ScopedThreadRef | null | undefined,
+  routeThreadRef: ScopedThreadRef | null,
+): ScopedThreadRef | null {
+  return explicitThreadRef ?? routeThreadRef;
 }
 
 export { DiffWorkerPoolProvider } from "./DiffWorkerPoolProvider";
 
 export default function DiffPanel({
   mode = "inline",
+  threadRef: explicitThreadRef,
   composerDraftTarget,
   initialGitScope: initialGitScopeProp,
 }: DiffPanelProps) {
@@ -200,18 +234,58 @@ export default function DiffPanel({
   const [wordWrap, setWordWrap] = useState(settings.wordWrap);
   const [diffIgnoreWhitespace, setDiffIgnoreWhitespace] = useState(settings.diffIgnoreWhitespace);
   const [baseRefQuery, setBaseRefQuery] = useState("");
+  const [fileRailOpen, setFileRailOpen] = useState(false);
+  const [activeFileKey, setActiveFileKey] = useState<string | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findMatchIndex, setFindMatchIndex] = useState(0);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [pendingDiscardTarget, setPendingDiscardTarget] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly cwd: string;
+    readonly workspaceCwd: string | undefined;
+    readonly repositoryRoot: string | undefined;
+    readonly filePath: string;
+    readonly previousPath?: string;
+    readonly fileType: FileDiffMetadata["type"];
+  } | null>(null);
+  const [discardingFilePath, setDiscardingFilePath] = useState<string | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<
+    | { readonly kind: "item"; readonly fileKey: string; readonly nonce: number }
+    | {
+        readonly kind: "line";
+        readonly fileKey: string;
+        readonly lineNumber: number;
+        readonly side: "additions" | "deletions";
+        readonly nonce: number;
+      }
+    | null
+  >(null);
+  const scrollNonceRef = useRef(0);
+  const lastAutoJumpedSearchKeyRef = useRef<string | null>(null);
+  const lastHandledSelectedFileRevealRef = useRef<string | null>(null);
+  const previousScopeKeyRef = useRef<string | null>(null);
+  const hasFindableDiffRef = useRef(false);
+  const discardingFilePathRef = useRef<string | null>(null);
+  discardingFilePathRef.current = discardingFilePath;
+  const discardFileCommand = useAtomCommand(vcsEnvironment.discardFile, {
+    reportFailure: false,
+  });
   const [collapsedDiffFiles, setCollapsedDiffFiles] = useState<CollapsedDiffFilesState>(() => ({
     scopeKey: null,
     fileKeys: EMPTY_COLLAPSED_DIFF_FILE_KEYS,
   }));
   const codeViewRef = useRef<AnnotatableCodeViewHandle>(null);
+  const diffContainerRef = useRef<HTMLDivElement>(null);
 
   const routeThreadRef = useParams({
     strict: false,
     select: (params) => resolveThreadRouteRef(params),
   });
-  const activeThreadId = routeThreadRef?.threadId ?? null;
-  const activeThread = useThread(routeThreadRef);
+  const activeThreadRef = resolveDiffPanelThreadRef(explicitThreadRef, routeThreadRef);
+  const activeThreadId = activeThreadRef?.threadId ?? null;
+  const activeThread = useThread(activeThreadRef);
   const activeProjectId = activeThread?.projectId ?? null;
   const activeProject = useProject(
     activeThread && activeProjectId
@@ -243,7 +317,7 @@ export default function DiffPanel({
   const diffSelection = useDiffPanelStore((state) =>
     selectThreadDiffPanelSelection(
       state.byThreadKey,
-      routeThreadRef,
+      activeThreadRef,
       initialGitScope === "unstaged",
     ),
   );
@@ -266,12 +340,12 @@ export default function DiffPanel({
   );
 
   useEffect(() => {
-    if (!routeThreadRef || diffSelection.kind !== "turn") return;
+    if (!activeThreadRef || diffSelection.kind !== "turn") return;
     useDiffPanelStore.getState().reconcileTurnSelection(
-      routeThreadRef,
+      activeThreadRef,
       orderedTurnDiffSummaries.map((summary) => summary.turnId),
     );
-  }, [diffSelection, orderedTurnDiffSummaries, routeThreadRef]);
+  }, [activeThreadRef, diffSelection, orderedTurnDiffSummaries]);
 
   const selectedTurnId = diffSelection.kind === "turn" ? diffSelection.turnId : null;
   const selectedGitScope = diffSelection.kind === "unstaged" ? "unstaged" : "branch";
@@ -297,8 +371,8 @@ export default function DiffPanel({
         ? "Latest turn"
         : `Turn ${selectedCheckpointTurnCount ?? "?"}`;
   const reviewSectionId = selectedTurn ? `turn:${selectedTurn.turnId}` : selectedGitScope;
-  const collapseScopeKey = routeThreadRef
-    ? `${routeThreadRef.environmentId}:${routeThreadRef.threadId}:${reviewSectionId}`
+  const collapseScopeKey = activeThreadRef
+    ? `${activeThreadRef.environmentId}:${activeThreadRef.threadId}:${reviewSectionId}`
     : null;
   const collapsedDiffFileKeys =
     collapsedDiffFiles.scopeKey === collapseScopeKey
@@ -457,18 +531,289 @@ export default function DiffPanel({
   const diffFileKeys = useMemo(() => codeViewFiles.map((file) => file.fileKey), [codeViewFiles]);
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(diffFileKeys, collapsedDiffFileKeys);
   const diffLineStat = useMemo(() => getDiffLineStat(renderableFiles), [renderableFiles]);
+  const canDiscardWorkingTreeFiles =
+    selectedTurnId === null &&
+    selectedGitScope === "unstaged" &&
+    activeThread !== null &&
+    activeThread !== undefined &&
+    (branchDiffPreview.data?.cwd ?? activeCwd) != null;
+
+  const findResult = useMemo(
+    () =>
+      findOpen
+        ? findDiffMatches(codeViewFiles, findQuery, { caseSensitive: findCaseSensitive })
+        : { matches: [], truncated: false },
+    [codeViewFiles, findCaseSensitive, findOpen, findQuery],
+  );
+  const diffMatches = findResult.matches;
+  const boundedFindMatchIndex =
+    diffMatches.length === 0
+      ? 0
+      : ((findMatchIndex % diffMatches.length) + diffMatches.length) % diffMatches.length;
+  const activeFindMatch = findOpen ? (diffMatches[boundedFindMatchIndex] ?? null) : null;
+  const findHighlightedLine = useMemo(
+    () =>
+      activeFindMatch
+        ? {
+            id: activeFindMatch.fileKey,
+            range: {
+              start: activeFindMatch.lineNumber,
+              end: activeFindMatch.lineNumber,
+              side: activeFindMatch.side,
+            },
+          }
+        : null,
+    [activeFindMatch],
+  );
+
+  hasFindableDiffRef.current = renderablePatch?.kind === "files" && codeViewFiles.length > 0;
+
+  const scopeChangedThisRender = previousScopeKeyRef.current !== collapseScopeKey;
 
   useEffect(() => {
-    if (!selectedFilePath) return;
+    previousScopeKeyRef.current = collapseScopeKey;
+    setActiveFileKey(null);
+    setFindOpen(false);
+    setFindMatchIndex(0);
+    setPendingScrollTarget(null);
+    lastHandledSelectedFileRevealRef.current = null;
+    if (discardingFilePathRef.current === null) {
+      setPendingDiscardTarget(null);
+    }
+  }, [collapseScopeKey]);
+
+  const expandFileIfCollapsed = useCallback(
+    (fileKey: string) => {
+      setCollapsedDiffFiles((current) => {
+        if (current.scopeKey !== collapseScopeKey || !current.fileKeys.has(fileKey)) {
+          return current;
+        }
+        const next = new Set(current.fileKeys);
+        next.delete(fileKey);
+        return { scopeKey: collapseScopeKey, fileKeys: next };
+      });
+    },
+    [collapseScopeKey],
+  );
+
+  const jumpToDiffFile = useCallback(
+    (fileKey: string) => {
+      setActiveFileKey(fileKey);
+      expandFileIfCollapsed(fileKey);
+      scrollNonceRef.current += 1;
+      setPendingScrollTarget({ kind: "item", fileKey, nonce: scrollNonceRef.current });
+    },
+    [expandFileIfCollapsed],
+  );
+
+  const jumpToDiffMatch = useCallback(
+    (index: number) => {
+      if (diffMatches.length === 0) return;
+      const wrapped = ((index % diffMatches.length) + diffMatches.length) % diffMatches.length;
+      setFindMatchIndex(wrapped);
+      const match = diffMatches[wrapped];
+      if (!match) return;
+      setActiveFileKey(match.fileKey);
+      expandFileIfCollapsed(match.fileKey);
+      scrollNonceRef.current += 1;
+      setPendingScrollTarget({
+        kind: "line",
+        fileKey: match.fileKey,
+        lineNumber: match.lineNumber,
+        side: match.side,
+        nonce: scrollNonceRef.current,
+      });
+    },
+    [diffMatches, expandFileIfCollapsed],
+  );
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    lastAutoJumpedSearchKeyRef.current = null;
+    requestAnimationFrame(() => {
+      diffContainerRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (scopeChangedThisRender) {
+      lastAutoJumpedSearchKeyRef.current = null;
+      return;
+    }
+    const searchKey =
+      findOpen && findQuery.trim().length > 0
+        ? `${findCaseSensitive ? "1" : "0"}:${findQuery}`
+        : null;
+    if (searchKey === lastAutoJumpedSearchKeyRef.current) return;
+    lastAutoJumpedSearchKeyRef.current = searchKey;
+    setFindMatchIndex(0);
+    if (!searchKey) return;
+    const firstMatch = diffMatches[0];
+    if (!firstMatch) return;
+    setActiveFileKey(firstMatch.fileKey);
+    expandFileIfCollapsed(firstMatch.fileKey);
+    scrollNonceRef.current += 1;
+    setPendingScrollTarget({
+      kind: "line",
+      fileKey: firstMatch.fileKey,
+      lineNumber: firstMatch.lineNumber,
+      side: firstMatch.side,
+      nonce: scrollNonceRef.current,
+    });
+  }, [
+    diffMatches,
+    expandFileIfCollapsed,
+    findCaseSensitive,
+    findOpen,
+    findQuery,
+    scopeChangedThisRender,
+  ]);
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    const targetFile = codeViewFiles.find((file) => file.fileKey === pendingScrollTarget.fileKey);
+    if (!targetFile) {
+      setPendingScrollTarget(null);
+      return;
+    }
+    if (targetFile.collapsed) {
+      // Wait for the React commit that propagates collapsed: false into CodeView.
+      return;
+    }
+    if (pendingScrollTarget.kind === "item") {
+      codeViewRef.current?.scrollTo({
+        type: "item",
+        id: pendingScrollTarget.fileKey,
+        align: "start",
+      });
+    } else {
+      codeViewRef.current?.scrollTo({
+        type: "line",
+        id: pendingScrollTarget.fileKey,
+        lineNumber: pendingScrollTarget.lineNumber,
+        side: pendingScrollTarget.side,
+        align: "center",
+      });
+    }
+    setPendingScrollTarget(null);
+  }, [codeViewFiles, pendingScrollTarget]);
+
+  useEffect(() => {
+    const container = diffContainerRef.current;
+    if (!container) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "f") return;
+      if (!hasFindableDiffRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(true);
+      setFindFocusNonce((nonce) => nonce + 1);
+    };
+    container.addEventListener("keydown", onKeyDown, true);
+    return () => container.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  const confirmDiscardFile = useCallback(async () => {
+    const target = pendingDiscardTarget;
+    const currentCwd = branchDiffPreview.data?.cwd ?? activeCwd;
+    if (
+      !target ||
+      !canDiscardWorkingTreeFiles ||
+      !activeThread ||
+      target.environmentId !== activeThread.environmentId ||
+      target.cwd !== currentCwd
+    ) {
+      return;
+    }
+    setDiscardingFilePath(target.filePath);
+    try {
+      const result = await discardFileCommand({
+        environmentId: target.environmentId,
+        input: {
+          cwd: target.cwd,
+          relativePath: target.filePath,
+          ...(target.previousPath && target.previousPath !== target.filePath
+            ? { previousPath: target.previousPath }
+            : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: "Unable to discard file changes",
+              description: error instanceof Error ? error.message : "An error occurred.",
+            }),
+          );
+        }
+        return;
+      }
+      setPendingDiscardTarget(null);
+      branchDiffPreview.refresh();
+
+      // Clear any optimistic buffer and refresh file/directory caches so an open
+      // FilePreviewPanel reflects the reverted or deleted file immediately.
+      const fileCacheCwd = target.workspaceCwd ?? target.cwd;
+      const affectedDiffPaths = [
+        target.filePath,
+        ...(target.previousPath && target.previousPath !== target.filePath
+          ? [target.previousPath]
+          : []),
+      ];
+      for (const diffPath of affectedDiffPaths) {
+        const workspaceRelPath =
+          resolveDiffPathForWorkspace({
+            filePath: diffPath,
+            workspaceRoot: fileCacheCwd,
+            repositoryRoot: target.repositoryRoot,
+          }) ?? diffPath;
+        clearProjectFileQueryData(target.environmentId, fileCacheCwd, workspaceRelPath);
+        appAtomRegistry.refresh(
+          getProjectFileQueryAtom(target.environmentId, fileCacheCwd, workspaceRelPath),
+        );
+      }
+      appAtomRegistry.refresh(getProjectEntriesQueryAtom(target.environmentId, fileCacheCwd));
+    } finally {
+      setDiscardingFilePath(null);
+    }
+  }, [
+    activeCwd,
+    activeThread,
+    branchDiffPreview,
+    canDiscardWorkingTreeFiles,
+    discardFileCommand,
+    pendingDiscardTarget,
+  ]);
+
+  useEffect(() => {
+    if (!selectedFilePath) {
+      lastHandledSelectedFileRevealRef.current = null;
+      return;
+    }
+    const revealKey = `${collapseScopeKey ?? ""}:${selectedFilePath}:${selectedFileRevealRequestId}`;
+    if (lastHandledSelectedFileRevealRef.current === revealKey) return;
     const file = codeViewFiles.find((candidate) => candidate.filePath === selectedFilePath);
     if (!file) return;
-    codeViewRef.current?.scrollTo({ type: "item", id: file.fileKey, align: "start" });
-  }, [codeViewFiles, selectedFilePath, selectedFileRevealRequestId]);
+    lastHandledSelectedFileRevealRef.current = revealKey;
+    setActiveFileKey(file.fileKey);
+    expandFileIfCollapsed(file.fileKey);
+    scrollNonceRef.current += 1;
+    setPendingScrollTarget({ kind: "item", fileKey: file.fileKey, nonce: scrollNonceRef.current });
+  }, [
+    codeViewFiles,
+    collapseScopeKey,
+    expandFileIfCollapsed,
+    selectedFilePath,
+    selectedFileRevealRequestId,
+  ]);
 
   const openDiffFile = useCallback(
     (filePath: string) => {
       openDiffFilePrimaryAction({
-        threadRef: routeThreadRef,
+        threadRef: activeThreadRef,
         filePath,
         activeCwd,
         repositoryRoot: activeRepositoryRoot,
@@ -478,10 +823,10 @@ export default function DiffPanel({
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               console.warn("Failed to open diff file in editor.", {
                 operation: "open-diff-file",
-                ...(routeThreadRef
+                ...(activeThreadRef
                   ? {
-                      environmentId: routeThreadRef.environmentId,
-                      threadId: routeThreadRef.threadId,
+                      environmentId: activeThreadRef.environmentId,
+                      threadId: activeThreadRef.threadId,
                     }
                   : {}),
                 ...safeErrorLogAttributes(squashAtomCommandFailure(result)),
@@ -491,7 +836,7 @@ export default function DiffPanel({
         },
       });
     },
-    [activeCwd, activeRepositoryRoot, openInPreferredEditor, routeThreadRef],
+    [activeCwd, activeRepositoryRoot, activeThreadRef, openInPreferredEditor],
   );
   const toggleDiffFileCollapsed = useCallback(
     (fileKey: string) => {
@@ -521,16 +866,16 @@ export default function DiffPanel({
   }, [collapseScopeKey, diffFileKeys]);
 
   const selectTurn = (turnId: TurnId) => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectTurn(routeThreadRef, turnId);
+    if (!activeThreadRef) return;
+    useDiffPanelStore.getState().selectTurn(activeThreadRef, turnId);
   };
   const selectGitScope = (scope: "branch" | "unstaged") => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectGitScope(routeThreadRef, scope);
+    if (!activeThreadRef) return;
+    useDiffPanelStore.getState().selectGitScope(activeThreadRef, scope);
   };
   const selectBranchBaseRef = (baseRef: string | null) => {
-    if (!routeThreadRef) return;
-    useDiffPanelStore.getState().selectBranchBaseRef(routeThreadRef, baseRef);
+    if (!activeThreadRef) return;
+    useDiffPanelStore.getState().selectBranchBaseRef(activeThreadRef, baseRef);
   };
 
   const headerRow = (
@@ -728,28 +1073,83 @@ export default function DiffPanel({
           />
         )}
         {codeViewFiles.length > 0 && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="outline"
-                  aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
-                  onClick={toggleDiffFileCollapse}
-                />
-              }
-            >
-              {allDiffFilesCollapsed ? (
-                <ChevronsUpDownIcon className="size-3" />
-              ) : (
-                <ChevronsDownUpIcon className="size-3" />
-              )}
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
-            </TooltipPopup>
-          </Tooltip>
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    aria-label={
+                      fileRailOpen ? "Hide changed files list" : "Show changed files list"
+                    }
+                    variant="outline"
+                    size="xs"
+                    pressed={fileRailOpen}
+                    onPressedChange={(pressed) => setFileRailOpen(Boolean(pressed))}
+                  />
+                }
+              >
+                <PanelLeftIcon className="size-3" />
+                <span className="ml-1 hidden font-mono text-[10px] tabular-nums sm:inline">
+                  {codeViewFiles.length}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {fileRailOpen ? "Hide changed files list" : "Show changed files list"}
+              </TooltipPopup>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    aria-label={findOpen ? "Close find in diff" : "Find in diff"}
+                    variant="outline"
+                    size="xs"
+                    pressed={findOpen}
+                    onPressedChange={(pressed) => {
+                      const next = Boolean(pressed);
+                      if (next) {
+                        setFindOpen(true);
+                        setFindFocusNonce((nonce) => nonce + 1);
+                      } else {
+                        closeFindBar();
+                      }
+                    }}
+                  />
+                }
+              >
+                <SearchIcon className="size-3" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                Find in diff (
+                {typeof navigator !== "undefined" && isMacPlatform(navigator.platform)
+                  ? "⌘F"
+                  : "Ctrl+F"}
+                )
+              </TooltipPopup>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="outline"
+                    aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
+                    onClick={toggleDiffFileCollapse}
+                  />
+                }
+              >
+                {allDiffFilesCollapsed ? (
+                  <ChevronsUpDownIcon className="size-3" />
+                ) : (
+                  <ChevronsDownUpIcon className="size-3" />
+                )}
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
+              </TooltipPopup>
+            </Tooltip>
+          </>
         )}
         <ToggleGroup
           className="shrink-0"
@@ -817,7 +1217,7 @@ export default function DiffPanel({
   );
 
   return (
-    <DiffPanelShell mode={mode} header={headerRow}>
+    <DiffPanelShell mode={mode} header={headerRow} containerRef={diffContainerRef}>
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           Select a thread to inspect turn diffs.
@@ -838,6 +1238,25 @@ export default function DiffPanel({
                 This diff was truncated because it exceeded the preview limit. The changes shown are
                 incomplete.
               </p>
+            )}
+            {findOpen && renderablePatch?.kind === "files" && (
+              <DiffFindBar
+                query={findQuery}
+                caseSensitive={findCaseSensitive}
+                matches={diffMatches}
+                truncated={findResult.truncated}
+                activeIndex={boundedFindMatchIndex}
+                focusNonce={findFocusNonce}
+                onQueryChange={(nextQuery) => {
+                  setFindQuery(nextQuery);
+                }}
+                onToggleCaseSensitive={() => {
+                  setFindCaseSensitive((current) => !current);
+                }}
+                onPrev={() => jumpToDiffMatch(boundedFindMatchIndex - 1)}
+                onNext={() => jumpToDiffMatch(boundedFindMatchIndex + 1)}
+                onClose={closeFindBar}
+              />
             )}
             {selectedPatchError && !renderablePatch && (
               <div className="px-3">
@@ -865,71 +1284,149 @@ export default function DiffPanel({
                 </div>
               )
             ) : renderablePatch.kind === "files" ? (
-              <div
-                className="min-h-0 flex-1"
-                onClickCapture={(event) => {
-                  const composedPath = event.nativeEvent.composedPath?.() ?? [];
-                  const title = composedPath.find(
-                    (node): node is HTMLElement =>
-                      node instanceof HTMLElement && node.hasAttribute("data-title"),
-                  );
-                  const filePath = title?.textContent?.trim();
-                  if (filePath) openDiffFile(filePath);
-                }}
-              >
-                <AnnotatableCodeView
-                  viewerRef={codeViewRef}
-                  key={collapseScopeKey ?? reviewSectionId}
-                  className="diff-render-surface h-full min-h-0 overflow-auto"
-                  files={codeViewFiles}
-                  sectionId={reviewSectionId}
-                  sectionTitle={reviewSectionTitle}
-                  composerDraftTarget={composerDraftTarget}
-                  renderHeaderPrefix={(fileDiff, fileKey, collapsed) => {
-                    const filePath = resolveFileDiffPath(fileDiff);
-                    return (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <button
-                              type="button"
-                              className={cn(
-                                "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors hover:bg-foreground/10 focus-visible:outline-hidden",
-                                getDiffCollapseIconClassName(fileDiff),
-                              )}
-                              aria-label={collapsed ? `Expand ${filePath}` : `Collapse ${filePath}`}
-                              aria-expanded={!collapsed}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                toggleDiffFileCollapsed(fileKey);
-                              }}
-                            />
-                          }
-                        >
-                          {collapsed ? (
-                            <ChevronRightIcon className="size-4" />
-                          ) : (
-                            <ChevronDownIcon className="size-4" />
-                          )}
-                        </TooltipTrigger>
-                        <TooltipPopup side="top">
-                          {collapsed ? "Expand diff" : "Collapse diff"}
-                        </TooltipPopup>
-                      </Tooltip>
+              <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                {fileRailOpen && codeViewFiles.length > 0 ? (
+                  <DiffFileListRail
+                    key={collapseScopeKey ?? reviewSectionId}
+                    files={codeViewFiles}
+                    activeFileKey={activeFileKey}
+                    onSelectFile={jumpToDiffFile}
+                  />
+                ) : null}
+                <div
+                  className="min-h-0 min-w-0 flex-1"
+                  onClickCapture={(event) => {
+                    const composedPath = event.nativeEvent.composedPath?.() ?? [];
+                    const title = composedPath.find(
+                      (node): node is HTMLElement =>
+                        node instanceof HTMLElement && node.hasAttribute("data-title"),
                     );
+                    const filePath = title?.textContent?.trim();
+                    if (filePath) openDiffFile(filePath);
                   }}
-                  options={{
-                    diffStyle: diffRenderMode === "split" ? "split" : "unified",
-                    lineDiffType: "none",
-                    overflow: wordWrap ? "wrap" : "scroll",
-                    theme: diffThemeName,
-                    themeType: resolvedTheme as DiffThemeType,
-                    unsafeCSS: DIFF_PANEL_UNSAFE_CSS,
-                    stickyHeaders: true,
-                    itemMetrics: { diffHeaderHeight: 33 },
-                    layout: { paddingTop: 0, paddingBottom: 8, gap: 8 },
-                  }}
-                />
+                >
+                  <AnnotatableCodeView
+                    viewerRef={codeViewRef}
+                    key={collapseScopeKey ?? reviewSectionId}
+                    className="diff-render-surface h-full min-h-0 overflow-auto"
+                    files={codeViewFiles}
+                    highlightedLine={findHighlightedLine}
+                    sectionId={reviewSectionId}
+                    sectionTitle={reviewSectionTitle}
+                    composerDraftTarget={composerDraftTarget}
+                    renderHeaderPrefix={(fileDiff, fileKey, collapsed) => {
+                      const filePath = resolveFileDiffPath(fileDiff);
+                      return (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <button
+                                type="button"
+                                className={cn(
+                                  "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors hover:bg-foreground/10 focus-visible:outline-hidden",
+                                  getDiffCollapseIconClassName(fileDiff),
+                                )}
+                                aria-label={
+                                  collapsed ? `Expand ${filePath}` : `Collapse ${filePath}`
+                                }
+                                aria-expanded={!collapsed}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  toggleDiffFileCollapsed(fileKey);
+                                }}
+                              />
+                            }
+                          >
+                            {collapsed ? (
+                              <ChevronRightIcon className="size-4" />
+                            ) : (
+                              <ChevronDownIcon className="size-4" />
+                            )}
+                          </TooltipTrigger>
+                          <TooltipPopup side="top">
+                            {collapsed ? "Expand diff" : "Collapse diff"}
+                          </TooltipPopup>
+                        </Tooltip>
+                      );
+                    }}
+                    renderHeaderMetadata={(fileDiff) => {
+                      const filePath = resolveFileDiffPath(fileDiff);
+                      const previousPath = fileDiff.prevName?.trim();
+                      const discardCwd = branchDiffPreview.data?.cwd ?? activeCwd;
+                      return (
+                        <div
+                          className="ml-1 inline-flex items-center gap-0.5"
+                          onClick={(event) => event.stopPropagation()}
+                          onPointerDown={(event) => event.stopPropagation()}
+                        >
+                          {fileDiff.type !== "deleted" ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    aria-label={`Open ${filePath}`}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      openDiffFile(filePath);
+                                    }}
+                                  />
+                                }
+                              >
+                                <FileCodeIcon className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup side="top">Open file</TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                          {canDiscardWorkingTreeFiles && activeThread && discardCwd ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    aria-label={`Discard changes to ${filePath}`}
+                                    disabled={discardingFilePath === filePath}
+                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      setPendingDiscardTarget({
+                                        environmentId: activeThread.environmentId,
+                                        cwd: discardCwd,
+                                        workspaceCwd: activeCwd,
+                                        repositoryRoot: activeRepositoryRoot,
+                                        filePath,
+                                        fileType: fileDiff.type,
+                                        ...(previousPath && previousPath !== filePath
+                                          ? { previousPath }
+                                          : {}),
+                                      });
+                                    }}
+                                  />
+                                }
+                              >
+                                <Undo2Icon className="size-3.5" />
+                              </TooltipTrigger>
+                              <TooltipPopup side="top">Discard file changes</TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      );
+                    }}
+                    options={{
+                      diffStyle: diffRenderMode === "split" ? "split" : "unified",
+                      lineDiffType: "word-alt",
+                      overflow: wordWrap ? "wrap" : "scroll",
+                      theme: diffThemeName,
+                      themeType: resolvedTheme as DiffThemeType,
+                      unsafeCSS: DIFF_PANEL_UNSAFE_CSS,
+                      onPostRender: syncDiffTokenContrast,
+                      stickyHeaders: true,
+                      itemMetrics: { diffHeaderHeight: 33 },
+                      layout: { paddingTop: 0, paddingBottom: 8, gap: 8 },
+                    }}
+                  />
+                </div>
               </div>
             ) : (
               <div className="min-h-0 flex-1 overflow-auto p-2">
@@ -949,6 +1446,91 @@ export default function DiffPanel({
               </div>
             )}
           </div>
+          <AlertDialog
+            open={pendingDiscardTarget !== null}
+            onOpenChange={(open) => {
+              if (!open && discardingFilePath === null) {
+                setPendingDiscardTarget(null);
+              }
+            }}
+          >
+            <AlertDialogPopup>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {pendingDiscardTarget?.fileType === "new"
+                    ? "Delete new file?"
+                    : "Discard file changes?"}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {pendingDiscardTarget?.fileType === "new" ? (
+                    <>
+                      New file{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.filePath}
+                      </code>{" "}
+                      will be permanently deleted from disk.
+                    </>
+                  ) : pendingDiscardTarget?.previousPath &&
+                    (pendingDiscardTarget.fileType === "rename-pure" ||
+                      pendingDiscardTarget.fileType === "rename-changed") ? (
+                    <>
+                      Rename from{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.previousPath}
+                      </code>{" "}
+                      to{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.filePath}
+                      </code>{" "}
+                      will be reverted, restoring{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.previousPath}
+                      </code>{" "}
+                      and removing{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.filePath}
+                      </code>
+                      .
+                    </>
+                  ) : pendingDiscardTarget?.fileType === "deleted" ? (
+                    <>
+                      Deleted file{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget.filePath}
+                      </code>{" "}
+                      will be restored from HEAD.
+                    </>
+                  ) : (
+                    <>
+                      Uncommitted changes to{" "}
+                      <code className="font-mono text-xs text-foreground">
+                        {pendingDiscardTarget?.filePath ?? ""}
+                      </code>{" "}
+                      will be permanently reverted.
+                    </>
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogClose
+                  render={<Button variant="outline" disabled={discardingFilePath !== null} />}
+                >
+                  Cancel
+                </AlertDialogClose>
+                <Button
+                  variant="destructive"
+                  disabled={discardingFilePath !== null}
+                  onClick={() => void confirmDiscardFile()}
+                >
+                  {discardingFilePath !== null
+                    ? "Discarding…"
+                    : pendingDiscardTarget?.fileType === "new"
+                      ? "Delete file"
+                      : "Discard changes"}
+                </Button>
+              </AlertDialogFooter>
+            </AlertDialogPopup>
+          </AlertDialog>
         </>
       )}
     </DiffPanelShell>

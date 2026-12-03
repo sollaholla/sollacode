@@ -107,6 +107,13 @@ export class WorkspaceEntries extends Context.Service<
      */
     readonly rootExists: (cwd: string) => Effect.Effect<boolean, WorkspaceEntriesError>;
     readonly refresh: (cwd: string) => Effect.Effect<void>;
+    readonly rememberDirectory: (cwd: string, relativePath: string) => Effect.Effect<void>;
+    readonly remapDirectory: (
+      cwd: string,
+      fromRelativePath: string,
+      toRelativePath: string,
+    ) => Effect.Effect<void>;
+    readonly forgetPath: (cwd: string, relativePath: string) => Effect.Effect<void>;
   }
 >()("t3/workspace/WorkspaceEntries") {}
 
@@ -149,11 +156,85 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
+  const rememberedDirectoriesByCwd = new Map<string, Set<string>>();
+  const MAX_REMEMBERED_CWDS = 64;
+  const MAX_REMEMBERED_DIRECTORIES_PER_CWD = 256;
 
   const normalizeWorkspaceRoot = Effect.fn("WorkspaceEntries.normalizeWorkspaceRoot")(function* (
     cwd: string,
   ): Effect.fn.Return<string, WorkspaceEntriesError> {
     return yield* workspacePaths.normalizeWorkspaceRoot(cwd);
+  });
+
+  const addRememberedDir = (normalizedCwd: string, cleaned: string) => {
+    let bucket = rememberedDirectoriesByCwd.get(normalizedCwd);
+    if (!bucket) {
+      if (rememberedDirectoriesByCwd.size >= MAX_REMEMBERED_CWDS) {
+        const oldestCwd = rememberedDirectoriesByCwd.keys().next().value;
+        if (oldestCwd !== undefined) rememberedDirectoriesByCwd.delete(oldestCwd);
+      }
+      bucket = new Set<string>();
+      rememberedDirectoriesByCwd.set(normalizedCwd, bucket);
+    }
+    if (!bucket.has(cleaned) && bucket.size >= MAX_REMEMBERED_DIRECTORIES_PER_CWD) {
+      const oldest = bucket.values().next().value;
+      if (oldest !== undefined) bucket.delete(oldest);
+    }
+    bucket.add(cleaned);
+  };
+
+  const rememberDirectory: WorkspaceEntries["Service"]["rememberDirectory"] = Effect.fn(
+    "WorkspaceEntries.rememberDirectory",
+  )(function* (cwd, relativePath) {
+    const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(Effect.orElseSucceed(() => cwd));
+    const cleaned = relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    if (!cleaned) return;
+    addRememberedDir(normalizedCwd, cleaned);
+  });
+
+  const remapDirectory: WorkspaceEntries["Service"]["remapDirectory"] = Effect.fn(
+    "WorkspaceEntries.remapDirectory",
+  )(function* (cwd, fromRelativePath, toRelativePath) {
+    const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(Effect.orElseSucceed(() => cwd));
+    const fromCleaned = fromRelativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    const toCleaned = toRelativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    if (!fromCleaned || !toCleaned) return;
+    const bucket = rememberedDirectoriesByCwd.get(normalizedCwd);
+    const remapped: string[] = [];
+    if (bucket) {
+      const prefix = `${fromCleaned}/`;
+      for (const candidate of bucket) {
+        if (candidate === fromCleaned) {
+          bucket.delete(candidate);
+          remapped.push(toCleaned);
+        } else if (candidate.startsWith(prefix)) {
+          bucket.delete(candidate);
+          remapped.push(`${toCleaned}/${candidate.slice(prefix.length)}`);
+        }
+      }
+    }
+    addRememberedDir(normalizedCwd, toCleaned);
+    for (const nextDir of remapped) {
+      addRememberedDir(normalizedCwd, nextDir);
+    }
+  });
+
+  const forgetPath: WorkspaceEntries["Service"]["forgetPath"] = Effect.fn(
+    "WorkspaceEntries.forgetPath",
+  )(function* (cwd, relativePath) {
+    const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(Effect.orElseSucceed(() => cwd));
+    const bucket = rememberedDirectoriesByCwd.get(normalizedCwd);
+    if (!bucket) return;
+    const cleaned = relativePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    const prefix = `${cleaned}/`;
+    for (const candidate of bucket) {
+      if (candidate === cleaned || candidate.startsWith(prefix)) {
+        bucket.delete(candidate);
+      }
+    }
+    if (bucket.size === 0) {
+      rememberedDirectoriesByCwd.delete(normalizedCwd);
+    }
   });
 
   const rootExists: WorkspaceEntries["Service"]["rootExists"] = Effect.fn(
@@ -296,7 +377,7 @@ export const make = Effect.gen(function* () {
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
     function* (input) {
       const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
-      return yield* Effect.gen(function* () {
+      const indexed = yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.list();
       }).pipe(
@@ -306,10 +387,64 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
+      const remembered = rememberedDirectoriesByCwd.get(normalizedCwd);
+      if (!remembered || remembered.size === 0) {
+        return indexed;
+      }
+
+      const byPath = new Map(indexed.entries.map((entry) => [entry.path, entry] as const));
+      let added = false;
+      for (const relativeDir of remembered) {
+        const absoluteDir = path.join(normalizedCwd, relativeDir);
+        const isDir = yield* Effect.tryPromise({
+          try: async () => (await NodeFSP.lstat(absoluteDir)).isDirectory(),
+          catch: () => false,
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (!isDir) {
+          remembered.delete(relativeDir);
+          continue;
+        }
+        // Once the file index already contains this directory, no need to remember it.
+        if (byPath.has(relativeDir)) {
+          remembered.delete(relativeDir);
+          continue;
+        }
+        const segments = relativeDir.split("/");
+        let current = "";
+        for (const segment of segments) {
+          current = current ? `${current}/${segment}` : segment;
+          if (!byPath.has(current)) {
+            byPath.set(current, { path: current, kind: "directory" });
+            added = true;
+          }
+        }
+      }
+      if (remembered.size === 0) {
+        rememberedDirectoriesByCwd.delete(normalizedCwd);
+      }
+      if (!added) {
+        return indexed;
+      }
+      return {
+        entries: [...byPath.values()].toSorted((left, right) =>
+          left.path.localeCompare(right.path),
+        ),
+        truncated: indexed.truncated,
+      };
     },
   );
 
-  return WorkspaceEntries.of({ browse, list, refresh, rootExists, search, searchContents });
+  return WorkspaceEntries.of({
+    browse,
+    list,
+    refresh,
+    rememberDirectory,
+    remapDirectory,
+    forgetPath,
+    rootExists,
+    search,
+    searchContents,
+  });
 });
 
 export const layer = Layer.effect(WorkspaceEntries, make).pipe(

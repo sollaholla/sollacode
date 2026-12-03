@@ -1,4 +1,5 @@
 import {
+  PREVIEW_CONTEXT_MENU_SELECTION_MAX_CHARS,
   PreviewAutomationViewportUnavailableError,
   ProviderInstanceId,
   type AuthSessionId,
@@ -10,6 +11,7 @@ import {
   type PreviewRemoteInputResult,
   type PreviewRenderedViewportSize,
 } from "@t3tools/contracts";
+import { normalizePreviewPressKey } from "@t3tools/shared/preview";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -22,6 +24,29 @@ type RemotePreviewInvoker = Pick<
 
 const STATUS_TIMEOUT_MS = 10_000;
 const ACTION_TIMEOUT_MS = 15_000;
+
+/**
+ * What the viewer's Copy button copies: the selection in the focused field, or
+ * else the page's. A password field gives nothing, as the browser's own copy
+ * would, and the text is cut short in the page so a select-all on a long page
+ * cannot overrun the result limit. Fixed here; the client only names the action.
+ */
+export const READ_SELECTION_EXPRESSION = `(() => {
+  const max = ${PREVIEW_CONTEXT_MENU_SELECTION_MAX_CHARS};
+  let focused = document.activeElement;
+  for (let depth = 0; depth < 16 && focused && focused.shadowRoot && focused.shadowRoot.activeElement; depth++) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  if (focused instanceof HTMLInputElement && focused.type === "password") return "";
+  if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) {
+    const start = focused.selectionStart;
+    const end = focused.selectionEnd;
+    if (typeof start === "number" && typeof end === "number" && end > start) {
+      return focused.value.slice(start, end).slice(0, max);
+    }
+  }
+  return String(window.getSelection() ?? "").slice(0, max);
+})()`;
 
 export function dispatchRemotePreviewInput(input: {
   readonly broker: RemotePreviewInvoker;
@@ -147,7 +172,7 @@ export function dispatchRemotePreviewInput(input: {
         return {};
       }
       case "press": {
-        yield* invoke("press", { key: action.key }, ACTION_TIMEOUT_MS);
+        yield* invoke("press", { key: normalizePreviewPressKey(action.key) }, ACTION_TIMEOUT_MS);
         return {};
       }
       case "answerDownloadApproval": {
@@ -158,6 +183,10 @@ export function dispatchRemotePreviewInput(input: {
           { approvalId: action.approvalId, decision: action.decision },
           ACTION_TIMEOUT_MS,
         );
+        return {};
+      }
+      case "fillSavedLogin": {
+        yield* invoke("fillSavedLogin", { promptId: action.promptId }, ACTION_TIMEOUT_MS);
         return {};
       }
       case "history": {
@@ -177,6 +206,20 @@ export function dispatchRemotePreviewInput(input: {
       case "navigate": {
         yield* invoke("navigate", { url: action.url }, ACTION_TIMEOUT_MS);
         return {};
+      }
+      case "readSelection": {
+        const value = yield* invoke<unknown>(
+          "evaluate",
+          { expression: READ_SELECTION_EXPRESSION },
+          ACTION_TIMEOUT_MS,
+        );
+        // The page answers, and a page can redefine anything it calls.
+        return {
+          selectionText:
+            typeof value === "string"
+              ? value.slice(0, PREVIEW_CONTEXT_MENU_SELECTION_MAX_CHARS)
+              : "",
+        };
       }
     }
   });

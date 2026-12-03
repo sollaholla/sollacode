@@ -34,6 +34,7 @@ import {
 import {
   buildSelectOptionDescriptor,
   buildServerProvider,
+  DEFAULT_TIMEOUT_MS,
   isCommandMissingCause,
   parseGenericCliVersion,
   providerModelsFromSettings,
@@ -47,7 +48,7 @@ const KIMI_PRESENTATION = {
 } as const;
 const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({ optionDescriptors: [] });
 
-const VERSION_PROBE_TIMEOUT_MS = 4_000;
+const VERSION_PROBE_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 const CATALOG_PROBE_TIMEOUT_MS = 10_000;
 /** `initialize` + `authenticate` only; health checks never open a Kimi session. */
 const KIMI_ACP_AUTH_CHECK_TIMEOUT_MS = 30_000;

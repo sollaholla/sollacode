@@ -26,6 +26,7 @@ import {
   type VoiceSessionOptions,
   type VoiceSessionState,
 } from "../orchestrator/realtimeSession";
+import { newCallStartAttemptId, sendCallStart } from "../orchestrator/callStart";
 import { startHeartbeatWatch, type HeartbeatWatch } from "../orchestrator/heartbeatWatch";
 import { DEFAULT_VOICE_CUE_POLICY } from "../orchestrator/voiceCues";
 
@@ -247,19 +248,27 @@ export function createGrokCallSession(
   const startOnHost = async () => {
     const extra = routes.startBody ? await routes.startBody() : {};
     const { history, ...rest } = extra;
-    const response = await fetch(url(routes.sessionPath), {
-      method: "POST",
-      headers,
-      credentials,
-      body: JSON.stringify({
-        ...rest,
-        history: trimLiveHistory(
-          Array.isArray(history)
-            ? (history as ReadonlyArray<RecentConversationEntry>)
-            : (options.recentHistory ?? []),
-        ),
-      }),
+    // The start claims the call on the host: a try whose answer was lost is
+    // retried as the same attempt (see sendCallStart).
+    const startRequest = JSON.stringify({
+      ...rest,
+      history: trimLiveHistory(
+        Array.isArray(history)
+          ? (history as ReadonlyArray<RecentConversationEntry>)
+          : (options.recentHistory ?? []),
+      ),
+      attemptId: newCallStartAttemptId(),
     });
+    const response = await sendCallStart(
+      () =>
+        fetch(url(routes.sessionPath), {
+          method: "POST",
+          headers,
+          credentials,
+          body: startRequest,
+        }),
+      () => stopped,
+    );
     if (!response.ok) {
       const detail =
         (await response.text()).slice(0, 500) || "Grok Voice could not start the call.";

@@ -146,6 +146,10 @@ export interface AgentCallApi {
    * app's WebViews: the native app rings and presents calls there.
    */
   readonly ringing: { readonly environmentId: EnvironmentId; readonly call: AgentCall } | null;
+  readonly ringingInComposer: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => AgentCall | null;
   /** The call screen is folded into the floating pill. */
   readonly minimised: boolean;
   /** Calls the agent. Call from a tap: it opens the microphone and audio. */
@@ -157,6 +161,17 @@ export interface AgentCallApi {
    */
   readonly answer: (environmentId: EnvironmentId, call: AgentCall, agent: VmAgent | null) => void;
   readonly decline: (environmentId: EnvironmentId, callId: AgentCallId) => void;
+  /** The call the person is writing a reply to instead of answering, if any. */
+  readonly replyingTo: { readonly environmentId: EnvironmentId; readonly call: AgentCall } | null;
+  /**
+   * Answers a ringing call in writing: stops the ring at once, so a reply
+   * that takes a while to type cannot be cut off by the ring running out,
+   * and opens the reply composer.
+   */
+  readonly startReply: (environmentId: EnvironmentId, call: AgentCall) => void;
+  /** Sends the reply to the caller's chat; resolves to an error message, or null once sent. */
+  readonly sendReply: (text: string) => Promise<string | null>;
+  readonly closeReply: () => void;
   /**
    * Hangs up this device's call: ends it on the host once this device has
    * connected, and before that only cancels its ring, so a call another
@@ -307,6 +322,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   // keep their identity across renders.
   const placeCall = useAtomCommand(vmAgentEnvironment.placeCall, { reportFailure: false });
   const declineCall = useAtomCommand(vmAgentEnvironment.declineCall, { reportFailure: false });
+  const replyToCall = useAtomCommand(vmAgentEnvironment.replyToCall, { reportFailure: false });
   const endCall = useAtomCommand(vmAgentEnvironment.endCall, { reportFailure: false });
   const callRoster = useAtomCommand(vmAgentEnvironment.callRoster, { reportFailure: false });
   const addCallParticipant = useAtomCommand(vmAgentEnvironment.addCallParticipant, {
@@ -318,6 +334,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   const commandsRef = useRef({
     placeCall,
     declineCall,
+    replyToCall,
     endCall,
     callRoster,
     addCallParticipant,
@@ -327,12 +344,21 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
     commandsRef.current = {
       placeCall,
       declineCall,
+      replyToCall,
       endCall,
       callRoster,
       addCallParticipant,
       removeCallParticipant,
     };
-  }, [addCallParticipant, callRoster, declineCall, endCall, placeCall, removeCallParticipant]);
+  }, [
+    addCallParticipant,
+    callRoster,
+    declineCall,
+    endCall,
+    placeCall,
+    removeCallParticipant,
+    replyToCall,
+  ]);
 
   const [callsByEnvironment, setCallsByEnvironment] = useState<
     ReadonlyMap<EnvironmentId, ReadonlyArray<AgentCall>>
@@ -342,6 +368,9 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   const [working, setWorking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [minimised, setMinimised] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<AgentCallApi["replyingTo"]>(null);
+  const replyingToRef = useRef(replyingTo);
+  replyingToRef.current = replyingTo;
   const [transcript, setTranscript] = useState<ReadonlyArray<AgentCallTranscriptLine>>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [clock, setClock] = useState(() => Date.now());
@@ -569,7 +598,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
       const changes: Array<Promise<void>> = [];
       for (const directive of directives) {
         if (directive.kind === "add") {
-          const resolved = resolveSpokenNames(directive.name, roster);
+          const resolved = resolveSpokenNames(directive.name, roster, { agentsOnly: true });
           missing.push(
             ...resolved.missing.map((name) => `No one called ${name} is on the call list.`),
           );
@@ -992,6 +1021,30 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
     void commandsRef.current.declineCall({ environmentId, input: { callId } });
   }, []);
 
+  const startReply = useCallback(
+    (environmentId: EnvironmentId, call: AgentCall) => {
+      decline(environmentId, call.callId);
+      setReplyingTo({ environmentId, call });
+    },
+    [decline],
+  );
+
+  const closeReply = useCallback(() => setReplyingTo(null), []);
+
+  const sendReply = useCallback(async (text: string): Promise<string | null> => {
+    const target = replyingToRef.current;
+    if (target === null) return null;
+    const result = await commandsRef.current.replyToCall({
+      environmentId: target.environmentId,
+      input: { callId: target.call.callId, text },
+    });
+    if (result._tag !== "Success") {
+      return commandFailureMessage(result.cause, "The reply could not be sent.");
+    }
+    setReplyingTo((current) => (current === target ? null : current));
+    return null;
+  }, []);
+
   const hangUp = useCallback(() => {
     const current = activeRef.current;
     if (current === null) return;
@@ -1226,6 +1279,17 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
           }),
     [activeCallKey, clock, dismissed, environmentCalls, inPhoneApp],
   );
+  const ringingInComposer = useCallback(
+    (environmentId: EnvironmentId, threadId: ThreadId) =>
+      ringingCallForDevice({
+        environments: [{ environmentId, calls: callsByEnvironment.get(environmentId) ?? [] }],
+        composerThreadId: threadId,
+        activeCallKey,
+        dismissed,
+        now: clock,
+      })?.call ?? null,
+    [activeCallKey, callsByEnvironment, clock, dismissed],
+  );
 
   // A call that stops ringing (answered anywhere, declined, missed) takes its
   // "is calling" notification with it, without waiting for the host's push.
@@ -1268,10 +1332,15 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
     () => ({
       activeCall,
       ringing,
+      ringingInComposer,
       minimised,
       place,
       answer,
       decline,
+      replyingTo,
+      startReply,
+      sendReply,
+      closeReply,
       hangUp,
       end,
       toggleMute,
@@ -1287,6 +1356,10 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
       addParticipant,
       answer,
       decline,
+      replyingTo,
+      startReply,
+      sendReply,
+      closeReply,
       dismiss,
       callBack,
       end,
@@ -1295,6 +1368,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
       place,
       removeParticipant,
       ringing,
+      ringingInComposer,
       toggleMute,
       chooseMicrophone,
     ],

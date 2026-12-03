@@ -3,6 +3,8 @@ import {
   type VmAgentArtifactDefinition,
   VmAgentArtifactId,
   type VmAgentAttentionSnapshot,
+  type VmAgentAttentionItem,
+  type VmAgentInboxCursor,
   type VmAgentBlocker,
   VmAgentBlockerId,
   type VmAgentId,
@@ -21,6 +23,7 @@ import {
   VmAgentWorkspaceOperationError,
   type VmAgentWorkspaceSnapshot,
 } from "@t3tools/contracts";
+import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,7 +31,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
 import { VmAgentWorkspaceStore } from "../persistence/Services/VmAgentWorkspaces.ts";
 import { ARCHIVED_NOTIFICATION_RETENTION_HOURS } from "../persistence/Layers/VmAgentWorkspaces.ts";
@@ -87,6 +89,9 @@ export interface VmAgentWorkspaceShape {
   readonly subscribeAttention: (
     listener: AttentionListener,
   ) => Effect.Effect<() => void, VmAgentWorkspaceError>;
+  readonly inboxPage: (
+    before: VmAgentInboxCursor,
+  ) => Effect.Effect<ReadonlyArray<VmAgentAttentionItem>, VmAgentWorkspaceError>;
   /** Blocker raises and resolutions as they happen; agent calls ring on new ones. */
   readonly subscribeBlockers: (listener: BlockerListener) => Effect.Effect<() => void>;
   readonly createTask: (
@@ -94,8 +99,8 @@ export interface VmAgentWorkspaceShape {
   ) => Effect.Effect<VmAgentTask, VmAgentWorkspaceError>;
   /**
    * Whether a task this agent creates for itself right now activates without
-   * user approval: the per-agent auto-approval preference is on (the default)
-   * AND the agent's chat currently runs in Agent mode.
+   * user approval: the per-agent auto-approval preference is on (the default).
+   * Independent of the chat's interaction mode.
    */
   readonly autoApprovesTasks: (
     vmAgentId: VmAgentId,
@@ -130,6 +135,11 @@ export interface VmAgentWorkspaceShape {
     readonly notificationId: VmAgentNotificationId;
     readonly read?: boolean | undefined;
     readonly archived?: boolean | undefined;
+  }) => Effect.Effect<void, VmAgentWorkspaceError>;
+  /** Dismisses every alert up to `through` in one write; see the RPC input's docs. */
+  readonly dismissAllNotifications: (input: {
+    readonly vmAgentId: VmAgentId;
+    readonly through: string;
   }) => Effect.Effect<void, VmAgentWorkspaceError>;
   readonly updateNotificationPreferences: (
     input: Omit<VmAgentNotificationPreferences, "updatedAt">,
@@ -198,7 +208,6 @@ const nextRunAt = (
 export const make = Effect.gen(function* () {
   const agents = yield* VmAgentStore;
   const store = yield* VmAgentWorkspaceStore;
-  const projections = yield* ProjectionSnapshotQuery;
   const listeners = new Map<string, Set<WorkspaceListener>>();
   const attentionListeners = new Set<AttentionListener>();
   const blockerListeners = new Set<BlockerListener>();
@@ -336,20 +345,13 @@ export const make = Effect.gen(function* () {
   const autoApprovesTasks: VmAgentWorkspaceShape["autoApprovesTasks"] = Effect.fn(
     "VmAgentWorkspace.autoApprovesTasks",
   )(function* (vmAgentId) {
-    const agent = yield* requireAgent(vmAgentId);
-    if (agent.threadId === null) return false;
+    yield* requireAgent(vmAgentId);
     yield* ensure(vmAgentId);
     const preferences = (yield* store
       .snapshot(vmAgentId)
       .pipe(Effect.mapError(operationError("reading task auto-approval preference"))))
       .notificationPreferences;
-    if (preferences.autoApproveTasks === false) return false;
-    // Fail closed: an unreadable projection means no auto-approval — a task
-    // must never activate behind the user's back on a read error.
-    const shell = yield* projections
-      .getThreadShellById(agent.threadId)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    return Option.isSome(shell) && shell.value.interactionMode === "agent";
+    return preferences.autoApproveTasks !== false;
   });
 
   const prepareResume: VmAgentWorkspaceShape["prepareResume"] = Effect.fn(
@@ -519,6 +521,8 @@ export const make = Effect.gen(function* () {
       }
       const notificationId =
         input.notificationId ?? VmAgentNotificationId.make(NodeCrypto.randomUUID());
+      const cleanTitle = stripAgentStopToken(input.title);
+      const cleanBody = stripAgentStopToken(input.body);
       yield* store
         .createNotification({
           notificationId,
@@ -526,8 +530,8 @@ export const make = Effect.gen(function* () {
           taskId: input.taskId ?? null,
           runId: input.runId ?? null,
           kind: input.kind,
-          title: input.title,
-          body: input.body,
+          title: cleanTitle.length > 0 ? cleanTitle : "Agent update",
+          body: cleanBody,
           deepLink: `/agents/${input.vmAgentId}`,
           dedupeKey: input.dedupeKey ?? `agent-message:${notificationId}`,
           createdAt: now,
@@ -563,6 +567,30 @@ export const make = Effect.gen(function* () {
         ...(input.archived === undefined ? {} : { archivedAt: input.archived ? now : null }),
       })
       .pipe(Effect.mapError(operationError("updating agent notification")));
+    yield* publish(input.vmAgentId);
+    yield* publishAttention();
+  });
+
+  const dismissAllNotifications: VmAgentWorkspaceShape["dismissAllNotifications"] = Effect.fn(
+    "VmAgentWorkspace.dismissAllNotifications",
+  )(function* (input) {
+    yield* ensure(input.vmAgentId);
+    // Stored times are canonical ISO strings compared as text, so the cutoff
+    // is parsed and re-formatted the same way; text that is not a date is refused.
+    const through = DateTime.make(input.through);
+    if (Option.isNone(through)) {
+      return yield* new VmAgentWorkspaceOperationError({
+        operation: "dismissing agent notifications",
+        detail: "The cutoff time is not a valid date.",
+      });
+    }
+    yield* store
+      .archiveNotificationsThrough({
+        vmAgentId: input.vmAgentId,
+        through: DateTime.formatIso(through.value),
+        archivedAt: yield* nowIso,
+      })
+      .pipe(Effect.mapError(operationError("dismissing agent notifications")));
     yield* publish(input.vmAgentId);
     yield* publishAttention();
   });
@@ -610,12 +638,14 @@ export const make = Effect.gen(function* () {
     yield* ensure(input.vmAgentId);
     const now = yield* nowIso;
     const blockerId = VmAgentBlockerId.make(NodeCrypto.randomUUID());
+    const cleanTitle = stripAgentStopToken(input.title);
+    const cleanDetail = stripAgentStopToken(input.detail);
     const blocker = yield* store
       .raiseBlocker({
         blockerId,
         vmAgentId: input.vmAgentId,
-        title: input.title,
-        detail: input.detail,
+        title: cleanTitle.length > 0 ? cleanTitle : "Waiting on you",
+        detail: cleanDetail,
         url: input.url ?? null,
         now,
       })
@@ -654,6 +684,8 @@ export const make = Effect.gen(function* () {
     snapshot,
     subscribe,
     subscribeAttention,
+    inboxPage: (before) =>
+      store.inboxPage(before).pipe(Effect.mapError(operationError("reading older notifications"))),
     subscribeBlockers,
     prepareResume,
     createTask,
@@ -664,6 +696,7 @@ export const make = Effect.gen(function* () {
     notify,
     markNotificationRead,
     updateNotification,
+    dismissAllNotifications,
     updateNotificationPreferences,
     upsertArtifact,
     raiseBlocker,

@@ -3,9 +3,25 @@ import {
   TOUCH_PRESS_MARKER_DELAY_MS,
 } from "@t3tools/client-runtime/preview/click-feedback";
 import { RemoteClickMarkers } from "./RemoteClickMarkers";
-import { useFocusEffect, type StaticScreenProps } from "@react-navigation/native";
+import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { RemotePreviewCommandCoordinator } from "@t3tools/client-runtime/preview/remote-command-coordinator";
 import { formatPreviewTitle } from "@t3tools/client-runtime/preview/title";
+import {
+  PREVIEW_AGENT_CONTROL_LABEL,
+  PREVIEW_GIVE_BACK_LABEL,
+  PREVIEW_TAKE_OVER_CONFIRM_ACTION,
+  PREVIEW_TAKE_OVER_CONFIRM_DETAIL,
+  PREVIEW_TAKE_OVER_CONFIRM_TITLE,
+  PREVIEW_USER_CONTROL_LABEL,
+  formatPreviewControlAge,
+  previewTabControlView,
+  type PreviewTabControlView,
+} from "@t3tools/client-runtime/preview/tab-control";
+import {
+  senderAvatarHue,
+  senderAvatarMonogram,
+} from "@t3tools/client-runtime/state/thread-provenance";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
   mergeRemoteSnapshot,
   remoteSnapshotRequest,
@@ -15,10 +31,13 @@ import {
   ThreadId,
   type PreviewAgentControl,
   type PreviewRemoteInputAction,
+  type PreviewRemoteInputResult,
   type PreviewRemoteSnapshotResult,
   type PreviewSessionSnapshot,
 } from "@t3tools/contracts";
+import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
 import * as Cause from "effect/Cause";
+import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,
@@ -32,11 +51,15 @@ import {
 } from "react-native";
 
 import { AppText as Text } from "../../components/AppText";
+import { AgentAvatar } from "../../components/AgentAvatar";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { ControlPill } from "../../components/ControlPill";
 import { EmptyState } from "../../components/EmptyState";
 import { useEnvironmentQuery } from "../../state/query";
+import { useThreadShell } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { previewEnvironment } from "../../state/preview";
+import { vmAgentEnvironment } from "../../state/vmAgents";
 import { closeRemoteBrowserTab, openRemoteBrowserTab } from "./threadBrowserRouteActions";
 import { AgentCursorGlyph, RemoteAgentCursor } from "./RemoteAgentCursor";
 import { useRemoteBrowserStream } from "./useRemoteBrowserStream";
@@ -50,6 +73,10 @@ import {
 } from "@t3tools/shared/remoteFrameGestures";
 
 const LIVE_FRAME_INTERVAL_MS = 2_500;
+/** Longest `type` action the remote input contract accepts. */
+const REMOTE_TYPE_MAX_CHARS = 4_096;
+/** Longest paste typed in one go, as on the web viewer. */
+const REMOTE_PASTE_MAX_CHARS = 20_000;
 /** Faster frames while an agent drives the tab, so its cursor can be followed. */
 const AGENT_FRAME_INTERVAL_MS = 1_000;
 
@@ -60,24 +87,106 @@ type ThreadBrowserRouteProps = StaticScreenProps<{
 }>;
 
 function snapshotTitle(snapshot: PreviewSessionSnapshot): string {
+  if (snapshot.simulator !== undefined) {
+    return snapshot.simulator.deviceName.trim() || "Simulator";
+  }
   return snapshot.navStatus._tag === "Idle"
     ? "New tab"
     : formatPreviewTitle(snapshot.navStatus.title).trim() || "New tab";
 }
 
 function snapshotUrl(snapshot: PreviewSessionSnapshot): string {
+  if (snapshot.simulator !== undefined) {
+    return snapshot.simulator.platform === "ios" ? "iOS Simulator" : "Android Emulator";
+  }
   return snapshot.navStatus._tag === "Idle" ? "about:blank" : snapshot.navStatus.url;
 }
 
-function agentControlLabel(control: PreviewAgentControl): string | null {
-  if (control === "agent") return "An agent is working in this tab";
+function agentControlLabel(session: PreviewSessionSnapshot): string | null {
+  // The server's controller wins: a tab the person took over has no agent in
+  // it, even if the desktop last reported one.
+  if (session.controller === "user") return null;
+  const control: PreviewAgentControl = session.agentControl ?? "none";
   if (control === "waiting-for-user") return "An agent is waiting for you in this tab";
+  if (session.controller === "agent") {
+    return "An agent is working in this tab";
+  }
   return null;
 }
 
 function commandError(cause: Cause.Cause<unknown>, fallback: string): string {
   const error = Cause.squash(cause);
   return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
+}
+
+function PreviewControlOwner({
+  environmentId,
+  threadId,
+  startedAt,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly startedAt: string | undefined;
+}) {
+  const navigation = useNavigation();
+  const thread = useThreadShell({ environmentId, threadId });
+  const parentId =
+    thread?.isSideChat && !thread.archivedAt && thread.sideChatParentThreadId !== threadId
+      ? thread.sideChatParentThreadId
+      : null;
+  const parent = useThreadShell(parentId ? { environmentId, threadId: parentId } : null);
+  const agentList = useEnvironmentQuery(
+    useMemo(() => vmAgentEnvironment.agents({ environmentId, input: {} }), [environmentId]),
+  ).data;
+  const agent =
+    agentList?.type === "snapshot"
+      ? agentList.agents.find((candidate) => candidate.threadId === threadId)
+      : undefined;
+  const title = notificationDisplayText(thread?.title.trim() || agent?.name || "Controlling chat");
+  const [nowMs, setNowMs] = useState(Date.now);
+  useFocusEffect(
+    useCallback(() => {
+      setNowMs(Date.now());
+      const interval = setInterval(() => setNowMs(Date.now()), 60_000);
+      return () => clearInterval(interval);
+    }, []),
+  );
+  const age = formatPreviewControlAge(startedAt, nowMs);
+  const openInParent = parent !== null && !parent.archivedAt;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open controlling chat ${title}${age ? `, took control ${age}` : ""}`}
+      className="min-h-9 min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-sheet px-2 active:opacity-80"
+      onPress={() =>
+        navigation.navigate("Thread", {
+          environmentId,
+          threadId: openInParent ? parent.id : threadId,
+          sideChatId: openInParent ? threadId : undefined,
+        })
+      }
+    >
+      {agent ? (
+        <AgentAvatar
+          agentId={agent.vmAgentId}
+          avatarColor={agent.avatarColor}
+          online={agent.status === "running"}
+          size={20}
+        />
+      ) : (
+        <View
+          className="size-5 shrink-0 items-center justify-center rounded-full"
+          style={{ backgroundColor: `hsl(${senderAvatarHue(threadId)}, 35%, 40%)` }}
+        >
+          <Text className="text-[10px] font-t3-bold text-white">{senderAvatarMonogram(title)}</Text>
+        </View>
+      )}
+      <Text numberOfLines={1} className="shrink text-xs font-t3-bold text-foreground">
+        {title}
+      </Text>
+      {age ? <Text className="shrink-0 text-xs text-foreground-muted">{age}</Text> : null}
+    </Pressable>
+  );
 }
 
 /**
@@ -167,6 +276,42 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
   const gestureRef = useRef<Omit<FrameGestureSample, "end"> | null>(null);
   const [frameInteracting, setFrameInteracting] = useState(false);
   const [keyboardText, setKeyboardText] = useState("");
+  // Explicit tab control (see @t3tools/client-runtime/preview/tab-control).
+  // Taking over hides the cover at once; the server's next snapshot, or a
+  // failed request, replaces the guess.
+  const serverControlView = previewTabControlView(selectedSession);
+  const [optimisticControl, setOptimisticControl] = useState<{
+    readonly tabId: string;
+    readonly view: PreviewTabControlView;
+  } | null>(null);
+  useEffect(() => {
+    setOptimisticControl(null);
+  }, [serverControlView, selectedSession?.tabId]);
+  const controlView =
+    optimisticControl !== null && optimisticControl.tabId === selectedSession?.tabId
+      ? optimisticControl.view
+      : serverControlView;
+  const inputBlockedRef = useRef(false);
+  inputBlockedRef.current = controlView === "agent";
+  const requestTabControl = useCallback(
+    (requested: "agent" | "user") => {
+      const tabId = selectedSession?.tabId;
+      if (!tabId) return;
+      setOptimisticControl({ tabId, view: requested });
+      void reportActivity({
+        environmentId,
+        input: { threadId, tabId, interacted: true, requestControl: requested },
+      }).then((result) => {
+        if (result._tag === "Failure") setOptimisticControl(null);
+      });
+    },
+    [environmentId, reportActivity, selectedSession?.tabId, threadId],
+  );
+  const confirmTakeOver = () =>
+    Alert.alert(PREVIEW_TAKE_OVER_CONFIRM_TITLE, PREVIEW_TAKE_OVER_CONFIRM_DETAIL, [
+      { text: "Cancel", style: "cancel" },
+      { text: PREVIEW_TAKE_OVER_CONFIRM_ACTION, onPress: () => requestTabControl("user") },
+    ]);
 
   const selectTab = useCallback(
     (next: string | null) => {
@@ -242,9 +387,12 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
   );
 
   const dispatchInput = useCallback(
-    async (action: PreviewRemoteInputAction): Promise<boolean> => {
+    async (action: PreviewRemoteInputAction): Promise<PreviewRemoteInputResult | null> => {
       const tabId = selectedTabIdRef.current;
-      if (tabId === null) return false;
+      if (tabId === null) return null;
+      // An agent drives the tab: the frame is covered, and nothing else may
+      // reach the page either. Download answers are cards, not page input.
+      if (inputBlockedRef.current && action.kind !== "answerDownloadApproval") return null;
       const clickId = action.kind === "click" ? clickFeedback.submit(action.position) : null;
       const coordinated = await coordinatorRef.current.queueInput(() =>
         sendRemoteInput({
@@ -252,17 +400,17 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
           input: { threadId, tabId, action },
         }),
       );
-      if (coordinated.status === "stale") return false;
+      if (coordinated.status === "stale") return null;
       const result = coordinated.value;
       if (clickId !== null) clickFeedback.settle(clickId, result._tag === "Success");
       if (result._tag === "Failure") {
         setFrameError(commandError(result.cause, "The desktop browser did not accept the input."));
-        return false;
+        return null;
       }
       setFrameError(null);
       // Show the gesture's effect right away instead of waiting for the poll.
       if (pollNeededRef.current) await capture();
-      return true;
+      return result.value;
     },
     [capture, clickFeedback, environmentId, sendRemoteInput, threadId],
   );
@@ -349,11 +497,35 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     setTyping(true);
     try {
       const delivered = await dispatchInput({ kind: "type", text });
-      if (delivered) {
+      if (delivered !== null) {
         setKeyboardText((current) => (current === text ? "" : current));
       }
     } finally {
       if (typingSequenceRef.current === sequence) setTyping(false);
+    }
+  };
+
+  /** Copies the text selected in the desktop tab onto this phone. */
+  const copySelection = async () => {
+    const result = await dispatchInput({ kind: "readSelection" });
+    if (result === null) return;
+    const text = result.selectionText ?? "";
+    if (text.length === 0) {
+      Alert.alert("Nothing is selected", "Select some text in the desktop tab first.");
+      return;
+    }
+    copyTextWithHaptic(text, { target: "the desktop tab's selection" });
+  };
+
+  /** Types this phone's clipboard into the desktop tab's focused field. */
+  const pasteClipboard = async () => {
+    const [text = ""] = splitTextRuns(await Clipboard.getStringAsync(), REMOTE_PASTE_MAX_CHARS);
+    if (text.length === 0) {
+      Alert.alert("Nothing to paste", "The clipboard has no text.");
+      return;
+    }
+    for (const run of splitTextRuns(text, REMOTE_TYPE_MAX_CHARS)) {
+      if ((await dispatchInput({ kind: "type", text: run })) === null) return;
     }
   };
 
@@ -467,7 +639,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
             {sessions.map((session) => {
               const selected = session.tabId === selectedTabId;
               const title = snapshotTitle(session);
-              const agentLabel = agentControlLabel(session.agentControl ?? "none");
+              const agentLabel = agentControlLabel(session);
               return (
                 <Pressable
                   key={session.tabId}
@@ -480,7 +652,14 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   onPress={() => selectTab(session.tabId)}
                 >
                   {agentLabel ? (
-                    <View style={{ opacity: session.agentControl === "agent" ? 1 : 0.55 }}>
+                    <View
+                      style={{
+                        opacity:
+                          session.agentControl === "agent" || session.controller === "agent"
+                            ? 1
+                            : 0.55,
+                      }}
+                    >
                       <AgentCursorGlyph size={15} />
                     </View>
                   ) : null}
@@ -492,10 +671,71 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
             })}
           </ScrollView>
 
-          <View className="min-w-0 overflow-hidden rounded-2xl border border-border bg-black">
+          <View
+            className={`min-w-0 overflow-hidden rounded-2xl border bg-black ${
+              controlView === "agent" ? "border-amber-400" : "border-border"
+            }`}
+          >
+            {frame && controlView === "agent" ? (
+              <>
+                <Pressable
+                  accessible={false}
+                  className="absolute inset-0 z-10"
+                  onPress={confirmTakeOver}
+                />
+                <View
+                  pointerEvents="box-none"
+                  className="absolute inset-x-0 bottom-4 z-20 flex-row flex-wrap items-center justify-center gap-1.5 px-2"
+                >
+                  {selectedSession?.controllerThreadId ? (
+                    <PreviewControlOwner
+                      environmentId={environmentId}
+                      threadId={ThreadId.make(selectedSession.controllerThreadId)}
+                      startedAt={selectedSession.agentControlStartedAt}
+                    />
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    className="min-h-9 justify-center rounded-full border border-border bg-sheet px-3"
+                    onPress={confirmTakeOver}
+                  >
+                    <Text className="text-xs text-foreground">
+                      {selectedSession?.controllerThreadId
+                        ? "Tap to take over"
+                        : `${PREVIEW_AGENT_CONTROL_LABEL} · Tap to take over`}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+            {frame && controlView === "user" ? (
+              // Where "Tap to take over" was, so giving back happens in the same spot.
+              <View
+                pointerEvents="box-none"
+                className="absolute inset-x-0 bottom-0 z-10 items-center pb-4"
+              >
+                <View className="flex-row items-center rounded-full border border-border bg-sheet py-0.5 pl-3 pr-0.5">
+                  <Text className="text-xs text-foreground">{PREVIEW_USER_CONTROL_LABEL}</Text>
+                  <Pressable
+                    accessibilityLabel="Give the tab back to the agent"
+                    accessibilityRole="button"
+                    className="ml-1 min-h-8 items-center justify-center rounded-full px-3"
+                    onPress={() => requestTabControl("agent")}
+                  >
+                    <Text className="text-xs font-t3-bold text-foreground">
+                      {PREVIEW_GIVE_BACK_LABEL}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
             {frame ? (
               <View
-                accessibilityLabel={`Rendered browser tab ${frame.title || frame.url}. Touches are sent to the desktop tab.`}
+                accessibilityLabel={
+                  selectedSession?.simulator
+                    ? `Rendered simulator ${selectedSession.simulator.deviceName}. Touches are sent to the simulator.`
+                    : `Rendered browser tab ${frame.title || frame.url}. Touches are sent to the desktop tab.`
+                }
                 pointerEvents="box-only"
                 onLayout={(event) => {
                   frameLayoutRef.current = {
@@ -528,6 +768,29 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
               </View>
             )}
           </View>
+
+          {controlView !== "agent" && frame?.savedLogins?.length ? (
+            <View className="min-w-0 gap-2 rounded-2xl border border-border bg-sheet p-3">
+              <Text className="font-t3-bold text-foreground">
+                {frame.savedLogins.length > 1
+                  ? "Choose a saved password"
+                  : "Saved password available"}
+              </Text>
+              {frame.savedLogins.map(({ promptId, accountHint }) => (
+                <Pressable
+                  key={promptId}
+                  accessibilityRole="button"
+                  className="min-h-11 flex-row items-center justify-between gap-2 rounded-xl border border-border px-3"
+                  onPress={() => void dispatchInput({ kind: "fillSavedLogin", promptId })}
+                >
+                  <Text numberOfLines={1} className="min-w-0 flex-1 text-foreground-muted">
+                    {accountHint}
+                  </Text>
+                  <Text className="font-t3-bold text-foreground">Fill</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
 
           {frame?.pendingDownloadApprovals?.map((approval) => (
             <View
@@ -584,7 +847,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   value={keyboardText}
                   onChangeText={setKeyboardText}
                   onSubmitEditing={() => void sendKeyboardText()}
-                  editable={!typing}
+                  editable={!typing && controlView !== "agent"}
                 />
                 <Pressable
                   accessibilityLabel="Send text to the desktop tab"
@@ -599,6 +862,24 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 </Pressable>
               </View>
               <View className="min-w-0 flex-row flex-wrap gap-2">
+                <Pressable
+                  accessibilityLabel="Copy the text selected in the desktop tab"
+                  accessibilityRole="button"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
+                  onPress={() => void copySelection()}
+                >
+                  <Text className="font-t3-bold text-foreground">Copy</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityLabel="Paste this phone's clipboard into the desktop tab"
+                  accessibilityRole="button"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
+                  onPress={() => void pasteClipboard()}
+                >
+                  <Text className="font-t3-bold text-foreground">Paste</Text>
+                </Pressable>
                 <Pressable
                   accessibilityLabel="Press Enter in the desktop tab"
                   accessibilityRole="button"
@@ -637,10 +918,14 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
 
           <View className="min-w-0 gap-1 rounded-2xl border border-border bg-sheet p-4">
             <Text className="font-t3-bold text-foreground" numberOfLines={1}>
-              {frame?.title || (selectedSession ? snapshotTitle(selectedSession) : "New tab")}
+              {selectedSession?.simulator
+                ? snapshotTitle(selectedSession)
+                : frame?.title || (selectedSession ? snapshotTitle(selectedSession) : "New tab")}
             </Text>
             <Text className="text-sm text-foreground-muted" numberOfLines={2} selectable>
-              {frame?.url || (selectedSession ? snapshotUrl(selectedSession) : "about:blank")}
+              {selectedSession?.simulator
+                ? snapshotUrl(selectedSession)
+                : frame?.url || (selectedSession ? snapshotUrl(selectedSession) : "about:blank")}
             </Text>
             <View className="mt-2 min-w-0 flex-row flex-wrap gap-2">
               <Pressable

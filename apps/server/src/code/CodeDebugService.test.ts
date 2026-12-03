@@ -1,0 +1,280 @@
+// @effect-diagnostics nodeBuiltinImport:off - Integration tests spawn live node/python processes in temp dirs.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterEach, describe, expect, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import {
+  CodeDebugService,
+  discoverDebugLaunchConfigs,
+  layer as CodeDebugServiceLayer,
+} from "./CodeDebugService.ts";
+
+const CodeDebugTestLayer = CodeDebugServiceLayer.pipe(
+  Layer.provide(WorkspacePaths.layer),
+  Layer.provide(NodeServices.layer),
+);
+
+function pollUntil<A, E>(
+  eff: Effect.Effect<A, E>,
+  predicate: (value: A) => boolean,
+  maxAttempts = 80,
+): Effect.Effect<A, E> {
+  return Effect.gen(function* () {
+    let last = yield* eff;
+    for (let i = 0; i < maxAttempts; i += 1) {
+      if (predicate(last)) return last;
+      yield* Effect.sleep(Duration.millis(60));
+      last = yield* eff;
+    }
+    return last;
+  });
+}
+
+describe("CodeDebugService launch discovery", () => {
+  let tempDir: string | null = null;
+
+  afterEach(() => {
+    if (tempDir) {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      tempDir = null;
+    }
+  });
+
+  it("discovers active-file and .vscode/launch.json debug configurations", () => {
+    tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-"));
+    NodeFS.mkdirSync(NodePath.join(tempDir, ".vscode"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(tempDir, ".vscode", "launch.json"),
+      `{
+        // JSONC comment should be stripped without breaking URL strings
+        "version": "0.2.0",
+        "configurations": [
+          {
+            "name": "Run API Server",
+            "type": "node",
+            "program": "\${workspaceFolder}/src/server.ts",
+            "args": ["--url", "https://example.com/api"]
+          },
+          {
+            "name": "   ",
+            "type": "node",
+            "program": "\${workspaceFolder}/"
+          },
+          {
+            "name": "Run Worker",
+            "type": "python",
+            "program": "\${workspaceFolder}/scripts/worker.py"
+          }
+        ]
+      }`,
+    );
+
+    const configs = discoverDebugLaunchConfigs(tempDir, "src/index.ts");
+    expect(configs.map((c) => `${c.source}:${c.runtime}:${c.program}`)).toEqual([
+      "active-file:node:src/index.ts",
+      "launch-json:node:src/server.ts",
+      "launch-json:python:scripts/worker.py",
+    ]);
+    expect(configs[1]?.args).toEqual(["--url", "https://example.com/api"]);
+  });
+});
+
+it.layer(CodeDebugTestLayer, { excludeTestServices: true })(
+  "CodeDebugService live debugging",
+  (itLayer) => {
+    let tempDir: string | null = null;
+
+    afterEach(() => {
+      if (tempDir) {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        tempDir = null;
+      }
+    });
+
+    itLayer.effect(
+      "debugs a real Node.js script with breakpoints, variable inspection, and expression evaluation",
+      () =>
+        Effect.gen(function* () {
+          tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-node-"));
+          NodeFS.writeFileSync(
+            NodePath.join(tempDir, "sample.mjs"),
+            [
+              "function compute(n) {",
+              "  const doubled = n * 2;",
+              "  return doubled + 1;",
+              "}",
+              "const answer = compute(21);",
+              "console.log('ANSWER=' + answer);",
+            ].join("\n"),
+          );
+
+          const dbg = yield* CodeDebugService;
+          const started = yield* dbg.start({
+            cwd: tempDir,
+            runtime: "node",
+            program: "sample.mjs",
+            breakpoints: [{ relativePath: "sample.mjs", line: 3 }],
+          });
+
+          const entryPaused = yield* pollUntil(
+            dbg.getState({ sessionId: started.sessionId }),
+            (s) => s.status === "paused",
+          );
+          expect(entryPaused.status).toBe("paused");
+
+          yield* dbg.control({ sessionId: started.sessionId, action: "continue" });
+          const bpPaused = yield* pollUntil(
+            dbg.getState({ sessionId: started.sessionId }),
+            (s) => s.status === "paused" && s.callFrames[0]?.line === 3 && s.scopes.length > 0,
+          );
+
+          expect(bpPaused.status).toBe("paused");
+          expect(bpPaused.callFrames[0]).toMatchObject({
+            name: "compute",
+            relativePath: "sample.mjs",
+            line: 3,
+          });
+          const localScope = bpPaused.scopes.find((s) => s.name.startsWith("local"));
+          expect(localScope?.variables.some((v) => v.name === "doubled" && v.value === "42")).toBe(
+            true,
+          );
+
+          const evalRes = yield* dbg.evaluate({
+            sessionId: started.sessionId,
+            expression: "doubled + 1",
+            callFrameId: bpPaused.callFrames[0]!.id,
+          });
+          expect(evalRes.isError).toBe(false);
+          expect(evalRes.result).toBe("43");
+
+          // Console entries must not leak raw loopback IP addresses to the UI
+          expect(bpPaused.consoleEntries.some((entry) => entry.text.includes("127.0.0.1"))).toBe(
+            false,
+          );
+
+          yield* dbg.control({ sessionId: started.sessionId, action: "stop" });
+        }),
+    );
+
+    itLayer.effect(
+      "rejects out-of-range attach ports and confines breakpoint paths inside workspaceRoot",
+      () =>
+        Effect.gen(function* () {
+          tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-sec-"));
+          NodeFS.writeFileSync(NodePath.join(tempDir, "ok.mjs"), "console.log('ok');\n");
+          const dbg = yield* CodeDebugService;
+
+          const badPort = yield* dbg
+            .start({
+              cwd: tempDir,
+              runtime: "node",
+              attachPort: 70000,
+              breakpoints: [],
+            })
+            .pipe(Effect.flip);
+          expect(badPort._tag).toBe("CodeIdeError");
+
+          const pyAttach = yield* dbg
+            .start({
+              cwd: tempDir,
+              runtime: "python",
+              attachPort: 9229,
+              breakpoints: [],
+            })
+            .pipe(Effect.flip);
+          expect(pyAttach._tag).toBe("CodeIdeError");
+
+          const flagProgram = yield* dbg
+            .start({
+              cwd: tempDir,
+              runtime: "node",
+              program: "-e",
+              args: ["process.exit(1)"],
+              breakpoints: [],
+            })
+            .pipe(Effect.flip);
+          expect(flagProgram._tag).toBe("CodeIdeError");
+
+          const started = yield* dbg.start({
+            cwd: tempDir,
+            runtime: "node",
+            program: "ok.mjs",
+            breakpoints: [{ relativePath: "../../outside.mjs", line: 1 }],
+          });
+          expect(started.sessionId).toMatch(/^dbg-/);
+          yield* dbg.setBreakpoints({
+            sessionId: started.sessionId,
+            breakpoints: [{ relativePath: "../outside.mjs", line: 2 }],
+          });
+          yield* dbg.control({ sessionId: started.sessionId, action: "stop" });
+        }),
+    );
+
+    itLayer.effect(
+      "debugs a real Python script with bdb breakpoints, locals inspection, and evaluation",
+      () =>
+        Effect.gen(function* () {
+          tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-py-"));
+          NodeFS.writeFileSync(
+            NodePath.join(tempDir, "calc.py"),
+            [
+              "def compute(n):",
+              "    doubled = n * 2",
+              "    return doubled + 1",
+              "answer = compute(21)",
+              "print('ANSWER=' + str(answer))",
+            ].join("\n"),
+          );
+
+          const dbg = yield* CodeDebugService;
+          const detected = yield* dbg.detectConfigs({ cwd: tempDir, activeFilePath: "calc.py" });
+          if (!detected.runtimes.python) return;
+
+          const started = yield* dbg.start({
+            cwd: tempDir,
+            runtime: "python",
+            program: "calc.py",
+            breakpoints: [{ relativePath: "calc.py", line: 3 }],
+          });
+
+          const entryPaused = yield* pollUntil(
+            dbg.getState({ sessionId: started.sessionId }),
+            (s) => s.status === "paused",
+          );
+          expect(entryPaused.status).toBe("paused");
+
+          yield* dbg.control({ sessionId: started.sessionId, action: "continue" });
+          const bpPaused = yield* pollUntil(
+            dbg.getState({ sessionId: started.sessionId }),
+            (s) => s.status === "paused" && s.callFrames[0]?.line === 3,
+          );
+
+          expect(bpPaused.status).toBe("paused");
+          expect(bpPaused.callFrames[0]).toMatchObject({
+            name: "compute",
+            relativePath: "calc.py",
+            line: 3,
+          });
+          expect(
+            bpPaused.scopes[0]?.variables.some((v) => v.name === "doubled" && v.value === "42"),
+          ).toBe(true);
+
+          const evalRes = yield* dbg.evaluate({
+            sessionId: started.sessionId,
+            expression: "doubled + 1",
+          });
+          expect(evalRes.isError).toBe(false);
+          expect(evalRes.result).toBe("43");
+
+          yield* dbg.control({ sessionId: started.sessionId, action: "stop" });
+        }),
+    );
+  },
+);

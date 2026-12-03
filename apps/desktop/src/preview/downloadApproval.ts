@@ -230,3 +230,44 @@ export function resolveDownloadApprovalEffects(decision: "allow-domain" | "allow
     rememberDomain: decision === "allow-domain",
   };
 }
+
+/**
+ * Most downloads held for an answer at once. Each held download still
+ * transfers into the staging folder, so without a ceiling a page (or an agent
+ * clicking in a loop) could fill the disk with files nobody has looked at.
+ * Past it, a new unapproved download is cancelled before it transfers.
+ */
+export const MAX_HELD_DOWNLOADS = 20;
+/** A burst of held downloads raises one system notification, not one each. */
+export const HELD_DOWNLOAD_NOTIFY_INTERVAL_MS = 30_000;
+
+/** Whether one more unapproved download may be held, and whether to say so out loud. */
+export function admitHeldDownload(input: {
+  readonly heldCount: number;
+  readonly lastNotifiedAtMs: number | null;
+  readonly nowMs: number;
+}): { readonly admit: boolean; readonly notify: boolean } {
+  if (input.heldCount >= MAX_HELD_DOWNLOADS) return { admit: false, notify: false };
+  const quiet =
+    input.lastNotifiedAtMs !== null &&
+    input.nowMs - input.lastNotifiedAtMs < HELD_DOWNLOAD_NOTIFY_INTERVAL_MS;
+  return { admit: true, notify: input.heldCount === 0 || !quiet };
+}
+
+/** The system notification for held downloads: one file, or how many wait. */
+export function heldDownloadNotice(input: {
+  readonly heldCount: number;
+  readonly domain: string;
+  readonly fileName: string;
+}): { readonly title: string; readonly body: string } {
+  if (input.heldCount <= 1) {
+    return {
+      title: "Download needs approval",
+      body: `${input.domain.length > 0 ? input.domain : "This page"} wants to save ${input.fileName}. Allow or deny it in Solla Code.`,
+    };
+  }
+  return {
+    title: `${input.heldCount} downloads need approval`,
+    body: "Allow or deny them in Solla Code.",
+  };
+}

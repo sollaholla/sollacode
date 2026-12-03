@@ -9,6 +9,19 @@ const preview = {
 };
 
 describe("ExpandedImageDialog", () => {
+  it("offers annotation in both layouts when the gallery belongs to a chat draft", () => {
+    for (const fullScreenMobile of [false, true]) {
+      const html = renderToStaticMarkup(
+        <ExpandedImageDialog
+          preview={preview}
+          fullScreenMobile={fullScreenMobile}
+          onClose={() => {}}
+          onApplyMarkup={() => {}}
+        />,
+      );
+      expect(html).toContain('aria-label="Annotate image"');
+    }
+  });
   it("uses a safe-area full-screen viewer with exactly one dismissal control", () => {
     const html = renderToStaticMarkup(
       <ExpandedImageDialog preview={preview} onClose={() => {}} fullScreenMobile />,
@@ -28,11 +41,55 @@ describe("ExpandedImageDialog", () => {
     expect(html).toContain("touch-none");
   });
 
-  it("retains the bounded desktop dialog presentation", () => {
-    const html = renderToStaticMarkup(<ExpandedImageDialog preview={preview} onClose={() => {}} />);
+  it("retains the bounded desktop dialog presentation and centers small images above long captions", () => {
+    const html = renderToStaticMarkup(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            {
+              src: "https://example.test/icon.png",
+              name: "very-long-generated-attachment-identifier-name-that-is-wider-than-a-small-image.png",
+            },
+          ],
+          index: 0,
+        }}
+        onClose={() => {}}
+      />,
+    );
 
     expect(html).not.toContain("data-mobile-fullscreen-image-viewer");
     expect(html).toContain("max-h-[92vh]");
     expect(html).toContain("max-w-[92vw]");
+    // Outer column centers the image frame above the caption so a long filename
+    // never stretches the image container wider than a small image, and the
+    // zoomable surface itself centers its image.
+    expect(html).toContain("flex-col items-center");
+    expect(html).toContain("flex items-center justify-center overflow-hidden rounded-lg");
+  });
+
+  it("places desktop gallery arrows at the left and right edges of the image stage", () => {
+    const html = renderToStaticMarkup(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            { src: "https://example.test/one.png", name: "one.png" },
+            { src: "https://example.test/two.png", name: "two.png" },
+          ],
+          index: 0,
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    const stageIndex = html.indexOf("data-desktop-image-stage");
+    const prevIndex = html.indexOf('aria-label="Previous image"');
+    const imageIndex = html.indexOf('data-zoomable-image="fit"');
+    const nextIndex = html.indexOf('aria-label="Next image"');
+    expect(stageIndex).toBeGreaterThan(-1);
+    expect(prevIndex).toBeGreaterThan(stageIndex);
+    expect(imageIndex).toBeGreaterThan(prevIndex);
+    expect(nextIndex).toBeGreaterThan(imageIndex);
+    expect(html).not.toContain("sm:left-6");
+    expect(html).not.toContain("sm:right-6");
   });
 });

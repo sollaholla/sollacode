@@ -58,6 +58,7 @@ const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
   const dispatched: OrchestrationCommand[] = [];
   const createdAgents: Array<{ name: string; purpose: string; threadId: ThreadId | null }> = [];
   const createdTasks: CreateWorkspaceTaskInput[] = [];
+  const updatedTasks: Array<Parameters<VmAgentWorkspace["Service"]["updateTask"]>[0]> = [];
   const deletedAgents: string[] = [];
   const endedCallsFor: string[] = [];
   const renames: Array<{ vmAgentId: string; name: string }> = [];
@@ -98,6 +99,26 @@ const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
   });
   const workspaceLayer = Layer.mock(VmAgentWorkspace)({
     ensure: () => Effect.void,
+    updateTask: (input) =>
+      Effect.sync(() => {
+        updatedTasks.push(input);
+        return {
+          taskId: input.taskId,
+          vmAgentId: input.vmAgentId,
+          title: "Digest",
+          prompt: "Summarize.",
+          completionCriteria: [],
+          status: input.status ?? ("draft" as const),
+          schedule: { kind: "interval" as const, everyMinutes: 1_440 },
+          nextRunAt: null,
+          createdBy: "agent" as const,
+          approvalState: input.approvalState ?? ("pending" as const),
+          notificationPolicy: "always" as const,
+          artifactId: null,
+          createdAt: iso,
+          updatedAt: iso,
+        };
+      }),
     createTask: (input) =>
       Effect.sync(() => {
         createdTasks.push(input);
@@ -130,6 +151,7 @@ const makeHarness = (existingAgents: ReadonlyArray<VmAgent> = [agent]) => {
     dispatched,
     createdAgents,
     createdTasks,
+    updatedTasks,
     deletedAgents,
     endedCallsFor,
     voices,
@@ -310,6 +332,33 @@ it.effect(
       assert.strictEqual(harness.createdTasks[0]?.activate, true);
       assert.strictEqual(harness.wakeCount(), 1);
     }),
+);
+
+it.effect("update_task activating an agent's draft approves it; pausing does not", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    yield* run(
+      handleAgentBuilder({
+        action: "update_task",
+        agentName: "Scout",
+        taskId: "draft-task",
+        taskStatus: "active",
+      }),
+      harness.layer,
+    );
+    yield* run(
+      handleAgentBuilder({
+        action: "update_task",
+        agentName: "Scout",
+        taskId: "draft-task",
+        taskStatus: "paused",
+      }),
+      harness.layer,
+    );
+    assert.strictEqual(harness.updatedTasks[0]?.approvalState, "approved");
+    assert.strictEqual(harness.updatedTasks[0]?.status, "active");
+    assert.isUndefined(harness.updatedTasks[1]?.approvalState);
+  }),
 );
 
 it.effect("delete_agent demands the exact name before destroying anything", () =>

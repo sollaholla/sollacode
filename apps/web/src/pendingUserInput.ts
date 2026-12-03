@@ -1,3 +1,4 @@
+import { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
 import type { UserInputQuestion } from "@t3tools/contracts";
 
 export interface PendingUserInputDraftAnswer {
@@ -117,6 +118,28 @@ export function buildPendingUserInputAnswers(
   }
 
   return answers;
+}
+
+export { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
+
+/**
+ * Adds the "Ask fewer questions" note to the last answer, once, so the agent
+ * reads it with the answers it asked for.
+ */
+export function withAskFewerQuestionsNote(
+  questions: ReadonlyArray<UserInputQuestion>,
+  answers: Record<string, string | string[]>,
+): Record<string, string | string[]> {
+  const last = questions.at(-1);
+  if (!last) return answers;
+  const answer = answers[last.id];
+  if (answer === undefined) return answers;
+  return {
+    ...answers,
+    [last.id]: Array.isArray(answer)
+      ? [...answer, ASK_FEWER_QUESTIONS_NOTE]
+      : `${answer}\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
+  };
 }
 
 export function countAnsweredPendingUserInputQuestions(

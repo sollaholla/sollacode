@@ -2361,5 +2361,135 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.notEqual(originMain.exitCode, 0);
       }),
     );
+
+    it.effect("discards tracked, staged, untracked, and renamed working tree files safely", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        // 1. Tracked modified file (both unstaged and staged)
+        yield* fs.writeFileString(path.join(cwd, "README.md"), "modified content\n");
+        yield* git(cwd, ["add", "README.md"]);
+        yield* driver.discardFile({ cwd, relativePath: "README.md" });
+        const readmeAfter = yield* fs.readFileString(path.join(cwd, "README.md"));
+        assert.equal(readmeAfter, "# test\n");
+
+        // 2. Newly staged file not in HEAD
+        yield* fs.writeFileString(path.join(cwd, "staged-new.txt"), "staged\n");
+        yield* git(cwd, ["add", "staged-new.txt"]);
+        yield* driver.discardFile({ cwd, relativePath: "staged-new.txt" });
+        assert.equal(yield* fs.exists(path.join(cwd, "staged-new.txt")), false);
+
+        // 3. Untracked file
+        yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "scratch\n");
+        yield* driver.discardFile({ cwd, relativePath: "untracked.txt" });
+        assert.equal(yield* fs.exists(path.join(cwd, "untracked.txt")), false);
+
+        // 4. Gitignored file must NOT be removed
+        yield* fs.writeFileString(path.join(cwd, ".gitignore"), "secret.env\n");
+        yield* fs.writeFileString(path.join(cwd, "secret.env"), "KEEP=1\n");
+        yield* driver.discardFile({ cwd, relativePath: "secret.env" });
+        assert.equal(yield* fs.exists(path.join(cwd, "secret.env")), true);
+
+        // 5. Renamed file restores previous path and removes new path
+        yield* git(cwd, ["mv", "README.md", "MOVED.md"]);
+        yield* driver.discardFile({ cwd, relativePath: "MOVED.md", previousPath: "README.md" });
+        assert.equal(yield* fs.exists(path.join(cwd, "MOVED.md")), false);
+        assert.equal(yield* fs.readFileString(path.join(cwd, "README.md")), "# test\n");
+
+        // 6. Path traversal, .git (including case variants), and invalid previousPath are rejected
+        const escapeExit = yield* Effect.exit(
+          driver.discardFile({ cwd, relativePath: "../outside.txt" }),
+        );
+        assert.equal(escapeExit._tag, "Failure");
+        const gitDirExit = yield* Effect.exit(
+          driver.discardFile({ cwd, relativePath: ".git/config" }),
+        );
+        assert.equal(gitDirExit._tag, "Failure");
+        const upperGitDirExit = yield* Effect.exit(
+          driver.discardFile({ cwd, relativePath: ".GIT/config" }),
+        );
+        assert.equal(upperGitDirExit._tag, "Failure");
+
+        // Atomic validation: invalid previousPath must not mutate relativePath first
+        yield* fs.writeFileString(path.join(cwd, "README.md"), "keep-me\n");
+        const badPrevExit = yield* Effect.exit(
+          driver.discardFile({ cwd, relativePath: "README.md", previousPath: "../escape.txt" }),
+        );
+        assert.equal(badPrevExit._tag, "Failure");
+        assert.equal(yield* fs.readFileString(path.join(cwd, "README.md")), "keep-me\n");
+        yield* driver.discardFile({ cwd, relativePath: "README.md" });
+
+        // 7. Pathspec wildcards must NOT mass-delete, and literal [id] filenames work
+        yield* fs.makeDirectory(path.join(cwd, "src/routes"), { recursive: true });
+        yield* fs.writeFileString(path.join(cwd, "src/routes/[id].tsx"), "v1\n");
+        yield* fs.writeFileString(path.join(cwd, "src/routes/i.tsx"), "i-v1\n");
+        yield* git(cwd, ["add", "src/routes/[id].tsx", "src/routes/i.tsx"]);
+        yield* git(cwd, ["commit", "-m", "add bracket route"]);
+        yield* fs.writeFileString(path.join(cwd, "src/routes/[id].tsx"), "v2\n");
+        yield* fs.writeFileString(path.join(cwd, "src/routes/i.tsx"), "i-v2\n");
+        // Wildcard '*' must not delete anything
+        yield* driver.discardFile({ cwd, relativePath: "*" });
+        assert.equal(yield* fs.readFileString(path.join(cwd, "src/routes/i.tsx")), "i-v2\n");
+        // Literal [id].tsx reverts ONLY [id].tsx, not i.tsx
+        yield* driver.discardFile({ cwd, relativePath: "src/routes/[id].tsx" });
+        assert.equal(yield* fs.readFileString(path.join(cwd, "src/routes/[id].tsx")), "v1\n");
+        assert.equal(yield* fs.readFileString(path.join(cwd, "src/routes/i.tsx")), "i-v2\n");
+        yield* driver.discardFile({ cwd, relativePath: "src/routes/i.tsx" });
+
+        // 8. Directory targets are rejected
+        const dirExit = yield* Effect.exit(driver.discardFile({ cwd, relativePath: "src" }));
+        assert.equal(dirExit._tag, "Failure");
+
+        // 9. Untracked file inside untracked subdirectory + non-ASCII/spaced filename
+        yield* fs.makeDirectory(path.join(cwd, "fresh-dir/nested"), { recursive: true });
+        yield* fs.writeFileString(path.join(cwd, "fresh-dir/nested/café notes.txt"), "scratch\n");
+        yield* driver.discardFile({ cwd, relativePath: "fresh-dir/nested/café notes.txt" });
+        assert.equal(yield* fs.exists(path.join(cwd, "fresh-dir/nested/café notes.txt")), false);
+
+        // 10. Symlinked parent directory escaping repoRoot is rejected
+        const outsideDir = yield* makeTmpDir();
+        yield* fs.writeFileString(path.join(outsideDir, "victim.txt"), "do-not-delete\n");
+        yield* fs.symlink(outsideDir, path.join(cwd, "escape-link"));
+        const symlinkEscapeExit = yield* Effect.exit(
+          driver.discardFile({ cwd, relativePath: "escape-link/victim.txt" }),
+        );
+        assert.equal(symlinkEscapeExit._tag, "Failure");
+        assert.equal(yield* fs.exists(path.join(outsideDir, "victim.txt")), true);
+
+        // 11. Subdirectory cwd: getReviewDiffPreview emits repoRoot-relative paths,
+        // and discardFile confines targets to input.cwd
+        const subDir = path.join(cwd, "packages/app");
+        yield* fs.makeDirectory(subDir, { recursive: true });
+        yield* fs.writeFileString(path.join(subDir, "notes.txt"), "sub-untracked\n");
+        const subPreview = yield* driver.getReviewDiffPreview({ cwd: subDir });
+        const workingTreeSource = subPreview.sources.find((s) => s.kind === "working-tree");
+        assert.isTrue(workingTreeSource?.diff.includes("packages/app/notes.txt") ?? false);
+        // Attempting to discard a root-level file from packages/app cwd is rejected
+        yield* fs.writeFileString(path.join(cwd, "README.md"), "root-change\n");
+        const outsideSubExit = yield* Effect.exit(
+          driver.discardFile({ cwd: subDir, relativePath: "README.md" }),
+        );
+        assert.equal(outsideSubExit._tag, "Failure");
+        assert.equal(yield* fs.readFileString(path.join(cwd, "README.md")), "root-change\n");
+        // Discarding within subDir succeeds
+        yield* driver.discardFile({ cwd: subDir, relativePath: "packages/app/notes.txt" });
+        assert.equal(yield* fs.exists(path.join(subDir, "notes.txt")), false);
+
+        // 12. Unborn HEAD repo: staged and untracked discard work without HEAD
+        const unbornCwd = yield* makeTmpDir();
+        yield* git(unbornCwd, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(unbornCwd, "staged.txt"), "new\n");
+        yield* git(unbornCwd, ["add", "staged.txt"]);
+        yield* fs.writeFileString(path.join(unbornCwd, "loose.txt"), "loose\n");
+        yield* driver.discardFile({ cwd: unbornCwd, relativePath: "staged.txt" });
+        yield* driver.discardFile({ cwd: unbornCwd, relativePath: "loose.txt" });
+        assert.equal(yield* fs.exists(path.join(unbornCwd, "staged.txt")), false);
+        assert.equal(yield* fs.exists(path.join(unbornCwd, "loose.txt")), false);
+      }),
+    );
   });
 });

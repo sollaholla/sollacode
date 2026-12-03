@@ -26,9 +26,28 @@ import {
 } from "lucide-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { useSidebar } from "../ui/sidebar";
+import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
 
-import { useClientSettings } from "../../hooks/useSettings";
+import { useClientSettings, useSidebarV2Enabled } from "../../hooks/useSettings";
+import { useScrollResilientRowPress } from "../../hooks/useScrollResilientRowPress";
+import { useTouchLongPress } from "../../hooks/useTouchLongPress";
+import { environmentServerConfigsAtom } from "../../state/server";
+import {
+  buildSingleThreadReadMenuItems,
+  collectCompletedCheckmarkTargets,
+  hasAgentThreadCompletedCheckmark,
+  resolveThreadReadVisitedAt,
+} from "../sidebarReadState";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUiStateStore } from "../../uiStateStore";
 import { toastManager } from "../ui/toast";
@@ -46,6 +65,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 import { cn } from "../../lib/utils";
 import { SidebarMenuButton } from "../ui/sidebar";
+import { Collapsible, CollapsiblePanel } from "../ui/collapsible";
+import { SIDEBAR_SECTION_PANEL_CLASS_NAME } from "../sidebar/sidebarSectionPanel";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useOnScreenKeyboard } from "../../hooks/useOnScreenKeyboard";
 import { useSidebarRowSwipe } from "../useSidebarRowSwipe";
@@ -72,6 +93,7 @@ import {
 import { shouldSendAgentDesktopNotification } from "./agentNotifications";
 import { isAgentCallPhaseOpen } from "../../agentCall/agentCallLogic";
 import { useAgentCallContext } from "../../agentCall/AgentCallProvider";
+import { useConnectionLossShown } from "../../hooks/useConnectionLossShown";
 
 const AGENT_SECTION_BODY_ID = "agent-stack-sections";
 
@@ -142,14 +164,22 @@ export function resolveAgentBuilderButtonStatus(
  */
 function useOpenAgentBuilder() {
   const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebar();
   const builderOpen = useAtomCommand(vmAgentEnvironment.builderOpen, { reportFailure: false });
   return useCallback(
     (environmentId: EnvironmentId) => {
       void builderOpen({ environmentId, input: {} }).then((result) => {
         if (result._tag === "Success") {
-          void router.navigate({
-            to: "/$environmentId/$threadId",
-            params: { environmentId, threadId: result.value.threadId },
+          navigateAfterMobileSidebarClose({
+            isMobile,
+            closeMobileSidebar: () => setOpenMobile(false),
+            startTransition,
+            navigate: () => {
+              void router.navigate({
+                to: "/$environmentId/$threadId",
+                params: { environmentId, threadId: result.value.threadId },
+              });
+            },
           });
           return;
         }
@@ -159,7 +189,7 @@ function useOpenAgentBuilder() {
         });
       });
     },
-    [builderOpen, router],
+    [builderOpen, isMobile, router, setOpenMobile],
   );
 }
 
@@ -234,11 +264,16 @@ export function AgentStackSidebarEntry() {
             />
           ))
         : null}
-      <div className="mt-1 flex min-w-0 flex-col gap-1" data-agent-environment-list>
+      <Collapsible
+        open={expanded}
+        className="mt-1 flex min-w-0 flex-col gap-1"
+        data-agent-environment-list
+      >
         {/* The add control belongs on this row, beside the section it adds to —
           not on a row of its own below it. It cannot go inside the toggle
           (nesting a button in a button), so the two share a flex row. */}
-        <div className="flex min-w-0 items-center gap-1 pr-1">
+        {/* pr-0.5 centres the 28px buttons on the 32px action buttons above. */}
+        <div className="flex min-w-0 items-center gap-1 pr-0.5">
           <button
             type="button"
             onClick={() => setExpanded(!expanded)}
@@ -270,9 +305,11 @@ export function AgentStackSidebarEntry() {
         </div>
         {/* Collapsed drops the sections entirely rather than hiding them: each one
           holds a live agent-registry subscription per host, and a closed section
-          has no reason to keep streaming. */}
-        {expanded ? (
-          <div id={AGENT_SECTION_BODY_ID} className="flex min-w-0 flex-col gap-1">
+          has no reason to keep streaming. The panel unmounts them once it has
+          finished closing. Clipping only vertically keeps a row's focus ring
+          whole at the sides. */}
+        <CollapsiblePanel id={AGENT_SECTION_BODY_ID} className={SIDEBAR_SECTION_PANEL_CLASS_NAME}>
+          <div className="flex min-w-0 flex-col gap-1">
             {orderedEnvironments.map((environment) => (
               <AgentEnvironmentSection
                 key={environment.environmentId}
@@ -287,8 +324,8 @@ export function AgentStackSidebarEntry() {
               />
             ))}
           </div>
-        ) : null}
-      </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </>
   );
 }
@@ -409,7 +446,9 @@ function AgentSidebarRow(props: {
     agent.threadId ? { environmentId: props.environmentId, threadId: agent.threadId } : null,
   );
   const rowEnvironment = useEnvironment(props.environmentId);
-  const environmentUnreachable = rowEnvironment?.connection.phase !== "connected";
+  // Display only: a brief reconnect does not flash the row as unreachable.
+  const connectionLossShown = useConnectionLossShown(rowEnvironment?.connection);
+  const environmentUnreachable = rowEnvironment == null || connectionLossShown;
   const presence = agentPresence(agent.status);
   // An agent delegates its real work to side chats, and its own chat thread
   // sits "ready" while they run — so reading only its own shell lit nothing at
@@ -418,17 +457,27 @@ function AgentSidebarRow(props: {
   // not, which is what "agent side-chats should show the working icon just
   // like normal working does" is asking for.
   const threadShells = useThreadShells();
+  const sidebarV2Enabled = useSidebarV2Enabled();
+  const autoSettleAfterDays = useClientSettings((settings) => settings.sidebarAutoSettleAfterDays);
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
+  const markThreadsVisited = useUiStateStore((state) => state.markThreadsVisited);
+  const markThreadUnread = useUiStateStore((state) => state.markThreadUnread);
   const startupResumePendingByThreadKey = useStartupResumeStore(
     (state) => state.pendingStartedAtByThreadKey,
+  );
+  const workingSideChatsByParent = useMemo(
+    () => deriveWorkingSideChatsByParent(threadShells, startupResumePendingByThreadKey),
+    [startupResumePendingByThreadKey, threadShells],
   );
   const sideChatActivity = useMemo(() => {
     if (!agent.threadId) return null;
     return (
-      deriveWorkingSideChatsByParent(threadShells, startupResumePendingByThreadKey).get(
+      workingSideChatsByParent.get(
         sideChatParentActivityKey(props.environmentId, agent.threadId),
       ) ?? null
     );
-  }, [agent.threadId, props.environmentId, startupResumePendingByThreadKey, threadShells]);
+  }, [agent.threadId, props.environmentId, workingSideChatsByParent]);
   const ownStatus =
     threadShell === null
       ? null
@@ -448,19 +497,21 @@ function AgentSidebarRow(props: {
   // "Done" on the same terms as a thread row: a turn that finished after the
   // last time this conversation was opened. Same store, same helper, so an
   // agent and its thread can never disagree about having finished.
-  const lastVisitedAt = useUiStateStore((state) =>
+  const agentThreadKey =
     agent.threadId === null
-      ? undefined
-      : state.threadLastVisitedAtById[
-          scopedThreadKey({ environmentId: props.environmentId, threadId: agent.threadId })
-        ],
+      ? null
+      : scopedThreadKey({ environmentId: props.environmentId, threadId: agent.threadId });
+  const lastVisitedAt = useUiStateStore((state) =>
+    agentThreadKey === null ? undefined : state.threadLastVisitedAtById[agentThreadKey],
   );
   const done =
-    !working &&
-    !needsApproval &&
-    !needsInput &&
     threadShell !== null &&
-    hasUnseenCompletion({ ...threadShell, ...(lastVisitedAt ? { lastVisitedAt } : {}) });
+    hasAgentThreadCompletedCheckmark({
+      thread: threadShell,
+      lastVisitedAt,
+      hasWorkingSideChat: sideChatActivity !== null,
+      environmentUnreachable,
+    });
   const resolveAction = useCallback(
     (direction: SidebarSwipeDirection) => (direction === "right" ? "delete" : null),
     [],
@@ -470,7 +521,112 @@ function AgentSidebarRow(props: {
     resolveAction,
     onCommit: onRequestDelete,
   });
+  const openContextMenu = useCallback(
+    (position: { x: number; y: number }) => {
+      const api = readLocalApi();
+      if (!api) return;
+      const allCompletedTargets = collectCompletedCheckmarkTargets({
+        threads: threadShells,
+        threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+        workingSideChatsByParent,
+        startupResumePendingByThreadKey,
+        sidebarV2Enabled,
+        includeAgents: true,
+        serverConfigs,
+        autoSettleAfterDays,
+      });
+      const readMenuItems = buildSingleThreadReadMenuItems({
+        isTargetCompleted: done,
+        hasAnyCompleted: done || allCompletedTargets.length > 0,
+        includeMarkUnread: Boolean(agentThreadKey && threadShell?.latestTurn?.completedAt),
+      });
+      void api.contextMenu
+        .show([...readMenuItems, { id: "rename", label: "Rename agent…" }], position)
+        .then((selected) => {
+          if (selected === "mark-read" && agentThreadKey && threadShell) {
+            markThreadVisited(agentThreadKey, resolveThreadReadVisitedAt(threadShell));
+            return;
+          }
+          if (selected === "mark-unread" && agentThreadKey && threadShell) {
+            markThreadUnread(agentThreadKey, threadShell.latestTurn?.completedAt);
+            return;
+          }
+          if (selected === "mark-all-read") {
+            const entries =
+              done &&
+              agentThreadKey &&
+              threadShell &&
+              !allCompletedTargets.some((entry) => entry.threadId === agentThreadKey)
+                ? [
+                    ...allCompletedTargets,
+                    {
+                      threadId: agentThreadKey,
+                      visitedAt: resolveThreadReadVisitedAt(threadShell),
+                    },
+                  ]
+                : allCompletedTargets;
+            markThreadsVisited(entries);
+            return;
+          }
+          if (selected === "rename") props.onRequestRename();
+        })
+        .catch(() => undefined);
+    },
+    [
+      agentThreadKey,
+      autoSettleAfterDays,
+      done,
+      markThreadUnread,
+      markThreadVisited,
+      markThreadsVisited,
+      props,
+      serverConfigs,
+      sidebarV2Enabled,
+      startupResumePendingByThreadKey,
+      threadShell,
+      threadShells,
+      workingSideChatsByParent,
+    ],
+  );
   const { consumeSuppressedClick } = swipe;
+  const scrollResilientPress = useScrollResilientRowPress({
+    shouldSuppressFallback: () => consumeSuppressedClick(),
+    onFallbackActivate: () => props.onOpen(),
+  });
+  const longPress = useTouchLongPress((point) => {
+    swipe.cancel();
+    scrollResilientPress.cancel();
+    openContextMenu(point);
+  });
+  const handleRowPointerDown = useCallback(
+    (event: ReactPointerEvent) => {
+      swipe.handlers.onPointerDown(event);
+      scrollResilientPress.onPointerDown(event);
+      longPress.onPointerDown(event);
+    },
+    [longPress, scrollResilientPress, swipe.handlers],
+  );
+  const handleRowPointerMove = useCallback(
+    (event: ReactPointerEvent) => {
+      longPress.onPointerMove(event);
+      swipe.handlers.onPointerMove(event);
+    },
+    [longPress, swipe.handlers],
+  );
+  const handleRowPointerUp = useCallback(
+    (event: ReactPointerEvent) => {
+      longPress.onPointerUp();
+      swipe.handlers.onPointerUp(event);
+    },
+    [longPress, swipe.handlers],
+  );
+  const handleRowPointerCancel = useCallback(
+    (event: ReactPointerEvent) => {
+      longPress.onPointerCancel();
+      swipe.handlers.onPointerCancel(event);
+    },
+    [longPress, swipe.handlers],
+  );
   // This device's call with the agent, shown on its row wherever the person
   // goes in the app; tapping it brings the call screen back.
   const agentCalls = useAgentCallContext();
@@ -481,11 +637,15 @@ function AgentSidebarRow(props: {
     activeCall.environmentId === props.environmentId &&
     activeCall.agent.vmAgentId === agent.vmAgentId;
   const returnToCall = () => agentCalls?.setMinimised(false);
-  const handleOpen = useCallback(() => {
-    // A row that slid must not also open the agent it slid.
-    if (consumeSuppressedClick()) return;
-    props.onOpen();
-  }, [consumeSuppressedClick, props]);
+  const handleOpen = useCallback(
+    (event: React.MouseEvent) => {
+      if (scrollResilientPress.consumeNativeClick(event)) return;
+      // A row that slid must not also open the agent it slid.
+      if (consumeSuppressedClick()) return;
+      props.onOpen();
+    },
+    [consumeSuppressedClick, props, scrollResilientPress],
+  );
 
   return (
     <div className="relative overflow-x-clip">
@@ -506,6 +666,7 @@ function AgentSidebarRow(props: {
         type="button"
         isActive={props.isActive}
         onClick={handleOpen}
+        onClickCapture={longPress.onClickCapture}
         onKeyDown={(event) => {
           if (event.key === "F2" && event.target === event.currentTarget) {
             event.preventDefault();
@@ -514,23 +675,15 @@ function AgentSidebarRow(props: {
         }}
         onContextMenu={(event) => {
           event.preventDefault();
-          const api = readLocalApi();
-          if (!api) return;
-          void api.contextMenu
-            .show([{ id: "rename", label: "Rename agent…" }], {
-              x: event.clientX,
-              y: event.clientY,
-            })
-            .then((selected) => {
-              if (selected === "rename") props.onRequestRename();
-            })
-            .catch(() => undefined);
+          scrollResilientPress.cancel();
+          if (longPress.claimContextMenu()) return;
+          openContextMenu({ x: event.clientX, y: event.clientY });
         }}
         aria-label={`Open ${agent.name} on ${props.environmentLabel}, ${presence.description}${onCall ? ", on a call" : ""}${needsApproval ? ", waiting for your approval" : needsInput ? ", waiting for your input" : ""}${props.unreadNotifications > 0 ? `, ${props.unreadNotifications} unread ${props.unreadNotifications === 1 ? "alert" : "alerts"}` : ""}`}
         data-testid="agent-sidebar-entry"
         className={cn(
           // A hopping character rises past this short row; the name truncates on its own.
-          "group/agent-row overflow-visible",
+          "group/agent-row overflow-visible select-none [-webkit-touch-callout:none]",
           usesTouch && "touch-pan-y",
           !swipe.state.dragging && swipe.state.offset === 0 && "transition-transform duration-200",
         )}
@@ -539,7 +692,10 @@ function AgentSidebarRow(props: {
             ? undefined
             : { transform: `translateX(${swipe.state.offset}px)` }
         }
-        {...swipe.handlers}
+        onPointerDown={handleRowPointerDown}
+        onPointerMove={handleRowPointerMove}
+        onPointerUp={handleRowPointerUp}
+        onPointerCancel={handleRowPointerCancel}
       >
         <AgentGlyph
           agentId={agent.vmAgentId}
@@ -549,6 +705,7 @@ function AgentSidebarRow(props: {
             status,
             done,
             lastTurnFailed: threadShell?.latestTurn?.state === "error",
+            onCall,
           })}
         />
         <span className="flex-1 truncate text-left">{agent.name}</span>
@@ -654,10 +811,7 @@ function AgentSidebarRow(props: {
         <span
           aria-hidden="true"
           title={presence.description}
-          className={cn(
-            "flex shrink-0 items-center justify-center",
-            !usesTouch && "-mr-0.5 size-5",
-          )}
+          className={cn("flex shrink-0 items-center justify-center", !usesTouch && "-mr-1 size-5")}
         >
           <span
             className={cn(
@@ -676,7 +830,7 @@ function AgentSidebarRow(props: {
             aria-disabled={props.powerBusy || undefined}
             title={agentPowerTitle(agent)}
             className={cn(
-              "-mr-0.5 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+              "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
               agent.status !== "running" && "text-gold-700 dark:text-gold-300",
               props.powerBusy && "animate-pulse",
               usesTouch
@@ -705,7 +859,7 @@ function AgentSidebarRow(props: {
           aria-label={`Rename ${agent.name}`}
           title={`Rename ${agent.name}`}
           className={cn(
-            "-mr-0.5 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
             usesTouch
               ? "sr-only"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
@@ -740,7 +894,7 @@ function AgentSidebarRow(props: {
           aria-label={`Delete ${agent.name}`}
           title={`Delete ${agent.name}`}
           className={cn(
-            "-mr-0.5 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive",
+            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive",
             usesTouch
               ? "sr-only"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
@@ -836,6 +990,7 @@ function BuildAgentButton(props: {
     threadId: AGENT_BUILDER_THREAD_ID,
   });
   const environment = useEnvironment(props.environmentId);
+  const connectionLossShown = useConnectionLossShown(environment?.connection);
   const lastVisitedAt = useUiStateStore(
     (state) =>
       state.threadLastVisitedAtById[
@@ -849,7 +1004,7 @@ function BuildAgentButton(props: {
     threadShell === null
       ? null
       : { ...threadShell, ...(lastVisitedAt === undefined ? {} : { lastVisitedAt }) },
-    environment !== null && environment.connection.phase !== "connected",
+    environment !== null && connectionLossShown,
   );
   const presentation = status === null ? null : AGENT_BUILDER_BUTTON_STATUS_PRESENTATION[status];
   const accessibleLabel =
@@ -959,6 +1114,7 @@ function AgentEnvironmentSection(props: {
   // invitation. The choice is made while closed and held while open, so the
   // new agent landing in the registry doesn't swap the intro out mid-celebration.
   const isLocalHost = props.environmentId === usePrimaryEnvironmentId();
+  const { isMobile, setOpenMobile } = useSidebar();
   const noAgents = isLocalHost && snapshot !== null && agents.length === 0;
   const [createWithIntro, setCreateWithIntro] = useState(noAgents);
   if (!props.createOpen && createWithIntro !== noAgents) setCreateWithIntro(noAgents);
@@ -987,7 +1143,7 @@ function AgentEnvironmentSection(props: {
           button — a band of empty sidebar between the section header and the
           first agent. The header carries the button in that case. */}
       {props.showEnvironmentLabel ? (
-        <div className="flex min-w-0 items-center justify-between gap-1 pr-1">
+        <div className="flex min-w-0 items-center justify-between gap-1 pr-0.5">
           <button
             type="button"
             onClick={() => setEnvironmentCollapsed(props.environmentId, !foldedPreference)}
@@ -1027,7 +1183,11 @@ function AgentEnvironmentSection(props: {
         {folded ? null : agents.length === 0 && notice === "empty" ? (
           isLocalHost ? (
             <MeetAgentsButton onClick={() => props.onCreateOpenChange(true)} />
-          ) : null
+          ) : (
+            <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
+              No agents.
+            </p>
+          )
         ) : !folded && agents.length === 0 && notice !== null && notice !== "stale" ? (
           <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
             {agentRegistryNoticeCopy(notice)}
@@ -1052,11 +1212,18 @@ function AgentEnvironmentSection(props: {
                   agent.vmAgentId === activeAgentId && props.environmentId === activeEnvironmentId
                 }
                 onOpen={() =>
-                  void router.navigate({
-                    to: "/agents/$environmentId/$agentId",
-                    params: {
-                      environmentId: props.environmentId,
-                      agentId: agent.vmAgentId,
+                  navigateAfterMobileSidebarClose({
+                    isMobile,
+                    closeMobileSidebar: () => setOpenMobile(false),
+                    startTransition,
+                    navigate: () => {
+                      void router.navigate({
+                        to: "/agents/$environmentId/$agentId",
+                        params: {
+                          environmentId: props.environmentId,
+                          agentId: agent.vmAgentId,
+                        },
+                      });
                     },
                   })
                 }

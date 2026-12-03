@@ -35,6 +35,9 @@ export function formatProviderSkillInstallSource(
   if (normalizedScope === "system") {
     return "System";
   }
+  if (normalizedScope === "solla") {
+    return "Solla";
+  }
   if (
     normalizedScope === "project" ||
     normalizedScope === "workspace" ||

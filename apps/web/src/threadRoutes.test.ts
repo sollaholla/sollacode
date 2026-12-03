@@ -8,6 +8,8 @@ import {
   buildThreadRouteParams,
   canonicalizeOrchestratorThreadRef,
   resolveActiveThreadRouteRef,
+  resolveAgentRouteParams,
+  resolveArtifactRouteNavigation,
   resolveThreadRouteRenderState,
   resolveThreadRouteRef,
   resolveThreadRouteTarget,
@@ -180,5 +182,81 @@ describe("threadRoutes", () => {
         draftThreadExists: false,
       }),
     ).toBe("missing");
+  });
+
+  it("resolves agent route params with explicit or primary environment fallback", () => {
+    const primaryEnvironmentId = EnvironmentId.make("env-primary");
+    expect(
+      resolveAgentRouteParams(
+        { environmentId: "env-remote", agentId: "agent-1" },
+        primaryEnvironmentId,
+      ),
+    ).toEqual({
+      environmentId: EnvironmentId.make("env-remote"),
+      agentId: "agent-1",
+    });
+    expect(resolveAgentRouteParams({ agentId: "agent-1" }, primaryEnvironmentId)).toEqual({
+      environmentId: primaryEnvironmentId,
+      agentId: "agent-1",
+    });
+    expect(resolveAgentRouteParams({ agentId: "agent-1" }, null)).toBeNull();
+    expect(
+      resolveAgentRouteParams({ environmentId: "env-remote" }, primaryEnvironmentId),
+    ).toBeNull();
+  });
+
+  it("keeps artifact query syncing on the agent route when viewing an agent surface", () => {
+    const routeThreadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
+
+    expect(
+      resolveArtifactRouteNavigation({
+        agentSurfaces: true,
+        agentId: "agent-1",
+        routeThreadRef,
+        artifactId: "artifact-42",
+      }),
+    ).toEqual({
+      to: "/agents/$environmentId/$agentId",
+      params: { environmentId: EnvironmentId.make("env-1"), agentId: "agent-1" },
+      search: { artifact: "artifact-42" },
+      replace: true,
+    });
+
+    expect(
+      resolveArtifactRouteNavigation({
+        agentSurfaces: true,
+        agentId: "agent-1",
+        routeThreadRef,
+        artifactId: null,
+      }),
+    ).toEqual({
+      to: "/agents/$environmentId/$agentId",
+      params: { environmentId: EnvironmentId.make("env-1"), agentId: "agent-1" },
+      search: {},
+      replace: true,
+    });
+
+    expect(
+      resolveArtifactRouteNavigation({
+        agentSurfaces: true,
+        agentId: null,
+        routeThreadRef,
+        artifactId: "artifact-42",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveArtifactRouteNavigation({
+        agentSurfaces: false,
+        agentId: null,
+        routeThreadRef,
+        artifactId: "artifact-42",
+      }),
+    ).toEqual({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("thread-1") },
+      search: { artifact: "artifact-42" },
+      replace: true,
+    });
   });
 });

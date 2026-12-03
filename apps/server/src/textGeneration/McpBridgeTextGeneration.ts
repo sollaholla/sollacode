@@ -10,6 +10,9 @@ import type * as TextGeneration from "./TextGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildFollowUpSuggestionPrompt,
+  buildMessageSummaryPrompt,
+  buildProviderHandoffPrompt,
   buildPlanRefreshPrompt,
   buildVoiceTranscriptCorrectionPrompt,
   buildPrContentPrompt,
@@ -20,6 +23,9 @@ import {
   sanitizeCommitSubject,
   sanitizePlanRefreshSteps,
   sanitizeCorrectedVoiceTranscript,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
+  sanitizeProviderHandoffPrompt,
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./TextGenerationUtils.ts";
@@ -31,7 +37,10 @@ type Operation =
   | "generateThreadTitle"
   | "generatePlanRefresh"
   | "correctVoiceTranscript"
-  | "generateVmAgentTaskPrompt";
+  | "generateVmAgentTaskPrompt"
+  | "generateFollowUpSuggestion"
+  | "generateMessageSummary"
+  | "generateProviderHandoff";
 
 function errorDetail(cause: unknown): string {
   return cause instanceof Error && cause.message.trim().length > 0 ? cause.message : String(cause);
@@ -236,6 +245,45 @@ export function makeMcpBridgeTextGeneration(
           outputSchema,
           modelSelection: input.modelSelection,
         });
+      },
+    ),
+    generateFollowUpSuggestion: Effect.fn("McpBridgeTextGeneration.generateFollowUpSuggestion")(
+      function* (input) {
+        const { prompt, outputSchema } = buildFollowUpSuggestionPrompt(input);
+        const generated = yield* runJson({
+          operation: "generateFollowUpSuggestion",
+          cwd: input.cwd,
+          prompt,
+          outputSchema,
+          modelSelection: input.modelSelection,
+        });
+        return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
+      },
+    ),
+    generateMessageSummary: Effect.fn("McpBridgeTextGeneration.generateMessageSummary")(
+      function* (input) {
+        const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
+        const generated = yield* runJson({
+          operation: "generateMessageSummary",
+          cwd: input.cwd,
+          prompt,
+          outputSchema,
+          modelSelection: input.modelSelection,
+        });
+        return { summary: sanitizeMessageSummary(generated.summary) };
+      },
+    ),
+    generateProviderHandoff: Effect.fn("McpBridgeTextGeneration.generateProviderHandoff")(
+      function* (input) {
+        const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
+        const generated = yield* runJson({
+          operation: "generateProviderHandoff",
+          cwd: input.cwd,
+          prompt,
+          outputSchema,
+          modelSelection: input.modelSelection,
+        });
+        return { handoffPrompt: sanitizeProviderHandoffPrompt(generated.handoffPrompt) };
       },
     ),
   } satisfies TextGeneration.TextGeneration["Service"];

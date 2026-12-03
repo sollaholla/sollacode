@@ -42,17 +42,23 @@ export function wasSideChatPromotedHere(environmentId: string, threadId: string)
 interface SideChatActivityThread {
   readonly id: string;
   readonly environmentId: string;
-  readonly isSideChat?: boolean;
-  readonly sideChatParentThreadId?: string | null;
+  readonly title?: string | undefined;
+  readonly isSideChat?: boolean | undefined;
+  readonly sideChatParentThreadId?: string | null | undefined;
   readonly archivedAt: string | null;
   readonly updatedAt: string;
+  readonly latestUserMessageAt?: string | null | undefined;
+  readonly latestToolSummary?: string | null | undefined;
   readonly latestTurn: {
     readonly requestedAt: string;
     readonly startedAt: string | null;
   } | null;
+  readonly modelSelection?: { readonly instanceId: string } | null | undefined;
   readonly session: {
     readonly status: string;
     readonly updatedAt: string;
+    readonly providerInstanceId?: string | null | undefined;
+    readonly providerName?: string | null | undefined;
   } | null;
   /** Server-reported queued work; absent on shells from older servers. */
   readonly pendingWork?:
@@ -65,10 +71,23 @@ interface SideChatActivityThread {
     | undefined;
 }
 
+export const MAX_RECENT_WORKING_SIDE_CHATS = 3;
+
+export interface WorkingSideChatRequestSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly latestToolSummary: string | null;
+  readonly activityAt: string | null;
+  readonly providerInstanceId: string | null;
+  readonly providerName: string | null;
+}
+
 export interface WorkingSideChatActivity {
   readonly count: number;
   readonly threadIds: readonly string[];
   readonly startedAt: string | null;
+  /** Up to the 3 most recent working side-chat requests, newest first. */
+  readonly recentRequests: readonly WorkingSideChatRequestSummary[];
 }
 
 export function sideChatParentActivityKey(environmentId: string, parentThreadId: string): string {
@@ -108,7 +127,12 @@ export function deriveWorkingSideChatsByParent(
 ): ReadonlyMap<string, WorkingSideChatActivity> {
   const mutable = new Map<
     string,
-    { count: number; threadIds: string[]; startedAt: string | null }
+    {
+      count: number;
+      threadIds: string[];
+      startedAt: string | null;
+      requests: WorkingSideChatRequestSummary[];
+    }
   >();
   for (const thread of threads) {
     const parentThreadId = thread.sideChatParentThreadId;
@@ -140,13 +164,37 @@ export function deriveWorkingSideChatsByParent(
       ]
         .filter((value): value is string => value !== null && !Number.isNaN(Date.parse(value)))
         .toSorted((left, right) => Date.parse(left) - Date.parse(right))[0] ?? null;
+    const activityAt = firstValidIso(
+      thread.latestTurn?.requestedAt,
+      thread.latestUserMessageAt,
+      thread.latestTurn?.startedAt,
+      pendingStartedAt,
+      serverPendingWork ? (thread.pendingWork?.since ?? null) : null,
+      thread.session?.updatedAt,
+      thread.updatedAt,
+    );
+    const requestSummary: WorkingSideChatRequestSummary = {
+      id: thread.id,
+      title: sideChatDisplayTitle(thread.title?.trim() || "Side chat"),
+      latestToolSummary: thread.latestToolSummary?.trim() || null,
+      activityAt,
+      providerInstanceId:
+        thread.session?.providerInstanceId ?? thread.modelSelection?.instanceId ?? null,
+      providerName: thread.session?.providerName ?? null,
+    };
     const existing = mutable.get(key);
     if (!existing) {
-      mutable.set(key, { count: 1, threadIds: [thread.id], startedAt });
+      mutable.set(key, {
+        count: 1,
+        threadIds: [thread.id],
+        startedAt,
+        requests: [requestSummary],
+      });
       continue;
     }
     existing.count += 1;
     existing.threadIds.push(thread.id);
+    existing.requests.push(requestSummary);
     if (
       startedAt !== null &&
       (existing.startedAt === null || Date.parse(startedAt) < Date.parse(existing.startedAt))
@@ -154,5 +202,24 @@ export function deriveWorkingSideChatsByParent(
       existing.startedAt = startedAt;
     }
   }
-  return mutable;
+  const result = new Map<string, WorkingSideChatActivity>();
+  for (const [key, entry] of mutable) {
+    const recentRequests = entry.requests
+      .toSorted((left, right) => {
+        const leftMs =
+          left.activityAt !== null ? Date.parse(left.activityAt) : Number.NEGATIVE_INFINITY;
+        const rightMs =
+          right.activityAt !== null ? Date.parse(right.activityAt) : Number.NEGATIVE_INFINITY;
+        if (leftMs !== rightMs) return rightMs - leftMs;
+        return right.id.localeCompare(left.id);
+      })
+      .slice(0, MAX_RECENT_WORKING_SIDE_CHATS);
+    result.set(key, {
+      count: entry.count,
+      threadIds: entry.threadIds,
+      startedAt: entry.startedAt,
+      recentRequests,
+    });
+  }
+  return result;
 }

@@ -1,3 +1,5 @@
+import { MESSAGE_ERASED_ACTIVITY_KIND, erasedMessageId } from "@t3tools/shared/messageErase";
+import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as O from "effect/Order";
@@ -159,12 +161,25 @@ export function applyThreadDetailEvent(
       };
 
     // ── Thread metadata ─────────────────────────────────────────────
-    case "thread.meta-updated":
+    case "thread.meta-updated": {
+      const nextPreviousTitles =
+        event.payload.previousTitles !== undefined
+          ? event.payload.previousTitles
+          : event.payload.title !== undefined
+            ? recordPreviousThreadTitle({
+                currentTitle: thread.title,
+                nextTitle: event.payload.title,
+                previousTitles: thread.previousTitles,
+              })
+            : thread.previousTitles;
       return {
         kind: "updated",
         thread: {
           ...thread,
           ...(event.payload.title !== undefined ? { title: event.payload.title } : {}),
+          ...(nextPreviousTitles !== undefined && nextPreviousTitles.length > 0
+            ? { previousTitles: nextPreviousTitles }
+            : {}),
           ...(event.payload.isSideChat !== undefined
             ? { isSideChat: event.payload.isSideChat }
             : {}),
@@ -181,6 +196,7 @@ export function applyThreadDetailEvent(
           updatedAt: event.payload.updatedAt,
         },
       };
+    }
 
     case "thread.runtime-mode-set":
       return {
@@ -263,6 +279,7 @@ export function applyThreadDetailEvent(
           ? { inputOrigin: event.payload.inputOrigin }
           : {}),
         ...(event.payload.voiceTranscript === true ? { voiceTranscript: true } : {}),
+        ...(event.payload.replyTo !== undefined ? { replyTo: event.payload.replyTo } : {}),
         ...(event.payload.attachments !== undefined
           ? { attachments: event.payload.attachments }
           : {}),
@@ -304,6 +321,7 @@ export function applyThreadDetailEvent(
                   ...(message.voiceTranscript === true || entry.voiceTranscript === true
                     ? { voiceTranscript: true }
                     : {}),
+                  ...(message.replyTo !== undefined ? { replyTo: message.replyTo } : {}),
                   ...(message.attachments !== undefined
                     ? { attachments: message.attachments }
                     : {}),
@@ -608,10 +626,20 @@ export function applyThreadDetailEvent(
         insertAt -= 1;
       }
       activities.splice(insertAt, 0, appended);
+      // A message the person erased leaves the chat with this marker.
+      const erased =
+        appended.kind === MESSAGE_ERASED_ACTIVITY_KIND ? erasedMessageId(appended.payload) : null;
 
       return {
         kind: "updated",
-        thread: { ...thread, activities, updatedAt: event.occurredAt },
+        thread: {
+          ...thread,
+          activities,
+          ...(erased !== null
+            ? { messages: thread.messages.filter((message) => message.id !== erased) }
+            : {}),
+          updatedAt: event.occurredAt,
+        },
       };
     }
 

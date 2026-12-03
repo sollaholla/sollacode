@@ -10,13 +10,15 @@ export function SettingsSection(props: {
   readonly card?: boolean;
 }) {
   return (
-    <View className="gap-2">
-      <Text className="px-2 text-sm font-t3-medium text-foreground-muted">{props.title}</Text>
+    <View className="gap-1.5">
+      <Text className="px-2 text-xs font-t3-bold uppercase tracking-[0.6px] text-foreground-muted">
+        {props.title}
+      </Text>
       <View
         className={
           props.card
-            ? "overflow-hidden rounded-[24px] border-continuous bg-card"
-            : "overflow-hidden rounded-[24px] border-continuous bg-card android:bg-transparent"
+            ? "overflow-hidden rounded-[20px] border border-border border-continuous bg-card"
+            : "overflow-hidden rounded-[20px] border border-border border-continuous bg-card android:border-transparent android:bg-transparent"
         }
       >
         {props.children}

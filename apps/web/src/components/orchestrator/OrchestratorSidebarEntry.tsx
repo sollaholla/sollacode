@@ -1,9 +1,10 @@
-import { useCallback } from "react";
+import { startTransition, useCallback } from "react";
 import { useParams, useRouter } from "@tanstack/react-router";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AudioLinesIcon, PhoneCallIcon, PhoneIcon } from "lucide-react";
 
-import { SidebarMenuButton } from "../ui/sidebar";
+import { SidebarMenuButton, useSidebar } from "../ui/sidebar";
+import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomValue } from "@effect/atom-react";
 
@@ -41,6 +42,7 @@ export function OrchestratorSidebarEntry({
   onNavigate?: (() => void) | undefined;
 }) {
   const router = useRouter();
+  const { isMobile, setOpenMobile } = useSidebar();
   const orchestrator = useOrchestratorThread();
   const voice = useOrchestratorSessionContext();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -52,19 +54,39 @@ export function OrchestratorSidebarEntry({
     select: (params) => resolveThreadRouteTarget(params),
   });
 
+  const closeSidebarIfMobile = useCallback(() => {
+    if (onNavigate) {
+      onNavigate();
+    } else if (isMobile) {
+      setOpenMobile(false);
+    }
+  }, [isMobile, onNavigate, setOpenMobile]);
+
   const handleClick = useCallback(() => {
     if (!orchestrator) return;
-    onNavigate?.();
-    void router.navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(orchestrator.ref),
+    navigateAfterMobileSidebarClose({
+      isMobile: isMobile || onNavigate !== undefined,
+      closeMobileSidebar: closeSidebarIfMobile,
+      startTransition,
+      navigate: () => {
+        void router.navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(orchestrator.ref),
+        });
+      },
     });
-  }, [onNavigate, orchestrator, router]);
+  }, [closeSidebarIfMobile, isMobile, onNavigate, orchestrator, router]);
 
   const handleSetUpVoice = useCallback(() => {
-    onNavigate?.();
-    void router.navigate({ to: "/settings/orchestrator" });
-  }, [onNavigate, router]);
+    navigateAfterMobileSidebarClose({
+      isMobile: isMobile || onNavigate !== undefined,
+      closeMobileSidebar: closeSidebarIfMobile,
+      startTransition,
+      navigate: () => {
+        void router.navigate({ to: "/settings/orchestrator" });
+      },
+    });
+  }, [closeSidebarIfMobile, isMobile, onNavigate, router]);
 
   // Render nothing until an environment has bootstrapped its shell — a dead row
   // that navigates nowhere is worse than no row.

@@ -310,6 +310,9 @@ function createTextGeneration(
         completionCriteria: [],
         notificationPolicy: "always",
       }),
+    generateFollowUpSuggestion: () => Effect.succeed({ suggestion: "" }),
+    generateMessageSummary: () => Effect.succeed({ summary: "" }),
+    generateProviderHandoff: () => Effect.succeed({ handoffPrompt: "" }),
     ...overrides,
   };
 
@@ -386,6 +389,39 @@ function createTextGeneration(
           (cause) =>
             new TextGenerationError({
               operation: "generateVmAgentTaskPrompt",
+              detail: "fake text generation failed",
+              ...(cause !== undefined ? { cause } : {}),
+            }),
+        ),
+      ),
+    generateMessageSummary: (input) =>
+      implementation.generateMessageSummary(input).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation: "generateMessageSummary",
+              detail: "fake text generation failed",
+              ...(cause !== undefined ? { cause } : {}),
+            }),
+        ),
+      ),
+    generateFollowUpSuggestion: (input) =>
+      implementation.generateFollowUpSuggestion(input).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation: "generateFollowUpSuggestion",
+              detail: "fake text generation failed",
+              ...(cause !== undefined ? { cause } : {}),
+            }),
+        ),
+      ),
+    generateProviderHandoff: (input) =>
+      implementation.generateProviderHandoff(input).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation: "generateProviderHandoff",
               detail: "fake text generation failed",
               ...(cause !== undefined ? { cause } : {}),
             }),

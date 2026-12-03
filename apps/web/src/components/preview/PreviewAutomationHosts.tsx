@@ -72,7 +72,7 @@ import { previewBridge } from "./previewBridge";
 import { canCaptureTabAudio, captureTabAudio, createTabAudioStreamer } from "./tabAudioStreamer";
 import { canEncodeRemoteFrames } from "./remoteFrames/remoteFrameEncoder";
 import { createRemoteFrameEncoderPool } from "./remoteFrames/remoteFrameEncoderClient";
-import { remoteFramePageState } from "./remoteFrames/remoteFramePageState";
+import { remoteFramePageState, remoteSavedLogins } from "./remoteFrames/remoteFramePageState";
 import {
   canPublishPreviewMedia,
   capturePreviewTab,
@@ -87,6 +87,7 @@ import { closePreviewSession, reconcileLegacyPreviewClose } from "./closePreview
 import {
   PreviewAutomationOperationError,
   PreviewAutomationHumanVerificationHostError,
+  PreviewAutomationUserInControlHostError,
   PreviewAutomationOverlayTimeoutError,
   PreviewAutomationRecordingNotActiveError,
   PreviewAutomationForeignAgentTabHostError,
@@ -115,8 +116,10 @@ import {
   needsPreviewAutomationSessionSync,
   previewAutomationDomainKey,
   resolvePreviewAutomationClosePlan,
+  refusesImplicitActionOnHeldTab,
   resolvePreviewAutomationOpenTab,
   resolvePreviewAutomationTarget,
+  skipHeldPreviewOpenTab,
 } from "./previewAutomationTarget";
 import {
   runPreviewAutomationLifecycleMutation,
@@ -137,7 +140,9 @@ import {
 } from "./previewAutomationThreadTarget";
 
 /** The server's remote-view capture (`PreviewRemoteViewSnapshotInput`) rather than an agent's snapshot. */
-const isRemoteViewSnapshotInput = (input: unknown): boolean =>
+const isRemoteViewSnapshotInput = (
+  input: unknown,
+): input is { readonly includeAgentPointer: true; readonly thumbnail?: true } =>
   typeof input === "object" &&
   input !== null &&
   (input as { readonly includeAgentPointer?: unknown }).includeAgentPointer === true;
@@ -789,6 +794,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
         environmentId,
         requestThreadRef,
         requestedTabId: request.tabId,
+        tabIdExplicit: request.tabIdExplicit,
         previewByThreadKey: readActivePreviewSessions(),
         presentationsByRuntimeTabId: useBrowserSurfaceStore.getState().byTabId,
         profiles: browserProfiles,
@@ -820,10 +826,29 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
           reconcilePreviewServerSessions(threadRef, result.value);
           state = readThreadPreviewState(threadRef);
         }
-        const presentedHostedTabId = Object.keys(state.hostedSessions).findLast((hostedTabId) => {
+        // Simulator streams live in `hostedSessions` so Electron mounts their
+        // viewer webview, but implicit browser automation must never target or
+        // navigate a simulator tab — including when a broker reuse hint
+        // (`tabIdExplicit === false`) points to a simulator session. Explicit
+        // `request.tabId` requests (such as remote frames/input for a simulator
+        // viewer) still resolve via `target.tabId`.
+        const implicitSimulatorHint =
+          request.tabId !== undefined &&
+          request.tabIdExplicit === false &&
+          (state.sessions[request.tabId] ?? state.hostedSessions[request.tabId])?.simulator !==
+            undefined;
+        const effectiveRequestedTabId = implicitSimulatorHint ? undefined : request.tabId;
+        const effectiveTargetTabId =
+          implicitSimulatorHint && target.tabId === request.tabId ? undefined : target.tabId;
+        const browserHostedTabIds = Object.values(state.hostedSessions)
+          .filter((session) => session.simulator === undefined)
+          .map((session) => session.tabId);
+        const presentedHostedTabId = browserHostedTabIds.findLast((hostedTabId) => {
           const runtimeTabId = previewRuntimeTabId(threadRef, state.serverEpoch, hostedTabId);
           return useBrowserSurfaceStore.getState().byTabId[runtimeTabId]?.visible;
         });
+        const defaultSnapshotTabId =
+          state.snapshot?.simulator === undefined ? state.snapshot?.tabId : undefined;
         // A caller that NAMED a tab gets that tab or nothing. The chain below
         // exists for requests that named none, but it used to run whenever the
         // named tab could not be resolved — quietly answering with the last
@@ -832,13 +857,13 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
         // strip (reported 2026-08-31). Resolving to null here raises
         // PreviewAutomationTargetUnavailableError, which is the honest answer.
         tabId =
-          request.tabId === undefined
-            ? (target.tabId ??
-              state.snapshot?.tabId ??
+          effectiveRequestedTabId === undefined
+            ? (effectiveTargetTabId ??
+              defaultSnapshotTabId ??
               presentedHostedTabId ??
-              Object.keys(state.hostedSessions).at(-1) ??
+              browserHostedTabIds.at(-1) ??
               null)
-            : (target.tabId ?? null);
+            : (effectiveTargetTabId ?? null);
         const unavailableTarget = {
           requestId: request.requestId,
           operation: request.operation,
@@ -847,6 +872,31 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
           tabId,
           bridgeAvailable: Boolean(previewBridge),
         };
+        // The server refuses page actions on a tab the person has taken over,
+        // but a request that named no tab is only resolved to one here. Only
+        // agents send those (a remote viewer always names its tab), so refuse
+        // the same way. `open` instead skips a held tab and opens a new one.
+        const heldTarget = tabId ? state.sessions[tabId] : undefined;
+        if (
+          heldTarget !== undefined &&
+          refusesImplicitActionOnHeldTab({
+            requestedTabId: effectiveRequestedTabId,
+            operation: request.operation,
+            target: heldTarget,
+            nowMs: Date.now(),
+          })
+        ) {
+          throw new PreviewAutomationUserInControlHostError({
+            requestId: request.requestId,
+            operation: request.operation,
+            environmentId,
+            threadId: threadRef.threadId,
+            tabId: heldTarget.tabId,
+            ...(heldTarget.userControlUntil === undefined
+              ? {}
+              : { userControlUntil: heldTarget.userControlUntil }),
+          });
+        }
         const requireReadyTab = async () => {
           const bridge = previewBridge;
           const readyTabId = tabId;
@@ -944,7 +994,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
                 : undefined;
               if (
                 resolvedInputUrl &&
-                request.tabId === undefined &&
+                effectiveRequestedTabId === undefined &&
                 (input.reuseExistingTab ?? true)
               ) {
                 const listTarget = {
@@ -967,7 +1017,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
                     matchingTabs: matchingTabs.map((match) => ({
                       ...match,
                       activeForUser: state.activeTabId === match.tabId,
-                      currentForAgent: target.tabId === match.tabId,
+                      currentForAgent: effectiveTargetTabId === match.tabId,
                       reuseCall: {
                         tool: "preview_open",
                         arguments: {
@@ -993,11 +1043,11 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               }
 
               if (
-                target.tabId !== undefined &&
-                !state.sessions[target.tabId] &&
-                !state.hostedSessions[target.tabId]
+                effectiveTargetTabId !== undefined &&
+                !state.sessions[effectiveTargetTabId] &&
+                !state.hostedSessions[effectiveTargetTabId]
               ) {
-                tabId = target.tabId;
+                tabId = effectiveTargetTabId;
                 throw new PreviewAutomationTargetUnavailableError({
                   ...unavailableTarget,
                   tabId,
@@ -1006,11 +1056,20 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
 
               let activeTabId = resolvePreviewAutomationOpenTab(
                 state,
-                target.tabId,
+                effectiveTargetTabId,
                 input.reuseExistingTab ?? true,
                 tabId ?? undefined,
                 presentedHostedTabId,
               );
+              // Never reuse, by default, a tab the person has taken over:
+              // navigating it would pull the page out from under them. A
+              // named tab was already checked by the server.
+              activeTabId = skipHeldPreviewOpenTab({
+                tabNamedByCaller: request.tabIdExplicit === true,
+                reuseTabId: activeTabId,
+                sessions: state.sessions,
+                nowMs: Date.now(),
+              });
               let activeSnapshot = activeTabId
                 ? (state.sessions[activeTabId] ??
                   state.hostedSessions[activeTabId] ??
@@ -1118,7 +1177,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
           }
           case "close": {
             return await runPreviewAutomationLifecycleMutation(threadRef, async () => {
-              const closeTabId = target.tabId;
+              const closeTabId = effectiveTargetTabId;
               if (!closeTabId) {
                 tabId = closeTabId ?? null;
                 throw new PreviewAutomationTargetUnavailableError({
@@ -1343,6 +1402,10 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
           }
           case "snapshot": {
             const ready = await requireReadyTab();
+            if (isRemoteViewSnapshotInput(request.input) && request.input.thumbnail === true) {
+              const snapshot = await ready.bridge.automation.snapshot(ready.runtimeTabId, true);
+              return { ...snapshot, tabId: ready.tabId } satisfies PreviewAutomationSnapshot;
+            }
             const snapshot = await ready.bridge.automation.snapshot(ready.runtimeTabId);
             const humanVerification = await inspectReadyTab(ready, { snapshot }).catch(() =>
               getPreviewHumanVerification(ready.runtimeTabId),
@@ -1352,11 +1415,18 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
             const agentPointer = isRemoteViewSnapshotInput(request.input)
               ? agentPointerFraction(useBrowserPointerStore.getState().byTabId[ready.runtimeTabId])
               : null;
+            const savedLogins = isRemoteViewSnapshotInput(request.input)
+              ? remoteSavedLogins(
+                  readThreadPreviewState(threadRef).desktopByTabId[ready.tabId]?.accountPrompts,
+                  snapshot.url,
+                )
+              : [];
             return {
               ...snapshot,
               tabId: ready.tabId,
               humanVerification,
               ...(agentPointer ? { agentPointer } : {}),
+              ...(savedLogins.length ? { savedLogins } : {}),
             } satisfies PreviewAutomationSnapshot;
           }
           case "click": {
@@ -1365,6 +1435,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               ready.runtimeTabId,
               request.input as Parameters<typeof ready.bridge.automation.click>[1],
               request.expiresAt,
+              ...(request.remoteUserInput ? [true as const] : []),
             );
             await inspectAfterAction(ready);
             return result;
@@ -1375,6 +1446,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               ready.runtimeTabId,
               request.input as Parameters<typeof ready.bridge.automation.drag>[1],
               request.expiresAt,
+              ...(request.remoteUserInput ? [true as const] : []),
             );
             await inspectAfterAction(ready);
             return result;
@@ -1386,6 +1458,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               ready.runtimeTabId,
               request.input as Parameters<typeof ready.bridge.automation.contextMenu>[1],
               request.expiresAt,
+              ...(request.remoteUserInput ? [true as const] : []),
             );
             await inspectAfterAction(ready);
             return result;
@@ -1396,6 +1469,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               ready.runtimeTabId,
               request.input as Parameters<typeof ready.bridge.automation.type>[1],
               request.expiresAt,
+              ...(request.remoteUserInput ? [true as const] : []),
             );
             await inspectAfterAction(ready);
             return result;
@@ -1440,6 +1514,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               ready.runtimeTabId,
               request.input as Parameters<typeof ready.bridge.automation.press>[1],
               request.expiresAt,
+              ...(request.remoteUserInput ? [true as const] : []),
             );
             await inspectAfterAction(ready);
             return result;
@@ -1453,6 +1528,16 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
               readonly decision: PreviewDownloadApprovalDecision;
             };
             await answerPreviewDownloadApproval(input.approvalId, input.decision);
+            return null;
+          }
+          case "fillSavedLogin": {
+            const ready = await requireReadyTab();
+            assertPreviewRuntimeCurrent(threadRef, ready.tabId, ready.runtimeTabId, request);
+            if (Date.now() >= request.expiresAt) {
+              throw new Error("The saved-login request expired. Try again.");
+            }
+            const { promptId } = request.input as { readonly promptId: string };
+            await ready.bridge.accounts.answerPrompt(promptId, "accept", ready.runtimeTabId);
             return null;
           }
           case "scroll": {
@@ -1510,7 +1595,11 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
             const activeTabIds = new Set(
               activeRecordings.map((recording) => recording.serverTabId),
             );
-            const stopTabId = resolveBrowserRecordingStopTarget(activeTabIds, tabId, target.tabId);
+            const stopTabId = resolveBrowserRecordingStopTarget(
+              activeTabIds,
+              tabId,
+              effectiveTargetTabId,
+            );
             tabId = stopTabId ?? tabId;
             const stopRuntimeTabId =
               activeRecordings.find((recording) => recording.serverTabId === stopTabId)

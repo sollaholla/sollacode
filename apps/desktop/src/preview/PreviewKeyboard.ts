@@ -1,4 +1,5 @@
 import type { PreviewAutomationPressInput } from "@t3tools/contracts";
+import { normalizePreviewPressKey } from "@t3tools/shared/preview";
 
 interface KeyDefinition {
   readonly code: string;
@@ -131,7 +132,7 @@ const modifierMask = (modifiers: PreviewAutomationPressInput["modifiers"]): numb
   }, 0);
 
 function resolveKeyDefinition(input: PreviewAutomationPressInput): KeyDefinition {
-  const named = NAMED_KEYS[input.key];
+  const named = NAMED_KEYS[normalizePreviewPressKey(input.key)];
   if (named) return named;
 
   const functionKey = /^F([1-9]|1[0-2])$/.exec(input.key);
@@ -165,6 +166,55 @@ function resolveKeyDefinition(input: PreviewAutomationPressInput): KeyDefinition
     keyCode: 0,
     ...(input.key.length === 1 ? { text: input.key } : {}),
   };
+}
+
+/** Electron's names for the keys whose DOM names it does not accept. */
+const ELECTRON_KEY_NAMES: Readonly<Record<string, string>> = {
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  " ": "Space",
+};
+
+/** One packet for Electron's `webContents.sendInputEvent`. */
+export interface PreviewDirectKeyEvent {
+  readonly type: "keyDown" | "char" | "keyUp";
+  readonly keyCode: string;
+  readonly modifiers: ReadonlyArray<"shift">;
+}
+
+/**
+ * The packets that press a key on the tab's own page, wherever the app's
+ * keyboard focus is.
+ *
+ * A CDP key event on a tab's main session goes to whichever page holds focus in
+ * the window, and once the person clicks back into the app that is the
+ * composer: the agent's typing landed there, and the sign-in it was typing
+ * into stalled (reported 2026-11-19). `sendInputEvent` delivers to the tab's
+ * own page instead. `char` is what inserts text, Enter's included, since a
+ * form submits on the character rather than the key-down.
+ *
+ * Null for a chord with Meta, Control, or Alt: macOS editing shortcuts need
+ * the commands only a CDP packet can carry.
+ */
+export function makePreviewDirectKeyEvents(
+  input: PreviewAutomationPressInput,
+): ReadonlyArray<PreviewDirectKeyEvent> | null {
+  if (input.modifiers?.some((modifier) => modifier !== "Shift")) return null;
+  const definition = resolveKeyDefinition(input);
+  const shift = input.modifiers?.includes("Shift") ?? false;
+  const modifiers: ReadonlyArray<"shift"> = shift ? ["shift"] : [];
+  const text = definition.text ?? "";
+  const keyCode =
+    ELECTRON_KEY_NAMES[definition.key] ??
+    (text.length > 0 && text !== "\r" ? text : definition.key);
+  if (keyCode.length === 0) return null;
+  return [
+    { type: "keyDown", keyCode, modifiers },
+    ...(text.length > 0 ? [{ type: "char" as const, keyCode: text, modifiers }] : []),
+    { type: "keyUp", keyCode, modifiers },
+  ];
 }
 
 /**

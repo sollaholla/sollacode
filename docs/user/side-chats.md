@@ -25,6 +25,15 @@ asks for those changes in the side chat. The guidance exists because a side chat
 thread's workspace while both run. For the same reason, a side chat opened from a side chat joins
 the same main thread's panel instead of nesting under it.
 
+A side chat is also told it is not the main chat. The conversation it was forked from, with any
+work left unfinished in it, belongs to the main chat, which is still doing that work. The side chat
+takes on only what was asked of it there: its first message, and what you ask it later. It
+continues the main chat's work only when the main chat opened it to do exactly that, or when you
+ask it to. Automatic messages don't change this: a resume after a restart or an update, or an
+Agent-mode continue, comes with a reminder to carry on with the side chat's own task, or to say
+it's done and stop. Before version 0.1.907 a side chat resumed this way could take up the main
+chat's unfinished work, such as installing the main chat's build.
+
 Opening a side chat from anywhere else, such as a notification or a link, opens
 its main thread with the side chat's tab selected. Before 0.1.774 those links opened the side chat
 full-screen as if it were a main thread. A promoted side chat is a main chat, so its links open it
@@ -35,9 +44,14 @@ chat's. Before 0.1.774 the home-indicator space was added twice, leaving an empt
 strip under the composer.
 
 Closing a side chat always asks for confirmation. Confirming closes its panel tab and archives the
-backing conversation instead of deleting it, so it can be restored later from Archived. Cancelling
+backing conversation instead of deleting it, so it can be restored later from Archived. Closing
+several tabs at once (**Close others**, **Close to the right**, **Close all**) asks one question for
+all of them, archives the side chats together, and reports the result in one notice. Cancelling
 leaves both the tab and conversation untouched. A side chat that is still running must be stopped
-before it can be archived. In an ordinary project, promote it to keep it as a normal thread;
+before it can be archived. Archiving or deleting a main chat also archives its open side chats.
+If one is working, wait for it to finish or stop it first. In Archived, restore the main chat
+before restoring its side chats individually. If the main chat was deleted, its side chats can
+still be opened from Archived. In an ordinary project, promote a side chat to keep it as a normal thread;
 promoted threads appear in the project sidebar and retain their independent provider conversation.
 A promoted thread is a main chat in every way: it opens its own side chats, and its agent is told
 on its next turn that the side-chat guidance no longer applies, so it edits files and runs commands
@@ -66,12 +80,36 @@ address one side chat from another conversation, and the tab is the only place i
 side chats are deliberately kept out of the project sidebar, so the sidebar's own "Copy Thread ID"
 never applies to them, and the tab's title is user-editable and says nothing about which chat it is.
 
+Renaming a side chat's tab persists the new title to the server so every connected device updates
+immediately instead of storing a device-local override. Renamed chats (both side chats and main
+threads) keep their original title and recent previous aliases, surfaced in tooltips and to agents
+through `thread_collaboration`, `workspace_consult`, and `workspace_orchestration` so renamed chats
+remain easy to identify.
+
+Type `@` and choose a chat to mention it in your draft. The chip appears where you typed the
+mention, including in the iPhone and iPad web composer. Backspace into the chip to remove it.
+
 Voice recording and model controls are owned by the composer where they were invoked. A side-chat
 recording can only update and focus the side-chat draft, and side-chat model or trait selections do
 not replace the main chat's selection or the default used for new threads.
 
-Provider background tasks show as a chip at the top right of the composer, beside the side-chat
+Provider background tasks show in the centered row above the usage bar, beside the side-chat
 chip. It counts running tasks; completed tasks clear themselves. Select it to list every task in a
 popup with its own scroll area. Grok background commands use the same chip as Claude sub-agents,
 agent mode waits for them to finish, and you can stop a running Grok command from its row without
 leaving the chat.
+
+## Desktop chat overview side-panel
+
+On wide desktop windows, an ambient **Overview** side-panel sits in the empty right margin beside
+the centered conversation column. It surfaces git status (branch, worktree tag, ahead/behind
+counts, pull request link, changed-file totals, and top edited files), every active side chat with
+a live status dot and preview of its last output, task or plan progress, artifacts, and running
+workspace items (background tasks, terminals, local servers, and open browser tabs). Selecting a
+side chat, changed file, diff, plan, artifact, terminal, server, or browser tab opens that surface
+directly.
+
+The overview panel hides automatically whenever the right panel is open or when the chat pane
+becomes too narrow to fit the panel beside the messages without overlap—including portrait mobile,
+tablet, and narrow desktop windows. Use the hide button in the panel header to fold it into a
+small **Overview** restore pill and click the pill to bring it back.

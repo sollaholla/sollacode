@@ -584,9 +584,31 @@ export const VmAgentAttentionSummary = Schema.Struct({
 });
 export type VmAgentAttentionSummary = typeof VmAgentAttentionSummary.Type;
 
+export const VmAgentAttentionItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  vmAgentId: VmAgentId,
+  threadId: ThreadId,
+  kind: Schema.Literals(["agent-alert", "blocker"]),
+  title: Schema.String,
+  preview: Schema.String,
+  occurredAt: IsoDateTime,
+});
+export type VmAgentAttentionItem = typeof VmAgentAttentionItem.Type;
+
+export const VmAgentInboxCursor = Schema.Struct({
+  occurredAt: IsoDateTime,
+  kind: VmAgentAttentionItem.fields.kind,
+  id: VmAgentAttentionItem.fields.id,
+});
+export type VmAgentInboxCursor = typeof VmAgentInboxCursor.Type;
+
+export const VM_AGENT_INBOX_PAGE_SIZE = 100;
+
 export const VmAgentAttentionSnapshot = Schema.Struct({
   type: Schema.Literal("snapshot"),
   agents: Schema.Array(VmAgentAttentionSummary),
+  items: Schema.optionalKey(Schema.Array(VmAgentAttentionItem)),
+  inboxTotal: Schema.optionalKey(NonNegativeInt),
 });
 export type VmAgentAttentionSnapshot = typeof VmAgentAttentionSnapshot.Type;
 
@@ -1069,6 +1091,19 @@ export const VmAgentNotificationUpdateInput = Schema.Struct({
 });
 export type VmAgentNotificationUpdateInput = Schema.Codec.Encoded<
   typeof VmAgentNotificationUpdateInput
+>;
+
+/**
+ * Dismisses every alert an agent sent up to `through`, read or not, in one
+ * write. `through` is the newest alert the person could see when they asked,
+ * so one that lands while the request is in flight stays for them to read.
+ */
+export const VmAgentNotificationDismissAllInput = Schema.Struct({
+  vmAgentId: VmAgentId,
+  through: IsoDateTime,
+});
+export type VmAgentNotificationDismissAllInput = Schema.Codec.Encoded<
+  typeof VmAgentNotificationDismissAllInput
 >;
 
 export const VmAgentBlockerRef = Schema.Struct({

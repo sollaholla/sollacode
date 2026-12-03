@@ -53,6 +53,7 @@ export function ThreadPausedCard(props: {
   readonly resuming: boolean;
   readonly disabled: boolean;
   readonly onResume: (modelSelection?: ModelSelection) => void;
+  readonly onSwitchModel?: (modelSelection: ModelSelection) => void;
   /** Other chats stopped on this model, which Resume all brings back with this one. */
   readonly otherPausedCount: number;
   readonly onResumeAll: () => void;
@@ -99,7 +100,9 @@ export function ThreadPausedCard(props: {
                     className="min-h-11 justify-center"
                     onPress={() => {
                       setChoosingModel(false);
-                      props.onResume({ instanceId: entry.instanceId, model: model.slug });
+                      const selection = { instanceId: entry.instanceId, model: model.slug };
+                      if (props.onSwitchModel) props.onSwitchModel(selection);
+                      else props.onResume(selection);
                     }}
                   >
                     <Text className="text-sm text-foreground">{model.name}</Text>
@@ -108,15 +111,6 @@ export function ThreadPausedCard(props: {
             </View>
           ))}
         </ScrollView>
-      ) : null}
-      {props.otherPausedCount > 0 ? (
-        <View className="flex-row">
-          <Choice
-            label={`Resume all ${props.otherPausedCount + 1} chats on this model`}
-            disabled={blocked}
-            onPress={props.onResumeAll}
-          />
-        </View>
       ) : null}
       <View className="flex-row gap-2">
         <Choice
@@ -133,7 +127,7 @@ export function ThreadPausedCard(props: {
           label={props.resuming ? "Resuming…" : "Resume"}
           primary
           disabled={blocked}
-          onPress={() => props.onResume()}
+          onPress={() => props.onResumeAll()}
         />
       </View>
     </View>

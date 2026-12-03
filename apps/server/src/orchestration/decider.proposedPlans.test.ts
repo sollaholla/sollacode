@@ -204,6 +204,55 @@ it.layer(NodeServices.layer)("decider settles the plan a person answered", (it) 
     }),
   );
 
+  it.effect("never lets moving a working chat to another model answer the plan", () =>
+    Effect.gen(function* () {
+      // Chat assignments hand a running turn to another provider with a
+      // settings message. That is a move, not the person approving a plan.
+      const turnId = TurnId.make("running-turn");
+      const base = makeReadModel({
+        interactionMode: "default",
+        proposedPlans: [plan("plan-waiting", "2025-12-31T00:00:00.000Z")],
+      });
+      const result = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.turn.start",
+          commandId: CommandId.make("cmd-assignment-switch"),
+          threadId: THREAD_ID,
+          expectedActiveTurnId: turnId,
+          message: {
+            messageId: MessageId.make("assignment-switch"),
+            role: "user",
+            text: "Settings updated: another-model. Apply these settings immediately.",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: NOW,
+        },
+        readModel: {
+          ...base,
+          threads: base.threads.map((thread) => ({
+            ...thread,
+            session: {
+              threadId: THREAD_ID,
+              status: "running" as const,
+              providerName: "claudeAgent",
+              runtimeMode: "full-access" as const,
+              activeTurnId: turnId,
+              lastError: null,
+              updatedAt: NOW,
+            },
+          })),
+        },
+      });
+      const events = Array.isArray(result) ? result : [result];
+      expect(upsertedPlans(events)).toEqual([]);
+      const turnStart = events.find((event) => event.type === "thread.turn-start-requested");
+      expect(turnStart).toBeDefined();
+      expect(turnStart?.payload).not.toHaveProperty("sourceProposedPlan");
+    }),
+  );
+
   it.effect("counts the orchestrator relaying the person as the person", () =>
     Effect.gen(function* () {
       const events = yield* startTurn({

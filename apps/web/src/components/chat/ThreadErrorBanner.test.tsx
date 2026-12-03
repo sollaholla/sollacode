@@ -16,6 +16,10 @@ describe("ThreadErrorBanner", () => {
     expect(markup).toContain('data-chat-thread-error-banner="true"');
     expect(markup).toContain("pointer-events-auto");
     expect(markup).toContain("z-30");
+    expect(markup).toContain("shrink-0");
+    // Alert must not apply inline-size container containment inside a `sm:w-fit`
+    // wrapper, or CSS containment collapses the banner to a 0px-wide vertical pill.
+    expect(markup).not.toContain("@container/alert");
     expect(markup).toContain('aria-label="Dismiss error"');
     expect(markup).toContain('data-chat-thread-error-dismiss="true"');
     expect(markup).toContain("size-11");

@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useParams } from "@tanstack/react-router";
+import { useLocation, useParams } from "@tanstack/react-router";
 import { type ScopedThreadRef, type ThreadId } from "@t3tools/contracts";
 import {
   CheckIcon,
@@ -25,12 +25,15 @@ import {
 } from "lucide-react";
 
 import { cn } from "~/lib/utils";
+import { isEmbeddedCallPage } from "~/components/agentCall/embeddedCall";
 import { buttonVariants } from "~/components/ui/button";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { resolveThreadRouteTarget } from "~/threadRoutes";
 import {
   buildVisibleToastLayout,
+  CLEAR_ALL_TOASTS_THRESHOLD,
+  clearableToastIds,
   hasVisibleToastAction,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
@@ -106,6 +109,20 @@ const toastCornerOrbClass = cn(
   "transition-[color,background-color,box-shadow] hover:bg-popover hover:text-foreground",
   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
 );
+
+const toastCornerPillClass = cn(
+  "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-full border border-border/60 bg-popover/92 px-2 text-[11px] font-medium text-muted-foreground shadow-sm outline-none backdrop-blur-sm tabular-nums",
+  "transition-[color,background-color] hover:bg-popover hover:text-foreground",
+  "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+);
+
+/** Closes every listed toast, running each one's own close hook. */
+function clearAllToasts(
+  manager: typeof toastManager,
+  toasts: ReadonlyArray<{ readonly id: ToastId; readonly data?: ThreadToastData | undefined }>,
+) {
+  for (const toast of toasts) handleToastDismissClick(manager, toast.id, toast.data?.onClose);
+}
 
 function handleToastDismissClick(
   manager: typeof toastManager | typeof anchoredToastManager,
@@ -538,11 +555,18 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
 function Toasts({ position }: { position: ToastPosition }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
+  const embeddedCall = useLocation({
+    select: (location) =>
+      isEmbeddedCallPage(location.pathname, location.search as { readonly embedded?: unknown }),
+  });
   const isTop = position.startsWith("top");
-  const visibleToasts = toasts.filter((toast) =>
-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
-  );
+  // A phone app's call screen shows only the call.
+  const visibleToasts = embeddedCall
+    ? []
+    : toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef));
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
+  const clearableIds = new Set(clearableToastIds(visibleToasts));
+  const clearable = visibleToasts.filter((toast) => clearableIds.has(toast.id));
 
   useEffect(() => {
     const activeToastIds = new Set(toasts.map((toast) => toast.id));
@@ -658,7 +682,18 @@ function Toasts({ position }: { position: ToastPosition }) {
                 dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
                 toastId={toast.id}
               />
-              <div className={toastCornerDismissClass}>
+              <div className={cn(toastCornerDismissClass, "flex items-center gap-1")}>
+                {visibleIndex === 0 && clearable.length >= CLEAR_ALL_TOASTS_THRESHOLD ? (
+                  <button
+                    aria-label={`Clear all ${clearable.length} notifications`}
+                    className={toastCornerPillClass}
+                    data-slot="toast-clear-all"
+                    onClick={() => clearAllToasts(toastManager, clearable)}
+                    type="button"
+                  >
+                    Clear {clearable.length}
+                  </button>
+                ) : null}
                 <button
                   aria-label="Dismiss notification"
                   className={toastCornerOrbClass}

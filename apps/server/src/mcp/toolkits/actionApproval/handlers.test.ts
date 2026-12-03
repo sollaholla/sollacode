@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { handleActionApproval } from "./handlers.ts";
@@ -32,12 +33,13 @@ const input: ActionApprovalInput = {
 const makeThread = (
   interactionMode: "default" | "plan" | "agent",
   liveTurnId: TurnId | null = null,
+  runtimeMode: OrchestrationThreadShell["runtimeMode"] = "approval-required",
 ): OrchestrationThreadShell => ({
   id: threadId,
   projectId: ProjectId.make("project-action-approval"),
   title: "Action approval",
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
-  runtimeMode: "full-access",
+  runtimeMode,
   interactionMode,
   branch: "main",
   worktreePath: null,
@@ -89,10 +91,12 @@ const run = (
   capabilities?: Set<McpInvocationContext.McpCapability>,
   startedBy: TurnStarter = null,
   liveTurnId: TurnId | null = null,
+  agentModeAnswers = true,
+  runtimeMode: OrchestrationThreadShell["runtimeMode"] = "approval-required",
 ) => {
   const request = vi.fn(() => Effect.succeed(outcome));
   const getThreadShellById = vi.fn(() =>
-    Effect.succeed(Option.some(makeThread(interactionMode, liveTurnId))),
+    Effect.succeed(Option.some(makeThread(interactionMode, liveTurnId, runtimeMode))),
   );
   const openByFingerprint = new Map<string, typeof requestId>();
   const effect = handleActionApproval(input).pipe(
@@ -129,6 +133,7 @@ const run = (
         wasApproved: () => Effect.succeed(false),
       }),
     ),
+    Effect.provide(ServerSettingsService.layerTest({ agentModeAnswers })),
   );
   return { effect, request, getThreadShellById, openByFingerprint };
 };
@@ -150,7 +155,7 @@ const runWithBroker = (work: { startedAt: string }) => {
     Effect.provideService(
       ProjectionSnapshotQuery,
       ProjectionSnapshotQuery.of({
-        getThreadShellById: () => Effect.succeed(Option.some(makeThread("agent"))),
+        getThreadShellById: () => Effect.succeed(Option.some(makeThread("default"))),
         getTurnTrigger: () =>
           Effect.sync(() =>
             Option.some({
@@ -165,6 +170,7 @@ const runWithBroker = (work: { startedAt: string }) => {
       ActionApprovalPrompt.ActionApprovalPrompt,
       ActionApprovalPrompt.ActionApprovalPrompt.of({ request }),
     ),
+    Effect.provide(ServerSettingsService.layerTest()),
   );
   return { handle, request };
 };
@@ -196,6 +202,48 @@ it.effect("passes the live turn so requesting approval can interrupt it", () => 
   });
 });
 
+it.effect("auto-approves in Full access in any mode, even another chat's turn", () => {
+  for (const mode of ["default", "plan", "agent"] as const) {
+    const harness = run(
+      mode,
+      { status: "pending", requestId },
+      undefined,
+      { kind: "chat", senderThreadId: ThreadId.make("thread-asking-chat") },
+      null,
+      false,
+      "full-access",
+    );
+    Effect.runSync(
+      harness.effect.pipe(
+        Effect.tap((result) =>
+          Effect.sync(() =>
+            expect(result).toEqual({ status: "approved", approvalMode: "full-access" }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+    expect(harness.request).not.toHaveBeenCalled();
+  }
+  return Effect.void;
+});
+
+it.effect("still asks outside Full access when Agent mode is off", () => {
+  const harness = run(
+    "default",
+    { status: "pending", requestId },
+    undefined,
+    null,
+    null,
+    true,
+    "auto-accept-edits",
+  );
+  return Effect.gen(function* () {
+    expect(yield* harness.effect).toMatchObject({ status: "pending", approvalMode: "user" });
+    expect(harness.request).toHaveBeenCalledTimes(1);
+  });
+});
+
 it.effect("auto-approves in agent mode without opening a prompt", () => {
   const harness = run("agent");
   return Effect.gen(function* () {
@@ -204,24 +252,42 @@ it.effect("auto-approves in agent mode without opening a prompt", () => {
   });
 });
 
-it.effect("requires explicit approval for the exact delegated turn even in agent mode", () => {
-  const harness = run("agent", { status: "pending", requestId }, undefined, {
-    kind: "delegation",
-  });
+it.effect("asks the person in agent mode while Agent mode answers are off", () => {
+  const harness = run("agent", { status: "pending", requestId }, undefined, null, null, false);
   return Effect.gen(function* () {
     expect(yield* harness.effect).toMatchObject({
       status: "pending",
       approvalMode: "user",
       requestId,
     });
-    expect(harness.request).toHaveBeenCalledOnce();
+    expect(harness.request).toHaveBeenCalledTimes(1);
   });
 });
 
-it.effect("asks the person for a turn another chat's message started, even in agent mode", () => {
+it.effect("auto-approves delegated work in agent mode without opening a prompt", () => {
+  const harness = run("agent", { status: "pending", requestId }, undefined, {
+    kind: "delegation",
+  });
+  return Effect.gen(function* () {
+    expect(yield* harness.effect).toEqual({ status: "approved", approvalMode: "agent" });
+    expect(harness.request).not.toHaveBeenCalled();
+  });
+});
+
+it.effect("auto-approves a turn another chat's message started in agent mode", () => {
   const harness = run("agent", { status: "pending", requestId }, undefined, {
     kind: "chat",
     senderThreadId: ThreadId.make("thread-asking-chat"),
+  });
+  return Effect.gen(function* () {
+    expect(yield* harness.effect).toEqual({ status: "approved", approvalMode: "agent" });
+    expect(harness.request).not.toHaveBeenCalled();
+  });
+});
+
+it.effect("asks the person for delegated work outside agent mode", () => {
+  const harness = run("default", { status: "pending", requestId }, undefined, {
+    kind: "delegation",
   });
   return Effect.gen(function* () {
     expect(yield* harness.effect).toMatchObject({

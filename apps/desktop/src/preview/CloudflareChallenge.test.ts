@@ -5,6 +5,8 @@ import { classifyPreviewNetworkResponse, isCfMitigatedChallenge } from "./Cloudf
 describe("isCfMitigatedChallenge", () => {
   it("recognizes a challenge response regardless of header casing", () => {
     expect(isCfMitigatedChallenge({ "Cf-Mitigated": " Challenge " })).toBe(true);
+    // Electron `session.webRequest.onCompleted` reports header values as string arrays.
+    expect(isCfMitigatedChallenge({ "cf-mitigated": ["Challenge"] })).toBe(true);
   });
 
   it("does not treat unrelated response headers as a challenge", () => {

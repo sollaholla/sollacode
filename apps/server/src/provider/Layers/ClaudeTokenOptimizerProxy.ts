@@ -14,6 +14,7 @@ import {
 } from "pxpipe-proxy";
 
 import { attachmentRelativePath, createAttachmentId } from "../../attachmentStore.ts";
+import { isClaudeMessagesRequest, pinClaudeRequestEffort } from "../claudeAutoEffort.ts";
 import { isRetryableUpstreamStatus } from "../providerOverloadRetry.ts";
 
 const FABLE_MODEL_ID = "claude-fable-5";
@@ -135,6 +136,13 @@ setAllowedModelBases([FABLE_MODEL_ID]);
 export interface ClaudeTokenOptimizerState {
   enabled: boolean;
   activeTurnId: TurnId | undefined;
+  /**
+   * Set for a session on Auto effort: the request-level effort its Messages
+   * requests are held at. See `pinClaudeRequestEffort`.
+   */
+  pinnedEffort?: string | undefined;
+  /** Written by the relay once a request shows effort carried inside the conversation. */
+  perMessageEffort?: boolean | undefined;
 }
 
 export interface ClaudeTokenOptimizerApplied {
@@ -513,14 +521,25 @@ export async function startClaudeTokenOptimizerProxy(input: {
           if (!res.writableEnded) controller.abort();
         });
         const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
+        const headers = requestHeaders(req);
         const init: RequestInit & { duplex?: "half" } = {
           method: req.method ?? "GET",
-          headers: requestHeaders(req),
+          headers,
           signal: controller.signal,
         };
-        const body = await requestBody(req);
+        const received = await requestBody(req);
+        const pinnedEffort = input.state.pinnedEffort;
+        const pinned =
+          received !== null &&
+          pinnedEffort !== undefined &&
+          isClaudeMessagesRequest(req.method, req.url)
+            ? pinClaudeRequestEffort(received, pinnedEffort)
+            : undefined;
+        if (pinned?.perMessageEffort === true) input.state.perMessageEffort = true;
+        const body = pinned?.body ?? received;
         if (body !== null) {
           init.body = body;
+          if (body !== received) headers.set("content-length", String(body.byteLength));
         }
         const url = new URL(req.url ?? "/", origin).toString();
         let attempt = 0;

@@ -26,6 +26,7 @@ import { terminalEnvironment } from "../state/terminal";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { useOfferToStopThreadServers } from "./useOfferToStopThreadServers";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { readLocalApi } from "../localApi";
 import { newThreadId } from "../lib/utils";
@@ -48,6 +49,9 @@ import { markSideChatPromoted, sideChatDisplayTitle } from "../sideChat";
 
 function notifyDeferredThreadAction(action: string) {
   toastManager.add({
+    // One notice per kind of action: archiving twenty chats offline used to
+    // stack twenty identical "Archive queued" toasts to close one by one.
+    id: `deferred-thread-action:${action}`,
     type: "info",
     title: action + " queued",
     description:
@@ -132,6 +136,7 @@ export class ThreadSideChatUnsupportedError extends Schema.TaggedErrorClass<Thre
 
 export function useThreadActions() {
   const closeTerminal = useAtomCommand(terminalEnvironment.close);
+  const offerToStopThreadServers = useOfferToStopThreadServers();
   const archiveThreadMutation = useAtomCommand(threadEnvironment.archive, {
     reportFailure: false,
   });
@@ -198,7 +203,14 @@ export function useThreadActions() {
   }, [router]);
 
   const archiveThread = useCallback(
-    async (target: ScopedThreadRef, opts: { onArchived?: () => void } = {}) => {
+    async (
+      target: ScopedThreadRef,
+      opts: {
+        onArchived?: () => void;
+        /** Skip asking about the chat's running servers, as a bulk archive does. */
+        quiet?: boolean;
+      } = {},
+    ) => {
       const resolved = resolveThreadTarget(target);
       if (!resolved) return AsyncResult.success(undefined);
       const { thread, threadRef } = resolved;
@@ -229,6 +241,8 @@ export function useThreadActions() {
       }
       refreshArchivedThreadsForEnvironment(threadRef.environmentId);
       opts.onArchived?.();
+      // Not awaited: archiving is done, and the question waits for the person.
+      if (opts.quiet !== true) void offerToStopThreadServers(threadRef);
 
       if (shouldNavigateToDraft) {
         const navigationResult = await settlePromise(() =>
@@ -242,7 +256,12 @@ export function useThreadActions() {
 
       return archiveResult;
     },
-    [archiveThreadMutation, getCurrentRouteThreadRef, resolveThreadTarget],
+    [
+      archiveThreadMutation,
+      getCurrentRouteThreadRef,
+      offerToStopThreadServers,
+      resolveThreadTarget,
+    ],
   );
 
   const unarchiveThread = useCallback(

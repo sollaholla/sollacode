@@ -58,6 +58,13 @@ const exitOnSetConfigOption = process.env.T3_ACP_EXIT_ON_SET_CONFIG_OPTION === "
 const emitGrokBackgroundTasks = process.env.T3_ACP_EMIT_GROK_BACKGROUND_TASKS;
 const promptResponseText = process.env.T3_ACP_PROMPT_RESPONSE_TEXT;
 const promptDelayMs = Number(process.env.T3_ACP_PROMPT_DELAY_MS ?? "0");
+/**
+ * Load testing: after the normal reply, stream this many more message chunks,
+ * one every `T3_ACP_STREAM_INTERVAL_MS`, with a completed terminal tool call
+ * every tenth chunk, so a client sees a long, busy turn without a real model.
+ */
+const streamChunks = Number(process.env.T3_ACP_STREAM_CHUNKS ?? "0");
+const streamIntervalMs = Number(process.env.T3_ACP_STREAM_INTERVAL_MS ?? "50");
 const exhaustBillingAfterPrompt = process.env.T3_ACP_BILLING_EXHAUST_AFTER_PROMPT === "1";
 const emitXAiQueueChanged = process.env.T3_ACP_EMIT_XAI_QUEUE_CHANGED === "1";
 const omitXAiQueueChangedPromptMessageId =
@@ -1100,6 +1107,47 @@ const program = Effect.gen(function* () {
           content: { type: "text", text: promptResponseText ?? "hello from mock" },
         },
       });
+
+      for (let chunk = 0; Number.isFinite(streamChunks) && chunk < streamChunks; chunk += 1) {
+        yield* Effect.sleep(`${Math.max(1, streamIntervalMs)} millis`);
+        if (chunk % 10 === 9) {
+          const toolCallId = `stream-tool-${requestedSessionId}-${chunk}`;
+          yield* agent.client.sessionUpdate({
+            sessionId: requestedSessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId,
+              title: "Terminal",
+              kind: "execute",
+              status: "pending",
+              rawInput: { command: ["ls", "-la", `dir-${chunk}`] },
+            },
+          });
+          yield* agent.client.sessionUpdate({
+            sessionId: requestedSessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId,
+              status: "completed",
+              rawOutput: { exitCode: 0, stdout: `file-${chunk}.ts\n`.repeat(40), stderr: "" },
+            },
+          });
+          continue;
+        }
+        yield* agent.client.sessionUpdate({
+          sessionId: requestedSessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text:
+                chunk % 25 === 0
+                  ? `\n\n### Step ${chunk}\n\n\`\`\`ts\nconst value${chunk} = compute(${chunk});\n\`\`\`\n`
+                  : `word${chunk} and some more streamed **text** in \`code${chunk}\` `,
+            },
+          },
+        });
+      }
 
       if (emitGrokBackgroundTasks === "1" || emitGrokBackgroundTasks === "dedicated") {
         emitGrokBackgroundTaskNotification(requestedSessionId, "backgrounded");

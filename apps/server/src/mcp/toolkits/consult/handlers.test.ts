@@ -42,6 +42,7 @@ import {
 } from "../history/ThreadHistoryQuery.ts";
 import {
   type ConsultAskLog,
+  type ConsultDirectReplyRegistry,
   type ConsultWaitRegistry,
   consultAs,
   handleRemoteConsult,
@@ -197,18 +198,22 @@ const makeHarness = (options: {
       historyQueries.push(request);
       const page = options.history?.[request.threadId];
       return Effect.succeed({
-        entries: (page?.texts ?? []).map((text, index) => ({
-          entryType: "message",
-          id: `${request.threadId}-${index}`,
-          turnId: null,
-          text,
-          textChars: text.length,
-          textTruncated: false,
-          createdAt: iso,
-          role: "assistant",
-          isStreaming: false,
-          updatedAt: iso,
-        })),
+        entries: (page?.texts ?? []).map((text, index) => {
+          const max = request.maxTextChars;
+          const textTruncated = max !== undefined && text.length > max;
+          return {
+            entryType: "message",
+            id: `${request.threadId}-${index}`,
+            turnId: null,
+            text: textTruncated ? text.slice(0, max) : text,
+            textChars: text.length,
+            textTruncated,
+            createdAt: iso,
+            role: "assistant",
+            isStreaming: false,
+            updatedAt: iso,
+          };
+        }),
         pagination: { nextCursor: page?.nextCursor ?? null },
       } as never);
     },
@@ -275,6 +280,13 @@ const makeHarness = (options: {
           proposedPlans: [],
           taskTitle: null,
         } as never);
+      }),
+    getThreadMessageById: (_threadId, messageId) =>
+      Effect.sync(() => {
+        const match = (state.messages as ReadonlyArray<{ id?: string }>).find(
+          (message) => message.id === messageId,
+        );
+        return Option.fromNullishOr(match as never);
       }),
     getTurnTrigger: (threadId) =>
       Effect.sync(() => {
@@ -346,9 +358,15 @@ const consult = (
     readonly askLog?: ConsultAskLog;
     /** Chats blocked in a waiting ask right now; defaults to nobody waiting. */
     readonly waits?: ConsultWaitRegistry;
+    readonly directReplies?: ConsultDirectReplyRegistry;
   } = {},
 ) =>
-  handleWorkspaceConsult(input, options.askLog ?? new Map(), options.waits ?? new Map()).pipe(
+  handleWorkspaceConsult(
+    input,
+    options.askLog ?? new Map(),
+    options.waits ?? new Map(),
+    options.directReplies ?? new Map(),
+  ).pipe(
     Effect.provideService(
       McpInvocationContext.McpInvocationContext,
       invocation(
@@ -1767,4 +1785,130 @@ it.effect("a voice lookup may read its own chat, which a chat's own consult may 
     );
     assert.strictEqual(result.messages?.[0]?.text, "What I said earlier");
   }),
+);
+
+it.effect(
+  "delivers a waitMs:0 reply straight to a live waiting ask without hitting the loop guard",
+  () =>
+    Effect.gen(function* () {
+      const waits: ConsultWaitRegistry = new Map();
+      const directReplies: ConsultDirectReplyRegistry = new Map();
+      const { commands, layer } = makeHarness({
+        threads: [threadShell({ latestTurn: turn("turn-1", "running") }), agentThreadShell],
+        shellById: threadShell({ latestTurn: turn("turn-1", "running") }),
+        senders: { [medicalThreadId]: agentThreadId },
+      });
+
+      // Scout asks Export review and blocks waiting up to 60s.
+      const askFiber = yield* consult(ask(medicalThreadId, 60_000), layer, {
+        caller: agentThreadId,
+        waits,
+        directReplies,
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+
+      // A blocking ask-back (waitMs > 0) still hits the loop guard and points to waitMs 0.
+      const blockingError = yield* Effect.flip(
+        consult(
+          {
+            action: "ask",
+            threadId: agentThreadId,
+            question: "Need a counter-question?",
+            waitMs: 5_000,
+          },
+          layer,
+          { caller: medicalThreadId, waits, directReplies },
+        ),
+      );
+      assert.strictEqual(blockingError._tag, "WorkspaceConsultRefusedError");
+      assert.include(blockingError.message, "waitMs 0");
+
+      // A non-waiting reply (waitMs: 0) resolves Scout's live wait directly, untruncated,
+      // without dispatching another turn back into Scout.
+      const longReply = `${"A".repeat(18_500)}-END`;
+      const replyResult = yield* consult(
+        { action: "ask", threadId: agentThreadId, question: longReply, waitMs: 0 },
+        layer,
+        { caller: medicalThreadId, waits, directReplies },
+      );
+      assert.strictEqual(replyResult.answered, true);
+      assert.include(replyResult.status, "Delivered your reply directly");
+      // Only the initial ask turn to Export review was dispatched; nothing interrupted Scout.
+      assert.strictEqual(commands.length, 1);
+
+      const askResult = yield* Fiber.join(askFiber);
+      assert.strictEqual(askResult.answered, true);
+      assert.strictEqual(askResult.answer, longReply);
+      assert.strictEqual(waits.size, 0);
+      assert.strictEqual(directReplies.size, 0);
+    }),
+);
+
+it.effect(
+  "long persisted replies expose answerMessageId + offset continuation so read_thread reads them in full",
+  () =>
+    Effect.gen(function* () {
+      const fullReply = `${"X".repeat(16_000)}MIDDLE${"Y".repeat(4_000)}TAIL`;
+      const replyId = MessageId.make("m-long-reply");
+      const { layer } = makeHarness({
+        shellById: threadShell({ latestTurn: completedTurn }),
+        messages: [assistantMessage("m-long-reply", fullReply, "turn-1")],
+      });
+
+      const asked = yield* consult(ask(medicalThreadId, 5_000), layer);
+      assert.strictEqual(asked.answered, true);
+      assert.strictEqual(asked.answerMessageId, replyId);
+      assert.strictEqual(asked.answerTotalChars, fullReply.length);
+      assert.strictEqual(asked.answerTruncated, true);
+      assert.strictEqual(asked.answerNextCharOffset, 16_000);
+      assert.include(asked.answer ?? "", "charOffset 16000");
+      assert.include(asked.answer ?? "", replyId);
+
+      // Continue reading from charOffset 16000 by messageId to get the exact remainder.
+      const rest = yield* consult(
+        {
+          action: "read_thread",
+          threadId: medicalThreadId,
+          messageId: replyId,
+          charOffset: asked.answerNextCharOffset,
+        },
+        layer,
+      );
+      assert.strictEqual(rest.messages?.length, 1);
+      const chunk = rest.messages![0]!;
+      assert.strictEqual(chunk.messageId, replyId);
+      assert.strictEqual(chunk.text, fullReply.slice(16_000));
+      assert.strictEqual(chunk.truncated, false);
+      assert.isUndefined(chunk.nextCharOffset);
+      assert.strictEqual(chunk.textChars, fullReply.length);
+
+      // Or read the entire reply in one call using maxChars up to 120,000.
+      const whole = yield* consult(
+        {
+          action: "read_thread",
+          threadId: medicalThreadId,
+          messageId: replyId,
+          maxChars: 30_000,
+        },
+        layer,
+      );
+      assert.strictEqual(whole.messages?.[0]?.text, fullReply);
+      assert.strictEqual(whole.messages?.[0]?.truncated, false);
+
+      // Paged read_thread also exposes messageId + continuation when a message exceeds maxChars.
+      const pagedHarness = makeHarness({
+        threads: [agentThreadShell, notesThreadShell],
+        history: { [notesThreadId]: { texts: [fullReply] } },
+      });
+      const paged = yield* consult(
+        { action: "read_thread", threadId: notesThreadId, paged: true, maxChars: 1_000 },
+        pagedHarness.layer,
+      );
+      const pagedEntry = paged.messages?.[0];
+      assert.strictEqual(pagedEntry?.truncated, true);
+      assert.strictEqual(pagedEntry?.nextCharOffset, 1_000);
+      assert.strictEqual(pagedEntry?.textChars, fullReply.length);
+      assert.isDefined(pagedEntry?.messageId);
+      assert.include(pagedEntry?.text ?? "", "charOffset 1000");
+    }),
 );

@@ -216,3 +216,27 @@ describe("waiting-on-you badge", () => {
     );
   });
 });
+
+describe("agent row context menu and touch long press", () => {
+  it("opens the read/rename menu on right-click and touch long press", () => {
+    const source = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "AgentStackSidebarEntry.tsx"),
+      "utf8",
+    );
+    expect(source).toContain("useTouchLongPress");
+    expect(source).toContain("buildSingleThreadReadMenuItems");
+    expect(source).toContain("[-webkit-touch-callout:none]");
+  });
+});
+
+describe("remote device empty agents dropdown", () => {
+  it("shows 'No agents.' when an expanded remote device has no agents", () => {
+    const source = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "AgentStackSidebarEntry.tsx"),
+      "utf8",
+    );
+    const body = source.slice(source.indexOf('<div id={bodyId} className="contents">'));
+    expect(body).toContain("<MeetAgentsButton");
+    expect(body).toContain("No agents.");
+  });
+});

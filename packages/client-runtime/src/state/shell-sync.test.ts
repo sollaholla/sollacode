@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ORCHESTRATION_WS_METHODS,
+  ProjectId,
   type OrchestrationShellSnapshot,
   type OrchestrationShellStreamItem,
 } from "@t3tools/contracts";
@@ -409,6 +410,119 @@ describe("environment shell synchronization", () => {
       expect(Option.getOrThrow(latest.snapshot).snapshotSequence).toBe(10);
       expect(yield* Ref.get(loaderCalls)).toBe(1);
       expect(yield* Ref.get(subscriptionCount)).toBe(1);
+    }),
+  );
+
+  it.effect("folds consecutive catch-up shell events in one chunk into a single state update", () =>
+    Effect.gen(function* () {
+      const catchUpItems: ReadonlyArray<OrchestrationShellStreamItem> = [
+        { kind: "snapshot", snapshot: LIVE_SHELL_SNAPSHOT },
+        {
+          kind: "project-upserted",
+          sequence: 2,
+          project: {
+            id: ProjectId.make("project-1"),
+            title: "Acme One",
+            workspaceRoot: "/workspace/acme-one",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-06-06T00:00:01.000Z",
+            updatedAt: "2026-06-06T00:00:01.000Z",
+          },
+        },
+        {
+          kind: "project-upserted",
+          sequence: 3,
+          project: {
+            id: ProjectId.make("project-2"),
+            title: "Acme Two",
+            workspaceRoot: "/workspace/acme-two",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-06-06T00:00:02.000Z",
+            updatedAt: "2026-06-06T00:00:02.000Z",
+          },
+        },
+        {
+          kind: "project-upserted",
+          sequence: 4,
+          project: {
+            id: ProjectId.make("project-3"),
+            title: "Acme Three",
+            workspaceRoot: "/workspace/acme-three",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-06-06T00:00:03.000Z",
+            updatedAt: "2026-06-06T00:00:03.000Z",
+          },
+        },
+        { kind: "synchronized" },
+      ];
+      const client = {
+        [ORCHESTRATION_WS_METHODS.subscribeShell]: () => Stream.fromIterable(catchUpItems),
+      } as unknown as WsRpcProtocolClient;
+      const supervisorState = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state: supervisorState,
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      const cache = Persistence.EnvironmentCacheStore.of({
+        loadShell: () => Effect.succeed(Option.none()),
+        saveShell: () => Effect.void,
+        loadThread: () => Effect.succeed(Option.none()),
+        saveThread: () => Effect.void,
+        removeThread: () => Effect.void,
+        loadServerConfig: () => Effect.succeed(Option.none()),
+        saveServerConfig: () => Effect.void,
+        loadVcsRefs: () => Effect.succeed(Option.none()),
+        saveVcsRefs: () => Effect.void,
+        removeVcsRefs: () => Effect.void,
+        clearVcsRefs: () => Effect.void,
+        clear: () => Effect.void,
+      });
+      const snapshotLoader = ShellSnapshotLoader.of({
+        load: () => Effect.succeed(Option.none()),
+      });
+      const shellState = yield* makeEnvironmentShellState().pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+        Effect.provideService(ShellSnapshotLoader, snapshotLoader),
+      );
+
+      const observedSequences: Array<number> = [];
+      yield* SubscriptionRef.changes(shellState).pipe(
+        Stream.tap((value) =>
+          Effect.sync(() => {
+            if (Option.isSome(value.snapshot)) {
+              observedSequences.push(value.snapshot.value.snapshotSequence);
+            }
+          }),
+        ),
+        Stream.filter((value) => value.status === "live"),
+        Stream.runHead,
+      );
+
+      const latest = yield* SubscriptionRef.get(shellState);
+      expect(latest.status).toBe("live");
+      const snapshot = Option.getOrThrow(latest.snapshot);
+      expect(snapshot.snapshotSequence).toBe(4);
+      expect(snapshot.projects.map((project) => project.id)).toEqual([
+        ProjectId.make("project-1"),
+        ProjectId.make("project-2"),
+        ProjectId.make("project-3"),
+      ]);
+      // Sequence 2 and 3 were folded with sequence 4 into a single state update.
+      expect(observedSequences).not.toContain(2);
+      expect(observedSequences).not.toContain(3);
+      expect(observedSequences).toContain(4);
     }),
   );
 });

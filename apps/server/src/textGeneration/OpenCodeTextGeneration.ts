@@ -20,6 +20,9 @@ import * as ServerConfig from "../config.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import {
   buildBranchNamePrompt,
+  buildFollowUpSuggestionPrompt,
+  buildMessageSummaryPrompt,
+  buildProviderHandoffPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
@@ -33,6 +36,9 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
   sanitizePlanRefreshSteps,
+  sanitizeFollowUpSuggestion,
+  sanitizeMessageSummary,
+  sanitizeProviderHandoffPrompt,
   sanitizeCorrectedVoiceTranscript,
 } from "./TextGenerationUtils.ts";
 import * as OpenCodeRuntime from "../provider/opencodeRuntime.ts";
@@ -47,6 +53,9 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generatePlanRefresh",
   "correctVoiceTranscript",
   "generateVmAgentTaskPrompt",
+  "generateFollowUpSuggestion",
+  "generateMessageSummary",
+  "generateProviderHandoff",
 ]);
 
 type OpenCodeTextGenerationOperation = typeof OpenCodeTextGenerationOperation.Type;
@@ -257,14 +266,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
 
   const acquireSharedServer = (input: {
     readonly binaryPath: string;
-    readonly operation:
-      | "generateCommitMessage"
-      | "generatePrContent"
-      | "generateBranchName"
-      | "generateThreadTitle"
-      | "generatePlanRefresh"
-      | "correctVoiceTranscript"
-      | "generateVmAgentTaskPrompt";
+    readonly operation: OpenCodeTextGenerationOperation;
   }) =>
     sharedServerMutex.withPermit(
       Effect.gen(function* () {
@@ -673,6 +675,45 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       });
     });
 
+  const generateFollowUpSuggestion: TextGeneration.TextGeneration["Service"]["generateFollowUpSuggestion"] =
+    Effect.fn("OpenCodeTextGeneration.generateFollowUpSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildFollowUpSuggestionPrompt(input);
+      const generated = yield* runOpenCodeJson({
+        operation: "generateFollowUpSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizeFollowUpSuggestion(generated.suggestion) };
+    });
+
+  const generateMessageSummary: TextGeneration.TextGeneration["Service"]["generateMessageSummary"] =
+    Effect.fn("OpenCodeTextGeneration.generateMessageSummary")(function* (input) {
+      const { prompt, outputSchema } = buildMessageSummaryPrompt(input);
+      const generated = yield* runOpenCodeJson({
+        operation: "generateMessageSummary",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { summary: sanitizeMessageSummary(generated.summary) };
+    });
+
+  const generateProviderHandoff: TextGeneration.TextGeneration["Service"]["generateProviderHandoff"] =
+    Effect.fn("OpenCodeTextGeneration.generateProviderHandoff")(function* (input) {
+      const { prompt, outputSchema } = buildProviderHandoffPrompt(input);
+      const generated = yield* runOpenCodeJson({
+        operation: "generateProviderHandoff",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { handoffPrompt: sanitizeProviderHandoffPrompt(generated.handoffPrompt) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -681,5 +722,8 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     correctVoiceTranscript,
     generatePlanRefresh,
     generateVmAgentTaskPrompt,
+    generateFollowUpSuggestion,
+    generateMessageSummary,
+    generateProviderHandoff,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

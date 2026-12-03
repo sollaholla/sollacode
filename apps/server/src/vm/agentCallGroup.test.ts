@@ -28,21 +28,9 @@ const agentRow = (
   status,
   threadId: threadId === null ? null : ThreadId.make(threadId),
 });
-const chat = (
-  id: string,
-  title: string,
-  minute: number,
-  extra: { readonly archivedAt?: string | null; readonly isSideChat?: boolean } = {},
-) => ({
-  id: ThreadId.make(id),
-  title,
-  updatedAt: at(minute),
-  archivedAt: extra.archivedAt ?? null,
-  ...(extra.isSideChat === undefined ? {} : { isSideChat: extra.isSideChat }),
-});
 const scout = agentRow("scout", "Scout");
 
-it("lists the other live agents, then the most recent plain chats", () => {
+it("lists the other live agents and never a plain chat", () => {
   const roster = callRoster({
     agent: scout,
     agents: [
@@ -51,58 +39,34 @@ it("lists the other live agents, then the most recent plain chats", () => {
       agentRow("idle", "Idle", "stopped"),
       agentRow("broken", "Broken", "failed", null),
       agentRow("nova", "Nova", "starting"),
-    ],
-    threads: [
-      chat("thread-scout", "Scout", 59),
-      chat("thread-idle", "Idle", 58),
-      chat("older", "Release notes", 1),
-      chat("newer", "Fix the login bug", 30),
-      chat("archived", "Archived plan", 50, { archivedAt: at(51) }),
-      chat("side", "Side question", 52, { isSideChat: true }),
-      chat(ORCHESTRATOR_THREAD_ID, "Orchestrator", 53),
-      chat(`${AGENT_BUILDER_THREAD_PREFIX}one`, "Build an agent", 54),
-      chat("delegation-worker:d-1", "Delegated work", 55),
       // Sounds like an agent already listed, or like the agent called.
-      chat("gregg-chat", "GRÉGG", 40),
-      chat("scout-chat", "scout", 41),
+      agentRow("gregg-2", "GRÉGG"),
+      agentRow("scout-2", "scout"),
     ],
   });
   assert.deepStrictEqual(roster.entries, [
     { name: "Gregg", threadId: ThreadId.make("thread-gregg"), vmAgentId: VmAgentId.make("gregg") },
     { name: "Nova", threadId: ThreadId.make("thread-nova"), vmAgentId: VmAgentId.make("nova") },
-    { name: "Fix the login bug", threadId: ThreadId.make("newer"), vmAgentId: null },
-    { name: "Release notes", threadId: ThreadId.make("older"), vmAgentId: null },
   ]);
 });
 
-it("bounds the roster: twelve chats, thirty names, about 1,500 characters", () => {
-  const many = Array.from({ length: 40 }, (_, index) =>
-    chat(`chat-${index}`, `Chat ${index}`, index),
-  );
-  const chats = callRoster({ agent: scout, agents: [scout], threads: many }).entries;
-  assert.strictEqual(chats.length, 12);
-  assert.strictEqual(chats[0]?.name, "Chat 39");
-
+it("bounds the roster: thirty names, about 1,500 characters", () => {
   const agents = Array.from({ length: 40 }, (_, index) => agentRow(`a-${index}`, `Agent ${index}`));
-  assert.strictEqual(
-    callRoster({ agent: scout, agents: [scout, ...agents], threads: many }).entries.length,
-    30,
-  );
+  assert.strictEqual(callRoster({ agent: scout, agents: [scout, ...agents] }).entries.length, 30);
 
   const long = Array.from({ length: 30 }, (_, index) =>
     agentRow(`long-${index}`, `${"Long agent name ".repeat(4)}${index}`),
   );
-  const bounded = callRoster({ agent: scout, agents: [scout, ...long], threads: [] }).entries;
+  const bounded = callRoster({ agent: scout, agents: [scout, ...long] }).entries;
   const chars = bounded.reduce((total, entry) => total + entry.name.length, 0);
   assert.isAtMost(chars, 1_500);
   assert.isAbove(bounded.length, 15);
-  // A long title is cut to something sayable.
-  const titled = callRoster({
+  // A long name is cut to something sayable.
+  const named = callRoster({
     agent: scout,
-    agents: [scout],
-    threads: [chat("long", `Investigate ${"the flaky build ".repeat(20)}`, 1)],
+    agents: [scout, agentRow("long", `Investigate ${"the flaky build ".repeat(20)}`)],
   }).entries;
-  assert.isAtMost(titled[0]?.name.length ?? 0, 100);
+  assert.isAtMost(named[0]?.name.length ?? 0, 100);
 });
 
 const primary = { threadId: ThreadId.make("thread-scout"), name: "Scout" };
@@ -299,13 +263,11 @@ it("sends unnamed words to the one chat on the call waiting on an answer", () =>
   );
 });
 
-it("joins a chat to a call under its title, or an agent's main chat under the agent", () => {
+it("joins an agent's main chat under the agent, and refuses a plain chat", () => {
   const threadId = ThreadId.make("thread-chat");
   const thread = { title: "Release notes", archivedAt: null };
   assert.deepStrictEqual(callParticipantFor({ threadId, thread, agent: null }), {
-    threadId,
-    title: "Release notes",
-    vmAgentId: null,
+    refusal: "Only agents can join a call.",
   });
   assert.deepStrictEqual(
     callParticipantFor({

@@ -662,7 +662,9 @@ export async function installWindowsReleaseOverSshIfAvailable(
       NodePath.join(temporaryDirectory, "pty.node"),
     );
     const resourceMonitorPrebuild = resolveResourceMonitorPrebuild(context.repoRoot);
-    const outputDirectory = releaseDirectory;
+    // Its own folder: a Mac build can run at the same time (see
+    // scripts/lib/desktop-build-lock.ts), and retention keeps the newest few.
+    const outputDirectory = NodePath.join(releaseDirectory, "win");
     const artifactPath = NodePath.join(
       outputDirectory,
       `Solla-Code-${context.version}-${WINDOWS_ARCH}.exe`,

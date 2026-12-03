@@ -1,4 +1,7 @@
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
+import {
+  isThreadUsageLocked,
+  isThreadWorking,
+} from "@t3tools/client-runtime/state/thread-activity";
 import { effectiveSettled, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
@@ -58,7 +61,7 @@ export function resolveThreadListV2Status(
   if (isThreadWorking(thread, nowMs)) {
     return "working";
   }
-  if (thread.session?.status === "error") {
+  if (thread.session?.status === "error" || isThreadUsageLocked(thread)) {
     return "failed";
   }
   return "ready";
@@ -232,6 +235,9 @@ export function buildThreadListV2Items(input: {
     if (
       query.length > 0 &&
       !thread.title.toLocaleLowerCase().includes(query) &&
+      !(
+        thread.previousTitles?.some((alias) => alias.toLocaleLowerCase().includes(query)) ?? false
+      ) &&
       input.matchedThreadKeys?.has(
         threadSearchMatchKey({
           environmentId: thread.environmentId,

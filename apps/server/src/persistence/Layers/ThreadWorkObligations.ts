@@ -1,4 +1,5 @@
 import { IsoDateTime, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import { ThreadPendingWorkSignalLive } from "./ThreadPendingWorkSignal.ts";
 import {
   ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
   ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+  QUEUED_MESSAGE_REMOVED_REASON,
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
   CancelThreadWorkByThreadInput,
@@ -120,10 +122,14 @@ const make = Effect.gen(function* () {
   // Retry recovery after transient cancellation, preserving deliberate Stop,
   // deletion, settlement, and agent sign-off. Completed and live rows also
   // win the conflict, so a thread recovered once is not recovered twice.
-  const insertOrReviveRow = SqlSchema.findOneOption({
-    Request: ThreadWorkObligation,
-    Result: ReturnedId,
-    execute: (row) => sql`
+  const insertOrReviveRowWith = (options: {
+    readonly reviveUndeliveredCompleted: boolean;
+    readonly reviveSleeping: boolean;
+  }) =>
+    SqlSchema.findOneOption({
+      Request: ThreadWorkObligation,
+      Result: ReturnedId,
+      execute: (row) => sql`
       INSERT INTO thread_work_obligations (
         obligation_id,
         thread_id,
@@ -162,15 +168,43 @@ const make = Effect.gen(function* () {
         lease_expires_at = NULL,
         blocked_reason = NULL,
         updated_at = excluded.updated_at
-      WHERE thread_work_obligations.state = 'cancelled'
-        AND COALESCE(thread_work_obligations.blocked_reason, '') NOT IN (
-          'thread.turn-interrupt-requested',
-          'thread.deleted',
-          'thread.settled',
-          'agent signed off with AGENT_STOP'
+      WHERE (
+          thread_work_obligations.state = 'cancelled'
+          AND COALESCE(thread_work_obligations.blocked_reason, '') NOT IN (
+            'thread.turn-interrupt-requested',
+            'thread.deleted',
+            'thread.settled',
+            'agent signed off with AGENT_STOP',
+            ${QUEUED_MESSAGE_REMOVED_REASON}
+          )
         )
+        ${options.reviveSleeping ? sql`OR thread_work_obligations.state = 'sleeping'` : sql``}
+        ${
+          options.reviveUndeliveredCompleted
+            ? sql`OR thread_work_obligations.state = 'completed'`
+            : sql``
+        }
       RETURNING obligation_id AS "obligationId"
     `,
+    });
+  const insertOrReviveRow = insertOrReviveRowWith({
+    reviveUndeliveredCompleted: false,
+    reviveSleeping: false,
+  });
+  const insertOrReviveSleepingRow = insertOrReviveRowWith({
+    reviveUndeliveredCompleted: false,
+    reviveSleeping: true,
+  });
+  // Only for a queued message the caller has proven never reached the
+  // provider: its row ended `completed` because a turn the provider started on
+  // its own was mistaken for this message's turn.
+  const insertOrReviveUndeliveredRow = insertOrReviveRowWith({
+    reviveUndeliveredCompleted: true,
+    reviveSleeping: false,
+  });
+  const insertOrReviveUndeliveredSleepingRow = insertOrReviveRowWith({
+    reviveUndeliveredCompleted: true,
+    reviveSleeping: true,
   });
 
   const getByIdRow = SqlSchema.findOneOption({
@@ -582,6 +616,7 @@ const make = Effect.gen(function* () {
                   AND later.sequence > source_event.sequence
                   AND json_extract(later.payload_json, '$.messageId') NOT LIKE 'agent-auto-resume-message:%'
                   AND json_extract(later.payload_json, '$.messageId') NOT LIKE 'startup-auto-resume-message:%'
+                  AND json_extract(later.payload_json, '$.messageId') NOT GLOB ${`${PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX}*`}
                   -- Grok follow-ups emit turn-start-requested then get
                   -- delivered into the in-flight turn. That is not newer
                   -- intent. Counting them here cancelled native dispatch after
@@ -599,8 +634,48 @@ const make = Effect.gen(function* () {
                         'message.delivered'
                       AND json_extract(absorbed.payload_json, '$.activity.payload.messageId') =
                         json_extract(later.payload_json, '$.messageId')
-                      AND json_extract(absorbed.payload_json, '$.activity.turnId') =
-                        work.source_turn_id
+                      AND (
+                        json_extract(absorbed.payload_json, '$.activity.turnId') =
+                          work.source_turn_id
+                        OR EXISTS (
+                          SELECT 1
+                          FROM projection_turns AS target_turn
+                          INNER JOIN projection_turns AS source_turn
+                            ON source_turn.row_id = (
+                              SELECT candidate.row_id
+                              FROM projection_turns AS candidate
+                              WHERE candidate.thread_id = target_turn.thread_id
+                                AND candidate.turn_id IS NOT NULL
+                                AND candidate.pending_message_id =
+                                  json_extract(source_event.payload_json, '$.messageId')
+                                AND candidate.row_id < target_turn.row_id
+                              ORDER BY candidate.row_id DESC
+                              LIMIT 1
+                            )
+                          INNER JOIN projection_turns AS lineage_turn
+                            ON lineage_turn.thread_id = target_turn.thread_id
+                            AND lineage_turn.turn_id =
+                              json_extract(absorbed.payload_json, '$.activity.turnId')
+                            AND lineage_turn.row_id >= source_turn.row_id
+                            AND lineage_turn.row_id <= target_turn.row_id
+                            AND (
+                              lineage_turn.row_id = source_turn.row_id
+                              OR lineage_turn.pending_message_id IS NULL
+                            )
+                          WHERE target_turn.thread_id = later.stream_id
+                            AND target_turn.turn_id = work.source_turn_id
+                            AND target_turn.pending_message_id IS NULL
+                            AND NOT EXISTS (
+                              SELECT 1
+                              FROM projection_turns AS intervening
+                              WHERE intervening.thread_id = target_turn.thread_id
+                                AND intervening.turn_id IS NOT NULL
+                                AND intervening.pending_message_id IS NOT NULL
+                                AND intervening.row_id > source_turn.row_id
+                                AND intervening.row_id <= target_turn.row_id
+                            )
+                        )
+                      )
                   )
               )
         )
@@ -946,7 +1021,15 @@ const make = Effect.gen(function* () {
 
   return {
     insert: (obligation, options) =>
-      (options?.reviveCancelled === true ? insertOrReviveRow : insertRow)(obligation).pipe(
+      (options?.reviveUndeliveredCompleted === true
+        ? options.reviveSleeping === true
+          ? insertOrReviveUndeliveredSleepingRow
+          : insertOrReviveUndeliveredRow
+        : options?.reviveSleeping === true
+          ? insertOrReviveSleepingRow
+          : options?.reviveCancelled === true
+            ? insertOrReviveRow
+            : insertRow)(obligation).pipe(
         mapError("insert"),
         Effect.map(Option.isSome),
         Effect.tap((inserted) =>

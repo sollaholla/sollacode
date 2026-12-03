@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   type ThreadArtifact,
+  type ThreadArtifactCancelRequestResult,
   type ThreadArtifactDeleteResult,
   type ThreadArtifactDetail,
   type ThreadArtifactError,
@@ -10,6 +11,9 @@ import {
   type ThreadArtifactKind,
   type ThreadArtifactListInput,
   type ThreadArtifactListResult,
+  type ThreadArtifactPendingRequest,
+  type ThreadArtifactRequestInput,
+  type ThreadArtifactRequestRevisionInput,
   type ThreadArtifactStreamItem,
   ThreadArtifactInvalidInputError,
   ThreadArtifactNotFoundError,
@@ -38,6 +42,7 @@ import {
   encodeArtifactManifest,
   type ArtifactManifest,
 } from "./ArtifactManifest.ts";
+import { derivePendingArtifactKey, derivePendingArtifactTitle } from "./artifactRequestPrompts.ts";
 
 export const THREAD_ARTIFACT_REVISION_MAX_BYTES = 20 * 1024 * 1024;
 export const THREAD_ARTIFACT_NORMAL_FILE_MAX_BYTES = 5 * 1024 * 1024;
@@ -201,25 +206,13 @@ export function sanitizeArtifactIconSvg(svg: string): string | null {
   return output.join("");
 }
 
-function generatedIconSvg(kind: ThreadArtifactKind, key: string): string {
-  const colors: Record<ThreadArtifactKind, string> = {
-    structured: "#7c3aed",
-    markdown: "#2563eb",
-    image: "#db2777",
-    pdf: "#dc2626",
-    web: "#059669",
-  };
-  const seed = NodeCrypto.createHash("sha256").update(key).digest();
-  const accentHue = ((seed[0] ?? 0) * 360) / 256;
-  const accentX = 18 + ((seed[1] ?? 0) % 29);
-  const accentY = 18 + ((seed[2] ?? 0) % 29);
-  const label =
-    key
-      .trim()
-      .match(/[\p{L}\p{N}]/u)?.[0]
-      ?.toUpperCase() ?? "A";
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"><rect width="64" height="64" rx="14" fill="${colors[kind]}"></rect><circle cx="${accentX}" cy="${accentY}" r="12" fill="hsl(${accentHue} 80% 72%)" opacity="0.7"></circle><path d="M18 46L29 18H35L46 46H39L36.5 39H27.5L25 46H18ZM29.5 33H34.5L32 25L29.5 33Z" fill="#fff"></path><title>${escapeXml(label)} ${escapeXml(kind)} artifact</title></svg>`;
-}
+/** The icon an artifact gets when its publisher supplies none or one that fails sanitizing. */
+export const DEFAULT_ARTIFACT_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img"><rect width="64" height="64" rx="14" fill="#3f3f46"></rect><g transform="translate(10 10) scale(1.8333)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"></path><circle cx="12" cy="12" r="3"></circle></g></svg>';
+
+/** Names the default icon that existing artifacts were last brought up to. */
+const DEFAULT_ICON_VERSION = "gear-1";
+const DEFAULT_ICON_VERSION_FILE = ".default-icon-version";
 
 export interface ThreadArtifactPublishFile {
   readonly path: string;
@@ -261,6 +254,19 @@ export interface ThreadArtifactServiceShape {
   readonly publish: (
     input: ThreadArtifactPublishInput,
   ) => Effect.Effect<ThreadArtifactDetail, ThreadArtifactError>;
+  /** Creates an immediate work-in-progress artifact placeholder awaiting revision 1. */
+  readonly createPendingRequest: (
+    input: ThreadArtifactRequestInput,
+  ) => Effect.Effect<ThreadArtifactDetail, ThreadArtifactError>;
+  /** Marks an existing published artifact as having an active revision request. */
+  readonly createRevisionRequest: (
+    input: ThreadArtifactRequestRevisionInput,
+  ) => Effect.Effect<ThreadArtifactDetail, ThreadArtifactError>;
+  /** Cancels a pending artifact create placeholder or clears a pending revision badge. */
+  readonly cancelPendingRequest: (input: {
+    readonly threadId: ThreadId;
+    readonly artifactId: ThreadArtifactId;
+  }) => Effect.Effect<ThreadArtifactCancelRequestResult, ThreadArtifactError>;
   readonly setArchived: (
     input: ThreadArtifactArchiveInput,
   ) => Effect.Effect<ThreadArtifactDetail, ThreadArtifactError>;
@@ -301,6 +307,17 @@ const ArtifactRow = Schema.Struct({
   kind: Schema.Literals(["structured", "markdown", "image", "pdf", "web"]),
   currentRevision: Schema.Int,
   archivedAt: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+const ArtifactRequestRow = Schema.Struct({
+  artifactId: ThreadArtifactId,
+  threadId: Schema.String,
+  key: ThreadArtifactKey,
+  requestKind: Schema.Literals(["create", "revise"]),
+  title: Schema.String,
+  requestedTitle: Schema.NullOr(Schema.String),
+  prompt: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -390,11 +407,44 @@ function validateKindShape(
   }
 }
 
-const makeThreadArtifactService = Effect.gen(function* () {
+export const makeThreadArtifactService = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
+
+  // Artifacts published before the current default keep their old icon on disk,
+  // so bring them up to date once. An icon the publisher supplied is never touched.
+  const versionPath = pathService.join(config.artifactsDir, DEFAULT_ICON_VERSION_FILE);
+  const appliedIconVersion = yield* fileSystem
+    .readFileString(versionPath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (appliedIconVersion !== DEFAULT_ICON_VERSION) {
+    yield* Effect.gen(function* () {
+      const rows = yield* sql<{ readonly artifactId: string; readonly revision: number }>`
+        SELECT artifact_id AS "artifactId", revision
+        FROM thread_artifact_revisions
+        WHERE icon_source = 'generated'
+      `;
+      yield* Effect.forEach(
+        rows,
+        (row) => {
+          const revisionRoot = pathService.join(
+            config.artifactsDir,
+            row.artifactId,
+            "revisions",
+            String(row.revision),
+          );
+          return fileSystem
+            .writeFileString(pathService.join(revisionRoot, "icon.svg"), DEFAULT_ARTIFACT_ICON_SVG)
+            .pipe(Effect.ignore);
+        },
+        { discard: true },
+      );
+      yield* fileSystem.makeDirectory(config.artifactsDir, { recursive: true });
+      yield* fileSystem.writeFileString(versionPath, DEFAULT_ICON_VERSION);
+    }).pipe(Effect.ignore);
+  }
   const changes = yield* PubSub.unbounded<ThreadId>();
 
   const threadExists = SqlSchema.findOne({
@@ -429,6 +479,43 @@ const makeThreadArtifactService = Effect.gen(function* () {
              archived_at AS "archivedAt", created_at AS "createdAt", updated_at AS "updatedAt"
       FROM thread_artifacts
       WHERE thread_id = ${threadId} AND artifact_key = ${key}
+    `,
+  });
+
+  const getRequestRow = SqlSchema.findOneOption({
+    Request: ArtifactLookup,
+    Result: ArtifactRequestRow,
+    execute: ({ threadId, artifactId }) => sql`
+      SELECT artifact_id AS "artifactId", thread_id AS "threadId", artifact_key AS "key",
+             request_kind AS "requestKind", title, requested_title AS "requestedTitle",
+             prompt, created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM thread_artifact_requests
+      WHERE thread_id = ${threadId} AND artifact_id = ${artifactId}
+    `,
+  });
+
+  const getRequestRowByKey = SqlSchema.findOneOption({
+    Request: ArtifactKeyLookup,
+    Result: ArtifactRequestRow,
+    execute: ({ threadId, key }) => sql`
+      SELECT artifact_id AS "artifactId", thread_id AS "threadId", artifact_key AS "key",
+             request_kind AS "requestKind", title, requested_title AS "requestedTitle",
+             prompt, created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM thread_artifact_requests
+      WHERE thread_id = ${threadId} AND artifact_key = ${key}
+    `,
+  });
+
+  const listRequestRows = SqlSchema.findAll({
+    Request: Schema.Struct({ threadId: Schema.String }),
+    Result: ArtifactRequestRow,
+    execute: ({ threadId }) => sql`
+      SELECT artifact_id AS "artifactId", thread_id AS "threadId", artifact_key AS "key",
+             request_kind AS "requestKind", title, requested_title AS "requestedTitle",
+             prompt, created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM thread_artifact_requests
+      WHERE thread_id = ${threadId}
+      ORDER BY updated_at DESC, artifact_id ASC
     `,
   });
 
@@ -480,13 +567,43 @@ const makeThreadArtifactService = Effect.gen(function* () {
     `,
   });
 
-  const toArtifact = (row: typeof ArtifactRow.Type): ThreadArtifact => ({
+  const toPendingRequest = (row: typeof ArtifactRequestRow.Type): ThreadArtifactPendingRequest => ({
+    kind: row.requestKind,
+    prompt: row.prompt,
+    requestedTitle: row.requestedTitle,
+    requestedAt: row.updatedAt,
+  });
+
+  const toArtifact = (
+    row: typeof ArtifactRow.Type,
+    pendingRequest: ThreadArtifactPendingRequest | null = null,
+  ): ThreadArtifact => ({
     ...row,
     threadId: inputThreadId(row.threadId),
+    pendingRequest,
   });
   function inputThreadId(value: string): ThreadId {
     return value as ThreadId;
   }
+
+  const toPendingCreateSummary = (row: typeof ArtifactRequestRow.Type) => ({
+    artifact: {
+      artifactId: row.artifactId,
+      threadId: inputThreadId(row.threadId),
+      key: row.key,
+      title: row.title,
+      description: row.prompt.slice(0, 2_000),
+      kind: "web" as const,
+      currentRevision: 0,
+      pendingRequest: toPendingRequest(row),
+      archivedAt: null,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    } satisfies ThreadArtifact,
+    revision: null,
+    entryResource: null,
+    iconResource: null,
+  });
 
   const toSummary = (artifact: ThreadArtifact, revision: ThreadArtifactRevision) => ({
     artifact,
@@ -525,7 +642,16 @@ const makeThreadArtifactService = Effect.gen(function* () {
     const artifactRow = yield* getArtifactRow(input).pipe(
       Effect.mapError(mapStorage("reading metadata")),
     );
+    const requestRow = yield* getRequestRow(input).pipe(
+      Effect.mapError(mapStorage("reading pending request metadata")),
+    );
     if (Option.isNone(artifactRow)) {
+      if (Option.isSome(requestRow) && requestRow.value.requestKind === "create") {
+        return {
+          ...toPendingCreateSummary(requestRow.value),
+          revisions: [],
+        } satisfies ThreadArtifactDetail;
+      }
       return yield* new ThreadArtifactNotFoundError(input);
     }
     const revisions = yield* listRevisionRows({ artifactId: input.artifactId }).pipe(
@@ -540,7 +666,11 @@ const makeThreadArtifactService = Effect.gen(function* () {
         cause: new Error("Current artifact revision metadata is missing."),
       });
     }
-    const artifact = toArtifact(artifactRow.value);
+    const pendingRequest =
+      Option.isSome(requestRow) && requestRow.value.requestKind === "revise"
+        ? toPendingRequest(requestRow.value)
+        : null;
+    const artifact = toArtifact(artifactRow.value, pendingRequest);
     return {
       ...toSummary(artifact, currentRevision as ThreadArtifactRevision),
       revision: currentRevision as ThreadArtifactRevision,
@@ -550,23 +680,43 @@ const makeThreadArtifactService = Effect.gen(function* () {
 
   const list = Effect.fn("ThreadArtifactService.list")(function* (input: ThreadArtifactListInput) {
     yield* requireLiveThread(input.threadId);
-    const rows = yield* listArtifactRows({
-      threadId: input.threadId,
-      includeArchived: input.includeArchived === true,
-    }).pipe(Effect.mapError(mapStorage("listing artifacts")));
-    const artifacts = yield* Effect.forEach(rows, (row) =>
+    const [rows, requestRows] = yield* Effect.all([
+      listArtifactRows({
+        threadId: input.threadId,
+        includeArchived: input.includeArchived === true,
+      }).pipe(Effect.mapError(mapStorage("listing artifacts"))),
+      listRequestRows({ threadId: input.threadId }).pipe(
+        Effect.mapError(mapStorage("listing pending artifact requests")),
+      ),
+    ]);
+    const requestsById = new Map(requestRows.map((row) => [row.artifactId, row]));
+    const publishedIds = new Set(rows.map((row) => row.artifactId));
+    const published = yield* Effect.forEach(rows, (row) =>
       listRevisionRows({ artifactId: row.artifactId }).pipe(
         Effect.mapError(mapStorage("listing current revisions")),
         Effect.flatMap((revisions) => {
           const revision = revisions.find((entry) => entry.revision === row.currentRevision);
+          const pending = requestsById.get(row.artifactId);
+          const pendingRequest =
+            pending?.requestKind === "revise" ? toPendingRequest(pending) : null;
           return revision
-            ? Effect.succeed(toSummary(toArtifact(row), revision as ThreadArtifactRevision))
+            ? Effect.succeed(
+                toSummary(toArtifact(row, pendingRequest), revision as ThreadArtifactRevision),
+              )
             : new ThreadArtifactStorageError({
                 operation: "resolving a current revision",
                 cause: new Error(`Revision ${row.currentRevision} is missing.`),
               });
         }),
       ),
+    );
+    const pendingCreates = requestRows
+      .filter((row) => row.requestKind === "create" && !publishedIds.has(row.artifactId))
+      .map(toPendingCreateSummary);
+    const artifacts = [...published, ...pendingCreates].toSorted(
+      (left, right) =>
+        right.artifact.updatedAt.localeCompare(left.artifact.updatedAt) ||
+        left.artifact.artifactId.localeCompare(right.artifact.artifactId),
     );
     return { threadId: input.threadId, artifacts } satisfies ThreadArtifactListResult;
   });
@@ -682,16 +832,37 @@ const makeThreadArtifactService = Effect.gen(function* () {
       threadId: input.threadId,
       key: input.key,
     }).pipe(Effect.mapError(mapStorage("checking the artifact key")));
+    const pendingById = input.artifactId
+      ? yield* getRequestRow({
+          threadId: input.threadId,
+          artifactId: input.artifactId,
+        }).pipe(Effect.mapError(mapStorage("checking pending artifact request")))
+      : Option.none<typeof ArtifactRequestRow.Type>();
+    const pendingByKey = yield* getRequestRowByKey({
+      threadId: input.threadId,
+      key: input.key,
+    }).pipe(Effect.mapError(mapStorage("checking pending artifact request key")));
     const artifactId =
       input.artifactId ??
       Option.getOrUndefined(existingByKey)?.artifactId ??
+      (Option.isSome(pendingByKey) && pendingByKey.value.requestKind === "create"
+        ? pendingByKey.value.artifactId
+        : undefined) ??
       ThreadArtifactId.make(NodeCrypto.randomUUID());
     const existing = yield* getArtifactRow({ threadId: input.threadId, artifactId }).pipe(
       Effect.mapError(mapStorage("checking the artifact")),
     );
+    const fulfillingPendingCreate =
+      Option.isNone(existing) &&
+      ((Option.isSome(pendingById) &&
+        pendingById.value.requestKind === "create" &&
+        pendingById.value.artifactId === artifactId) ||
+        (Option.isSome(pendingByKey) &&
+          pendingByKey.value.requestKind === "create" &&
+          pendingByKey.value.artifactId === artifactId));
     if (
       input.artifactId &&
-      (Option.isNone(existing) ||
+      ((Option.isNone(existing) && !fulfillingPendingCreate) ||
         (Option.isSome(existingByKey) && existingByKey.value.artifactId !== input.artifactId))
     ) {
       return yield* new ThreadArtifactNotFoundError({
@@ -716,20 +887,20 @@ const makeThreadArtifactService = Effect.gen(function* () {
           Effect.mapError(mapStorage("counting revisions")),
         )
       : [];
-    if (existingRevisions.length >= THREAD_ARTIFACT_MAX_REVISIONS) {
-      return yield* new ThreadArtifactQuotaExceededError({
-        quota: "revisions",
-        actual: existingRevisions.length + 1,
-        maximum: THREAD_ARTIFACT_MAX_REVISIONS,
-      });
-    }
+    // A rolling window, not a ceiling: an artifact republished on a schedule
+    // must keep its id and key forever, so the oldest revisions make way for
+    // the new one. Rows are listed newest first, and the current revision is
+    // always the newest, so it is never among them.
+    const keptRevisions = existingRevisions.slice(0, THREAD_ARTIFACT_MAX_REVISIONS - 1);
+    const prunedRevisions = existingRevisions.slice(THREAD_ARTIFACT_MAX_REVISIONS - 1);
+    const prunedBytes = prunedRevisions.reduce((sum, entry) => sum + entry.byteLength, 0);
     const total = yield* threadBytes({ threadId: input.threadId }).pipe(
       Effect.mapError(mapStorage("measuring thread storage")),
     );
-    if (total.value + byteLength > THREAD_ARTIFACT_THREAD_MAX_BYTES) {
+    if (total.value - prunedBytes + byteLength > THREAD_ARTIFACT_THREAD_MAX_BYTES) {
       return yield* new ThreadArtifactQuotaExceededError({
         quota: "thread-bytes",
-        actual: total.value + byteLength,
+        actual: total.value - prunedBytes + byteLength,
         maximum: THREAD_ARTIFACT_THREAD_MAX_BYTES,
       });
     }
@@ -738,7 +909,7 @@ const makeThreadArtifactService = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     const safeIcon = input.iconSvg ? sanitizeArtifactIconSvg(input.iconSvg) : null;
     const iconSource = safeIcon ? "provided" : "generated";
-    const iconSvg = safeIcon ?? generatedIconSvg(input.kind, input.key);
+    const iconSvg = safeIcon ?? DEFAULT_ARTIFACT_ICON_SVG;
     const stagingDirectory = pathService.join(
       config.artifactsDir,
       ".staging",
@@ -790,8 +961,15 @@ const makeThreadArtifactService = Effect.gen(function* () {
       description,
       kind: input.kind,
       currentRevision: revision,
+      pendingRequest: null,
       archivedAt: null,
-      createdAt: Option.isSome(existing) ? existing.value.createdAt : now,
+      createdAt: Option.isSome(existing)
+        ? existing.value.createdAt
+        : Option.isSome(pendingById) && pendingById.value.artifactId === artifactId
+          ? pendingById.value.createdAt
+          : Option.isSome(pendingByKey) && pendingByKey.value.artifactId === artifactId
+            ? pendingByKey.value.createdAt
+            : now,
       updatedAt: now,
     };
     const artifactRevision: ThreadArtifactRevision = {
@@ -838,6 +1016,16 @@ const makeThreadArtifactService = Effect.gen(function* () {
             ${artifactRevision.iconSource}, ${artifactRevision.createdAt}
           )
         `;
+          yield* sql`
+            DELETE FROM thread_artifact_requests
+            WHERE artifact_id = ${artifact.artifactId} AND thread_id = ${artifact.threadId}
+          `;
+          for (const pruned of prunedRevisions) {
+            yield* sql`
+              DELETE FROM thread_artifact_revisions
+              WHERE artifact_id = ${artifactId} AND revision = ${pruned.revision}
+            `;
+          }
         }),
       )
       .pipe(Effect.mapError(mapStorage("committing revision metadata")));
@@ -846,17 +1034,194 @@ const makeThreadArtifactService = Effect.gen(function* () {
         fileSystem.remove(revisionDirectory, { recursive: true, force: true }).pipe(Effect.ignore),
       ),
     );
+    // Bytes after rows here, unlike delete: removing them first would lose old
+    // revisions to a publish that then failed. A failed removal only strands
+    // bytes the quota no longer counts, so it is logged rather than fatal.
+    yield* Effect.forEach(
+      prunedRevisions,
+      (pruned) =>
+        fileSystem
+          .remove(
+            pathService.join(config.artifactsDir, artifactId, "revisions", String(pruned.revision)),
+            { recursive: true, force: true },
+          )
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("could not remove a pruned artifact revision", {
+                artifactId,
+                revision: pruned.revision,
+                cause,
+              }),
+            ),
+          ),
+      { discard: true },
+    );
     yield* PubSub.publish(changes, input.threadId);
     return {
       ...toSummary(artifact, artifactRevision),
-      revisions: [artifactRevision, ...existingRevisions],
+      revisions: [artifactRevision, ...keptRevisions],
     };
   });
+
+  const createPendingRequest = Effect.fn("ThreadArtifactService.createPendingRequest")(function* (
+    input: ThreadArtifactRequestInput,
+  ) {
+    yield* requireLiveThread(input.threadId);
+    const prompt = input.description.trim();
+    if (prompt.length === 0 || prompt.length > 4_000) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "description",
+        reason: "must contain 1 to 4,000 characters",
+      });
+    }
+    const rawTitle = input.title?.trim() ?? "";
+    if (rawTitle.length > 160) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "title",
+        reason: "must contain at most 160 characters",
+      });
+    }
+    const requestedTitle = rawTitle.length > 0 ? rawTitle : null;
+    const artifactId = ThreadArtifactId.make(NodeCrypto.randomUUID());
+    const key = derivePendingArtifactKey(requestedTitle, prompt, artifactId.slice(0, 8));
+    const title = derivePendingArtifactTitle(requestedTitle, prompt);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const row: typeof ArtifactRequestRow.Type = {
+      artifactId,
+      threadId: input.threadId,
+      key,
+      requestKind: "create",
+      title,
+      requestedTitle,
+      prompt,
+      createdAt: now,
+      updatedAt: now,
+    };
+    yield* sql`
+      INSERT INTO thread_artifact_requests (
+        artifact_id, thread_id, artifact_key, request_kind, title, requested_title, prompt,
+        created_at, updated_at
+      ) VALUES (
+        ${row.artifactId}, ${row.threadId}, ${row.key}, ${row.requestKind}, ${row.title},
+        ${row.requestedTitle}, ${row.prompt}, ${row.createdAt}, ${row.updatedAt}
+      )
+    `.pipe(Effect.mapError(mapStorage("creating a pending artifact request")));
+    yield* PubSub.publish(changes, input.threadId);
+    return {
+      ...toPendingCreateSummary(row),
+      revisions: [],
+    } satisfies ThreadArtifactDetail;
+  });
+
+  const createRevisionRequest = Effect.fn("ThreadArtifactService.createRevisionRequest")(function* (
+    input: ThreadArtifactRequestRevisionInput,
+  ) {
+    yield* requireLiveThread(input.threadId);
+    const prompt = input.description.trim();
+    if (prompt.length === 0 || prompt.length > 4_000) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "description",
+        reason: "must contain 1 to 4,000 characters",
+      });
+    }
+    const rawTitle = input.title?.trim() ?? "";
+    if (rawTitle.length > 160) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "title",
+        reason: "must contain at most 160 characters",
+      });
+    }
+    const requestedTitle = rawTitle.length > 0 ? rawTitle : null;
+    const artifactRow = yield* getArtifactRow({
+      threadId: input.threadId,
+      artifactId: input.artifactId,
+    }).pipe(Effect.mapError(mapStorage("reading artifact for revision request")));
+    if (Option.isNone(artifactRow)) {
+      const pending = yield* getRequestRow({
+        threadId: input.threadId,
+        artifactId: input.artifactId,
+      }).pipe(Effect.mapError(mapStorage("checking pending artifact request")));
+      if (Option.isSome(pending)) {
+        return yield* new ThreadArtifactInvalidInputError({
+          field: "artifactId",
+          reason: "cannot request a revision before the first revision is published",
+        });
+      }
+      return yield* new ThreadArtifactNotFoundError({
+        threadId: input.threadId,
+        artifactId: input.artifactId,
+      });
+    }
+    if (artifactRow.value.archivedAt !== null) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "artifactId",
+        reason: "archived artifacts must be restored before requesting a revision",
+      });
+    }
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            INSERT INTO thread_artifact_requests (
+              artifact_id, thread_id, artifact_key, request_kind, title, requested_title, prompt,
+              created_at, updated_at
+            ) VALUES (
+              ${artifactRow.value.artifactId}, ${input.threadId}, ${artifactRow.value.key},
+              'revise', ${artifactRow.value.title}, ${requestedTitle}, ${prompt}, ${now}, ${now}
+            )
+            ON CONFLICT(artifact_id) DO UPDATE SET
+              request_kind = 'revise',
+              title = excluded.title,
+              requested_title = excluded.requested_title,
+              prompt = excluded.prompt,
+              updated_at = excluded.updated_at
+          `;
+          yield* sql`
+            UPDATE thread_artifacts
+            SET updated_at = ${now}
+            WHERE artifact_id = ${artifactRow.value.artifactId} AND thread_id = ${input.threadId}
+          `;
+        }),
+      )
+      .pipe(Effect.mapError(mapStorage("recording an artifact revision request")));
+    yield* PubSub.publish(changes, input.threadId);
+    return yield* get({ threadId: input.threadId, artifactId: input.artifactId });
+  });
+
+  const cancelPendingRequest = Effect.fn("ThreadArtifactService.cancelPendingRequest")(
+    function* (input: { readonly threadId: ThreadId; readonly artifactId: ThreadArtifactId }) {
+      yield* requireLiveThread(input.threadId);
+      const [artifactRow, requestRow] = yield* Effect.all([
+        getArtifactRow(input).pipe(Effect.mapError(mapStorage("reading artifact metadata"))),
+        getRequestRow(input).pipe(Effect.mapError(mapStorage("reading pending request"))),
+      ]);
+      if (Option.isNone(artifactRow) && Option.isNone(requestRow)) {
+        return yield* new ThreadArtifactNotFoundError(input);
+      }
+      yield* sql`
+      DELETE FROM thread_artifact_requests
+      WHERE artifact_id = ${input.artifactId} AND thread_id = ${input.threadId}
+    `.pipe(Effect.mapError(mapStorage("cancelling a pending artifact request")));
+      yield* PubSub.publish(changes, input.threadId);
+      return {
+        threadId: input.threadId,
+        artifactId: input.artifactId,
+        removedArtifact: Option.isNone(artifactRow),
+      } satisfies ThreadArtifactCancelRequestResult;
+    },
+  );
 
   const setArchived = Effect.fn("ThreadArtifactService.setArchived")(function* (
     input: ThreadArtifactArchiveInput,
   ) {
     const current = yield* get(input);
+    if (current.revision === null) {
+      return yield* new ThreadArtifactInvalidInputError({
+        field: "artifactId",
+        reason: "cannot archive an artifact before it is published",
+      });
+    }
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* sql`
       UPDATE thread_artifacts
@@ -883,10 +1248,19 @@ const makeThreadArtifactService = Effect.gen(function* () {
     readonly artifactId: ThreadArtifactId;
   }) {
     yield* requireLiveThread(input.threadId);
-    const artifactRow = yield* getArtifactRow(input).pipe(
-      Effect.mapError(mapStorage("reading metadata")),
-    );
+    const [artifactRow, requestRow] = yield* Effect.all([
+      getArtifactRow(input).pipe(Effect.mapError(mapStorage("reading metadata"))),
+      getRequestRow(input).pipe(Effect.mapError(mapStorage("reading pending request"))),
+    ]);
     if (Option.isNone(artifactRow)) {
+      if (Option.isSome(requestRow)) {
+        yield* sql`
+          DELETE FROM thread_artifact_requests
+          WHERE artifact_id = ${input.artifactId} AND thread_id = ${input.threadId}
+        `.pipe(Effect.mapError(mapStorage("removing pending artifact request")));
+        yield* PubSub.publish(changes, input.threadId);
+        return { threadId: input.threadId, artifactId: input.artifactId };
+      }
       return yield* new ThreadArtifactNotFoundError(input);
     }
     // Bytes before rows, like cleanupDeletedThread: a crash in between leaves
@@ -911,6 +1285,10 @@ const makeThreadArtifactService = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           yield* sql`DELETE FROM thread_artifact_revisions WHERE artifact_id = ${input.artifactId}`;
+          yield* sql`
+            DELETE FROM thread_artifact_requests
+            WHERE artifact_id = ${input.artifactId} AND thread_id = ${input.threadId}
+          `;
           yield* sql`
             DELETE FROM thread_artifacts
             WHERE artifact_id = ${input.artifactId} AND thread_id = ${input.threadId}
@@ -973,6 +1351,7 @@ const makeThreadArtifactService = Effect.gen(function* () {
                 SELECT artifact_id FROM thread_artifacts WHERE thread_id = ${threadId}
               )
             `;
+          yield* sql`DELETE FROM thread_artifact_requests WHERE thread_id = ${threadId}`;
           yield* sql`DELETE FROM thread_artifacts WHERE thread_id = ${threadId}`;
         }),
       )
@@ -1007,6 +1386,9 @@ const makeThreadArtifactService = Effect.gen(function* () {
     list,
     get,
     publish,
+    createPendingRequest,
+    createRevisionRequest,
+    cancelPendingRequest,
     setArchived,
     deleteArtifact,
     subscribe,

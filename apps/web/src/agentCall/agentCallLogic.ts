@@ -6,6 +6,7 @@ import type {
   AgentCallRosterEntry,
   AgentCallStatus,
   EnvironmentId,
+  ThreadId,
 } from "@t3tools/contracts";
 
 import type { VoiceSessionState } from "../orchestrator/realtimeSession";
@@ -43,7 +44,7 @@ export function agentCallKey(environmentId: string, callId: string): string {
 /**
  * The orb's mood on the call screen. Only the call's own stages change it, never
  * who is talking or whether the chat is busy: those flip many times a minute, and
- * each flip would swell the orb and swap its corner mark. The caption and the
+ * each flip would re-trigger entrance gestures on the orb. The caption and the
  * status line say that instead.
  */
 export function agentCallMood(input: {
@@ -143,6 +144,7 @@ export interface EnvironmentAgentCalls {
  */
 export function ringingCallForDevice(input: {
   readonly environments: ReadonlyArray<EnvironmentAgentCalls>;
+  readonly composerThreadId?: ThreadId;
   readonly activeCallKey: string | null;
   readonly dismissed: ReadonlySet<string>;
   readonly now: number;
@@ -151,6 +153,7 @@ export function ringingCallForDevice(input: {
   for (const { environmentId, calls } of input.environments) {
     for (const call of calls) {
       if (call.direction !== "incoming" || call.status !== "ringing") continue;
+      if (call.composerThreadId !== input.composerThreadId) continue;
       if (call.expiresAt !== null && Date.parse(call.expiresAt) <= input.now) continue;
       const key = agentCallKey(environmentId, call.callId);
       if (key === input.activeCallKey || input.dismissed.has(key)) continue;
@@ -393,23 +396,17 @@ export function sameCallParticipants(
 }
 
 /**
- * Who the Add picker offers: the roster minus whoever is already on the call,
- * agents first, then chats, each in the roster's order.
+ * Who the Add picker offers: the roster's agents minus whoever is already on
+ * the call, in the roster's order. Only agents join calls; an older host's
+ * roster can still list plain chats, so they are dropped here too.
  */
 export function addableCallRoster(input: {
   readonly roster: ReadonlyArray<AgentCallRosterEntry>;
   readonly participants: ReadonlyArray<AgentCallParticipant>;
   /** The called agent's own chat. */
   readonly ownThreadId: string | null;
-}): {
-  readonly agents: ReadonlyArray<AgentCallRosterEntry>;
-  readonly chats: ReadonlyArray<AgentCallRosterEntry>;
-} {
+}): ReadonlyArray<AgentCallRosterEntry> {
   const onCall = new Set<string>(input.participants.map((participant) => participant.threadId));
   if (input.ownThreadId !== null) onCall.add(input.ownThreadId);
-  const addable = input.roster.filter((entry) => !onCall.has(entry.threadId));
-  return {
-    agents: addable.filter((entry) => entry.vmAgentId !== null),
-    chats: addable.filter((entry) => entry.vmAgentId === null),
-  };
+  return input.roster.filter((entry) => entry.vmAgentId !== null && !onCall.has(entry.threadId));
 }

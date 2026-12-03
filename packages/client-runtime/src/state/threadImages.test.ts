@@ -48,6 +48,28 @@ describe("thread images", () => {
     expect(workLogThreadImage(bare!, null)).toBeNull();
   });
 
+  it("opens a read file's kept copy first, since the file may have been overwritten", () => {
+    const [kept] = collectWorkLogImages([
+      { id: "read-2", readImagePath: "/repo/shot.png", readImageAttachmentId: "kept" },
+    ]);
+    expect(workLogThreadImage(kept!, threadId)?.source).toEqual({
+      kind: "asset",
+      resource: { _tag: "attachment", attachmentId: "kept" },
+      fallbackResource: {
+        _tag: "workspace-file",
+        threadId,
+        path: "/repo/shot.png",
+        sourceActivityId: "read-2",
+      },
+      revision: "read-2",
+    });
+    expect(workLogThreadImage(kept!, null)?.source).toEqual({
+      kind: "asset",
+      resource: { _tag: "attachment", attachmentId: "kept" },
+      revision: "read-2",
+    });
+  });
+
   it("keeps the first of each image and drops the ones that can't be shown", () => {
     const first = workLogThreadImage(read!, threadId);
     const again = { ...first!, name: "renamed.png" };

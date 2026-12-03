@@ -28,6 +28,9 @@ describe("settingsSearchIndex", () => {
       "Chats",
       "Nearby devices are already connected",
       "Searching this network",
+      "Spark has taken over note-to-self",
+      "Loading…",
+      "No phones yet",
     ]);
     const indexed = new Set(SETTINGS_SEARCH_INDEX.map((entry) => entry.title));
     const missing: string[] = [];

@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   AgentCallId,
+  ApprovalRequestId,
   EnvironmentId,
   OrchestrationEvent,
   ThreadId,
@@ -22,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { WebPush, type PushAttention } from "../notifications/WebPush.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
@@ -115,6 +117,7 @@ it("rings for questions and approvals and cancels on their resolution", () => {
       key: "approval:agent-thread:cmd",
       reason: "approval",
       topic: "Command approval requested: git push",
+      context: "Command approval requested: git push",
       createdAt: "2026-10-28T12:00:00.000Z",
     },
   });
@@ -156,6 +159,69 @@ it("rings for questions and approvals and cancels on their resolution", () => {
   );
   assert.isNull(
     agentCallTriggerForEvent(activityEvent({ kind: "tool.started", payload: {} }), environmentId),
+  );
+});
+
+it("links a response-generated waiting card without treating it as a voice answer", () => {
+  const trigger = agentCallTriggerForEvent(
+    activityEvent({
+      kind: "user-input.requested",
+      payload: {
+        requestId: "response-approval:reply-1",
+        responseApproval: {
+          kind: "waiting-on-you",
+          messageId: "reply-1",
+          question: "Which draft should I use?",
+          context: "Both drafts are ready. Which draft should I use?",
+        },
+      },
+    }),
+    environmentId,
+  );
+
+  const ring = trigger && "ring" in trigger ? trigger.ring : null;
+  assert.deepStrictEqual(ring?.requestTarget, {
+    kind: "input",
+    threadId: agentThread,
+    requestId: ApprovalRequestId.make("response-approval:reply-1"),
+  });
+  assert.isUndefined(ring?.inputTarget);
+});
+
+it("links non-voice user-input prompts such as browser sign-in requests", () => {
+  const trigger = agentCallTriggerForEvent(
+    activityEvent({
+      kind: "user-input.requested",
+      payload: {
+        requestId: "browser-signin-1",
+        questions: [
+          {
+            id: "signin",
+            header: "Sign in",
+            question: "Please finish signing in on its browser tab.",
+            options: [],
+          },
+        ],
+      },
+    }),
+    environmentId,
+  );
+
+  const ring = trigger && "ring" in trigger ? trigger.ring : null;
+  assert.deepStrictEqual(ring?.requestTarget, {
+    kind: "input",
+    threadId: agentThread,
+    requestId: ApprovalRequestId.make("browser-signin-1"),
+  });
+});
+
+it("keeps a direct composer call off push both when it rings and when it expires", () => {
+  const quiet = call({ reason: "request", composerThreadId: agentThread });
+  const options = { environmentId, agentName: "Scout" };
+  assert.deepStrictEqual(agentCallPushActions({ previous: null, call: quiet }, options), []);
+  assert.deepStrictEqual(
+    agentCallPushActions({ previous: quiet, call: { ...quiet, status: "missed" } }, options),
+    [],
   );
 });
 
@@ -292,6 +358,7 @@ it.effect("rings agents only for new blockers and live requests on threads they 
       AgentCallReactorLive.pipe(
         Layer.provide(
           Layer.mergeAll(
+            ServerSettingsService.layerTest(),
             Layer.mock(AgentCalls)({
               ring: (input) =>
                 Queue.offer(seen, { ring: input }).pipe(Effect.as({ status: "disabled" as const })),
@@ -359,7 +426,14 @@ it.effect("rings agents only for new blockers and live requests on threads they 
           vmAgentId,
           reason: "blocker",
           topic: "Google sign-in needs you — Solve the reCAPTCHA.",
+          context: "Google sign-in needs you — Solve the reCAPTCHA.",
           key: "blocker:new",
+          requestTarget: {
+            kind: "blocker",
+            threadId: agentThread,
+            blockerId: VmAgentBlockerId.make("new"),
+            title: "Google sign-in needs you",
+          },
         },
       },
       { cancel: "blocker:new" },
@@ -388,7 +462,23 @@ it.effect("rings agents only for new blockers and live requests on threads they 
       }),
     );
     assert.deepStrictEqual(yield* Queue.take(seen), {
-      ring: { vmAgentId, reason: "question", topic: "Which account?", key: "input:side-chat:side" },
+      ring: {
+        vmAgentId,
+        threadId: ThreadId.make("side-chat"),
+        reason: "question",
+        topic: "Which account?",
+        context: "Which account?",
+        key: "input:side-chat:side",
+        inputTarget: {
+          threadId: ThreadId.make("side-chat"),
+          requestId: ApprovalRequestId.make("side"),
+        },
+        requestTarget: {
+          kind: "input",
+          threadId: ThreadId.make("side-chat"),
+          requestId: ApprovalRequestId.make("side"),
+        },
+      },
     });
     assert.deepStrictEqual(yield* Queue.take(seen), { cancel: "input:side-chat:side" });
 

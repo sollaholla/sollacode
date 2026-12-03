@@ -1,49 +1,48 @@
+import { agentOrb, type AgentAvatarMood } from "@t3tools/client-runtime/state/agent-appearance";
 import {
-  agentMoodBadgeSvg,
-  agentOrb,
-  type AgentAvatarMood,
-} from "@t3tools/client-runtime/state/agent-appearance";
-import {
-  AGENT_AVATAR_BADGE_ORIGIN,
   AGENT_AVATAR_TURN_EASING,
   agentAvatarMoodGesture,
+  isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
 } from "@t3tools/client-runtime/state/agent-avatar-motion";
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import { cn } from "../../lib/utils";
 import { orbClipUrl, orbLayerUrl } from "./agentOrbAssets";
 
-const svgSource = (svg: string) => `data:image/svg+xml,${encodeURIComponent(svg)}`;
-
-/** One observer for every avatar on screen. */
+/** One observer for every avatar on screen; disconnects once none are mounted. */
 const visibilityListeners = new WeakMap<Element, (visible: boolean) => void>();
 let sharedObserver: IntersectionObserver | undefined;
+let observedCount = 0;
 function observeVisibility(element: Element, listener: (visible: boolean) => void): () => void {
   sharedObserver ??= new IntersectionObserver((entries) => {
     for (const entry of entries) visibilityListeners.get(entry.target)?.(entry.isIntersecting);
   });
   const observer = sharedObserver;
   visibilityListeners.set(element, listener);
+  observedCount += 1;
   observer.observe(element);
   return () => {
     observer.unobserve(element);
     visibilityListeners.delete(element);
+    observedCount = Math.max(0, observedCount - 1);
+    if (observedCount === 0 && sharedObserver === observer) {
+      observer.disconnect();
+      sharedObserver = undefined;
+    }
   };
 }
 
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
 
-const BADGE_ORIGIN = `${AGENT_AVATAR_BADGE_ORIGIN[0] * 100}% ${AGENT_AVATAR_BADGE_ORIGIN[1] * 100}%`;
-
 /**
  * Decorative identity; the adjacent agent name and presence label supply
- * accessible text. Stacked images, so at list sizes every move is a transform on
- * the compositor and nothing repaints. `live` is for the one or two large orbs on
- * a screen: a pre-rendered clip of the galaxy turning in 3D plays between the
- * stills and the glass, only while it can be seen, and at one steady speed.
+ * accessible text. Stacked images, so at rest every move is a transform on the
+ * compositor and nothing repaints. While `live`, working, or talking, the
+ * pre-rendered clip of the galaxy turning in 3D plays between the stills and
+ * the glass, only while it can be seen, and at one steady speed.
  */
 export const AgentGlyph = memo(function AgentGlyph(props: {
   readonly agentId: string;
@@ -51,26 +50,21 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
   readonly avatarColor?: number | null | undefined;
   /** What the agent is doing; offline agents sleep whatever this says. */
   readonly mood?: AgentAvatarMood | undefined;
-  /** Plays the 3D clip. Costs a video, so never set it on rows of a list. */
+  /** Always play the 3D clip while visible and online, regardless of mood. */
   readonly live?: boolean | undefined;
   readonly className?: string;
 }) {
   const { agentId, online, avatarColor } = props;
   const mood = props.mood ?? "idle";
-  const live = props.live === true && online;
+  const playClip = online && (props.live === true || isAgentAvatarMovingMood(mood));
   const rootRef = useRef<HTMLSpanElement>(null);
   const deepRef = useRef<HTMLImageElement>(null);
   const dustRef = useRef<HTMLImageElement>(null);
-  const badgeRef = useRef<HTMLImageElement>(null);
   const clipRef = useRef<HTMLVideoElement>(null);
   const playing = useRef<ReadonlyArray<Animation>>([]);
   const angles = useRef({ deep: 0, dust: 0 });
   const moodRef = useRef(mood);
   const orb = agentOrb(agentId, avatarColor).name;
-  const badge = useMemo(() => {
-    const svg = agentMoodBadgeSvg(mood, online);
-    return svg ? svgSource(svg) : null;
-  }, [mood, online]);
 
   const play = useRef((gesture: AgentAvatarGesture) => {
     const root = rootRef.current;
@@ -79,10 +73,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
     const started: Animation[] = [];
     const options = { duration: gesture.duration };
     if (gesture.root) started.push(root.animate([...gesture.root] as Keyframe[], options));
-    if (gesture.badge && badgeRef.current) {
-      started.push(badgeRef.current.animate([...gesture.badge] as Keyframe[], options));
-    }
-    if (gesture.turn) {
+    if (gesture.turn && !clipRef.current) {
       for (const [layer, element] of [
         ["deep", deepRef.current],
         ["dust", dustRef.current],
@@ -115,7 +106,11 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
 
   useEffect(() => {
     const root = rootRef.current;
-    if (!online || !root || typeof root.animate !== "function") return;
+    if (!online || !root) {
+      for (const animation of playing.current) animation.cancel();
+      playing.current = [];
+      return;
+    }
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let visible = false;
     let cancel: (() => void) | undefined;
@@ -128,7 +123,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         else clip.pause();
         return;
       }
-      if (!shown) {
+      if (!shown || typeof root.animate !== "function") {
         cancel?.();
         cancel = undefined;
         return;
@@ -157,7 +152,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       document.removeEventListener("visibilitychange", update);
       cancel?.();
     };
-  }, [agentId, avatarColor, live, online, play]);
+  }, [agentId, avatarColor, playClip, online, play]);
 
   const image = "pointer-events-none absolute inset-0 size-full select-none object-contain";
   return (
@@ -180,6 +175,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         <img
           ref={deepRef}
           src={orbLayerUrl(orb, "deep")}
+          fetchPriority="low"
           alt=""
           draggable={false}
           width={80}
@@ -189,13 +185,14 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         <img
           ref={dustRef}
           src={orbLayerUrl(orb, "dust")}
+          fetchPriority="low"
           alt=""
           draggable={false}
           width={80}
           height={80}
           className={image}
         />
-        {live ? (
+        {playClip ? (
           <video
             ref={clipRef}
             src={orbClipUrl(orb)}
@@ -209,24 +206,13 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       </span>
       <img
         src={orbLayerUrl(orb, "glass")}
+        fetchPriority="low"
         alt=""
         draggable={false}
         width={80}
         height={80}
         className={image}
       />
-      {badge ? (
-        <img
-          ref={badgeRef}
-          src={badge}
-          alt=""
-          draggable={false}
-          width={80}
-          height={80}
-          className={image}
-          style={{ transformOrigin: BADGE_ORIGIN }}
-        />
-      ) : null}
     </span>
   );
 });

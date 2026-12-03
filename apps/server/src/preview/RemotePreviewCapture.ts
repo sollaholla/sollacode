@@ -72,7 +72,10 @@ export function captureRemotePreviewSnapshot(input: {
         issuedAt: input.issuedAt,
       },
       operation: "snapshot",
-      input: { includeAgentPointer: true } satisfies PreviewRemoteViewSnapshotInput,
+      input: {
+        includeAgentPointer: true,
+        ...(input.request.thumbnail ? { thumbnail: true } : {}),
+      } satisfies PreviewRemoteViewSnapshotInput,
       tabId: input.request.tabId,
       timeoutMs: 10_000,
     })
@@ -117,6 +120,9 @@ export function captureRemotePreviewSnapshot(input: {
                     ...(snapshot.pendingDownloadApprovals === undefined
                       ? {}
                       : { pendingDownloadApprovals: snapshot.pendingDownloadApprovals }),
+                    ...(snapshot.savedLogins === undefined
+                      ? {}
+                      : { savedLogins: snapshot.savedLogins }),
                     ...(snapshot.agentPointer === undefined
                       ? {}
                       : { agentPointer: snapshot.agentPointer }),

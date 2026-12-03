@@ -2,8 +2,10 @@ import { expect, it } from "@effect/vitest";
 import { Tool } from "effect/unstable/ai";
 
 import { AgentWorkspaceToolkit } from "./agentWorkspace/tools.ts";
+import { ContactsToolkit } from "./contacts/tools.ts";
 import { AppUpdateToolkit } from "./appUpdate/tools.ts";
 import { ActionApprovalToolkit } from "./actionApproval/tools.ts";
+import { UserQuestionToolkit } from "./userQuestion/tools.ts";
 import { ThreadCollaborationToolkit } from "./collaboration/tools.ts";
 import { CredentialRequestToolkit } from "./credentialRequest/tools.ts";
 import { ThreadHistoryToolkit } from "./history/tools.ts";
@@ -11,6 +13,8 @@ import { JevToolkit } from "./jev/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./preview/tools.ts";
 import { ThreadTerminalsToolkit } from "./terminals/tools.ts";
 import { WorkspaceConsultToolkit } from "./consult/tools.ts";
+import { ProjectChatToolkit } from "./projectChat/tools.ts";
+import { ShipItToolkit } from "./shipIt/tools.ts";
 import { WorkspaceOrchestrationToolkit } from "./workspace/tools.ts";
 
 /**
@@ -22,6 +26,7 @@ import { WorkspaceOrchestrationToolkit } from "./workspace/tools.ts";
 const ALL_TOOLKITS = {
   JevToolkit,
   ActionApprovalToolkit,
+  UserQuestionToolkit,
   CredentialRequestToolkit,
   AppUpdateToolkit,
   ThreadCollaborationToolkit,
@@ -31,8 +36,11 @@ const ALL_TOOLKITS = {
   PreviewSnapshotToolkit,
   WorkspaceOrchestrationToolkit,
   WorkspaceConsultToolkit,
+  ProjectChatToolkit,
+  ShipItToolkit,
   ThreadTerminalsToolkit,
   AgentWorkspaceToolkit,
+  ContactsToolkit,
 } as const;
 
 /**
@@ -87,4 +95,12 @@ it("lets an agent ask for a call with a flat, optional callReason", () => {
   expect(JSON.stringify(schema.properties.action)).toContain('"call_user"');
   expect(JSON.stringify(schema.properties.callReason)).toContain('"type":"string"');
   expect(schema.required ?? []).not.toContain("callReason");
+});
+
+it("keeps preview_press key as a flat string schema in JSON Schema", () => {
+  const schema = Tool.getJsonSchema(PreviewToolkit.tools.preview_press) as {
+    readonly properties: Record<string, { readonly type?: unknown; readonly anyOf?: unknown }>;
+  };
+  expect(schema.properties.key?.type).toBe("string");
+  expect(schema.properties.key?.anyOf).toBeUndefined();
 });

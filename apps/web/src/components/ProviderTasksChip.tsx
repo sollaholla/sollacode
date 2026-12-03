@@ -26,7 +26,6 @@ import {
   COMPOSER_RAIL_POPUP_WIDE_CLASS_NAME,
   COMPOSER_STATUS_COUNT_CHIP_CLASS_NAME,
   COMPOSER_WORKING_CHIP_CLASS_NAME,
-  useComposerRailAnchor,
 } from "./chat/composerStatusIconChip";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
@@ -61,9 +60,9 @@ function tasksNoun(count: number): string {
 /**
  * The composer rail's chip for the sub-agents and background work a provider
  * started. Without it, a turn that fans out to sub-agents looks like a turn
- * that has simply gone quiet. The chip counts running tasks. Completed work
- * clears itself, so once nothing runs it counts what is left: failures and
- * tasks that went silent. Tapping it lists every task.
+ * that has simply gone quiet. The chip counts running tasks; finished and
+ * stale rows clear automatically, while any non-running rows passed directly
+ * still render cleanly with per-row and bulk dismissal controls.
  */
 export function ProviderTasksChip(props: {
   readonly tasks: ReadonlyArray<ProviderTask>;
@@ -76,11 +75,9 @@ export function ProviderTasksChip(props: {
   const summary = working
     ? `${activeCount} ${tasksNoun(activeCount)} active`
     : `${count} ${tasksNoun(count)} need a look`;
-  const rail = useComposerRailAnchor();
   return (
     <Popover>
       <PopoverTrigger
-        ref={rail.triggerRef}
         aria-label={`${summary}. Show background tasks.`}
         title={summary}
         className={cn(
@@ -99,8 +96,7 @@ export function ProviderTasksChip(props: {
       </PopoverTrigger>
       <PopoverPopup
         side="top"
-        align="end"
-        anchor={rail.anchor}
+        align="center"
         className={COMPOSER_RAIL_POPUP_WIDE_CLASS_NAME}
         viewportClassName="py-3 [--viewport-inline-padding:--spacing(3)]"
       >
@@ -190,10 +186,10 @@ export function ProviderTaskDetails(props: {
                  * Never offered for running work, matching bulk Clear. Hiding a
                  * live task made the list read as empty while that task still
                  * held the turn with the user's messages queued behind it, so
-                 * the user concluded nothing was running. A dead runtime is
-                 * still reachable: silence past PROVIDER_TASK_STALE_AFTER_MS
-                 * downgrades it to `stale`, and stale rows are dismissable here
-                 * and by Clear.
+                 * the user concluded nothing was running. Silent tasks past
+                 * PROVIDER_TASK_STALE_AFTER_MS auto-dismiss from the derived
+                 * list, while any non-running row passed directly remains
+                 * dismissable here and by Clear.
                  */}
                 {task.status !== "running" ? (
                   <button

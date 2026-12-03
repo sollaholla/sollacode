@@ -109,4 +109,19 @@ describe("createFileTreeDragMentionController", () => {
     controller.handleDragEnd();
     expect(deselected).toEqual([]);
   });
+
+  it("maps dragged paths through resolvePath when browsing an external folder", () => {
+    const controller = createFileTreeDragMentionController({
+      deselect: () => {},
+      resolvePath: (treePath) => `/Users/me/other/${treePath.replace(/\/+$/, "")}`,
+    });
+    const transfer = makeTransfer();
+    controller.handleDragStart({
+      dataTransfer: transfer,
+      composedPath: () => [rowNode("src/util.ts")],
+    });
+    expect(transfer.getData(COMPOSER_MENTION_DRAG_TYPE)).toBe(
+      "[util.ts](/Users/me/other/src/util.ts)",
+    );
+  });
 });

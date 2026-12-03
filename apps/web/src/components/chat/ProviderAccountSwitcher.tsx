@@ -1,15 +1,26 @@
 import type {
+  EnvironmentId,
   ProviderAccountSwitchState,
   ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
-import { LogInIcon, UserRoundIcon } from "lucide-react";
+import {
+  CheckIcon,
+  LoaderCircleIcon,
+  LogInIcon,
+  PlusIcon,
+  Settings2Icon,
+  UserRoundIcon,
+  XIcon,
+} from "lucide-react";
 import { memo, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { useProviderUsageStore } from "../../providerUsageStore";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 
 export interface ProviderAccountSwitcherProps {
@@ -17,6 +28,19 @@ export interface ProviderAccountSwitcherProps {
   readonly activeInstanceId: ProviderInstanceId;
   readonly activeSwitch: ProviderAccountSwitchState | null;
   readonly onSwitchUser: (instanceId: ProviderInstanceId) => void;
+  /** Where the usage readings shown beside each account were recorded. */
+  readonly environmentId?: EnvironmentId;
+  /** The composer's model, kept when the other account offers it. */
+  readonly activeModel?: string;
+  readonly onUseAccount?: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Starts login directly: an account with no login has nothing to sign out of. */
+  readonly onSignInAccount?: (instanceId: ProviderInstanceId) => void;
+  readonly onAddAccount?: () => void;
+  /** Removes an added login that never finished signing in. */
+  readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void;
+  readonly onManageAccounts?: () => void;
+  /** Brings back the sign-in panel of a login still signing in. */
+  readonly onShowAccountSwitch?: () => void;
 }
 
 function providerAccountIdentity(provider: ServerProvider): {
@@ -31,6 +55,14 @@ function providerAccountIdentity(provider: ServerProvider): {
   };
 }
 
+function accountModel(provider: ServerProvider, activeModel: string | undefined) {
+  return (
+    provider.models.find((model) => model.slug === activeModel)?.slug ??
+    provider.models.find((model) => model.isDefault === true)?.slug ??
+    provider.models[0]?.slug
+  );
+}
+
 const activeSwitchStatuses = new Set<ProviderAccountSwitchState["status"]>([
   "logging_out",
   "starting_login",
@@ -38,6 +70,294 @@ const activeSwitchStatuses = new Set<ProviderAccountSwitchState["status"]>([
   "waiting_for_code",
   "refreshing_account",
 ]);
+
+const accountName = (provider: ServerProvider) =>
+  provider.displayName?.trim() || String(provider.instanceId);
+
+/** The main login first, then the others by name ("Claude 2" before "Claude 10"). */
+export function orderClaudeAccounts(
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ServerProvider> {
+  return providers
+    .filter((provider) => provider.enabled && provider.driver === "claudeAgent")
+    .toSorted(
+      (left, right) =>
+        Number(right.instanceId === "claudeAgent") - Number(left.instanceId === "claudeAgent") ||
+        accountName(left).localeCompare(accountName(right), undefined, { numeric: true }),
+    );
+}
+
+/** The plan Claude reports ("Claude Max"), never the email. */
+function accountPlan(provider: ServerProvider): string | null {
+  const label = provider.auth.label?.trim();
+  if (!label || label === provider.auth.email?.trim()) return null;
+  return label;
+}
+
+function ClaudeAccountRow(props: {
+  readonly provider: ServerProvider;
+  readonly summary: Parameters<typeof ProviderUsageAccountMeters>[0]["summary"] | undefined;
+  readonly active: boolean;
+  readonly signingIn: boolean;
+  readonly duplicateOf: string | null;
+  readonly onSelect: () => void;
+  readonly onShowSignIn: (() => void) | undefined;
+  readonly onSignIn: () => void;
+  readonly onRemove: (() => void) | undefined;
+}) {
+  const { provider } = props;
+  const signedIn = provider.auth.status === "authenticated";
+  const signedOut = provider.auth.status === "unauthenticated";
+  const plan = accountPlan(provider);
+  const selectable = signedIn && !props.active && !props.signingIn;
+  const reopensSignIn = props.signingIn && props.onShowSignIn !== undefined;
+  const activate = reopensSignIn ? props.onShowSignIn : selectable ? props.onSelect : undefined;
+  return (
+    <div
+      role="radio"
+      aria-checked={props.active}
+      aria-disabled={activate === undefined && !props.active}
+      tabIndex={activate === undefined ? -1 : 0}
+      data-claude-account={provider.instanceId}
+      onClick={activate}
+      onKeyDown={(event) => {
+        if (activate === undefined || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        activate();
+      }}
+      className={cn(
+        "group flex flex-col gap-2 rounded-xl border px-3 py-2.5 outline-none transition-colors",
+        props.active ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
+        activate !== undefined &&
+          "cursor-pointer hover:border-border hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
+      )}
+    >
+      {/* An open reveal confirmation makes the row tall; keep the icon by the name. */}
+      <div className="flex min-w-0 items-center gap-2.5 has-[[role=group]]:items-start">
+        <ProviderInstanceIcon
+          driverKind={provider.driver}
+          displayName={accountName(provider)}
+          accentColor={provider.accentColor}
+          className="size-6 shrink-0"
+          iconClassName="size-5"
+        />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-foreground">
+              {accountName(provider)}
+            </span>
+            {plan ? (
+              <span className="shrink-0 rounded-full border border-border/70 px-1.5 py-px text-[10px] leading-tight text-muted-foreground">
+                {plan.replace(/^Claude\s+/iu, "").replace(/\s+subscription$/iu, "")}
+              </span>
+            ) : null}
+          </span>
+          {signedIn && provider.auth.email?.trim() && !props.signingIn ? (
+            // Blurred like every account shown in the app; revealing it must
+            // not also pick the account. Only as wide as the email: stretched
+            // across the row, it swallowed clicks on the empty space beside it.
+            <span
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-2 self-start"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              <RedactedSensitiveText
+                value={provider.auth.email}
+                ariaLabel={`Toggle ${accountName(provider)} account visibility`}
+                revealTooltip="Click to reveal account"
+                hideTooltip="Click to hide account"
+                confirmationMode="inline"
+                confirmationMessage="Show the email? Make sure nobody else can see your screen."
+                className="max-w-full truncate font-sans text-[11px] leading-normal"
+              />
+              {props.duplicateOf ? (
+                <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
+                  same as {props.duplicateOf}
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="truncate text-[11px] text-muted-foreground">
+              {props.signingIn
+                ? reopensSignIn
+                  ? "Finish signing in"
+                  : "Signing in…"
+                : signedOut
+                  ? "Not signed in"
+                  : signedIn
+                    ? "Signed in"
+                    : "Checking sign-in…"}
+            </span>
+          )}
+        </div>
+        {props.active ? (
+          <CheckIcon className="size-4 shrink-0 text-gold-500" aria-label="In use" />
+        ) : props.signingIn ? (
+          <LoaderCircleIcon
+            className="size-4 shrink-0 animate-spin text-muted-foreground"
+            aria-hidden
+          />
+        ) : signedOut ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="h-6 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10"
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onSignIn();
+              }}
+            >
+              Sign in
+            </Button>
+            {props.onRemove ? (
+              <button
+                type="button"
+                className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-label={`Remove ${accountName(provider)}`}
+                title="Remove"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onRemove?.();
+                }}
+              >
+                <XIcon className="size-3.5" aria-hidden />
+              </button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      {signedIn && props.summary ? <ProviderUsageAccountMeters summary={props.summary} /> : null}
+    </div>
+  );
+}
+
+export type ClaudeAccountsPanelProps = Omit<ProviderAccountSwitcherProps, "activeInstanceId"> & {
+  /** The account in use here, or null when this place is not on a Claude account yet. */
+  readonly activeInstanceId: ProviderInstanceId | null;
+  readonly close: () => void;
+};
+
+/**
+ * Every Claude login with its usage, the one in use checked. Shared by the
+ * composer's account button, the paused-chat card and the usage card, so all
+ * three switch accounts the same way.
+ */
+export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
+  const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
+  const accounts = orderClaudeAccounts(props.providers);
+  const summaries = deriveProviderUsageSummaries(
+    accounts,
+    [],
+    persistedByAccountKey,
+    Date.now(),
+    props.environmentId,
+  );
+  const signingInId =
+    props.activeSwitch && activeSwitchStatuses.has(props.activeSwitch.status)
+      ? props.activeSwitch.instanceId
+      : null;
+  const duplicateOf = (provider: ServerProvider): string | null => {
+    const email = provider.auth.email?.trim().toLowerCase();
+    if (!email || provider.auth.status !== "authenticated") return null;
+    const earlier = accounts
+      .slice(0, accounts.indexOf(provider))
+      .find(
+        (other) =>
+          other.auth.status === "authenticated" && other.auth.email?.trim().toLowerCase() === email,
+      );
+    return earlier ? accountName(earlier) : null;
+  };
+  const active = accounts.find((provider) => provider.instanceId === props.activeInstanceId);
+  return (
+    <div className="flex flex-col gap-3" data-claude-accounts-panel>
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+          Claude accounts
+        </p>
+        {props.onManageAccounts ? (
+          <button
+            type="button"
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => {
+              props.close();
+              props.onManageAccounts?.();
+            }}
+          >
+            <Settings2Icon className="size-3" aria-hidden />
+            Manage
+          </button>
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Claude accounts">
+        {accounts.map((provider) => (
+          <ClaudeAccountRow
+            key={provider.instanceId}
+            provider={provider}
+            summary={summaries.find((summary) => summary.provider === provider)}
+            active={provider.instanceId === props.activeInstanceId}
+            signingIn={signingInId === provider.instanceId}
+            duplicateOf={duplicateOf(provider)}
+            onShowSignIn={
+              props.onShowAccountSwitch
+                ? () => {
+                    props.close();
+                    props.onShowAccountSwitch?.();
+                  }
+                : undefined
+            }
+            onSelect={() => {
+              const model = accountModel(provider, props.activeModel);
+              props.close();
+              if (model !== undefined) props.onUseAccount?.(provider.instanceId, model);
+            }}
+            onSignIn={() => {
+              props.close();
+              props.onSignInAccount?.(provider.instanceId);
+            }}
+            onRemove={
+              provider.instanceId !== "claudeAgent" && props.onRemoveAccount
+                ? () => props.onRemoveAccount?.(provider.instanceId)
+                : undefined
+            }
+          />
+        ))}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {props.onAddAccount ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="w-full justify-center"
+            disabled={signingInId !== null}
+            onClick={() => {
+              props.close();
+              props.onAddAccount?.();
+            }}
+          >
+            <PlusIcon className="size-4" aria-hidden="true" />
+            Add account
+          </Button>
+        ) : null}
+        {active && active.auth.status !== "unauthenticated" ? (
+          <button
+            type="button"
+            className="self-center rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+            disabled={signingInId !== null}
+            onClick={() => {
+              props.close();
+              props.onSwitchUser(active.instanceId);
+            }}
+          >
+            Sign in to {accountName(active)} with a different login
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   props: ProviderAccountSwitcherProps,
@@ -53,6 +373,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   const isSwitching =
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
+  const isClaude = activeProvider.driver === "claudeAgent";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -72,75 +393,87 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
       >
         <ProviderInstanceIcon
           driverKind={activeProvider.driver}
-          displayName={activeProvider.displayName ?? String(activeProvider.instanceId)}
+          displayName={accountName(activeProvider)}
           accentColor={activeProvider.accentColor}
           className="size-4"
           iconClassName="size-4"
           indicatorBackground="var(--background)"
         />
-        <UserRoundIcon className="size-3" aria-hidden="true" />
+        {isSwitching ? (
+          <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
+        ) : (
+          <UserRoundIcon className="size-3" aria-hidden="true" />
+        )}
       </PopoverTrigger>
 
       <PopoverPopup
         align="end"
         side="top"
-        className="w-[min(21rem,calc(100vw-1rem))]"
+        className={cn(
+          "w-[min(21rem,calc(100vw-1rem))]",
+          isClaude &&
+            "border border-gold-500/30 shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]",
+        )}
         viewportClassName="p-3"
         aria-label="Provider account"
       >
-        <div className="flex flex-col gap-3" data-provider-account-layout>
-          <div className="flex items-center gap-3 rounded-lg bg-muted/45 px-3 py-3">
-            <ProviderInstanceIcon
-              driverKind={activeProvider.driver}
-              displayName={activeProvider.displayName ?? String(activeProvider.instanceId)}
-              accentColor={activeProvider.accentColor}
-              className="size-8"
-              iconClassName="size-7"
-            />
-            <div className="flex min-w-0 flex-col items-start">
-              {accountIdentity.sensitive ? (
-                <RedactedSensitiveText
-                  value={accountIdentity.sensitive}
-                  ariaLabel="Toggle provider account visibility"
-                  revealTooltip="Click to reveal account"
-                  hideTooltip="Click to hide account"
-                  confirmationMode="inline"
-                  confirmationMessage="Reveal the signed-in account? Make sure nobody else can see your screen."
-                  className="max-w-full truncate font-sans text-sm font-medium leading-normal text-foreground"
-                />
-              ) : (
-                <p className="truncate text-sm font-medium">{accountIdentity.fallback}</p>
-              )}
-              <p className="truncate text-xs text-muted-foreground">
-                {activeProvider.displayName ?? String(activeProvider.driver)}
-              </p>
+        {isClaude ? (
+          <ClaudeAccountsPanel {...props} close={() => setOpen(false)} />
+        ) : (
+          <div className="flex flex-col gap-3" data-provider-account-layout>
+            <div className="flex items-center gap-3 rounded-lg bg-muted/45 px-3 py-3">
+              <ProviderInstanceIcon
+                driverKind={activeProvider.driver}
+                displayName={accountName(activeProvider)}
+                accentColor={activeProvider.accentColor}
+                className="size-8"
+                iconClassName="size-7"
+              />
+              <div className="flex min-w-0 flex-col items-start">
+                {accountIdentity.sensitive ? (
+                  <RedactedSensitiveText
+                    value={accountIdentity.sensitive}
+                    ariaLabel="Toggle provider account visibility"
+                    revealTooltip="Click to reveal account"
+                    hideTooltip="Click to hide account"
+                    confirmationMode="inline"
+                    confirmationMessage="Reveal the signed-in account? Make sure nobody else can see your screen."
+                    className="max-w-full truncate font-sans text-sm font-medium leading-normal text-foreground"
+                  />
+                ) : (
+                  <p className="truncate text-sm font-medium">{accountIdentity.fallback}</p>
+                )}
+                <p className="truncate text-xs text-muted-foreground">
+                  {activeProvider.displayName ?? String(activeProvider.driver)}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="w-full justify-start"
-            disabled={isSwitching}
-            onClick={() => {
-              props.onSwitchUser(activeProvider.instanceId);
-              setOpen(false);
-            }}
-          >
-            <LogInIcon className="size-4" aria-hidden="true" />
-            {isSwitching
-              ? "Switching user…"
-              : activeProvider.driver === "deepcode"
-                ? "Switch account"
-                : "Switch user"}
-          </Button>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {activeProvider.driver === "deepcode"
-              ? "Choose a saved API key for new work. Running work keeps its current account."
-              : "Solla Code signs out of this provider, starts its secure login flow, and keeps the current conversation running."}
-          </p>
-        </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="w-full justify-start"
+              disabled={isSwitching}
+              onClick={() => {
+                props.onSwitchUser(activeProvider.instanceId);
+                setOpen(false);
+              }}
+            >
+              <LogInIcon className="size-4" aria-hidden="true" />
+              {isSwitching
+                ? "Switching user…"
+                : activeProvider.driver === "deepcode"
+                  ? "Switch account"
+                  : "Switch user"}
+            </Button>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {activeProvider.driver === "deepcode"
+                ? "Choose a saved API key for new work. Running work keeps its current account."
+                : "Solla Code signs out of this provider, starts its secure login flow, and keeps the current conversation running."}
+            </p>
+          </div>
+        )}
       </PopoverPopup>
     </Popover>
   );

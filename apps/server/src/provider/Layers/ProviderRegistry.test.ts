@@ -720,6 +720,31 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           mergeProviderSnapshot(previousProvider, switchedAccount).accountUsage,
           undefined,
         );
+
+        // A transient startup/refresh probe error where auth fell back to
+        // `unknown` keeps the hydrated account and usage instead of blanking
+        // the bar to Unavailable; an explicit logout still clears both.
+        const transientProbeError = {
+          ...refreshWithoutUsage,
+          auth: { status: "unknown" as const },
+          accountUsageStatus: { state: "error" as const, message: "Timed out." },
+        } satisfies ServerProvider;
+        const preserved = mergeProviderSnapshot(previousProvider, transientProbeError);
+        assert.deepStrictEqual(preserved.auth, previousProvider.auth);
+        assert.deepStrictEqual(preserved.accountUsage, previousProvider.accountUsage);
+        assert.strictEqual(
+          preserved.accountUsageReportedAt,
+          previousProvider.accountUsageReportedAt,
+        );
+
+        const loggedOut = {
+          ...refreshWithoutUsage,
+          auth: { status: "unauthenticated" as const },
+          accountUsageStatus: { state: "unavailable" as const, message: "Sign in required." },
+        } satisfies ServerProvider;
+        const cleared = mergeProviderSnapshot(previousProvider, loggedOut);
+        assert.deepStrictEqual(cleared.auth, { status: "unauthenticated" });
+        assert.strictEqual(cleared.accountUsage, undefined);
       });
 
       // 2026-10-14: a custom id removed in Settings stayed in the picker for
@@ -1036,7 +1061,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               ),
               streamChanges: Stream.empty,
             },
-            adapter: {} as ProviderInstance["adapter"],
+            adapter: {
+              capabilities: { sessionModelSwitch: "in-session", liveSteering: "unsupported" },
+            } as ProviderInstance["adapter"],
             textGeneration: {} as ProviderInstance["textGeneration"],
           } satisfies ProviderInstance;
           const instanceRegistryLayer = Layer.succeed(
@@ -1065,7 +1092,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           ).pipe(Scope.provide(scope));
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
-            assert.deepStrictEqual(yield* registry.getProviders, [initialProvider]);
+            const expectedProvider = { ...initialProvider, supportsLiveSteering: false };
+            assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
             assert.strictEqual(yield* Ref.get(refreshCalls), 0);
             const reportedAt = "2026-06-10T00:01:00.000Z";
             const accountUsage = {
@@ -1081,7 +1109,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             });
             assert.deepStrictEqual(yield* registry.getProviders, [
               {
-                ...initialProvider,
+                ...expectedProvider,
                 accountUsage,
                 accountUsageReportedAt: reportedAt,
               },
@@ -1101,7 +1129,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             });
             assert.deepStrictEqual(yield* registry.getProviders, [
               {
-                ...initialProvider,
+                ...expectedProvider,
                 accountUsage,
                 accountUsageReportedAt: reportedAt,
               },
@@ -1228,7 +1256,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               refresh: Effect.succeed(refreshedProvider),
               streamChanges: Stream.fromPubSub(changes),
             },
-            adapter: {} as ProviderInstance["adapter"],
+            adapter: {
+              capabilities: { sessionModelSwitch: "in-session" },
+            } as ProviderInstance["adapter"],
             textGeneration: {} as ProviderInstance["textGeneration"],
           } satisfies ProviderInstance;
           const instanceRegistryLayer = Layer.succeed(
@@ -1279,6 +1309,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
 
             assert.deepStrictEqual(cachedProvider, {
               ...refreshedProvider,
+              supportsLiveSteering: true,
               models: [...initialProvider.models],
             });
           }).pipe(Effect.provide(runtimeServices));
@@ -1351,7 +1382,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
                 refresh: Effect.succeed(authoritativeProvider),
                 streamChanges: Stream.fromPubSub(changes),
               },
-              adapter: {} as ProviderInstance["adapter"],
+              adapter: {
+                capabilities: { sessionModelSwitch: "in-session" },
+              } as ProviderInstance["adapter"],
               textGeneration: {} as ProviderInstance["textGeneration"],
             } satisfies ProviderInstance;
             const instanceRegistryLayer = Layer.succeed(
@@ -1452,7 +1485,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               refresh: Effect.die(new Error("simulated refresh failure")),
               streamChanges: Stream.empty,
             },
-            adapter: {} as ProviderInstance["adapter"],
+            adapter: {
+              capabilities: { sessionModelSwitch: "in-session" },
+            } as ProviderInstance["adapter"],
             textGeneration: {} as ProviderInstance["textGeneration"],
             usageReset: {
               consume: (input) =>
@@ -1492,10 +1527,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
 
-            assert.deepStrictEqual(yield* registry.getProviders, [cachedProvider]);
-            assert.deepStrictEqual(yield* registry.refresh(codexDriver), [cachedProvider]);
+            const expectedProvider = { ...cachedProvider, supportsLiveSteering: true };
+            assert.deepStrictEqual(yield* registry.getProviders, [expectedProvider]);
+            assert.deepStrictEqual(yield* registry.refresh(codexDriver), [expectedProvider]);
             assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
-              cachedProvider,
+              expectedProvider,
             ]);
             assert.equal(
               yield* registry.consumeUsageReset({
@@ -1510,6 +1546,99 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             ]);
           }).pipe(Effect.provide(runtimeServices));
         }),
+      );
+
+      it.effect(
+        "refreshes only enabled instances whose last check is old when asked for stale ones",
+        () =>
+          Effect.gen(function* () {
+            yield* TestClock.setTime(Date.parse("2026-04-29T10:00:30.000Z"));
+            const refreshed = yield* Ref.make<ReadonlyArray<string>>([]);
+            const makeInstance = (id: string, checkedAt: string, enabled: boolean) => {
+              const driver = ProviderDriverKind.make(id);
+              const instanceId = ProviderInstanceId.make(id);
+              const snapshot = (at: string) =>
+                ({
+                  instanceId,
+                  driver,
+                  status: "ready",
+                  enabled,
+                  installed: true,
+                  auth: { status: "authenticated" },
+                  checkedAt: at,
+                  version: "1.0.0",
+                  models: [],
+                  slashCommands: [],
+                  skills: [],
+                }) as const satisfies ServerProvider;
+              return {
+                instanceId,
+                driverKind: driver,
+                continuationIdentity: {
+                  driverKind: driver,
+                  continuationKey: `${id}:instance:${id}`,
+                },
+                displayName: undefined,
+                enabled,
+                snapshot: {
+                  maintenanceCapabilities: makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                  getSnapshot: Effect.succeed(snapshot(checkedAt)),
+                  refresh: Ref.update(refreshed, (ids) => [...ids, id]).pipe(
+                    Effect.as(snapshot("2026-04-29T10:00:30.000Z")),
+                  ),
+                  streamChanges: Stream.empty,
+                },
+                adapter: {
+                  capabilities: { sessionModelSwitch: "in-session" },
+                } as ProviderInstance["adapter"],
+                textGeneration: {} as ProviderInstance["textGeneration"],
+              } satisfies ProviderInstance;
+            };
+            const instances = [
+              makeInstance("codex", "2026-04-29T10:00:00.000Z", true),
+              makeInstance("claudeAgent", "2026-04-29T09:58:00.000Z", true),
+              makeInstance("cursor", "2026-04-29T09:00:00.000Z", false),
+            ];
+            const instanceRegistryLayer = Layer.succeed(
+              ProviderInstanceRegistry.ProviderInstanceRegistry,
+              {
+                getInstance: (instanceId) =>
+                  Effect.succeed(instances.find((instance) => instance.instanceId === instanceId)),
+                listInstances: Effect.succeed(instances),
+                listUnavailable: Effect.succeed([]),
+                streamChanges: Stream.empty,
+                subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), (pubsub) =>
+                  PubSub.subscribe(pubsub),
+                ),
+              },
+            );
+            const scope = yield* Scope.make();
+            yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+            const runtimeServices = yield* Layer.build(
+              ProviderRegistryLive.pipe(
+                Layer.provideMerge(instanceRegistryLayer),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), {
+                    prefix: "t3-provider-registry-refresh-stale-",
+                  }),
+                ),
+                Layer.provideMerge(BackgroundPolicyAlwaysRunLayer),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            ).pipe(Scope.provide(scope));
+
+            yield* Effect.gen(function* () {
+              const registry = yield* ProviderRegistry.ProviderRegistry;
+              yield* registry.refreshStale(60_000);
+              assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
+              // Just checked, so a second connect probes nothing.
+              yield* registry.refreshStale(60_000);
+              assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
+            }).pipe(Effect.provide(runtimeServices));
+          }),
       );
 
       it.effect("keeps consuming registry changes after one sync fails", () =>
@@ -1564,7 +1693,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               refresh: Effect.succeed(provider),
               streamChanges: Stream.empty,
             },
-            adapter: {} as ProviderInstance["adapter"],
+            adapter: {
+              capabilities: { sessionModelSwitch: "in-session" },
+            } as ProviderInstance["adapter"],
             textGeneration: {} as ProviderInstance["textGeneration"],
           });
           const codexInstance = makeInstance(codexProvider);
@@ -1612,7 +1743,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
 
           yield* Effect.gen(function* () {
             const registry = yield* ProviderRegistry.ProviderRegistry;
-            assert.deepStrictEqual(yield* registry.getProviders, [codexProvider]);
+            assert.deepStrictEqual(yield* registry.getProviders, [
+              { ...codexProvider, supportsLiveSteering: true },
+            ]);
 
             yield* Ref.set(failNextList, true);
             yield* PubSub.publish(changes, undefined);
@@ -2250,21 +2383,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
         ),
       );
 
-      it.effect("includes Claude Fable 5.1 first on supported Claude Code versions", () =>
+      it.effect("includes Claude Fable 5.2 first on supported Claude Code versions", () =>
         Effect.gen(function* () {
           const status = yield* checkClaudeProviderStatus(
             defaultClaudeSettings,
             claudeCapabilities(),
           );
-          assert.strictEqual(status.models[0]?.slug, "claude-fable-5-1");
-          assert.strictEqual(status.models[0]?.name, "Claude Fable 5.1");
+          assert.strictEqual(status.models[0]?.slug, "claude-fable-5-2");
+          assert.strictEqual(status.models[0]?.name, "Claude Fable 5.2");
           assert.strictEqual(status.models[0]?.isCustom, false);
           assert.strictEqual(status.message, undefined);
         }).pipe(
           Effect.provide(
             mockSpawnerLayer((args) => {
               const joined = args.join(" ");
-              if (joined === "--version") return { stdout: "2.1.280\n", stderr: "", code: 0 };
+              if (joined === "--version") return { stdout: "2.1.321\n", stderr: "", code: 0 };
+              if (joined === "auth status")
+                return {
+                  stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n',
+                  stderr: "",
+                  code: 0,
+                };
+              throw new Error(`Unexpected args: ${joined}`);
+            }),
+          ),
+        ),
+      );
+
+      it.effect("hides Claude Fable 5.2 on older Claude Code versions", () =>
+        Effect.gen(function* () {
+          const status = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities(),
+          );
+          assert.strictEqual(
+            status.models.some((model) => model.slug === "claude-fable-5-2"),
+            false,
+          );
+          assert.strictEqual(status.models[0]?.slug, "claude-fable-5-1");
+          assert.strictEqual(
+            status.message,
+            "Claude Code v2.1.319 is too old for Claude Fable 5.2. Upgrade to v2.1.321 or newer to access it.",
+          );
+        }).pipe(
+          Effect.provide(
+            mockSpawnerLayer((args) => {
+              const joined = args.join(" ");
+              if (joined === "--version") return { stdout: "2.1.319\n", stderr: "", code: 0 };
               if (joined === "auth status")
                 return {
                   stdout: '{"loggedIn":true,"authMethod":"claude.ai"}\n',
@@ -2859,6 +3024,67 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           ),
         );
       });
+
+      it.effect("retries a timed-out Claude version probe once and recovers", () =>
+        Effect.gen(function* () {
+          let attempts = 0;
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => {
+              attempts += 1;
+              if (attempts === 1) {
+                return Effect.never;
+              }
+              return Effect.succeed(
+                mockHandle({ stdout: "2.1.334 (Claude Code)\n", stderr: "", code: 0 }),
+              );
+            }),
+          );
+          const fiber = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({ email: "dev@example.com", subscriptionType: "max" }),
+          ).pipe(Effect.provide(spawnerLayer), Effect.forkChild);
+
+          yield* TestClock.adjust("10 seconds");
+          const status = yield* Fiber.join(fiber);
+
+          assert.strictEqual(attempts, 2);
+          assert.strictEqual(status.status, "ready");
+          assert.strictEqual(status.installed, true);
+          assert.strictEqual(status.version, "2.1.334");
+          assert.strictEqual(status.auth.status, "authenticated");
+        }),
+      );
+
+      it.effect("returns timeout error when both Claude version probe attempts time out", () =>
+        Effect.gen(function* () {
+          let attempts = 0;
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => {
+              attempts += 1;
+              return Effect.never;
+            }),
+          );
+          const fiber = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities(),
+          ).pipe(Effect.provide(spawnerLayer), Effect.forkChild);
+
+          yield* TestClock.adjust("10 seconds");
+          yield* TestClock.adjust("10 seconds");
+          const status = yield* Fiber.join(fiber);
+
+          assert.strictEqual(attempts, 2);
+          assert.strictEqual(status.status, "error");
+          assert.strictEqual(status.installed, true);
+          assert.strictEqual(status.auth.status, "unknown");
+          assert.strictEqual(
+            status.message,
+            "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+          );
+        }),
+      );
 
       it.effect("returns warning when the Claude initialization result is unavailable", () =>
         Effect.gen(function* () {

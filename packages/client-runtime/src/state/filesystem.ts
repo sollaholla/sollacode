@@ -79,6 +79,10 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       label: "environment-data:filesystem:browse",
       tag: WS_METHODS.filesystemBrowse,
     }),
+    browseNow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:filesystem:browse",
+      tag: WS_METHODS.filesystemBrowse,
+    }),
     // One-shot existence probe for absolute host paths, batched by the caller.
     // Imperative rather than a query atom: the chat renderer asks once per
     // message and keeps its own cache, so there is nothing for an atom to

@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 
+import { rememberAppUpdateResume } from "../../../appUpdate/AppUpdateResume.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as DesktopAppUpdater from "./DesktopAppUpdater.ts";
 import * as DesktopAppUpdateConfirmation from "./confirmation.ts";
@@ -36,6 +37,11 @@ export const handleAppUpdate = Effect.fn("AppUpdate.handle")(function* (
     }
   }
 
+  // Recorded before scheduling: the restart can come at any moment after.
+  yield* rememberAppUpdateResume({
+    threadId: invocation.threadId,
+    version: inspection.version,
+  });
   yield* updater.schedule(inspection);
   return {
     status: "scheduled" as const,

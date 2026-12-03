@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { PersistentThreadTerminalPanel } from "./ChatView";
+import { PersistentThreadTerminalPanel } from "./chat/PersistentThreadTerminal";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import type ThreadTerminalDrawer from "./ThreadTerminalDrawer";

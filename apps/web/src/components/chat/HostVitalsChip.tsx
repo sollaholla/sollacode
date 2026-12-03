@@ -29,9 +29,8 @@ const SEVERITY_CLASS: Record<VitalSeverity, string> = {
 };
 
 /**
- * Battery and free disk of the machine a thread runs on, for a client that is
- * not that machine. Retains the last reading through connection interruptions.
- * A machine without a battery simply has no battery half.
+ * Free disk and storage actions for the machine a thread runs on. Battery
+ * status is shown when viewing a remote machine that has a battery.
  */
 export const HostVitalsChip = memo(function HostVitalsChip(props: {
   readonly environmentId: EnvironmentId;
@@ -40,19 +39,16 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
 }) {
   const { environmentId, className } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const visible = isRemoteDeviceEnvironment({
+  const showBattery = isRemoteDeviceEnvironment({
     activeEnvironmentId: environmentId,
     primaryEnvironmentId,
     isDesktopApp: window.desktopBridge !== undefined,
   });
-  // A null atom means no subscription, so the server samples only for a
-  // header that is actually showing the chip.
-  const { data } = useEnvironmentQuery(
-    visible ? serverEnvironment.hostVitals({ environmentId, input: {} }) : null,
-  );
-  if (!visible || data === null) return null;
+  const { data } = useEnvironmentQuery(serverEnvironment.hostVitals({ environmentId, input: {} }));
+  if (data === null) return null;
 
-  const { battery, storage } = data;
+  const { storage } = data;
+  const battery = showBattery ? data.battery : null;
   if (battery === null && storage === null) return null;
 
   const BatteryIcon = battery

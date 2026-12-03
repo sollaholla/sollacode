@@ -12,7 +12,7 @@ import {
   ClearCheckpointTurnConflictInput,
   DeleteProjectionPendingTurnStartInput,
   DeleteProjectionTurnsByThreadInput,
-  GetProjectionPendingTurnStartInput,
+  GetOldestProjectionPendingTurnStartInput,
   GetProjectionTurnByTurnIdInput,
   ListProjectionTurnsByThreadInput,
   ProjectionPendingTurnStart,
@@ -162,9 +162,9 @@ const makeProjectionTurnRepository = Effect.gen(function* () {
   });
 
   const getPendingProjectionTurn = SqlSchema.findOneOption({
-    Request: GetProjectionPendingTurnStartInput,
+    Request: GetOldestProjectionPendingTurnStartInput,
     Result: ProjectionPendingTurnStart,
-    execute: ({ threadId }) =>
+    execute: ({ threadId, providerInstanceId }) =>
       sql`
         SELECT
           thread_id AS "threadId",
@@ -178,6 +178,20 @@ const makeProjectionTurnRepository = Effect.gen(function* () {
           AND state = 'pending'
           AND pending_message_id IS NOT NULL
           AND checkpoint_turn_count IS NULL
+          ${
+            providerInstanceId === undefined
+              ? sql``
+              : sql`AND COALESCE((
+                SELECT json_extract(request.payload_json, '$.modelSelection.instanceId')
+                FROM orchestration_events AS request INDEXED BY idx_orch_events_turn_start_message
+                WHERE request.aggregate_kind = 'thread'
+                  AND request.stream_id = projection_turns.thread_id
+                  AND request.event_type = 'thread.turn-start-requested'
+                  AND json_extract(request.payload_json, '$.messageId') = projection_turns.pending_message_id
+                ORDER BY request.sequence DESC
+                LIMIT 1
+              ), ${providerInstanceId}) = ${providerInstanceId}`
+          }
         ORDER BY requested_at ASC, pending_message_id ASC, row_id ASC
         LIMIT 1
       `,

@@ -5,6 +5,7 @@ import {
   expandDeliveredMessageIds,
   deriveDeliveredMessageIds,
   derivePromotedQueuedMessageIds,
+  deriveSteeredQueuedMessageIds,
   deriveUnsentMessage,
   messageDeliveryLabel,
   messageDeliveryState,
@@ -306,5 +307,54 @@ describe("deriveUnsentMessage", () => {
 
   it("has nothing to report without a user message", () => {
     expect(derive([failure({ detail: "x" })], { newestUserMessage: undefined })).toBeNull();
+  });
+});
+
+describe("deriveSteeredQueuedMessageIds", () => {
+  const at = (kind: string, messageIds: unknown, createdAt: string, turnId = "turn-live") =>
+    ({ ...activity(kind, { messageIds }), createdAt, turnId }) as OrchestrationThreadActivity;
+
+  it("holds a queued message handed to the running turn until a return", () => {
+    expect([
+      ...deriveSteeredQueuedMessageIds(
+        [
+          at("provider.queue.steered", ["held-a"], "2026-08-01T00:00:01.000Z"),
+          at("provider.queue.steered", ["held-b"], "2026-08-01T00:00:02.000Z"),
+          at("provider.queue.steer-returned", ["held-a"], "2026-08-01T00:00:03.000Z"),
+        ],
+        "turn-live",
+      ),
+    ]).toEqual(["held-b"]);
+  });
+
+  it("lets go of a hand-off once the turn it joined is no longer running", () => {
+    const handoff = [at("provider.queue.steered", ["held-a"], "2026-08-01T00:00:01.000Z")];
+    // Stopped, finished or restarted before the agent read it: queued again.
+    expect(deriveSteeredQueuedMessageIds(handoff, null).size).toBe(0);
+    expect(deriveSteeredQueuedMessageIds(handoff, "turn-next").size).toBe(0);
+  });
+
+  it("reads hand-offs in time order, whatever order they arrive in", () => {
+    expect([
+      ...deriveSteeredQueuedMessageIds(
+        [
+          at("provider.queue.steered", ["held-a"], "2026-08-01T00:00:05.000Z"),
+          at("provider.queue.steer-returned", ["held-a"], "2026-08-01T00:00:04.000Z"),
+        ],
+        "turn-live",
+      ),
+    ]).toEqual(["held-a"]);
+  });
+
+  it("ignores malformed payloads", () => {
+    expect(
+      deriveSteeredQueuedMessageIds(
+        [
+          at("provider.queue.steered", "held-a", "2026-08-01T00:00:01.000Z"),
+          at("provider.queue.steered", [42, ""], "2026-08-01T00:00:02.000Z"),
+        ],
+        "turn-live",
+      ).size,
+    ).toBe(0);
   });
 });

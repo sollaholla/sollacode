@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import { parse as parseYamlDocument } from "yaml";
 
 import { expandHomePath } from "../../pathExpansion.ts";
+import { resolveBundledSkillsDir, SOLLA_SKILLS } from "../sollaSkills.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -145,4 +146,51 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   }
 
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
+});
+
+/**
+ * The skills Solla's plugin gives Claude sessions (its own and the bundled
+ * ones), listed the way Claude Code names plugin skills: `solla:<name>`.
+ * Sessions load them only while the `sollaSkills` setting is on.
+ */
+export const discoverSollaClaudeSkills = Effect.fn("discoverSollaClaudeSkills")(function* (
+  bundledDir?: string,
+): Effect.fn.Return<ReadonlyArray<ServerProviderSkill>, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const skills: Array<ServerProviderSkill> = SOLLA_SKILLS.map((skill) => ({
+    name: `solla:${skill.name}`,
+    displayName: skill.name,
+    description: skill.description,
+    path: `solla-plugin/skills/${skill.name}/SKILL.md`,
+    scope: "solla",
+    enabled: true,
+  }));
+  const root = bundledDir ?? (yield* Effect.promise(() => resolveBundledSkillsDir()));
+  if (root !== undefined) {
+    const entries = yield* fileSystem
+      .readDirectory(root)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const entry of [...entries].sort()) {
+      const skillPath = path.join(root, entry, "SKILL.md");
+      const contents = yield* fileSystem
+        .readFileString(skillPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (contents === undefined) continue;
+      const frontmatter = parseSkillFrontmatter(contents);
+      if (frontmatter.kind === "malformed") continue;
+      const name = (frontmatter.kind === "parsed" ? frontmatter.name : undefined) ?? entry;
+      skills.push({
+        name: `solla:${name}`,
+        displayName: name,
+        path: skillPath,
+        scope: "solla",
+        enabled: true,
+        ...(frontmatter.kind === "parsed" && frontmatter.description
+          ? { description: frontmatter.description }
+          : {}),
+      });
+    }
+  }
+  return skills;
 });

@@ -52,7 +52,7 @@ describe("registerComposerInlineTokenPaste", () => {
       { discrete: true },
     );
     registerComposerInlineTokenPaste(editor, {
-      createMentionNode: (path) => $createTextNode(`<mention:${path}>`),
+      createMentionNode: ({ path }) => $createTextNode(`<mention:${path}>`),
       getExpandedAbsoluteOffsetForPoint: () => 0,
     });
     editor.registerCommand(PASTE_COMMAND, plainTextFallback, COMMAND_PRIORITY_EDITOR);
@@ -97,7 +97,7 @@ describe("registerComposerInlineTokenPaste", () => {
       { discrete: true },
     );
     registerComposerInlineTokenPaste(editor, {
-      createMentionNode: (path) => $createTextNode(`<mention:${path}>`),
+      createMentionNode: ({ path }) => $createTextNode(`<mention:${path}>`),
       getExpandedAbsoluteOffsetForPoint: () => 0,
     });
     editor.registerCommand(PASTE_COMMAND, plainTextFallback, COMMAND_PRIORITY_EDITOR);
@@ -131,7 +131,7 @@ describe("registerComposerInlineTokenPaste", () => {
       { discrete: true },
     );
     registerComposerInlineTokenPaste(editor, {
-      createMentionNode: (path) => $createTextNode(`<mention:${path}>`),
+      createMentionNode: ({ path }) => $createTextNode(`<mention:${path}>`),
       getExpandedAbsoluteOffsetForPoint: () => 0,
     });
     editor.registerCommand(PASTE_COMMAND, plainTextFallback, COMMAND_PRIORITY_EDITOR);
@@ -208,7 +208,63 @@ describe("ComposerPromptEditor placeholder", () => {
     expect(markup).toContain('data-native-ios-editor="true"');
     expect(markup).toContain("<textarea");
     expect(markup).toContain("touch-auto");
+    expect(markup).toMatch(
+      /class="max-h-50 touch-pan-y overflow-y-auto overscroll-y-contain" data-chat-composer-scroll-container="true"[^>]*><div[^>]*><textarea/,
+    );
     expect(markup).not.toContain('contenteditable="true"');
     expect(markup).not.toContain('data-testid="composer-placeholder"');
   });
+
+  it.each(["desktop", "iPhone"])(
+    "gives the full suggestion its own scroll area outside the %s editor",
+    async (platform) => {
+      vi.stubGlobal("navigator", {
+        userAgent: platform === "iPhone" ? "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15" : "",
+        platform,
+        maxTouchPoints: platform === "iPhone" ? 5 : 0,
+      });
+      const { ComposerFollowUpSuggestion, ComposerPromptEditor } =
+        await import("./ComposerPromptEditor");
+      const suggestion = Array.from({ length: 24 }, (_, i) => `Suggested line ${i + 1}`).join("\n");
+      const props = {
+        cursor: 0,
+        terminalContexts: [],
+        skills: [],
+        disabled: false,
+        placeholder: "Ask anything",
+        onRemoveTerminalContext: () => {},
+        onChange: () => {},
+        onPaste: () => {},
+        editorRef: createRef<ComposerPromptEditorHandle | null>(),
+      };
+      const preview = renderToStaticMarkup(
+        createElement(
+          "div",
+          null,
+          createElement(ComposerFollowUpSuggestion, { suggestion, onAccept: () => {} }),
+          createElement(ComposerPromptEditor, { ...props, value: "" }),
+        ),
+      );
+      const editorStart = preview.indexOf('data-chat-composer-scroll-container="true"');
+      expect(editorStart).toBeGreaterThan(0);
+      const suggestionMarkup = preview.slice(0, editorStart);
+      expect(suggestionMarkup).toContain('data-testid="composer-follow-up-suggestion"');
+      expect(suggestionMarkup).toContain('aria-label="Suggested reply"');
+      expect(suggestionMarkup).toContain("overflow-y-auto");
+      expect(preview).toContain("Suggested line 24");
+      expect(preview).toContain("Use this suggestion");
+
+      const inserted = renderToStaticMarkup(
+        createElement(ComposerPromptEditor, {
+          ...props,
+          value: suggestion,
+          cursor: suggestion.length,
+        }),
+      );
+      expect(inserted).toMatch(
+        /data-chat-composer-scroll-container="true"[^>]*><div[^>]*>(?:<div[^>]*><\/div>)?<(?:textarea|div)[^>]*data-testid="composer-editor"/,
+      );
+      expect(inserted).not.toContain('data-testid="composer-follow-up-suggestion"');
+    },
+  );
 });

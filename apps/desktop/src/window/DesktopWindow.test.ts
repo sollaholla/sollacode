@@ -221,6 +221,7 @@ function makeTestLayer(input: {
       }),
     setOrchestratorBubblePosition: () => Effect.die("unexpected bubble position update"),
     setPermissionSetupVersion: () => Effect.die("unexpected permission setup update"),
+    setLaunchAtStartup: () => Effect.die("unexpected launch-at-startup update"),
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),

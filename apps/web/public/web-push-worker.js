@@ -1,6 +1,100 @@
-// Push only: no fetch handler or app-shell caching, so releases load normally.
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+// Push notifications, plus an offline screen for when the computer running
+// Solla Code can't be reached. The app itself is never cached here: every page
+// load, script and asset still comes from the network with the server's own
+// cache headers, so releases and chunk recovery work exactly as before. The
+// worker only steps in when a top-level page load fails outright.
+
+// Bump the version after editing offline.html so installed apps fetch it again.
+const OFFLINE_CACHE = "solla-offline-v1";
+const OFFLINE_PAGE = "/offline.html";
+// A dropped tailnet often hangs instead of refusing, and Safari then shows a
+// blank page for over a minute. The app's HTML arrives in about 2 s even on
+// slow 3G, and the offline screen reloads by itself once the computer
+// answers, so a slow link that trips this recovers on its own.
+const NAVIGATION_TIMEOUT_MS = 12000;
+// What a proxy such as Tailscale Serve answers while the app on the computer
+// is down (restarting for an update, say). Solla's own server never sends these
+// for a page. offline.html uses the same list to decide it can reload.
+const UNREACHABLE_STATUSES = new Set([502, 504]);
+
+function offlineScreen() {
+  return caches.match(OFFLINE_PAGE, { cacheName: OFFLINE_CACHE }).catch(() => undefined);
+}
+
+// Never rejects: a failed install would leave push without a worker.
+async function saveOfflineScreen() {
+  try {
+    const cache = await caches.open(OFFLINE_CACHE);
+    await cache.add(new Request(OFFLINE_PAGE, { cache: "reload" }));
+  } catch {
+    /* Offline or evicted: the next page load that succeeds tries again. */
+  }
+}
+
+async function dropOldOfflineScreens() {
+  try {
+    for (const name of await caches.keys()) {
+      if (name.startsWith("solla-offline-") && name !== OFFLINE_CACHE) await caches.delete(name);
+    }
+  } catch {
+    /* Storage unavailable: nothing to clean. */
+  }
+}
+
+self.addEventListener("install", (event) => {
+  self.skipWaiting();
+  event.waitUntil(saveOfflineScreen());
+});
+self.addEventListener("activate", (event) =>
+  event.waitUntil(
+    Promise.all([
+      self.clients.claim(),
+      dropOldOfflineScreens(),
+      // Starts the page request while the worker boots, so it adds no delay.
+      Promise.resolve(self.registration.navigationPreload?.enable()).catch(() => undefined),
+    ]),
+  ),
+);
+
+async function pageOrOfflineScreen(event) {
+  const network = Promise.resolve(event.preloadResponse).then(
+    (preloaded) => preloaded || fetch(event.request),
+  );
+  // Settles quietly if the timeout wins first.
+  network.catch(() => undefined);
+  let timer;
+  const timedOut = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), NAVIGATION_TIMEOUT_MS);
+  });
+  let response = null;
+  try {
+    response = await Promise.race([network, timedOut]);
+  } catch {
+    response = null;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response && !UNREACHABLE_STATUSES.has(response.status)) {
+    // Re-save the screen if storage was cleared since install.
+    event.waitUntil(offlineScreen().then((saved) => (saved ? undefined : saveOfflineScreen())));
+    return response;
+  }
+  const saved = await offlineScreen();
+  if (saved) return saved;
+  // Nothing saved yet: hand back what the network said, or the browser's error.
+  return response ?? Response.error();
+}
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  // Only full page loads of this app. Frames (artifacts, file views) are also
+  // navigations but must keep their own error, and everything else (scripts,
+  // API calls, the socket) goes straight to the network untouched.
+  if (request.method !== "GET" || request.mode !== "navigate") return;
+  if (request.destination !== "document") return;
+  if (new URL(request.url).origin !== self.location.origin) return;
+  event.respondWith(pageOrOfflineScreen(event));
+});
 
 function localNotificationUrl(path) {
   try {
@@ -23,6 +117,10 @@ const CALL_NOTIFICATION_OPTIONS = {
 // so the event waits only for the notice; clearing it 4 s later is best
 // effort, and where the worker is suspended first the quiet notice stays.
 const CALL_ENDED_NOTIFICATION_OPTIONS = { silent: true };
+// An agent's alerts share one notification slot (`agent-alert:<agent>`), so a
+// new alert replaces the last one. Without `renotify` the replacement lands
+// silently and every alert after the first would go unnoticed.
+const AGENT_ALERT_NOTIFICATION_OPTIONS = { renotify: true };
 const CALL_ENDED_LINGER_MS = 4000;
 
 async function closeNotifications(filter, shouldClose) {
@@ -68,6 +166,7 @@ self.addEventListener("push", (event) => {
       },
       ...(kind === "call" ? CALL_NOTIFICATION_OPTIONS : {}),
       ...(kind === "call-ended" ? CALL_ENDED_NOTIFICATION_OPTIONS : {}),
+      ...(kind === "agent" ? AGENT_ALERT_NOTIFICATION_OPTIONS : {}),
     }),
   );
   event.waitUntil(showing);

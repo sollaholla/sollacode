@@ -1,4 +1,13 @@
+import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
+import { automaticMessageChip } from "@t3tools/shared/automaticMessages";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import {
+  checkProjectScript,
+  projectScriptCwd,
+  projectScriptRuntimeEnv,
+} from "@t3tools/shared/projectScripts";
+import { buildSollaToolUpdatePrompt } from "@t3tools/shared/sollaToolUpdate";
+import { ADE_BASELINE_INJECTION_CHARS, estimateTokensFromChars } from "@t3tools/shared/turnUsage";
 import { createMcpShellBridge, removeMcpShellBridge } from "../../mcp/McpShellBridge.ts";
 import { ServerConfig } from "../../config.ts";
 import { voiceNoteProviderInput } from "../voiceNoteInput.ts";
@@ -36,6 +45,7 @@ import {
   type ProviderDriverKind,
   type ProviderRuntimeEvent,
   type ProviderSession,
+  type ProviderTurnAdeInjection,
 } from "@t3tools/contracts";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
@@ -80,9 +90,23 @@ import { type EventNdjsonLogger } from "./EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "./ProviderEventLoggers.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import {
+  buildSollaProviderInitializationPrompt,
+  mcpServerInstructionsForThread,
+} from "../../mcp/McpServerInstructions.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
-import { withPromotedChatContext, withSideChatAgentContext } from "../sideChatContext.ts";
-import { withVmAgentContext } from "../vmAgentContext.ts";
+import {
+  buildSollaToolMentionContext,
+  computeAddedMcpTools,
+  mcpToolsForThreadScope,
+} from "../../mcp/McpToolCatalog.ts";
+import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
+import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
+import { withPromotedChatContext } from "../sideChatContext.ts";
+import { setProjectCheck } from "../projectCheckHook.ts";
+import { setSollaSkillsEnabled } from "../sollaSkills.ts";
+import * as SessionAgentContext from "../sessionAgentContext.ts";
+import { withVmAgentRulesOverflowNotice } from "../vmAgentContext.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../persistence/Services/VmAgents.ts";
 import { VmAgentCollaborationStore } from "../../persistence/Services/VmAgentCollaborations.ts";
@@ -157,6 +181,36 @@ function isPendingForkResumeCursor(value: unknown): boolean {
   return cursor.fork === true || cursor.forkSession === true;
 }
 
+function resumeCursorSessionId(cursor: unknown): string | undefined {
+  if (typeof cursor === "string") {
+    const trimmed = cursor.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof cursor !== "object" || cursor === null || Array.isArray(cursor)) {
+    return undefined;
+  }
+  const record = cursor as Record<string, unknown>;
+  for (const key of ["sessionId", "conversationId", "threadId"] as const) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Detects adapters (such as OpenCode or Muse) that catch a stale resume cursor
+ * internally and silently fall back to starting a brand-new empty session with
+ * a different native session ID.
+ */
+function resumeChangedSessionId(requestedCursor: unknown, returnedCursor: unknown): boolean {
+  if (isPendingForkResumeCursor(requestedCursor)) return false;
+  const requestedId = resumeCursorSessionId(requestedCursor);
+  const returnedId = resumeCursorSessionId(returnedCursor);
+  return requestedId !== undefined && returnedId !== undefined && requestedId !== returnedId;
+}
+
 /**
  * Hook for tests that want to override the canonical event logger pulled
  * from `ProviderEventLoggers`. Production wiring leaves this undefined and
@@ -227,6 +281,9 @@ function toRuntimePayloadFromSession(
     readonly lastRuntimeEventAt?: string;
     readonly clearPendingContextRecovery?: boolean;
     readonly sessionGeneration?: string;
+    readonly sollaIntroducedProviders?: ReadonlyArray<string>;
+    readonly sollaInstructionHashesByProvider?: Record<string, string>;
+    readonly sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
   },
 ): Record<string, unknown> {
   return {
@@ -246,6 +303,15 @@ function toRuntimePayloadFromSession(
       : {}),
     ...(extra?.sessionGeneration !== undefined
       ? { sessionGeneration: extra.sessionGeneration }
+      : {}),
+    ...(extra?.sollaIntroducedProviders !== undefined
+      ? { sollaIntroducedProviders: extra.sollaIntroducedProviders }
+      : {}),
+    ...(extra?.sollaInstructionHashesByProvider !== undefined
+      ? { sollaInstructionHashesByProvider: extra.sollaInstructionHashesByProvider }
+      : {}),
+    ...(extra?.sollaKnownToolsByProvider !== undefined
+      ? { sollaKnownToolsByProvider: extra.sollaKnownToolsByProvider }
       : {}),
   };
 }
@@ -288,6 +354,159 @@ function readSideChatContextSent(
     return false;
   }
   return "sideChatContextSent" in runtimePayload && runtimePayload.sideChatContextSent === true;
+}
+
+/** Provider instances whose active session on this thread already received Solla's initialization. */
+function readSollaIntroducedProviders(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+): ReadonlyArray<string> {
+  if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
+    return [];
+  }
+  const raw =
+    "sollaIntroducedProviders" in runtimePayload
+      ? runtimePayload.sollaIntroducedProviders
+      : undefined;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim().length > 0) {
+      seen.add(entry.trim());
+    }
+  }
+  return [...seen];
+}
+
+function hasSollaIntroducedProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): boolean {
+  return readSollaIntroducedProviders(runtimePayload).includes(String(providerInstanceId));
+}
+
+function addSollaIntroducedProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): ReadonlyArray<string> {
+  const current = readSollaIntroducedProviders(runtimePayload);
+  const key = String(providerInstanceId);
+  return current.includes(key) ? current : [...current, key];
+}
+
+function sollaSystemPromptHash(instructions: string): string {
+  return NodeCrypto.createHash("sha256").update(instructions).digest("hex").slice(0, 16);
+}
+
+/**
+ * Per-provider-instance fingerprint of Solla's standing system instructions
+ * last delivered to each active session on this thread, so updates to the
+ * system prompt are re-delivered once without repeating them on every message.
+ */
+function readSollaInstructionHashesByProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+): Record<string, string> {
+  if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
+    return {};
+  }
+  const raw =
+    "sollaInstructionHashesByProvider" in runtimePayload
+      ? runtimePayload.sollaInstructionHashesByProvider
+      : undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const trimmedKey = key.trim();
+    if (trimmedKey.length === 0 || typeof value !== "string" || value.trim().length === 0) continue;
+    result[trimmedKey] = value.trim();
+  }
+  return result;
+}
+
+function readSollaInstructionHashForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): string | undefined {
+  return readSollaInstructionHashesByProvider(runtimePayload)[String(providerInstanceId)];
+}
+
+function withSollaInstructionHashForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+  hash: string,
+): Record<string, string> {
+  return {
+    ...readSollaInstructionHashesByProvider(runtimePayload),
+    [String(providerInstanceId)]: hash,
+  };
+}
+
+function normalizeToolNamesList(raw: ReadonlyArray<unknown>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) seen.add(trimmed);
+    }
+  }
+  return [...seen].toSorted();
+}
+
+function sameToolNameList(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  return a.length === b.length && a.every((name, index) => name === b[index]);
+}
+
+/**
+ * Per-provider-instance snapshot of Solla MCP tool names known to each active
+ * session on this thread (recorded on initial turn, handoff, or tool update).
+ */
+function readSollaKnownToolsByProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+): Record<string, ReadonlyArray<string>> {
+  if (!runtimePayload || typeof runtimePayload !== "object" || Array.isArray(runtimePayload)) {
+    return {};
+  }
+  const raw =
+    "sollaKnownToolsByProvider" in runtimePayload
+      ? runtimePayload.sollaKnownToolsByProvider
+      : undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, ReadonlyArray<string>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const trimmedKey = key.trim();
+    if (trimmedKey.length === 0 || !Array.isArray(value)) continue;
+    result[trimmedKey] = normalizeToolNamesList(value);
+  }
+  return result;
+}
+
+function readSollaKnownToolsForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): ReadonlyArray<string> | undefined {
+  return readSollaKnownToolsByProvider(runtimePayload)[String(providerInstanceId)];
+}
+
+function withSollaKnownToolsForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+  toolNames: ReadonlyArray<string>,
+): Record<string, ReadonlyArray<string>> {
+  return {
+    ...readSollaKnownToolsByProvider(runtimePayload),
+    [String(providerInstanceId)]: normalizeToolNamesList(toolNames),
+  };
+}
+
+function withoutSollaKnownToolsForProvider(
+  runtimePayload: ProviderSessionDirectory.ProviderRuntimeBinding["runtimePayload"],
+  providerInstanceId: ProviderInstanceId,
+): Record<string, ReadonlyArray<string>> {
+  const current = readSollaKnownToolsByProvider(runtimePayload);
+  const key = String(providerInstanceId);
+  if (!(key in current)) return current;
+  const next = { ...current };
+  delete next[key];
+  return next;
 }
 
 function readPendingContextRecovery(
@@ -559,6 +778,66 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       }
       return credential;
     });
+  /**
+   * Sets what a session's adapter builds into it at start: the standing agent
+   * or side-chat context (sendTurn refreshes that before every turn) and the
+   * project check behind Claude's Stop hook (picked up on the next session).
+   * Best effort: a failed lookup means the message carries the context and
+   * the session runs without a check.
+   */
+  const prepareSessionAgentContext = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+      const shell = Option.isSome(snapshotQuery)
+        ? Option.getOrUndefined(yield* snapshotQuery.value.getThreadShellById(threadId))
+        : undefined;
+      const isSideChat = shell?.isSideChat === true;
+      const vmAgentIdentity = isSideChat
+        ? null
+        : yield* Option.match(yield* Effect.serviceOption(VmAgentStore), {
+            onNone: () => Effect.succeed(null),
+            onSome: (store) => store.getByThreadId(threadId).pipe(Effect.map(Option.getOrNull)),
+          });
+      SessionAgentContext.setSessionAgentContext(
+        threadId,
+        SessionAgentContext.sessionAgentContextFor({ isSideChat, vmAgentIdentity }),
+      );
+      const settings = yield* Effect.serviceOption(ServerSettingsService);
+      setSollaSkillsEnabled(
+        threadId,
+        Option.isSome(settings)
+          ? yield* settings.value.getSettings.pipe(
+              Effect.map((current) => current.sollaSkills),
+              Effect.orElseSucceed(() => true),
+            )
+          : false,
+      );
+      // A side chat defaults to read-only work, so it is not held to the check.
+      const project =
+        shell && !isSideChat && Option.isSome(snapshotQuery)
+          ? Option.getOrUndefined(yield* snapshotQuery.value.getProjectShellById(shell.projectId))
+          : undefined;
+      const checkScript = project
+        ? checkProjectScript(project.scripts, project.id, threadId)
+        : null;
+      setProjectCheck(
+        threadId,
+        project && checkScript
+          ? {
+              name: checkScript.name,
+              command: checkScript.command,
+              cwd: projectScriptCwd({
+                project: { cwd: project.workspaceRoot },
+                worktreePath: shell?.worktreePath ?? null,
+              }),
+              env: projectScriptRuntimeEnv({
+                project: { cwd: project.workspaceRoot },
+                worktreePath: shell?.worktreePath ?? null,
+              }),
+            }
+          : null,
+      );
+    }).pipe(Effect.orElseSucceed(() => undefined));
   const clearMcpSession = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const current = McpProviderSession.readMcpProviderSession(threadId);
@@ -568,6 +847,64 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       }
       McpProviderSession.clearMcpProviderSession(threadId);
     });
+
+  const pendingTurnAnalytics = new Map<
+    string,
+    {
+      readonly adeInjection: ProviderTurnAdeInjection;
+      readonly automatedKind?: string;
+    }
+  >();
+  const maxPendingTurnAnalytics = 512;
+  const recordPendingTurnAnalytics = (
+    threadId: ThreadId,
+    turnId: string | undefined,
+    entry: {
+      readonly adeInjection: ProviderTurnAdeInjection;
+      readonly automatedKind?: string;
+    },
+  ) => {
+    const keys = turnId ? [`${threadId}\u0000${turnId}`, threadId] : [threadId];
+    for (const key of keys) {
+      pendingTurnAnalytics.delete(key);
+      pendingTurnAnalytics.set(key, entry);
+      if (pendingTurnAnalytics.size > maxPendingTurnAnalytics) {
+        const oldest = pendingTurnAnalytics.keys().next();
+        if (!oldest.done) pendingTurnAnalytics.delete(oldest.value);
+      }
+    }
+  };
+  const attachPendingTurnAnalyticsTurnId = (
+    threadId: ThreadId,
+    turnId: string | undefined,
+    expected: {
+      readonly adeInjection: ProviderTurnAdeInjection;
+      readonly automatedKind?: string;
+    },
+  ) => {
+    if (!turnId || pendingTurnAnalytics.get(threadId) !== expected) return;
+    recordPendingTurnAnalytics(threadId, turnId, expected);
+  };
+  const clearPendingTurnAnalyticsIfCurrent = (
+    threadId: ThreadId,
+    expected: {
+      readonly adeInjection: ProviderTurnAdeInjection;
+      readonly automatedKind?: string;
+    },
+  ) => {
+    if (pendingTurnAnalytics.get(threadId) === expected) {
+      pendingTurnAnalytics.delete(threadId);
+    }
+  };
+  const consumePendingTurnAnalytics = (threadId: ThreadId, turnId: string | undefined) => {
+    const exactKey = turnId ? `${threadId}\u0000${turnId}` : undefined;
+    const matched =
+      (exactKey ? pendingTurnAnalytics.get(exactKey) : undefined) ??
+      pendingTurnAnalytics.get(threadId);
+    if (exactKey) pendingTurnAnalytics.delete(exactKey);
+    pendingTurnAnalytics.delete(threadId);
+    return matched;
+  };
 
   const publishRuntimeEventUnchecked = (event: ProviderRuntimeEvent): Effect.Effect<void> =>
     Effect.succeed(event).pipe(
@@ -782,6 +1119,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       readonly lastRuntimeEventAt?: string;
       readonly clearPendingContextRecovery?: boolean;
       readonly sessionGeneration?: string;
+      readonly sollaIntroducedProviders?: ReadonlyArray<string>;
+      readonly sollaInstructionHashesByProvider?: Record<string, string>;
+      readonly sollaKnownToolsByProvider?: Record<string, ReadonlyArray<string>>;
     },
   ) =>
     Effect.gen(function* () {
@@ -807,7 +1147,28 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     },
     event: ProviderRuntimeEvent,
   ): Effect.Effect<void> =>
-    Effect.sync(() => correlateRuntimeEventWithInstance(source, event)).pipe(
+    Effect.sync(() => {
+      const correlated = correlateRuntimeEventWithInstance(source, event);
+      if (correlated.type !== "turn.completed") return correlated;
+      const pending = consumePendingTurnAnalytics(correlated.threadId, correlated.turnId);
+      if (pending === undefined || correlated.payload.turnUsage === undefined) return correlated;
+      return {
+        ...correlated,
+        payload: {
+          ...correlated.payload,
+          turnUsage: {
+            ...correlated.payload.turnUsage,
+            ...(correlated.payload.turnUsage.adeInjection === undefined
+              ? { adeInjection: pending.adeInjection }
+              : {}),
+            ...(correlated.payload.turnUsage.automatedKind === undefined &&
+            pending.automatedKind !== undefined
+              ? { automatedKind: pending.automatedKind }
+              : {}),
+          },
+        },
+      };
+    }).pipe(
       Effect.flatMap((canonicalEvent) =>
         increment(providerRuntimeEventsTotal, {
           provider: canonicalEvent.provider,
@@ -933,6 +1294,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         // A failed resume revokes its credential. The fresh fallback is a new
         // process and must receive a new credential before it is spawned.
         yield* prepareMcpSession(input.binding.threadId, bindingInstanceId);
+        yield* prepareSessionAgentContext(input.binding.threadId);
         yield* boundAgentRules(persistedCwd);
         return yield* adapter
           .startSession({
@@ -946,6 +1308,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           })
           .pipe(Effect.onError(() => clearMcpSession(input.binding.threadId)));
       });
+      let startedFreshSession = !hasResumeCursor;
       const resumed = hasResumeCursor
         ? yield* startRecoveredSession(input.binding.resumeCursor).pipe(
             Effect.catchCause((cause) => {
@@ -971,6 +1334,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               if (persistedCwd === undefined) {
                 return Effect.failCause(cause);
               }
+              startedFreshSession = true;
               return Effect.logWarning(
                 "provider.session.recover-resume-failed; starting a fresh session",
                 {
@@ -995,8 +1359,22 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         providerInstanceId: bindingInstanceId,
         ...(pendingContextRecovery !== undefined ? { pendingContextRecovery } : {}),
       };
+      const effectiveStartedFreshSession =
+        startedFreshSession ||
+        (hasResumeCursor &&
+          resumeChangedSessionId(input.binding.resumeCursor, resumed.resumeCursor));
       yield* upsertSessionBinding(resumedWithBinding, input.binding.threadId, {
         sessionGeneration: NodeCrypto.randomUUID(),
+        ...(effectiveStartedFreshSession
+          ? {
+              sollaIntroducedProviders: [],
+              sollaInstructionHashesByProvider: {},
+              sollaKnownToolsByProvider: withoutSollaKnownToolsForProvider(
+                input.binding.runtimePayload,
+                bindingInstanceId,
+              ),
+            }
+          : {}),
       });
       yield* analytics.record("provider.session.recovered", {
         provider: resumed.provider,
@@ -1231,6 +1609,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         currentInstanceId: resolvedInstanceId,
       });
       yield* prepareMcpSession(threadId, resolvedInstanceId);
+      yield* prepareSessionAgentContext(threadId);
       yield* boundAgentRules(effectiveCwd);
       const { resumeCursor: _requestedResumeCursor, ...adapterInput } = input;
       const session = yield* adapter
@@ -1277,13 +1656,91 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         ...(pendingContextRecovery !== undefined ? { pendingContextRecovery } : {}),
       };
 
+      const resumingExistingSession =
+        effectiveResumeCursor !== undefined &&
+        effectiveResumeCursor !== null &&
+        !resumeChangedSessionId(effectiveResumeCursor, session.resumeCursor);
+      const ownerChanged =
+        persistedBinding !== undefined &&
+        (persistedBinding.providerInstanceId !== resolvedInstanceId ||
+          persistedBinding.provider !== resolvedProvider);
+      // `provider_session_runtime` holds one active resume cursor per thread.
+      // A fresh unresumed session (including an adapter-internal fallback that
+      // returns a different native session ID) starts with an empty model
+      // context, so clear the introduced list rather than leaving stale entries
+      // that could suppress initialization after a later cross-instance switch.
+      const nextSollaIntroducedProviders: ReadonlyArray<string> | undefined =
+        !resumingExistingSession
+          ? []
+          : ownerChanged
+            ? persistedBinding.providerInstanceId !== undefined &&
+              hasSollaIntroducedProvider(
+                persistedBinding.runtimePayload,
+                persistedBinding.providerInstanceId,
+              )
+              ? addSollaIntroducedProvider(persistedBinding.runtimePayload, resolvedInstanceId)
+              : []
+            : undefined;
+      const nextSollaInstructionHashesByProvider: Record<string, string> | undefined =
+        !resumingExistingSession
+          ? {}
+          : ownerChanged
+            ? (() => {
+                const previousOwnerHash =
+                  persistedBinding.providerInstanceId !== undefined
+                    ? readSollaInstructionHashForProvider(
+                        persistedBinding.runtimePayload,
+                        persistedBinding.providerInstanceId,
+                      )
+                    : undefined;
+                return previousOwnerHash !== undefined
+                  ? withSollaInstructionHashForProvider(
+                      persistedBinding.runtimePayload,
+                      resolvedInstanceId,
+                      previousOwnerHash,
+                    )
+                  : {};
+              })()
+            : undefined;
+      const continuingPreviousOwnerSession =
+        resumingExistingSession &&
+        ownerChanged &&
+        persistedBinding.provider === resolvedProvider &&
+        persistedBinding.providerInstanceId !== undefined &&
+        Equal.equals(effectiveResumeCursor, persistedBinding.resumeCursor);
+      const nextSollaKnownToolsByProvider = !resumingExistingSession
+        ? withoutSollaKnownToolsForProvider(persistedBinding?.runtimePayload, resolvedInstanceId)
+        : continuingPreviousOwnerSession
+          ? (() => {
+              const previousOwnerTools = readSollaKnownToolsForProvider(
+                persistedBinding.runtimePayload,
+                persistedBinding.providerInstanceId,
+              );
+              return previousOwnerTools !== undefined
+                ? withSollaKnownToolsForProvider(
+                    persistedBinding.runtimePayload,
+                    resolvedInstanceId,
+                    previousOwnerTools,
+                  )
+                : withoutSollaKnownToolsForProvider(
+                    persistedBinding.runtimePayload,
+                    resolvedInstanceId,
+                  );
+            })()
+          : undefined;
       yield* upsertSessionBinding(sessionWithInstance, threadId, {
         modelSelection: input.modelSelection,
         sessionGeneration: NodeCrypto.randomUUID(),
-        clearPendingContextRecovery:
-          persistedBinding !== undefined &&
-          (persistedBinding.providerInstanceId !== resolvedInstanceId ||
-            persistedBinding.provider !== resolvedProvider),
+        clearPendingContextRecovery: ownerChanged,
+        ...(nextSollaIntroducedProviders !== undefined
+          ? { sollaIntroducedProviders: nextSollaIntroducedProviders }
+          : {}),
+        ...(nextSollaInstructionHashesByProvider !== undefined
+          ? { sollaInstructionHashesByProvider: nextSollaInstructionHashesByProvider }
+          : {}),
+        ...(nextSollaKnownToolsByProvider !== undefined
+          ? { sollaKnownToolsByProvider: nextSollaKnownToolsByProvider }
+          : {}),
       });
       yield* analytics.record("provider.session.started", {
         provider: sessionWithInstance.provider,
@@ -1457,21 +1914,25 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             ),
             Effect.orElseSucceed(() => false),
           ));
+        // The standing side-chat or agent context goes into the session's
+        // instructions where the adapter supports it, and onto the message
+        // otherwise; that choice waits for the route below.
+        const sessionContext = SessionAgentContext.sessionAgentContextFor({
+          isSideChat: parsed.isSideChat === true,
+          vmAgentIdentity,
+        });
+        SessionAgentContext.setSessionAgentContext(parsed.threadId, sessionContext);
         const input = {
           ...parsed,
-          input: voiceInput,
-          ...(parsed.isSideChat === true
-            ? { input: withSideChatAgentContext(voiceInput) }
-            : promotedFromSideChat
-              ? { input: withPromotedChatContext(voiceInput) }
-              : vmAgentIdentity
-                ? { input: withVmAgentContext(voiceInput, vmAgentIdentity, rulesOverflow) }
-                : {}),
+          input: withVmAgentRulesOverflowNotice(
+            promotedFromSideChat ? withPromotedChatContext(voiceInput) : voiceInput,
+            vmAgentIdentity ? rulesOverflow : null,
+          ),
           attachments: (parsed.attachments ?? []).filter(
             (attachment) => attachment.type === "image",
           ),
         };
-        if (!input.input && input.attachments.length === 0) {
+        if (!input.input && input.attachments.length === 0 && sessionContext === null) {
           return yield* toValidationError(
             "ProviderService.sendTurn",
             "Either input text or at least one attachment is required",
@@ -1535,30 +1996,229 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                   messageDeliveryReceipts: adapter.capabilities.messageDeliveryReceipts === true,
                 }),
               );
-              const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
               const nativeHostTools = adapter.capabilities.nativeHostTools === true;
-              const hostTools =
-                nativeHostTools && mcpSession?.shellBridgeInstructionsDelivered === true
-                  ? undefined
-                  : mcpSession?.shellBridgeInstructions;
-              const augmentedInput = McpProviderSession.appendMcpShellBridgeInstructions(
-                input.input,
-                hostTools,
+              const routedInput =
+                adapter.capabilities.agentModeRulesInSession !== true &&
+                input.input?.endsWith(AGENT_CONTINUE_PROMPT)
+                  ? `${input.input.slice(0, -AGENT_CONTINUE_PROMPT.length)}${AGENT_CONTINUE_PROMPT_WITH_RULES}`
+                  : input.input;
+              const contextInput = SessionAgentContext.withSessionAgentContextForRoute(
+                routedInput,
+                {
+                  threadId: input.threadId,
+                  context: sessionContext,
+                  delivery: adapter.capabilities.sessionAgentContext,
+                  vmAgentIdentity,
+                  // Claude and Codex already hold the policy at session level.
+                  includeBrowserPolicy: !nativeHostTools,
+                },
               );
+              // Runtimes that reach the tools natively never need the shell
+              // client or the prompt-delivered initialization block: they
+              // already receive MCP `initialize` instructions at session start.
+              // Other runtimes receive the compact shell client on every turn
+              // (none reports compaction) and receive Solla's full
+              // initialization message once per fresh provider session so a
+              // newly started or switched-to provider learns Solla's
+              // capabilities and inspects tool schemas before calling them.
+              const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+              const alreadyIntroduced = hasSollaIntroducedProvider(
+                bindingBeforeNativeDispatch.runtimePayload,
+                instanceId,
+              );
+              const currentInstructionHash =
+                mcpSession !== undefined
+                  ? sollaSystemPromptHash(
+                      mcpServerInstructionsForThread(input.threadId, instanceId),
+                    )
+                  : undefined;
+              const deliveredInstructionHash = readSollaInstructionHashForProvider(
+                bindingBeforeNativeDispatch.runtimePayload,
+                instanceId,
+              );
+              const instructionsChanged =
+                alreadyIntroduced &&
+                currentInstructionHash !== undefined &&
+                deliveredInstructionHash !== currentInstructionHash;
+              const isStandaloneSlash =
+                McpProviderSession.isStandaloneSlashCommandInput(contextInput);
+              const hasUsableTextInput =
+                contextInput !== undefined && contextInput.trim().length > 0 && !isStandaloneSlash;
+              const shouldSendSollaInitialization =
+                !nativeHostTools &&
+                mcpSession !== undefined &&
+                input.liveSteerTarget === undefined &&
+                hasUsableTextInput &&
+                (!alreadyIntroduced || instructionsChanged);
+              const currentTools =
+                mcpSession !== undefined
+                  ? mcpToolsForThreadScope({
+                      threadId: input.threadId,
+                      capabilities:
+                        mcpSession.capabilities ??
+                        new Set(McpSessionRegistry.DEFAULT_MCP_CAPABILITIES),
+                    })
+                  : [];
+              const currentToolNames = normalizeToolNamesList(
+                currentTools.map((tool) => tool.name),
+              );
+              const knownToolNames = readSollaKnownToolsForProvider(
+                bindingBeforeNativeDispatch.runtimePayload,
+                instanceId,
+              );
+              const addedTools =
+                knownToolNames !== undefined
+                  ? computeAddedMcpTools(knownToolNames, currentTools)
+                  : [];
+              // Initial turns, provider/model handoffs, and context-recovery
+              // resets start with a fresh full tool baseline instead of
+              // repeating the whole catalog as a delta. Check `parsed.input`
+              // before sendTurn wraps voice/promoted-chat/rules headers around
+              // the serialized handoff envelope.
+              const isHandoffOrFreshBaseline =
+                acceptedPendingContextRecovery !== undefined ||
+                shouldSendSollaInitialization ||
+                isProviderHandoffTurnInput(parsed.input);
+              const shouldSendSollaToolUpdate =
+                mcpSession !== undefined &&
+                input.liveSteerTarget === undefined &&
+                hasUsableTextInput &&
+                !isHandoffOrFreshBaseline &&
+                addedTools.length > 0;
+              const toolUpdatePrompt = shouldSendSollaToolUpdate
+                ? buildSollaToolUpdatePrompt({
+                    tools: addedTools.map((tool) => ({
+                      name: tool.name,
+                      summary: tool.summary,
+                    })),
+                    hasShellBridge:
+                      !nativeHostTools && mcpSession.shellBridgeInstructions !== undefined,
+                  })
+                : undefined;
+              const deliveredSollaToolUpdate: ProviderService.DeliveredSollaToolUpdate | undefined =
+                toolUpdatePrompt !== undefined && toolUpdatePrompt.length > 0
+                  ? {
+                      toolNames: addedTools.map((tool) => tool.name),
+                      prompt: toolUpdatePrompt,
+                    }
+                  : undefined;
+              const contextAlreadyHasBrowserPolicy =
+                contextInput?.includes(T3_BROWSER_CONTROL_POLICY) === true;
+              const initializationPrompt = shouldSendSollaInitialization
+                ? buildSollaProviderInitializationPrompt({
+                    threadId: input.threadId,
+                    providerInstanceId: instanceId,
+                    hasShellBridge: mcpSession.shellBridgeInstructions !== undefined,
+                    includeBrowserPolicy: !contextAlreadyHasBrowserPolicy,
+                    reason: instructionsChanged ? "updated" : "initial",
+                  })
+                : undefined;
+              const hostToolsBlock = nativeHostTools
+                ? toolUpdatePrompt
+                : [initializationPrompt, toolUpdatePrompt, mcpSession?.shellBridgeInstructions]
+                    .filter((section): section is string => Boolean(section))
+                    .join("\n\n") || undefined;
+              const toolMentions = buildSollaToolMentionContext(input.input, currentTools);
+              const augmentedInput = McpProviderSession.appendMcpShellBridgeInstructions(
+                contextInput,
+                [toolMentions, hostToolsBlock].filter(Boolean).join("\n\n") || undefined,
+              );
+              const shouldRecordSollaIntroduction =
+                !alreadyIntroduced &&
+                (shouldSendSollaInitialization || (nativeHostTools && mcpSession !== undefined));
+              const shouldRecordSollaInstructionHash =
+                currentInstructionHash !== undefined &&
+                deliveredInstructionHash !== currentInstructionHash &&
+                (shouldSendSollaInitialization || (nativeHostTools && mcpSession !== undefined));
+              const shouldRecordSollaKnownTools =
+                mcpSession !== undefined &&
+                input.liveSteerTarget === undefined &&
+                !isStandaloneSlash &&
+                (shouldSendSollaToolUpdate ||
+                  (knownToolNames === undefined &&
+                    (nativeHostTools || shouldSendSollaInitialization || alreadyIntroduced)) ||
+                  (knownToolNames !== undefined &&
+                    (isHandoffOrFreshBaseline || addedTools.length === 0) &&
+                    !sameToolNameList(knownToolNames, currentToolNames)));
               const nativeInput =
                 augmentedInput === input.input ? input : { ...input, input: augmentedInput };
-              const turn = yield* adapter.sendTurn(
-                nativeInput,
-                acknowledgeNativeDispatch === undefined
-                  ? undefined
-                  : { onNativeDispatch: acknowledgeNativeDispatch },
+              // What Solla added to the message, by block, so the cost of each
+              // injection can be read from the trace and recorded with turn usage.
+              const continueRulesChars = Math.max(
+                0,
+                (routedInput?.length ?? 0) - (input.input?.length ?? 0),
               );
-              if (nativeHostTools && mcpSession && augmentedInput !== input.input) {
-                McpProviderSession.setMcpProviderSession({
-                  ...mcpSession,
-                  shellBridgeInstructionsDelivered: true,
-                });
-              }
+              const agentContextChars = Math.max(
+                0,
+                (contextInput?.length ?? 0) - (routedInput?.length ?? 0),
+              );
+              const hostToolsChars = Math.max(
+                0,
+                (augmentedInput?.length ?? 0) - (contextInput?.length ?? 0),
+              );
+              const autoChip =
+                input.messageId !== undefined || input.input !== undefined
+                  ? automaticMessageChip({
+                      id: input.messageId ?? "",
+                      text: input.input ?? "",
+                    })
+                  : null;
+              const automatedPromptChars =
+                (autoChip !== null ? (input.input?.length ?? 0) : 0) + continueRulesChars;
+              const sessionPoliciesTokens = estimateTokensFromChars(
+                nativeHostTools || adapter.capabilities.agentModeRulesInSession === true
+                  ? ADE_BASELINE_INJECTION_CHARS.sessionPolicies
+                  : 0,
+              );
+              const agentAndSideChatContextTokens = estimateTokensFromChars(
+                agentContextChars > 0
+                  ? agentContextChars
+                  : sessionContext !== null
+                    ? sessionContext.text.length
+                    : 0,
+              );
+              const hostToolsHintsTokens = estimateTokensFromChars(hostToolsChars);
+              const automatedPromptsTokens = estimateTokensFromChars(automatedPromptChars);
+              const adeInjection: ProviderTurnAdeInjection = {
+                sessionPolicies: sessionPoliciesTokens,
+                agentAndSideChatContext: agentAndSideChatContextTokens,
+                hostToolsHints: hostToolsHintsTokens,
+                automatedPrompts: automatedPromptsTokens,
+                totalTokens:
+                  sessionPoliciesTokens +
+                  agentAndSideChatContextTokens +
+                  hostToolsHintsTokens +
+                  automatedPromptsTokens,
+              };
+              yield* Effect.annotateCurrentSpan({
+                "provider.input.message_chars": input.input?.length ?? 0,
+                "provider.input.continue_rules_chars": continueRulesChars,
+                "provider.input.agent_context_chars": agentContextChars,
+                "provider.input.host_tools_chars": hostToolsChars,
+                "provider.input.ade_injection_tokens": adeInjection.totalTokens,
+              });
+              const pendingAnalyticsEntry = {
+                adeInjection,
+                ...(autoChip !== null ? { automatedKind: autoChip.kind } : {}),
+              };
+              // Record before sendTurn so adapters that emit `turn.completed`
+              // synchronously or before sendTurn resolves never drop ADE metrics.
+              recordPendingTurnAnalytics(input.threadId, undefined, pendingAnalyticsEntry);
+              const turn = yield* adapter
+                .sendTurn(
+                  nativeInput,
+                  acknowledgeNativeDispatch === undefined
+                    ? undefined
+                    : { onNativeDispatch: acknowledgeNativeDispatch },
+                )
+                .pipe(
+                  Effect.tapError(() =>
+                    Effect.sync(() =>
+                      clearPendingTurnAnalyticsIfCurrent(input.threadId, pendingAnalyticsEntry),
+                    ),
+                  ),
+                );
+              attachPendingTurnAnalyticsTurnId(input.threadId, turn.turnId, pendingAnalyticsEntry);
               if (
                 adapter.capabilities.messageDeliveryReceipts === true &&
                 input.messageId !== undefined
@@ -1585,6 +2245,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               }
               return {
                 acceptedPendingContextRecovery,
+                shouldRecordSollaIntroduction,
+                shouldRecordSollaInstructionHash,
+                currentInstructionHash,
+                shouldRecordSollaKnownTools,
+                currentToolNames,
+                deliveredSollaToolUpdate,
                 bindingBeforeNativeDispatch: {
                   provider: adapter.provider,
                   providerInstanceId: instanceId,
@@ -1592,6 +2258,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                   sessionGeneration: readSessionGeneration(
                     bindingBeforeNativeDispatch.runtimePayload,
                   ),
+                  runtimePayload: bindingBeforeNativeDispatch.runtimePayload,
                 },
                 route,
                 turn,
@@ -1656,6 +2323,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           );
           const {
             acceptedPendingContextRecovery,
+            shouldRecordSollaIntroduction,
+            shouldRecordSollaInstructionHash,
+            currentInstructionHash,
+            shouldRecordSollaKnownTools,
+            currentToolNames,
+            deliveredSollaToolUpdate,
             bindingBeforeNativeDispatch,
             route: acceptedRoute,
             turn,
@@ -1680,6 +2353,32 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                     : {}),
                   ...(acceptedPendingContextRecovery !== undefined
                     ? { pendingContextRecovery: null }
+                    : {}),
+                  ...(shouldRecordSollaIntroduction
+                    ? {
+                        sollaIntroducedProviders: addSollaIntroducedProvider(
+                          bindingBeforeNativeDispatch.runtimePayload,
+                          acceptedRoute.instanceId,
+                        ),
+                      }
+                    : {}),
+                  ...(shouldRecordSollaInstructionHash && currentInstructionHash !== undefined
+                    ? {
+                        sollaInstructionHashesByProvider: withSollaInstructionHashForProvider(
+                          bindingBeforeNativeDispatch.runtimePayload,
+                          acceptedRoute.instanceId,
+                          currentInstructionHash,
+                        ),
+                      }
+                    : {}),
+                  ...(shouldRecordSollaKnownTools
+                    ? {
+                        sollaKnownToolsByProvider: withSollaKnownToolsForProvider(
+                          bindingBeforeNativeDispatch.runtimePayload,
+                          acceptedRoute.instanceId,
+                          currentToolNames,
+                        ),
+                      }
                     : {}),
                   ...(input.isSideChat === true
                     ? { sideChatContextSent: true }
@@ -1719,6 +2418,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 }),
               ),
             );
+          if (deliveredSollaToolUpdate !== undefined) {
+            sendOptions?.onSollaToolUpdateDelivered?.(deliveredSollaToolUpdate);
+          }
           yield* analytics
             .record("provider.turn.sent", {
               provider: acceptedRoute.adapter.provider,
@@ -2284,16 +2986,39 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         ...session,
         providerInstanceId,
       };
+      const inheritedIntroduced = hasSollaIntroducedProvider(
+        sourceBinding.value.runtimePayload,
+        providerInstanceId,
+      );
+      const inheritedInstructionHash = readSollaInstructionHashForProvider(
+        sourceBinding.value.runtimePayload,
+        providerInstanceId,
+      );
+      const inheritedKnownTools = readSollaKnownToolsForProvider(
+        sourceBinding.value.runtimePayload,
+        providerInstanceId,
+      );
       yield* upsertSessionBinding(sessionWithInstance, input.targetThreadId, {
         ...(modelSelection ? { modelSelection } : {}),
         sessionGeneration: NodeCrypto.randomUUID(),
+        ...(inheritedIntroduced ? { sollaIntroducedProviders: [String(providerInstanceId)] } : {}),
+        ...(inheritedInstructionHash !== undefined
+          ? {
+              sollaInstructionHashesByProvider: {
+                [String(providerInstanceId)]: inheritedInstructionHash,
+              },
+            }
+          : {}),
+        ...(inheritedKnownTools !== undefined
+          ? { sollaKnownToolsByProvider: { [String(providerInstanceId)]: inheritedKnownTools } }
+          : {}),
         lastRuntimeEvent: "provider.forkSession",
         lastRuntimeEventAt: yield* nowIso,
       });
       return sessionWithInstance;
     }
 
-    return yield* startSession(input.targetThreadId, {
+    const forked = yield* startSession(input.targetThreadId, {
       threadId: input.targetThreadId,
       provider: sourceBinding.value.provider,
       providerInstanceId,
@@ -2302,6 +3027,50 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       resumeCursor,
       runtimeMode: input.runtimeMode,
     });
+    const inheritedIntroduced = hasSollaIntroducedProvider(
+      sourceBinding.value.runtimePayload,
+      providerInstanceId,
+    );
+    const inheritedInstructionHash = readSollaInstructionHashForProvider(
+      sourceBinding.value.runtimePayload,
+      providerInstanceId,
+    );
+    const inheritedKnownTools = readSollaKnownToolsForProvider(
+      sourceBinding.value.runtimePayload,
+      providerInstanceId,
+    );
+    if (
+      inheritedIntroduced ||
+      inheritedInstructionHash !== undefined ||
+      inheritedKnownTools !== undefined
+    ) {
+      yield* directory
+        .upsert({
+          threadId: input.targetThreadId,
+          provider: forked.provider,
+          providerInstanceId,
+          runtimeMode: forked.runtimeMode,
+          runtimePayload: {
+            ...(inheritedIntroduced
+              ? { sollaIntroducedProviders: [String(providerInstanceId)] }
+              : {}),
+            ...(inheritedInstructionHash !== undefined
+              ? {
+                  sollaInstructionHashesByProvider: {
+                    [String(providerInstanceId)]: inheritedInstructionHash,
+                  },
+                }
+              : {}),
+            ...(inheritedKnownTools !== undefined
+              ? {
+                  sollaKnownToolsByProvider: { [String(providerInstanceId)]: inheritedKnownTools },
+                }
+              : {}),
+          },
+        })
+        .pipe(Effect.ignore);
+    }
+    return forked;
   });
 
   const runStopAll = Effect.fn("runStopAll")(function* () {
@@ -2453,6 +3222,27 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     },
   );
 
+  const compactIdleSession: ProviderServiceMethod<"compactIdleSession"> = Effect.fn(
+    "ProviderService.compactIdleSession",
+  )(function* (input) {
+    const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
+    const instanceId = binding?.providerInstanceId;
+    if (instanceId === undefined) return false;
+    const adapter = yield* registry
+      .getByInstance(instanceId)
+      .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+    // Checked before recovery, so a provider with nothing to compact is not
+    // started just to be told so.
+    if (adapter?.compactIdleSession === undefined) return false;
+    const routed = yield* resolveRoutableSession({
+      threadId: input.threadId,
+      operation: "ProviderService.compactIdleSession",
+      allowRecovery: true,
+    });
+    const compact = routed.adapter.compactIdleSession;
+    return compact === undefined ? false : yield* compact(routed.threadId);
+  });
+
   return {
     startSession,
     replayStoredTranscript,
@@ -2464,6 +3254,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     respondToUserInput,
     stopSession,
     discardSessionHistory,
+    compactIdleSession,
     listSessions,
     getCapabilities,
     getInstanceInfo,

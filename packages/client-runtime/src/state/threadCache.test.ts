@@ -206,4 +206,29 @@ describe("boundedThreadCacheSnapshot", () => {
     expect(bounded.thread.activities[0]?.id).toBe("activity-50");
     expect(bounded.history?.activityCursor?.activityId).toBe("activity-250");
   });
+
+  it("keeps open tasks pinned ahead of newer completed tasks past the 200-task cap", () => {
+    const completed = Array.from({ length: 240 }, (_, index) => [
+      activity(index * 2 + 1, "task.started", { taskId: `done-${index}` }),
+      activity(index * 2 + 2, "task.completed", { taskId: `done-${index}`, status: "completed" }),
+    ]).flat();
+    const value = snapshot({
+      ...BASE_THREAD,
+      activities: [
+        activity(0, "task.started", { taskId: "monitor-open", taskType: "local_monitor" }),
+        ...completed,
+        ...Array.from({ length: 210 }, (_, index) => activity(index + 600)),
+      ],
+    });
+    const bounded = boundedThreadCacheSnapshot(value);
+    const taskIds = new Set(
+      bounded.thread.activities
+        .filter((entry) => entry.kind.startsWith("task."))
+        .map((entry) => (entry.payload as { taskId?: string } | null)?.taskId)
+        .filter((id): id is string => typeof id === "string"),
+    );
+    expect(taskIds.has("monitor-open")).toBe(true);
+    expect(taskIds.has("done-239")).toBe(true);
+    expect(taskIds.size).toBe(200);
+  });
 });

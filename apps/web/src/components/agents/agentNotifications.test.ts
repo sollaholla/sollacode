@@ -1,4 +1,7 @@
+import type { ThreadNotification } from "@t3tools/client-runtime/state/thread-notifications";
 import {
+  EnvironmentId,
+  ThreadId,
   VmAgentBlockerId,
   VmAgentId,
   VmAgentNotificationId,
@@ -9,9 +12,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   MAX_INLINE_AGENT_ATTENTION_CARDS,
+  resolveAgentChatAttention,
   resolveInlineAgentAttention,
   resolveInlineAgentNotification,
   shouldSendAgentDesktopNotification,
+  summarizeAgentAlerts,
 } from "./agentNotifications";
 
 const notification = (
@@ -123,6 +128,101 @@ describe("resolveInlineAgentAttention", () => {
   });
 });
 
+describe("resolveAgentChatAttention", () => {
+  const date = "2026-08-25T13:00:00.000Z";
+  const base = {
+    key: "selection",
+    environmentId: EnvironmentId.make("local"),
+    threadId: ThreadId.make("chat"),
+    chatTitle: "Scout",
+    title: "Inbox item",
+    preview: "Details",
+    occurredAt: date,
+  };
+  const olderAlert = notification("older", "2026-08-25T12:00:00.000Z");
+  const newAlert = notification("new", date);
+  const request = blocker("open", date);
+
+  const selectAttention = (kind: "agent-alert" | "blocker", id: string): ThreadNotification => ({
+    ...base,
+    kind,
+    attention: {
+      kind,
+      id,
+      threadId: base.threadId,
+      vmAgentId: newAlert.vmAgentId,
+      title: base.title,
+      preview: base.preview,
+      occurredAt: date,
+    },
+  });
+
+  it("uses the single slot for the selected alert even when a different alert is automatic", () => {
+    const result = resolveAgentChatAttention(
+      [request],
+      [olderAlert, newAlert],
+      newAlert,
+      selectAttention("agent-alert", olderAlert.notificationId),
+    );
+    expect(result).toMatchObject({
+      attention: {
+        items: [{ id: "notification:older", notification: olderAlert }],
+        hiddenCount: 0,
+      },
+      highlighted: true,
+    });
+  });
+
+  it("shows a selected waiting-on-you request with its controls in the same slot", () => {
+    const result = resolveAgentChatAttention(
+      [request],
+      [newAlert],
+      newAlert,
+      selectAttention("blocker", request.blockerId),
+    );
+    expect(result?.highlighted).toBe(true);
+    expect(result?.attention.items.map((item) => item.id)).toEqual(["blocker:open"]);
+  });
+
+  it("returns to automatic attention when the selected alert is archived", () => {
+    const archived = { ...olderAlert, archivedAt: date };
+    const result = resolveAgentChatAttention(
+      [request],
+      [archived, newAlert],
+      newAlert,
+      selectAttention("agent-alert", archived.notificationId),
+    );
+    expect(result?.highlighted).toBe(false);
+    expect(result?.attention.items.map((item) => item.id)).toEqual([
+      "blocker:open",
+      "notification:new",
+    ]);
+  });
+
+  it("uses only the shared preview for an input or an alert outside the agent snapshot", () => {
+    expect(
+      resolveAgentChatAttention([request], [newAlert], newAlert, { ...base, kind: "input" }),
+    ).toBeNull();
+    expect(
+      resolveAgentChatAttention(
+        [request],
+        [newAlert],
+        newAlert,
+        selectAttention("agent-alert", olderAlert.notificationId),
+      ),
+    ).toBeNull();
+  });
+
+  it("shows available attention in the header without selecting anything in the bell", () => {
+    const result = resolveAgentChatAttention([request], [newAlert], newAlert, null);
+    expect(result?.highlighted).toBe(false);
+    expect(result?.attention.items.map((item) => item.id)).toEqual([
+      "blocker:open",
+      "notification:new",
+    ]);
+  });
+});
+
 describe("shouldSendAgentDesktopNotification", () => {
   it("requires explicit app opt-in, granted host permission, an unfocused agent, and a new alert", () => {
     const base = {
@@ -139,5 +239,39 @@ describe("shouldSendAgentDesktopNotification", () => {
     expect(shouldSendAgentDesktopNotification({ ...base, permission: "unsupported" })).toBe(false);
     expect(shouldSendAgentDesktopNotification({ ...base, isAgentFocused: true })).toBe(false);
     expect(shouldSendAgentDesktopNotification({ ...base, unreadCount: 1 })).toBe(false);
+  });
+});
+
+describe("summarizeAgentAlerts", () => {
+  it("counts unread alerts plus the one on screen, and dismisses through the newest", () => {
+    const shown = notification("shown", "2026-08-25T12:00:00.000Z", {
+      readAt: "2026-08-25T12:05:00.000Z",
+    });
+    const unread = notification("unread", "2026-08-25T13:00:00.000Z");
+    const alreadyRead = notification("read", "2026-08-25T14:00:00.000Z", {
+      readAt: "2026-08-25T14:01:00.000Z",
+    });
+    const archived = notification("archived", "2026-08-25T15:00:00.000Z", {
+      archivedAt: "2026-08-25T15:01:00.000Z",
+    });
+    expect(
+      summarizeAgentAlerts([shown, unread, alreadyRead, archived], shown.notificationId),
+    ).toEqual({ count: 2, capped: false, through: "2026-08-25T13:00:00.000Z" });
+  });
+
+  it("leaves out legacy blocker rows and says when the snapshot was full", () => {
+    const legacy = notification("legacy", "2026-08-25T12:00:00.000Z", {
+      kind: "task-blocked",
+      title: "Waiting on you: sign in",
+    });
+    expect(summarizeAgentAlerts([legacy], null)).toEqual({
+      count: 0,
+      capped: false,
+      through: null,
+    });
+    const many = Array.from({ length: 200 }, (_, index) =>
+      notification(`n-${index}`, `2026-08-25T12:${String(index % 60).padStart(2, "0")}:00.000Z`),
+    );
+    expect(summarizeAgentAlerts(many, null).capped).toBe(true);
   });
 });

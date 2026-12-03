@@ -41,9 +41,15 @@ export interface ElementContextDraft extends ElementContextSelection {
   pickedAt: string;
 }
 
+export interface ParsedElementContextSource {
+  readonly filePath: string;
+  readonly lineNumber: number | null;
+}
+
 export interface ParsedElementContextEntry {
   header: string;
   body: string;
+  source?: ParsedElementContextSource | null;
 }
 
 export interface ExtractedElementContexts {
@@ -220,24 +226,53 @@ export function extractTrailingElementContexts(prompt: string): ExtractedElement
   return { promptText, contextCount: contexts.length, contexts };
 }
 
-function parseElementContextEntries(block: string): ParsedElementContextEntry[] {
+function parseElementSourceLocation(raw: string): ParsedElementContextSource | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^(.*?):(\d+)(?::\d+)?$/.exec(trimmed);
+  if (match && match[1]) {
+    const lineNumber = Number(match[2]);
+    return {
+      filePath: match[1].trim(),
+      lineNumber: Number.isFinite(lineNumber) && lineNumber > 0 ? lineNumber : null,
+    };
+  }
+  return { filePath: trimmed, lineNumber: null };
+}
+
+export function parseElementContextEntries(block: string): ParsedElementContextEntry[] {
   const entries: ParsedElementContextEntry[] = [];
-  let current: { header: string; bodyLines: string[] } | null = null;
+  let current: {
+    header: string;
+    bodyLines: string[];
+    source: ParsedElementContextSource | null;
+  } | null = null;
   const commit = () => {
     if (!current) return;
-    entries.push({ header: current.header, body: current.bodyLines.join("\n").trimEnd() });
+    entries.push({
+      header: current.header,
+      body: current.bodyLines.join("\n").trimEnd(),
+      ...(current.source ? { source: current.source } : {}),
+    });
     current = null;
   };
   for (const line of block.split("\n")) {
     const headerMatch = /^- (.+):$/.exec(line);
     if (headerMatch) {
       commit();
-      current = { header: headerMatch[1]!, bodyLines: [] };
+      current = { header: headerMatch[1]!, bodyLines: [], source: null };
       continue;
     }
     if (!current) continue;
-    if (line.startsWith("  ")) current.bodyLines.push(line.slice(2));
-    else if (line.length === 0) current.bodyLines.push("");
+    if (line.startsWith("  ")) {
+      const stripped = line.slice(2);
+      if (current.source === null && stripped.startsWith("source: ")) {
+        current.source = parseElementSourceLocation(stripped.slice("source: ".length));
+      }
+      current.bodyLines.push(stripped);
+    } else if (line.length === 0) {
+      current.bodyLines.push("");
+    }
   }
   commit();
   return entries;

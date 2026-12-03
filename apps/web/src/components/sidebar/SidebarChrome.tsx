@@ -1,5 +1,5 @@
 import { SettingsIcon } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, startTransition, useCallback } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -10,6 +10,7 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
+import { NotificationBell } from "../NotificationBell";
 import { Badge } from "../ui/badge";
 import {
   SidebarFooter,
@@ -20,6 +21,8 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "../ui/sidebar";
+import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
+import { SidebarAppUpdatePill } from "../appUpdate/AppUpdateControls";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
@@ -54,6 +57,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         )}
       />
       <SidebarBrand />
+      <NotificationBell className="max-md:hidden" />
       {pillLabel ? (
         <Badge
           className="relative z-10 ml-1 hidden rounded-full px-1.5 text-muted-foreground @[15rem]/sidebar-header:inline-flex"
@@ -79,7 +83,7 @@ function SidebarBrand() {
         alt=""
         aria-hidden
         className="size-6 shrink-0 object-contain"
-        src="/solla-code-mark.png"
+        src="/solla-code-mark-96.png"
       />
     </Link>
   );
@@ -93,14 +97,19 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   }, [router]);
   const { isMobile, setOpenMobile } = useSidebar();
   const handleSettingsClick = useCallback(() => {
-    if (isMobile) {
-      setOpenMobile(false);
-    }
-    void navigate({ to: "/settings/general" });
+    navigateAfterMobileSidebarClose({
+      isMobile,
+      closeMobileSidebar: () => setOpenMobile(false),
+      startTransition,
+      navigate: () => {
+        void navigate({ to: "/settings/general" });
+      },
+    });
   }, [isMobile, navigate, setOpenMobile]);
 
   return (
     <SidebarFooter className="p-2">
+      <SidebarAppUpdatePill />
       <SidebarProviderUpdatePill />
       <SidebarMenu>
         <SidebarMenuItem>

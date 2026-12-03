@@ -1,3 +1,5 @@
+import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
+import { resolveThreadProviderDriverKind } from "@t3tools/shared/providerDriver";
 import { isLiquidGlassSupported, LiquidGlassView } from "@callstack/liquid-glass";
 import type {
   EnvironmentProject,
@@ -27,7 +29,7 @@ import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useThemeColor } from "../../lib/useThemeColor";
-import { useListedProjects, useThreadShells } from "../../state/entities";
+import { useListedProjects, useProjects, useThreadShells } from "../../state/entities";
 import { useThreadSearch } from "../../state/queries";
 import { useThreadListV2Enabled } from "./use-thread-list-v2-enabled";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -184,6 +186,8 @@ function ThreadNavigationSidebarPane(
   const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const projects = useListedProjects();
+  // Every project, Solla Code's own included, so a Storage cleanup chat has a name.
+  const allProjects = useProjects();
   const threads = useThreadShells();
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -263,8 +267,13 @@ function ThreadNavigationSidebarPane(
   );
   const projectTitleByProjectKey = useMemo(
     () =>
-      new Map(
-        projectScopes.flatMap((scope) =>
+      new Map([
+        // Unlisted workspaces (Storage cleanup) go by their own title.
+        ...allProjects.map(
+          (project) =>
+            [scopedProjectKey(project.environmentId, project.id), project.title] as const,
+        ),
+        ...projectScopes.flatMap((scope) =>
           scope.projectRefs.map(
             (projectRef) =>
               [
@@ -273,8 +282,8 @@ function ThreadNavigationSidebarPane(
               ] as const,
           ),
         ),
-      ),
-    [projectScopes],
+      ]),
+    [allProjects, projectScopes],
   );
   const selectedProjectScope = useMemo(
     () =>
@@ -829,15 +838,12 @@ function ThreadNavigationSidebarPane(
               showSettledDivider={item.item.showSettledDivider}
               project={projectByKey.get(scopeKey) ?? null}
               projectTitle={projectTitleByProjectKey.get(scopeKey)}
-              providerDriver={
-                serverConfigs
-                  .get(thread.environmentId)
-                  ?.providers.find(
-                    (provider) =>
-                      provider.instanceId ===
-                      (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId),
-                  )?.driver ?? null
-              }
+              providerDriver={resolveThreadProviderDriverKind({
+                instanceId: thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
+                environmentProviders: serverConfigs.get(thread.environmentId)?.providers,
+                sessionProviderName: thread.session?.providerName,
+                model: thread.modelSelection.model,
+              })}
               environmentLabel={
                 Object.keys(savedConnectionsById).length > 1
                   ? (savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
@@ -894,7 +900,11 @@ function ThreadNavigationSidebarPane(
               // Same gating as the compact Home list: aggregated groups have no
               // single target project, and pending-project groups hold a
               // placeholder shell rather than a real project.
-              newThreadTarget={item.group.newThreadTarget}
+              newThreadTarget={
+                item.group.newThreadTarget && !isBuiltInProject(item.group.newThreadTarget)
+                  ? item.group.newThreadTarget
+                  : null
+              }
               onNewThread={props.onNewThreadInProject}
               project={item.group.representative}
               threadCount={item.group.threads.length + item.group.pendingTasks.length}

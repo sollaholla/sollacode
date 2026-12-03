@@ -1,4 +1,5 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -17,8 +18,13 @@ const mocks = vi.hoisted(() => ({
   closeRightPanel: vi.fn(),
   openPictureInPicture: vi.fn(async (_tabId: string): Promise<void> => undefined),
   closePictureInPicture: vi.fn(async (_tabId: string): Promise<void> => undefined),
+  openDevTools: vi.fn(async (_tabId: string): Promise<void> => undefined),
+  toggleDevTools: undefined as ((tabId: string) => Promise<void>) | undefined,
+  setColorScheme: vi.fn(async (_tabId: string, _scheme: string): Promise<void> => undefined),
+  chromeRowProps: null as Record<string, unknown> | null,
   pictureInPicture: false,
   showEmptyState: false,
+  tabController: undefined as "agent" | "user" | undefined,
   surfaceProps: [] as Array<Record<string, unknown>>,
   remoteFrameProps: [] as Array<Record<string, unknown>>,
   environmentTargetTag: "PrimaryConnectionTarget",
@@ -84,6 +90,12 @@ vi.mock("~/previewStateStore", () => ({
             canGoBack: false,
             canGoForward: false,
             updatedAt: "2026-07-13T00:00:00.000Z",
+            ...(mocks.tabController === undefined
+              ? {}
+              : {
+                  controller: mocks.tabController,
+                  userControlUntil: "2026-07-13T00:00:30.000Z",
+                }),
           },
         },
   }),
@@ -165,6 +177,11 @@ vi.mock("~/components/ui/toast", () => ({
 vi.mock("./previewBridge", () => ({
   previewBridge: {
     navigate: mocks.navigate,
+    openDevTools: mocks.openDevTools,
+    get toggleDevTools() {
+      return mocks.toggleDevTools;
+    },
+    setColorScheme: mocks.setColorScheme,
     pictureInPicture: {
       open: mocks.openPictureInPicture,
       close: mocks.closePictureInPicture,
@@ -177,10 +194,15 @@ vi.mock("./PreviewChromeRow", () => ({
     onSubmit: (url: string) => void;
     onPictureInPicture?: () => void;
     pictureInPicture?: boolean;
+    onToggleDevTools?: () => void;
+    onCycleColorScheme?: () => void;
+    onToggleDiagnostics?: () => void;
+    diagnosticsDisabled?: boolean;
     trailingActions?: {
       props: { onNativePictureInPicture?: () => void };
     };
   }) => {
+    mocks.chromeRowProps = props as unknown as Record<string, unknown>;
     mocks.submittedUrl = props.onSubmit;
     mocks.togglePictureInPicture = props.onPictureInPicture ?? null;
     mocks.toggleNativePictureInPicture =
@@ -248,8 +270,13 @@ describe("PreviewView navigation", () => {
     mocks.closeRightPanel.mockClear();
     mocks.openPictureInPicture.mockClear();
     mocks.closePictureInPicture.mockClear();
+    mocks.openDevTools.mockClear();
+    mocks.toggleDevTools = undefined;
+    mocks.setColorScheme.mockClear();
+    mocks.chromeRowProps = null;
     mocks.pictureInPicture = false;
     mocks.showEmptyState = false;
+    mocks.tabController = undefined;
     mocks.surfaceProps.length = 0;
     mocks.remoteFrameProps.length = 0;
     mocks.environmentTargetTag = "PrimaryConnectionTarget";
@@ -398,5 +425,85 @@ describe("PreviewView navigation", () => {
       }),
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("PreviewView tab control", () => {
+  beforeEach(() => {
+    mocks.environmentTargetTag = "PrimaryConnectionTarget";
+    mocks.remoteFrameProps.length = 0;
+  });
+
+  const render = () =>
+    renderToStaticMarkup(
+      <PreviewView
+        threadRef={{
+          environmentId: EnvironmentId.make("environment-1"),
+          threadId: ThreadId.make("thread-1"),
+        }}
+        tabId="tab-1"
+        visible
+      />,
+    );
+
+  it("covers a page an agent controls with the take-over affordance", () => {
+    mocks.tabController = "agent";
+    const markup = render();
+    expect(markup).toContain("data-preview-agent-control-cover");
+    expect(markup).toContain("Click to take over");
+    expect(markup).not.toContain("Give back");
+  });
+
+  it("shows the person they are in control, and how to give it back", () => {
+    mocks.tabController = "user";
+    const markup = render();
+    expect(markup).not.toContain("data-preview-agent-control-cover");
+    expect(markup).toContain("You&#x27;re in control");
+    expect(markup).toContain("Give back");
+  });
+
+  it("leaves the person's own tab alone", () => {
+    mocks.tabController = undefined;
+    const markup = render();
+    expect(markup).not.toContain("data-preview-agent-control-cover");
+    expect(markup).not.toContain("Give back");
+  });
+
+  it("hands the chip to a remote view's page area, clear of its control strip", () => {
+    mocks.environmentTargetTag = "BearerConnectionTarget";
+    mocks.tabController = "user";
+    const markup = render();
+    expect(markup).not.toContain("data-preview-control-chip");
+    const overlay = renderToStaticMarkup(
+      mocks.remoteFrameProps.at(-1)?.pageOverlay as ReactElement,
+    );
+    expect(overlay).toContain('data-preview-control-chip="user"');
+    expect(overlay).toContain("Give back");
+  });
+
+  it("falls back to openDevTools on older desktop hosts and cycles color scheme from chrome row", async () => {
+    render();
+    const toggleDevToolsProp = mocks.chromeRowProps?.onToggleDevTools as (() => void) | undefined;
+    const cycleColorSchemeProp = mocks.chromeRowProps?.onCycleColorScheme as
+      | (() => void)
+      | undefined;
+
+    expect(toggleDevToolsProp).toBeTypeOf("function");
+    expect(cycleColorSchemeProp).toBeTypeOf("function");
+    expect(mocks.chromeRowProps?.diagnosticsDisabled).toBe(false);
+
+    toggleDevToolsProp?.();
+    await vi.waitFor(() => expect(mocks.openDevTools).toHaveBeenCalledWith(TEST_RUNTIME_TAB_ID));
+
+    const modernToggle = vi.fn(async (_tabId: string) => undefined);
+    mocks.toggleDevTools = modernToggle;
+    render();
+    (mocks.chromeRowProps?.onToggleDevTools as (() => void) | undefined)?.();
+    await vi.waitFor(() => expect(modernToggle).toHaveBeenCalledWith(TEST_RUNTIME_TAB_ID));
+
+    cycleColorSchemeProp?.();
+    await vi.waitFor(() =>
+      expect(mocks.setColorScheme).toHaveBeenCalledWith(TEST_RUNTIME_TAB_ID, "light"),
+    );
   });
 });

@@ -165,6 +165,15 @@ describe("ringingCallForDevice", () => {
     ).toBeNull();
   });
 
+  it("routes a quiet direct call only to its chat composer", () => {
+    const composerThreadId = ThreadId.make("thread-1");
+    const direct = call("direct", { reason: "request", composerThreadId });
+    const environments = [{ environmentId, calls: [direct] }];
+    expect(ring(environments)).toBeNull();
+    expect(ring(environments, { composerThreadId: ThreadId.make("thread-2") })).toBeNull();
+    expect(ring(environments, { composerThreadId })?.call).toBe(direct);
+  });
+
   it("skips the call this device is on and calls declined here", () => {
     const first = call("first");
     const second = call("second", { createdAt: "2026-10-28T11:59:55.000Z" });
@@ -385,14 +394,14 @@ describe("people on a call", () => {
     { name: "Ivy", threadId: thread("t-ivy"), vmAgentId: VmAgentId.make("agent-3") },
   ];
 
-  it("offers the roster less whoever is on the call, agents first", () => {
+  it("offers only the roster's agents, less whoever is on the call", () => {
     const addable = addableCallRoster({
       roster,
       participants: [{ threadId: thread("t-ivy"), title: "Ivy", vmAgentId: null }],
       ownThreadId: "t-nova",
     });
-    expect(addable.agents.map((entry) => entry.name)).toEqual(["Gregg"]);
-    expect(addable.chats.map((entry) => entry.name)).toEqual(["Notes"]);
+    // "Notes" is a plain chat from an older host's roster: never offered.
+    expect(addable.map((entry) => entry.name)).toEqual(["Gregg"]);
   });
 
   it("treats a snapshot listing the same people as unchanged", () => {

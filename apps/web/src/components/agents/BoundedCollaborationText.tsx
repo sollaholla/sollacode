@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 
+import { NotificationPreview } from "~/components/NotificationPreview";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 
@@ -51,17 +52,22 @@ export function BoundedCollaborationText(props: {
 
   return (
     <div className={cn("min-w-0", props.className)}>
-      <p
+      <div
         id={contentId}
         className={cn(
-          "whitespace-pre-wrap break-words text-xs leading-relaxed [overflow-wrap:anywhere]",
+          "break-words text-xs leading-relaxed [overflow-wrap:anywhere]",
           expanded &&
             "overflow-x-hidden overflow-y-auto pr-1 " +
               (props.expandedMaxHeightClassName ?? "max-h-48"),
         )}
       >
-        {shownText}
-      </p>
+        <NotificationPreview
+          text={shownText}
+          expanded
+          className="mt-0 text-xs leading-relaxed text-foreground/90"
+          contentClassName="space-y-1"
+        />
+      </div>
       {preview.truncated ? (
         <Button
           type="button"

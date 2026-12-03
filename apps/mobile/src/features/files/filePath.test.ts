@@ -5,6 +5,7 @@ import {
   isBrowserPreviewFile,
   isExternalMediaPreviewFile,
   isImagePreviewFile,
+  isModelPreviewFile,
   isSvgImagePreviewFile,
   isVideoPreviewFile,
   resolveWorkspaceRelativeFilePath,
@@ -55,5 +56,12 @@ describe("file preview types", () => {
     }
     expect(isExternalMediaPreviewFile("assets/icon.png")).toBe(false);
     expect(isExternalMediaPreviewFile("src/index.ts")).toBe(false);
+  });
+
+  it("recognizes GLB 3D models for native in-app preview", () => {
+    expect(isModelPreviewFile("models/chair.glb")).toBe(true);
+    expect(isModelPreviewFile("models/CHAIR.GLB?v=1")).toBe(true);
+    expect(isModelPreviewFile("models/scene.gltf")).toBe(false);
+    expect(isExternalMediaPreviewFile("models/chair.glb")).toBe(false);
   });
 });

@@ -10,6 +10,7 @@ import {
   ChatAttachment,
   MessageId,
   OrchestrationMessageInputOrigin,
+  OrchestrationMessageReplyTo,
   OrchestrationMessageRole,
   VmAgentDelegationId,
   ThreadId,
@@ -34,6 +35,7 @@ export const ProjectionThreadMessage = Schema.Struct({
   senderThreadTitle: Schema.optional(Schema.String),
   delegationId: Schema.optional(VmAgentDelegationId),
   voiceTranscript: Schema.optional(Schema.Boolean),
+  replyTo: Schema.optional(OrchestrationMessageReplyTo),
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
   isStreaming: Schema.Boolean,
   createdAt: IsoDateTime,
@@ -55,6 +57,12 @@ export const DeleteProjectionThreadMessagesInput = Schema.Struct({
   threadId: ThreadId,
 });
 export type DeleteProjectionThreadMessagesInput = typeof DeleteProjectionThreadMessagesInput.Type;
+
+export const DeleteProjectionThreadMessageInput = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+});
+export type DeleteProjectionThreadMessageInput = typeof DeleteProjectionThreadMessageInput.Type;
 
 /**
  * ProjectionThreadMessageRepositoryShape - Service API for projected thread messages.
@@ -90,6 +98,13 @@ export interface ProjectionThreadMessageRepositoryShape {
    */
   readonly deleteByThreadId: (
     input: DeleteProjectionThreadMessagesInput,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  /**
+   * Delete one projected message, as when the person erases it.
+   */
+  readonly deleteByMessageId: (
+    input: DeleteProjectionThreadMessageInput,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 }
 

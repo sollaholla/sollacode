@@ -33,6 +33,13 @@ listing appears without an update to Solla Code. Accounts or older Claude versio
 **Current session** limit keep that row. A usage check Claude refuses changes nothing, because it
 says nothing about which limits exist.
 
+Claude usage is one reading per account, shared by every chat and device. Solla Code reads it with
+the Claude CLI's stored sign-in at most every 5 minutes, the same pace as the CLI, and a running
+Claude turn updates the limits it reports in between without dropping the Fable row. **Refresh**
+reads again if the last read is at least 30 seconds old. Claude limits how often usage can be read;
+when it refuses, Solla Code keeps the last reading, waits 5 minutes (doubling up to 30), and says so
+on the card if the reading is more than 10 minutes old.
+
 Codex readings are stabilized before display. Account-wide quota and model-specific quota buckets
 remain separate, so selecting a model with an unused quota cannot replace the account's Weekly row
 with 0%. Usage within one reset cycle cannot move backward from a single report: Solla Code accepts
@@ -62,10 +69,21 @@ bank with the Claude CLI's stored sign-in and shows the next redeemable reset, w
 under **Usage limit resets**. A reset that is marked **Usable once you reach a usage limit** is
 refused by Claude until a limit is actually hit; trying before then does not spend it. Claude only lets
 the next reset in the bank be used, so only that one is listed. Solla Code never refreshes the
-Claude sign-in itself, and checks the bank at most every 10 minutes (15 minutes after Claude says it
-is checking too often), so a newly granted reset can take a few minutes to appear. If Claude cannot
+Claude sign-in itself, and reads the bank together with usage, so a newly granted reset can take a
+few minutes to appear. If Claude cannot
 confirm whether a reset went through, the redemption shows as failed; trying again reuses the same
 request, so it cannot spend a second reset.
+
+Claude readings are held per limit as well. Every Claude chat reports the account's usage as its
+turns run, and two chats can report the same limit a moment apart (7% from one, 10% from another).
+Within one limit period the figure shown only climbs; it falls only when the period ends or a reset
+is used. For two minutes after a reset, a chat that started before it can no longer push the old
+figure back up.
+
+When you use a Claude reset, every computer this one is connected to (Settings → Connections, with
+**Share with connected devices and agents** on) re-reads usage for the same Claude account straight away instead
+of at its next scheduled read. A computer that is offline or runs an older version catches up at its
+next read, within 5 minutes.
 
 Reset redemption is supported over local and remote connections. The server performs the native
 provider request using the selected provider instance's credential home; reset credentials or
@@ -156,3 +174,26 @@ usage points you to the current thread's bar instead of offering an account refr
 
 Available in web, desktop, and mobile web. The native mobile app does not yet have
 a provider usage bar.
+
+## Agents can read usage and move chats
+
+Agents see the same readings. Any chat can call `workspace_orchestration` with `provider_usage` to
+list every provider account on this computer: whether it is `ok`, `near_limit` (75% or more used,
+where the bar turns red), `exhausted` (out of credits or rate-limited, with the time it becomes
+usable again), `unknown` (no reading, such as Grok's unreported figure), or `session_scoped` (Muse
+and OpenCode, which report one session's spend rather than an account quota). It also gives the
+percentages from the bar with their reset times, which limits apply only to some models (Claude's
+Fable, Antigravity's model pools), and the models each account serves with their effort levels.
+
+An agent can then move a chat, including a custom agent's chat, onto another account with
+`set_thread_model`, naming the provider instance, model, and effort. The chat shows a line in its
+timeline saying which chat moved it, to what, and why. The switch changes only the model and
+effort, applies from that chat's next turn, and never stops a turn in progress; access mode and
+Plan/Build/Agent mode stay as they were. The composer in that chat on web and desktop picks up the
+new model too, so your next message does not send the old one back. A chat paused on a usage limit
+stays paused until you resume it or send a message. The switch respects Model restrictions. To undo
+it, pick the previous model in that chat, or have an agent switch it back. Chats on other connected
+computers cannot be switched this way.
+
+Agents rechecking usage trigger a fresh reading only when the last one is more than 20 minutes old,
+the same age at which the bar says **Stale**.

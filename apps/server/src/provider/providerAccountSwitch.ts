@@ -107,7 +107,10 @@ function publicFlowFailureMessage(cause: Cause.Cause<unknown>): string {
 }
 
 function extractAuthUrl(output: string): string | null {
-  const matches = output.match(/https?:\/\/[^\s<>"']+/g) ?? [];
+  // Control characters end a URL: CLIs wrap links in OSC 8 terminal
+  // hyperlinks (`ESC ] 8 ;; url BEL text ESC ] 8 ;; BEL`) even when piped.
+  // oxlint-disable-next-line no-control-regex
+  const matches = output.match(/https?:\/\/[^\s<>"'\u0000-\u001f\u007f]+/g) ?? [];
   const cleaned = matches.map((value) => value.replace(/[),.;]+$/, ""));
   return (
     cleaned.find((value) => /(?:auth|login|oauth|openai|anthropic|claude)/i.test(value)) ??

@@ -83,27 +83,28 @@ export function useAgentCallPaletteItems(): ReadonlyArray<
             ownThreadId: active.agent.threadId,
           })
         : null;
-    if (addable !== null && addable.agents.length + addable.chats.length > 0) {
-      const choices = (entries: typeof addable.agents) =>
-        entries.map((entry) => ({
-          kind: "action" as const,
-          value: `action:agent-call-add:${entry.threadId}`,
-          searchTerms: [entry.name],
-          title: entry.name,
-          icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
-          run: async () => calls.addParticipant(entry.threadId),
-        }));
+    if (addable !== null && addable.length > 0) {
       items.push({
         kind: "submenu",
         value: "action:agent-call-add",
-        searchTerms: ["add to call", "add someone", "invite", "call", "conference"],
-        title: "Add someone to the call...",
+        searchTerms: ["add to call", "add agent", "invite", "call", "conference"],
+        title: "Add an agent to the call...",
         icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
         addonIcon: <UserPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [
-          { value: "agents", label: "Agents", items: choices(addable.agents) },
-          { value: "chats", label: "Chats", items: choices(addable.chats) },
-        ].filter((group) => group.items.length > 0),
+          {
+            value: "agents",
+            label: "Agents",
+            items: addable.map((entry) => ({
+              kind: "action" as const,
+              value: `action:agent-call-add:${entry.threadId}`,
+              searchTerms: [entry.name],
+              title: entry.name,
+              icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+              run: async () => calls.addParticipant(entry.threadId),
+            })),
+          },
+        ],
       });
     }
     for (const participant of active.participants) {

@@ -20,6 +20,10 @@ This is a living glossary for Solla Code. It explains what common terms mean in 
 
 The top-level workspace record in the app. In [the orchestration contracts][1], a project has a `workspaceRoot`, a title, and one or more threads. See [workspace-layout.md][2].
 
+#### Project action
+
+A saved command of a project (`ProjectScript` in [the orchestration contracts][1], `scripts` on the project), run from the top bar's Actions button or a keybinding. One may be the setup action (`runOnWorktreeCreate`) and one the check (`checkBeforeDone`); in the shared Agents project each belongs to one agent chat (`ownerThreadId`). Agents read and save them with the `project_actions` MCP tool ([projectActions](../../apps/server/src/mcp/toolkits/projectActions/handlers.ts)), which the Add Action dialog's AI tab and `/action` ask for. See [project-actions.md](../user/project-actions.md).
+
 #### Project statistics
 
 What a project keeps and has used, for Settings → Projects: chat and turn counts, storage, and token usage per day and per provider. The server assembles it on request (`orchestration.getProjectStatistics`, [projectStatistics.ts](../../apps/server/src/orchestration/projectStatistics.ts)) from the thread storage counters, artifact sizes, the attachments directory, and turn usage activities. Clients join it onto the live project list with [projectStatistics.ts](../../packages/client-runtime/src/state/projectStatistics.ts). See [projects.md](../user/projects.md).
@@ -30,7 +34,7 @@ A project folder's size on disk, for Settings → Projects. [ProjectFolderUsage.
 
 #### Image thumbnails
 
-A small JPEG of an image asset, asked for with `thumbnail=1` on its signed URL and made by macOS's `sips` in [ImageThumbnails.ts](../../apps/server/src/assets/ImageThumbnails.ts), cached by the file's size and modification time. Thumbnail tiles use them; viewers fetch the original. Other hosts, and files of 96 KB or less, get the original. See [image-previews.md](../user/image-previews.md).
+A smaller JPEG of an image asset, asked for with `thumbnail=1` (320 pixels on the longest side) or `thumbnail=640` / `1024` / `2048` on its signed URL, made by macOS's `sips` or, elsewhere, by a worker thread for PNG and JPEG in [ImageThumbnails.ts](../../apps/server/src/assets/ImageThumbnails.ts), and cached by the file's size, modification time and size asked for. Thumbnail tiles use 320, chat message pictures 640 on the web and 1024 in the native app, image previews 1024, and the enlarged viewer 2048; the viewer fetches the original only when zoomed past that copy or on **View original**. A copy is never larger than its picture. Files of 96 KB or less, and images whose copy would be no smaller, get the original. Chat attachments never change under their id, so they and their copies are sent cacheable (`private, max-age=3600, immutable`) for the life of the link. See [image-previews.md](../user/image-previews.md).
 
 #### Thread file link
 
@@ -52,6 +56,10 @@ The root filesystem path for a project. In [the orchestration model][1], it is t
 
 A Git worktree used as an isolated workspace for a thread. If a thread has a `worktreePath` in [the contracts][1], it runs there instead of in the main working tree. Git operations live in [GitManager.ts][3].
 
+#### Code IDE
+
+The lazy-loaded `</> Code` right-panel surface (`kind: "code"` in [rightPanelStore.ts](../../apps/web/src/rightPanelStore.ts)) rendered by [CodeSurface.tsx](../../apps/web/src/components/code/CodeSurface.tsx). Built on CodeMirror 6 with per-language dynamic imports ([languageRegistry.ts](../../apps/web/src/components/code/languageRegistry.ts)), it provides a VS Code-style explorer, workspace search, outline, inline selection-to-chat references, server-backed Git blame and revision history ([CodeGitService.ts](../../apps/server/src/code/CodeGitService.ts)), built-in TypeScript plus host LSP language intelligence ([CodeLspService.ts](../../apps/server/src/code/CodeLspService.ts)), and live Node.js (V8 Inspector CDP) and Python (`bdb`) debugging ([CodeDebugService.ts](../../apps/server/src/code/CodeDebugService.ts)). See [code-ide.md](../user/code-ide.md).
+
 ### Thread timeline
 
 #### Thread
@@ -69,6 +77,10 @@ A user-visible log item attached to a thread. In [the contracts][1], activities 
 #### Thread image gallery
 
 Every image a conversation shows, oldest first and each once, which the enlarged image viewer pages through. Message attachments are named `message-attachment:<id>` and work-log images by `workLogImageId` (`file:`, `attachment:`, `stored:`), so any card can open the gallery on its own image. [threadImages.ts](../../packages/client-runtime/src/state/threadImages.ts) maps each image to bytes in hand or an asset to fetch; web walks timeline entries in [timelineImageGallery.ts](../../apps/web/src/components/chat/timelineImageGallery.ts) and mobile walks the feed in [threadImageGallery.ts](../../apps/mobile/src/features/threads/threadImageGallery.ts). Both collect the list only when an image is opened, and the viewers fetch assets as they come up. See [image-previews.md](../user/image-previews.md).
+
+#### Follow-up suggestion
+
+The person's likely next message, drafted in their own voice after an agent's reply and shown as ghost text that Tab accepts. The host writes it once per reply using a dedicated fast model from the chat's own provider when available (Claude Haiku, Codex's fast model, or Gemini 3.8 Flash (Low) for Antigravity — honoring the Utility AI model when targeting the same provider instance, and falling back to Utility AI otherwise), caching it by reply id and sharing one generation between every asker: see [FollowUpSuggestions.ts](../../apps/server/src/composer/FollowUpSuggestions.ts). The composer decides when it shows and how it lines up in [followUpSuggestion.ts](../../apps/web/src/components/chat/followUpSuggestion.ts). See [composer.md](../user/composer.md#suggested-follow-ups).
 
 ### Orchestration
 
@@ -125,6 +137,10 @@ The live backend agent implementation and its event stream. The main service is 
 
 The backend agent runtime that actually performs work. Built-in drivers currently include Codex, Claude, Cursor, Grok, OpenCode, Antigravity, Deep Code, and the MCP bridge. See [ProviderService.ts][14], [ProviderAdapter.ts][15], and [CodexAdapter.ts][17].
 
+#### Account usage
+
+A provider instance's quota reading (`ServerProvider.accountUsage`), refreshed by health checks and by live rate-limit events through `ProviderRegistry.recordAccountUsage`. One parser, [providerUsageWindows.ts](../../packages/shared/src/providerUsageWindows.ts), turns it into the usage bar's windows for the web and for the `workspace_orchestration` `provider_usage` MCP action ([providerUsage.ts](../../apps/server/src/mcp/toolkits/workspace/providerUsage.ts)), which also classifies each account as `ok`, `near_limit`, `exhausted`, `unknown` or `session_scoped`. Its companion `set_thread_model` lets any chat move another chat's next-turn model and effort, leaving a `thread.model-switched` activity in that chat. See [provider-usage.md](../user/provider-usage.md#agents-can-read-usage-and-move-chats).
+
 #### First-run setup
 
 The full-window screens a new environment with no projects shows on its landing page: choose which providers to turn on, install or sign in to each, set a few preferences, then a six-step welcome tour. Finishing or skipping stores `providerSetupVersion` and `welcomeTourVersion` in server settings, so each opens once per environment, not per device; only the tour's resume position is per device. See [ProviderSetup.tsx](../../apps/web/src/components/onboarding/ProviderSetup.tsx), [WelcomeFlow.tsx](../../apps/web/src/components/onboarding/WelcomeFlow.tsx), and [first-run-setup.md](../user/first-run-setup.md).
@@ -165,9 +181,21 @@ The tokens one turn used, attached to the provider's `turn.completed` event as `
 
 Controls how assistant text reaches the thread timeline. In [the contracts][1], `streaming` updates incrementally and `buffered` delivers a completed result. See [ProviderService.ts][14].
 
+#### Auto effort
+
+A reasoning-effort setting that picks a level per message instead of one for the whole thread, offered on Claude Fable 5.2, Fable 5.1 and Opus 5.5. A fixed set of rules chooses the level before each message ([autoEffort.ts](../../packages/shared/src/autoEffort.ts)); the agent can hold another one for the work in hand with the `set_effort` tool. The Claude adapter applies it between turns and keeps a change from discarding the prompt cache ([claudeAutoEffort.ts](../../apps/server/src/provider/claudeAutoEffort.ts)). See [Auto effort on Claude](../architecture/providers.md#auto-effort-on-claude).
+
+#### Idle compaction
+
+Compacting a Claude thread's history because its prompt cache has lapsed, or is about to, instead of re-reading all of it at full price. Applies over 200,000 tokens. Under "Compact when I return" the Claude adapter runs `/compact` at the start of the next turn, ahead of the message; under "Compact before the cache expires" it runs between turns, shortly before expiry. The rules are in [idleCompaction.ts](../../packages/shared/src/idleCompaction.ts). See [Idle compaction on Claude](../architecture/providers.md#idle-compaction-on-claude) and the [user guide](../user/idle-claude-chats.md).
+
 #### Thought chunk
 
 An ACP `agent_thought_chunk` - the model's private reasoning before it writes assistant text. Grok 4.6 and Grok Build emit these for a long stretch at high effort. The adapter keeps them out of the assistant message and surfaces one collapsed "Thinking" activity so the chat is visibly proceeding. See [GrokAdapter.ts][29] and [AcpRuntimeModel.ts][30].
+
+#### Folded thought
+
+Reasoning a provider marks `folded` on its reasoning item: raw model thinking (Antigravity's Gemini thinking, Deep Code's DeepSeek reasoning, Muse's reasoning) rather than words written for the reader. Ingestion keeps the flag on the `reasoning.updated` activity, and clients draw it as one **Thought** line that opens in place. See `ItemLifecyclePayload.folded` and [docs/user/model-thinking.md](../user/model-thinking.md).
 
 #### Usage limit reset
 
@@ -177,15 +205,45 @@ A provider-granted credit that clears the current usage limits on demand. Codex 
 
 A point-in-time view of state. The word is used in multiple layers, including orchestration, provider, and checkpointing. See [ProjectionSnapshotQuery.ts][10], [ProviderAdapter.ts][15], and [CheckpointStore.ts][19].
 
+#### Agent mode countdown
+
+In a chat in Agent mode, with Settings › Agent mode answers for you on, the server answers an open question with its recommended choice 30 seconds after it was raised ([AgentModeAnswerReactor.ts](../../apps/server/src/agentMode/AgentModeAnswerReactor.ts), book in [autoAnswerSchedule.ts](../../apps/server/src/agentMode/autoAnswerSchedule.ts)). Clients show it from `agentMode.autoAnswers.subscribe` ([agentModeAutoAnswer.ts](../../packages/contracts/src/agentModeAutoAnswer.ts)) and hold it with `agentMode.autoAnswer.hold` heartbeats while the person is on the card; Spark carries it as `autoAnswer` on its question cards and holds it with `POST /threads/:threadId/hold`. Leaving Agent mode or turning the setting off cancels it. See [composer.md](../user/composer.md#approve-external-actions).
+
+#### Waiting on you
+
+Spark's list of every question and approval open on the host, from agents' chats and ordinary chats ([SparkInbox.ts](../../apps/server/src/spark/SparkInbox.ts), `GET /inbox`). See [spark.md](../user/spark.md#channels).
+
 ### Custom agents
 
 #### Custom agent
 
 A named Agent Stack identity with one dedicated chat thread whose browser keeps persistent logins. It is not a generic provider agent or an ordinary project thread. See [the user guide](../user/custom-agents.md).
 
+#### Session agent context
+
+The standing text that tells a provider which custom agent it is, or that its chat is a side chat. Claude carries it in its system prompt and Codex in its developer instructions, so it is not repeated in every message; other providers get it at the top of each message. See [sessionAgentContext.ts](../../apps/server/src/provider/sessionAgentContext.ts) and [providers.md](../architecture/providers.md#standing-context-and-agent-mode-rules).
+
 #### Browser profile
 
 The cookies, logins, storage and cache a preview tab uses. A project's threads share one and each agent has its own, keyed by a scope hashed into a folder under `Partitions/`. `.t3-browser-profiles.json` records each folder's owner, and folders whose owner is gone are retired, then purged. See [Accounts and browser profiles](../user/accounts.md).
+
+#### Message reply
+
+An agent message posted with the `reply_to_message` MCP tool, linked to one of the person's
+messages by `replyTo` (`messageId` and a short `excerpt`). Stored as an assistant message with no
+turn (`thread.message.reply.post`), so turn-final logic never reads it. Clients count replies under
+the target message. See [message-replies.md](../user/message-replies.md).
+
+#### Tab controller
+
+Who may act on a preview tab: absent for a tab no agent has acted on, `agent` once one has (the
+page is covered and the person clicks to take over), or `user` after they take over (agent page
+actions wait up to 40 seconds and are then refused with `PreviewAutomationUserInControlError`
+until 30 seconds after their last input, or until they give it back). Cleared on every tab of a
+chat once it and its side chats stop working, so a finished agent keeps no cover and nothing is
+given back to it. Live server state on the tab snapshot, separate from the
+side-chat `heldBy` marks. See [preview-tab-control.md](../architecture/preview-tab-control.md)
+and [browser-tab-control.md](../user/browser-tab-control.md).
 
 #### Credential vault
 
@@ -278,6 +336,20 @@ or change wait as drafts, like delegated work. Only the orchestrator types into 
 [cross-thread-messages.md](../user/cross-thread-messages.md) and
 [custom-agent-workspaces.md](../architecture/custom-agent-workspaces.md#cross-chat-messages).
 
+#### Started chat
+
+A chat another chat opened with `project_chat` `start` to do a task. The server keeps a watch row
+for it (`spawned_chat_watches`: the chat, the chat that started it, and the last state reported)
+and [SpawnedChatNotices.ts](../../apps/server/src/spawnedChats/SpawnedChatNotices.ts) sends the
+starter one **notice** per state, once the chat has been quiet for two seconds: ended, waiting
+(approval, question, plan) or blocked (failed, never started). A notice is a `thread.turn.start` into the starter with a message id beginning
+`spawned-chat-notice:` and the started chat as `senderThreadId`, so the turn it starts is trusted as
+another chat's message; clients fold it into a chip. The rule for reading a chat's state and the
+notice text live in [spawnedChats.ts](../../packages/shared/src/spawnedChats.ts). One generation
+only: a started chat cannot start others. See
+[cross-thread-messages.md](../user/cross-thread-messages.md#handing-a-task-to-a-new-chat) and
+[custom-agent-workspaces.md](../architecture/custom-agent-workspaces.md#started-chats-and-their-notices).
+
 #### Agent delegation
 
 A bounded collaboration work item whose persistent root asks a named same-environment agent or an
@@ -366,16 +438,15 @@ See [custom-agents.md](../user/custom-agents.md#calling-an-agent) and
 Who an [agent call](#agent-call)'s voice can transfer the person to or bring onto the call
 (`AgentCallRoster`, entries `{name, threadId, vmAgentId}`). `callRoster` in
 [agentCallGroup.ts](../../apps/server/src/vm/agentCallGroup.ts) builds it once when the call
-connects: the host's other agents that aren't stopped and have a chat (`vmAgentId` set), then up
-to 12 of the most recently updated chats that aren't archived, side chats, internal threads or
-agents' main chats (`vmAgentId` null). It is bounded to 30 entries and 1,500 characters of names; a
+connects: the host's other agents that aren't stopped and have a chat. Plain chats never join a
+call (since 0.1.845). It is bounded to 30 entries and 1,500 characters of names; a
 name equal to one already listed or to the called agent's (case, accents and punctuation ignored)
-is dropped, so agents win. The host keeps it on the call's session and never puts it in the voice's
+is dropped. The host keeps it on the call's session and never puts it in the voice's
 instructions: `vmAgent.call.roster` returns it to the device holding the call once the call is
 live, and that device teaches the voice the exact phrases and the names as silent instructions
 (`callRosterInstructions`), resolves the names the voice transfers to or adds only against it
 (`resolveSpokenNames` in [callDirectives.ts](../../apps/web/src/agentCall/callDirectives.ts)),
-and fills the **Add** picker and the command palette's **Add someone to the call...** from it. A
+and fills the **Add** picker and the command palette's **Add an agent to the call...** from it. A
 device that can't act on the phrases never teaches them.
 See
 [custom-agent-workspaces.md](../architecture/custom-agent-workspaces.md#call-transfer-and-merged-calls).
@@ -427,6 +498,39 @@ Builder's `set_voice`), else one from its character, so each agent sounds differ
 voice puts the agent's calls on Grok Voice instead of GPT-Live.
 [agentCallVoice.ts](../../packages/shared/src/agentCallVoice.ts),
 [grokCallSession.ts](../../apps/web/src/agentCall/grokCallSession.ts).
+
+#### Spark
+
+The native iPhone app for texting, pinging and calling a host's agents (`apps/spark-ios`). It
+pairs with one-time codes from **Settings › Spark** (`spark://pair?host=…&token=…`) and talks to
+the host over plain HTTP with the resulting bearer token, under `/api/spark`
+([SparkRoutes.ts](../../apps/server/src/spark/SparkRoutes.ts),
+[SparkService.ts](../../apps/server/src/spark/SparkService.ts), contracts in
+[spark.ts](../../packages/contracts/src/spark.ts)): a message-only projection of each agent's
+chat, `#team`, and an NDJSON live feed
+([SparkStream.ts](../../apps/server/src/spark/SparkStream.ts)). Paired phone records live in
+[SparkPush.ts](../../apps/server/src/spark/SparkPush.ts); push notifications are not yet active.
+See [spark.md](../user/spark.md).
+
+#### #team
+
+Spark's group channel: posts the person made there or as pings (`@agent` in another agent's
+channel), stored as ordinary user messages in each mentioned agent's chat with ids
+`spark-team:<post>:<agent>`, plus every message one chat sent another
+(`senderThreadId`), each with the reply its recipient gave.
+
+#### Spark reply notification
+
+A notification Spark sends when an agent's chat settles with an answer to a request the person
+made (not another chat's), keyed by the answer's message id so it rings once.
+[SparkReplyReactor.ts](../../apps/server/src/spark/SparkReplyReactor.ts).
+
+#### Sender line
+
+The line a provider reads above a message another chat sent: `[Sent by "<title>" (thread <id>),
+another chat, not the person.]` ([messageSender.ts](../../apps/server/src/orchestration/messageSender.ts)).
+Never stored or shown; clients hide the senders' old "From the … chat" openings with
+[senderIntroduction.ts](../../packages/shared/src/senderIntroduction.ts).
 
 ### Thread artifacts
 

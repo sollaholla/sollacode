@@ -20,6 +20,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { confirmInApp } from "../ui/appConfirm";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { ChatHistoryCleanupRow } from "./ChatHistoryCleanupRow";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 const describeFailure = (result: Parameters<typeof squashAtomCommandFailure>[0]) => {
@@ -39,9 +40,9 @@ export function DatabaseStorageSettingsSection() {
   const primaryEnvironment = usePrimaryEnvironment();
   const environmentId = primaryEnvironment?.environmentId ?? null;
   const serverConfigs = useServerConfigs();
-  const supported =
-    environmentId !== null &&
-    serverConfigs.get(environmentId)?.environment.capabilities.databaseCompaction === true;
+  const capabilities =
+    environmentId === null ? undefined : serverConfigs.get(environmentId)?.environment.capabilities;
+  const supported = capabilities?.databaseCompaction === true;
   const query = useEnvironmentQuery(
     supported && environmentId !== null
       ? serverEnvironment.databaseStorage({ environmentId, input: {} })
@@ -187,6 +188,9 @@ export function DatabaseStorageSettingsSection() {
             )
           }
         />
+      ) : null}
+      {capabilities?.chatHistoryCleanup === true ? (
+        <ChatHistoryCleanupRow key={environmentId} environmentId={environmentId} />
       ) : null}
     </SettingsSection>
   );

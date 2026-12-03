@@ -38,6 +38,11 @@ export interface DeferredThreadCommandEntry {
   readonly before?: readonly ClientOrchestrationCommand[];
   readonly error?: string;
   readonly accepted?: boolean;
+  /**
+   * A delivery attempt went out without an answer, so the server may already
+   * hold the message; from then on it can no longer be cancelled.
+   */
+  readonly sent?: boolean;
   readonly afterReply?: typeof VmAgentBlockerResolveInput.Type;
 }
 

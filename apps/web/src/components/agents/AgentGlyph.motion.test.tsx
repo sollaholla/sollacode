@@ -141,3 +141,78 @@ it("leaves a playing clip alone when the mood changes", async () => {
     container.remove();
   }
 });
+
+it("plays the moving galaxy clip for working and speaking moods while visible and stops when idle or hidden", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(
+        private callback: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void,
+      ) {}
+      observe(target: Element) {
+        this.callback([{ isIntersecting: true, target }]);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  let visibility: DocumentVisibilityState = "visible";
+  const preference = Object.assign(new EventTarget(), {
+    media: "(prefers-reduced-motion: reduce)",
+    matches: false,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  });
+  vi.spyOn(window, "matchMedia").mockReturnValue(preference as unknown as MediaQueryList);
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  const playMock = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const pauseMock = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const previousAnimate = HTMLElement.prototype.animate;
+  Object.defineProperty(HTMLElement.prototype, "animate", {
+    configurable: true,
+    value: vi.fn(() => ({ cancel: vi.fn() })),
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  document.body.append(container);
+  const render = async (mood: "idle" | "working" | "speaking") => {
+    await act(async () => {
+      root.render(<AgentGlyph agentId="agent-0" online mood={mood} />);
+    });
+  };
+  try {
+    await render("idle");
+    expect(container.querySelector("video")).toBeNull();
+
+    await render("working");
+    expect(container.querySelector("video")).not.toBeNull();
+    expect(playMock).toHaveBeenCalledTimes(1);
+
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(pauseMock).toHaveBeenCalledTimes(1);
+
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(playMock).toHaveBeenCalledTimes(2);
+
+    await render("speaking");
+    expect(container.querySelector("video")).not.toBeNull();
+
+    await render("idle");
+    expect(container.querySelector("video")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: previousAnimate,
+    });
+    container.remove();
+  }
+});

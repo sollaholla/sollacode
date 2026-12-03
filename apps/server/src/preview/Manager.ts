@@ -25,7 +25,9 @@ import {
   type PreviewResizeInput,
   FILL_PREVIEW_VIEWPORT,
   PreviewSessionLookupError,
+  type PreviewPendingDownloads,
   type PreviewSessionSnapshot,
+  type PreviewSimulatorMeta,
 } from "@t3tools/contracts";
 import {
   isPreviewUrlNormalizationError,
@@ -43,6 +45,8 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import { PreviewSessionStore } from "../persistence/Services/PreviewSessions.ts";
+import { findDeadLocalTabs } from "./deadLocalTabs.ts";
+import * as PreviewControl from "./previewControl.ts";
 
 export class PreviewManager extends Context.Service<
   PreviewManager,
@@ -57,6 +61,32 @@ export class PreviewManager extends Context.Service<
     /** Rechecks activity under the mutation lock before closing any candidate. */
     readonly expireIdle: (
       protectedTabIds: ReadonlySet<string>,
+    ) => Effect.Effect<ReadonlyArray<string>>;
+    /**
+     * Records an agent call on a tab (see previewControl.ts). With `take`, the
+     * call acts on the page: the agent becomes the tab's controller, or the
+     * call is refused because the person holds the tab.
+     */
+    readonly noteAgentActivity: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly take: boolean;
+      /** The chat that called: a side chat browses in its main chat's tabs. */
+      readonly agentThreadId?: string;
+    }) => Effect.Effect<
+      { readonly refused: false } | { readonly refused: true; readonly userControlUntil?: string },
+      PreviewError
+    >;
+    /** Returns lapsed person holds to their agent; returns the tabs that changed. */
+    readonly lapseUserControl: () => Effect.Effect<ReadonlyArray<string>>;
+    /**
+     * Lets go of controlled tabs of a thread whose agents stopped working (see
+     * previewControl.releaseForStoppedAgent): only `tabIds` when given, else
+     * every one. Returns the tabs that changed.
+     */
+    readonly releaseAgentControl: (
+      threadId: string,
+      tabIds?: ReadonlySet<string>,
     ) => Effect.Effect<ReadonlyArray<string>>;
     readonly reportStatus: (input: PreviewReportStatusInput) => Effect.Effect<void, PreviewError>;
     readonly resize: (
@@ -143,6 +173,7 @@ const buildLoadingSnapshot = (input: {
   readonly url: string;
   readonly title: string;
   readonly updatedAt: string;
+  readonly simulator?: PreviewSimulatorMeta | undefined;
 }): PreviewSessionSnapshot => ({
   threadId: input.threadId,
   tabId: input.tabId,
@@ -150,6 +181,7 @@ const buildLoadingSnapshot = (input: {
   canGoBack: false,
   canGoForward: false,
   viewport: FILL_PREVIEW_VIEWPORT,
+  ...(input.simulator !== undefined ? { simulator: input.simulator } : {}),
   updatedAt: input.updatedAt,
   lastActivityAt: input.updatedAt,
 });
@@ -158,6 +190,7 @@ const buildIdleSnapshot = (input: {
   readonly threadId: string;
   readonly tabId: string;
   readonly updatedAt: string;
+  readonly simulator?: PreviewSimulatorMeta | undefined;
 }): PreviewSessionSnapshot => ({
   threadId: input.threadId,
   tabId: input.tabId,
@@ -165,13 +198,33 @@ const buildIdleSnapshot = (input: {
   canGoBack: false,
   canGoForward: false,
   viewport: FILL_PREVIEW_VIEWPORT,
+  ...(input.simulator !== undefined ? { simulator: input.simulator } : {}),
   updatedAt: input.updatedAt,
   lastActivityAt: input.updatedAt,
 });
 
+/** Same count and same oldest download: nothing a person or a ring needs to hear about. */
+const samePendingDownloads = (
+  next: PreviewPendingDownloads | null,
+  previous: PreviewPendingDownloads | null,
+) =>
+  next === null || previous === null
+    ? next === previous
+    : next.count === previous.count && next.first.id === previous.first.id;
+
 const durablePreviewSnapshot = (current: PreviewSessionSnapshot): PreviewSessionSnapshot => {
-  // Who drives a tab is live desktop state: after a restart nobody does.
-  const { agentControl: _live, ...snapshot } = current;
+  // Who drives a tab is live state: after a restart nobody does, and a stale
+  // agent controller would cover the page for an agent that is gone.
+  const {
+    agentControl: _live,
+    controller: _controller,
+    controllerThreadId: _controllerThreadId,
+    agentControlStartedAt: _agentControlStartedAt,
+    userControlUntil: _userControlUntil,
+    // Held downloads are denied when the desktop restarts, so none survive it.
+    pendingDownloads: _pendingDownloads,
+    ...snapshot
+  } = current;
   if (snapshot.navStatus._tag === "Idle") return snapshot;
   const url = restartSafePreviewUrl(snapshot.navStatus.url);
   if (url === snapshot.navStatus.url) return snapshot;
@@ -222,17 +275,43 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         : Effect.void,
     { discard: true },
   );
+  // A restart stopped the local servers chats started: drop their tabs before
+  // any browser loads them, rather than restoring "connection refused" pages.
+  const deadLocalTabs = new Set(
+    (yield* findDeadLocalTabs(restartSafeSessions.map(({ session }) => session.snapshot))).map(
+      (snapshot) => compositeKey(snapshot.threadId, snapshot.tabId),
+    ),
+  );
+  yield* Effect.forEach(
+    restartSafeSessions,
+    ({ session }) =>
+      deadLocalTabs.has(compositeKey(session.threadId, session.tabId))
+        ? sessionStore
+            .deleteSession({ threadId: session.threadId, tabId: session.tabId })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("preview.dead-local-tab-delete-failed", { cause }),
+              ),
+            )
+        : Effect.void,
+    { discard: true },
+  );
+  if (deadLocalTabs.size > 0) {
+    yield* Effect.logInfo("preview.dead-local-tabs-dropped", { count: deadLocalTabs.size });
+  }
   const restoredState: ManagerState = {
     sessions: new Map(
-      restartSafeSessions.map(({ session }) => [
-        compositeKey(session.threadId, session.tabId),
-        {
-          threadId: session.threadId,
-          tabId: session.tabId,
-          snapshot: session.snapshot,
-          lastActivityPersistedAt: session.snapshot.lastActivityAt ?? session.snapshot.updatedAt,
-        } satisfies PreviewSessionState,
-      ]),
+      restartSafeSessions
+        .filter(({ session }) => !deadLocalTabs.has(compositeKey(session.threadId, session.tabId)))
+        .map(({ session }) => [
+          compositeKey(session.threadId, session.tabId),
+          {
+            threadId: session.threadId,
+            tabId: session.tabId,
+            snapshot: session.snapshot,
+            lastActivityPersistedAt: session.snapshot.lastActivityAt ?? session.snapshot.updatedAt,
+          } satisfies PreviewSessionState,
+        ]),
     ),
     revision: 0,
   };
@@ -375,8 +454,20 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         Effect.gen(function* () {
           const tabId = createPreviewTabId();
           const snapshot = url
-            ? buildLoadingSnapshot({ threadId: input.threadId, tabId, url, title: "", updatedAt })
-            : buildIdleSnapshot({ threadId: input.threadId, tabId, updatedAt });
+            ? buildLoadingSnapshot({
+                threadId: input.threadId,
+                tabId,
+                url,
+                title: "",
+                updatedAt,
+                simulator: input.simulator,
+              })
+            : buildIdleSnapshot({
+                threadId: input.threadId,
+                tabId,
+                updatedAt,
+                simulator: input.simulator,
+              });
           const revision = state.revision + 1;
           const sessions = new Map(state.sessions);
           sessions.set(compositeKey(input.threadId, tabId), {
@@ -496,24 +587,83 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         const attentionChanged =
           input.attentionRequired !== undefined &&
           input.attentionRequired !== (session.snapshot.attentionRequired ?? false);
-        const controlChanged =
+        const agentControlChanged =
           input.agentControl !== undefined &&
           input.agentControl !== (session.snapshot.agentControl ?? "none");
-        const { agentControl: _previous, ...uncontrolled } = session.snapshot;
+        const pendingDownloadsChanged =
+          input.pendingDownloads !== undefined &&
+          !samePendingDownloads(input.pendingDownloads, session.snapshot.pendingDownloads ?? null);
+        const {
+          agentControl: _previous,
+          pendingDownloads: previousDownloads,
+          ...uncontrolled
+        } = session.snapshot;
+        const pendingDownloads =
+          input.pendingDownloads === undefined ? previousDownloads : input.pendingDownloads;
         const agentControl = input.agentControl ?? session.snapshot.agentControl ?? "none";
-        const snapshot = {
+        const nowMs = Date.parse(now);
+        const touched = input.interacted || input.requestControl !== undefined;
+        const reported = {
           ...uncontrolled,
           ...(agentControl === "none" ? {} : { agentControl }),
-          ...(input.interacted || attentionChanged ? { lastActivityAt: now } : {}),
+          ...(pendingDownloads == null ? {} : { pendingDownloads }),
+          ...(touched || attentionChanged ? { lastActivityAt: now } : {}),
           ...(input.attentionRequired === undefined
             ? {}
             : { attentionRequired: input.attentionRequired }),
         };
+        const requested =
+          input.requestControl === undefined
+            ? reported
+            : PreviewControl.requestControl(reported, nowMs, input.requestControl);
+        const snapshot = input.pageInput
+          ? PreviewControl.notePageInput(requested, nowMs)
+          : requested;
+        const controlChanged =
+          agentControlChanged || PreviewControl.controlDisplayChanged(session.snapshot, snapshot);
         return {
           next: { ...session, snapshot },
           // Clients other than the rendering desktop learn who drives the
-          // tab only from this event, so the change has to be broadcast.
-          emit: controlChanged
+          // tab, and what downloads it holds, only from this event, so the
+          // change has to be broadcast.
+          emit:
+            controlChanged || pendingDownloadsChanged
+              ? {
+                  type: "navigated",
+                  threadId: session.threadId,
+                  tabId: session.tabId,
+                  createdAt: now,
+                  snapshot,
+                }
+              : null,
+          persist:
+            attentionChanged ||
+            (touched && Date.parse(now) - Date.parse(session.lastActivityPersistedAt) >= 15_000),
+          result: undefined,
+        };
+      }),
+    );
+  });
+
+  const noteAgentActivity: PreviewManager["Service"]["noteAgentActivity"] = Effect.fn(
+    "PreviewManager.noteAgentActivity",
+  )(function* (input) {
+    return yield* mutateExistingSession(
+      input.threadId,
+      input.tabId,
+      Effect.fn(function* (session) {
+        const now = yield* currentIsoTimestamp;
+        const claim = PreviewControl.claimForAgent(
+          // Agent work keeps a tab alive exactly as it did before control existed.
+          { ...session.snapshot, lastActivityAt: now },
+          Date.parse(now),
+          input.take,
+          input.agentThreadId,
+        );
+        const snapshot = claim.snapshot;
+        return {
+          next: { ...session, snapshot },
+          emit: PreviewControl.controlDisplayChanged(session.snapshot, snapshot)
             ? {
                 type: "navigated",
                 threadId: session.threadId,
@@ -522,12 +672,95 @@ export const make = Effect.gen(function* PreviewManagerMake() {
                 snapshot,
               }
             : null,
-          persist:
-            attentionChanged ||
-            (input.interacted &&
-              Date.parse(now) - Date.parse(session.lastActivityPersistedAt) >= 15_000),
-          result: undefined,
+          persist: Date.parse(now) - Date.parse(session.lastActivityPersistedAt) >= 15_000,
+          result: claim.refused
+            ? {
+                refused: true as const,
+                ...(claim.userControlUntil === undefined
+                  ? {}
+                  : { userControlUntil: claim.userControlUntil }),
+              }
+            : { refused: false as const },
         };
+      }),
+    );
+  });
+
+  const lapseUserControl: PreviewManager["Service"]["lapseUserControl"] = Effect.fn(
+    "PreviewManager.lapseUserControl",
+  )(function* () {
+    const nowMs = Date.parse(yield* currentIsoTimestamp);
+    const due = (session: PreviewSessionState) =>
+      PreviewControl.lapseUserHold(session.snapshot, nowMs, PREVIEW_IDLE_TIMEOUT_MS) !==
+      session.snapshot;
+    // Runs every second: look without the lock, and take it only when a hold is due.
+    let anyDue = false;
+    for (const session of SynchronizedRef.getUnsafe(stateRef).sessions.values()) {
+      if (due(session)) {
+        anyDue = true;
+        break;
+      }
+    }
+    if (!anyDue) return [];
+    return yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
+      Effect.gen(function* () {
+        const now = yield* currentIsoTimestamp;
+        const lockedNowMs = Date.parse(now);
+        const sessions = new Map(state.sessions);
+        const changed: string[] = [];
+        let revision = state.revision;
+        for (const [key, session] of state.sessions) {
+          const snapshot = PreviewControl.lapseUserHold(
+            session.snapshot,
+            lockedNowMs,
+            PREVIEW_IDLE_TIMEOUT_MS,
+          );
+          if (snapshot === session.snapshot) continue;
+          sessions.set(key, { ...session, snapshot });
+          changed.push(session.tabId);
+          // Control is live state and never persisted, so nothing to write.
+          yield* PubSub.publish(eventsPubSub, {
+            type: "navigated",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: now,
+            snapshot,
+            serverEpoch,
+            revision: ++revision,
+          });
+        }
+        return [changed, { sessions, revision }] as const;
+      }),
+    );
+  });
+
+  const releaseAgentControl: PreviewManager["Service"]["releaseAgentControl"] = Effect.fn(
+    "PreviewManager.releaseAgentControl",
+  )(function* (threadId, tabIds) {
+    return yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
+      Effect.gen(function* () {
+        const now = yield* currentIsoTimestamp;
+        const sessions = new Map(state.sessions);
+        const changed: string[] = [];
+        let revision = state.revision;
+        for (const session of sessionsForThread(state, threadId)) {
+          if (tabIds !== undefined && !tabIds.has(session.tabId)) continue;
+          const snapshot = PreviewControl.releaseForStoppedAgent(session.snapshot);
+          if (snapshot === session.snapshot) continue;
+          sessions.set(compositeKey(session.threadId, session.tabId), { ...session, snapshot });
+          changed.push(session.tabId);
+          // Control is live state and never persisted, so nothing to write.
+          yield* PubSub.publish(eventsPubSub, {
+            type: "navigated",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: now,
+            snapshot,
+            serverEpoch,
+            revision: ++revision,
+          });
+        }
+        return [changed, changed.length === 0 ? state : { sessions, revision }] as const;
       }),
     );
   });
@@ -696,6 +929,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     navigate,
     reportStatus,
     reportActivity,
+    noteAgentActivity,
+    lapseUserControl,
+    releaseAgentControl,
     expireIdle,
     resize,
     refresh,

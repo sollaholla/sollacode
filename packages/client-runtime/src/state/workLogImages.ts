@@ -14,6 +14,8 @@ export type WorkLogImage = {
       readonly path: string;
       readonly sourceActivityId: string;
       readonly inlineSrc?: string;
+      /** The picture the tool returned, stored by the host; tried before the file. */
+      readonly attachmentId?: string;
     }
   | { readonly kind: "attachment"; readonly attachmentId: string }
   /** An image only the tool result holds, such as a browser snapshot: no file to fetch. */
@@ -34,6 +36,7 @@ export function collectWorkLogImages(
     readonly readImagePath?: string;
     readonly readImageSourceActivityId?: string;
     readonly readImageInlineSrc?: string;
+    readonly readImageAttachmentId?: string;
     readonly snapshotImageSrc?: string;
     readonly snapshotAttachmentId?: string;
     readonly tokenOptimizer?: {
@@ -54,6 +57,7 @@ export function collectWorkLogImages(
         sourceActivityId,
         name: entry.readImagePath.replaceAll("\\", "/").split("/").at(-1) || "Image",
         ...(entry.readImageInlineSrc ? { inlineSrc: entry.readImageInlineSrc } : {}),
+        ...(entry.readImageAttachmentId ? { attachmentId: entry.readImageAttachmentId } : {}),
       });
     }
     if (entry.snapshotAttachmentId) {

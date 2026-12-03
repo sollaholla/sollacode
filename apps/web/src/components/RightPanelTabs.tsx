@@ -1,10 +1,10 @@
 import { formatPreviewTitle } from "@t3tools/client-runtime/preview/title";
+import { formatPreviousThreadTitlesTooltip } from "@t3tools/shared/threadTitleAliases";
 import type {
   ContextMenuItem,
   PreviewSessionSnapshot,
   ProviderDriverKind,
 } from "@t3tools/contracts";
-import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import {
   DndContext,
   KeyboardSensor,
@@ -24,13 +24,18 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   ClipboardList,
+  Clock3Icon,
   Cast,
+  Code2,
+  Columns2,
   FileDiff,
   Files,
   Globe2,
   MessagesSquare,
   Package,
   Plus,
+  Smartphone,
+  Tablet,
   TerminalSquare,
   X,
 } from "lucide-react";
@@ -68,6 +73,7 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import { faviconUrlForOrigin } from "~/lib/favicon";
 import { useTheme } from "~/hooks/useTheme";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useTouchLongPress } from "~/hooks/useTouchLongPress";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
@@ -78,6 +84,7 @@ import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
 export interface SideChatTabStatus {
   readonly hasConversation: boolean;
   readonly isWorking: boolean;
+  readonly previousTitles?: ReadonlyArray<string>;
   readonly provider: {
     readonly driverKind: ProviderDriverKind;
     readonly displayName: string;
@@ -100,9 +107,13 @@ interface RightPanelTabsProps {
   open?: boolean;
   mode: PreviewPanelMode;
   maximized?: boolean;
+  /** Per-thread saved inline drawer width in CSS pixels. */
+  panelWidth?: number | undefined;
+  onPanelWidthChange?: ((width: number) => void) | undefined;
   layoutControls?: ReactNode;
   surfaces: readonly RightPanelSurface[];
   activeSurfaceId: string | null;
+  secondarySurfaceId?: string | null;
   pendingSurfaceIds: ReadonlySet<string>;
   previewSessions: Readonly<Record<string, PreviewSessionSnapshot>>;
   /** Per preview tab, who is driving it — badges the tab an agent is working in. */
@@ -114,6 +125,14 @@ interface RightPanelTabsProps {
   terminalStatusById?: ReadonlyMap<string, TerminalTabStatus>;
   sideChatStatusByThreadId: ReadonlyMap<string, SideChatTabStatus>;
   onActivate: (surface: RightPanelSurface) => void;
+  onOpenInSplit?: (surface: RightPanelSurface) => void;
+  onOpenKindInSplit?: (
+    kind: "browser" | "simulator" | "code" | "diff" | "files" | "terminal" | "side-chat",
+  ) => void;
+  onToggleSplit?: () => void;
+  onSwapSplit?: () => void;
+  onCloseSplit?: () => void;
+  splitShortcutLabel?: string | null;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
@@ -124,16 +143,18 @@ interface RightPanelTabsProps {
   onCopyFilePath: (relativePath: string) => void;
   onCopySideChatId: (threadId: string) => void;
   onAddBrowser: () => void;
+  onAddSimulator?: () => void;
   onAddTerminal: () => void;
+  onAddCode?: () => void;
   onAddDiff: () => void;
   onAddFiles: () => void;
   onAddSideChat: () => void;
   browserAvailable: boolean;
+  simulatorAvailable?: boolean;
+  codeAvailable?: boolean;
   diffAvailable: boolean;
   filesAvailable: boolean;
   sideChatAvailable: boolean;
-  /** Agent threads offer Browser, Terminal, and Side Chat surfaces. */
-  agentSurfaces?: boolean;
   /**
    * Sheet mode only: dismiss the full-window sheet. Rendered as an always
    * visible close button at the start of the tab strip, because the sheet has
@@ -147,6 +168,8 @@ interface RightPanelTabsProps {
 
 const SURFACE_DISABLED_REASONS = {
   browser: "The browser needs a connected desktop host.",
+  simulator: "Simulators need a connected desktop host.",
+  code: "Code IDE is only available when a project is open.",
   files: "Files are only available when a project is open.",
   diff: "Diff is only available for server threads in Git repositories.",
   sideChat: "Side Chat requires a server thread on an updated Solla Code server.",
@@ -160,6 +183,9 @@ export const RIGHT_PANEL_HEADER_Z_INDEX = 40;
 type TabContextMenuAction =
   | "copy-path"
   | "copy-chat-id"
+  | "open-in-split"
+  | "swap-split"
+  | "close-split"
   | "rename"
   | "reset-name"
   | "close"
@@ -167,10 +193,17 @@ type TabContextMenuAction =
   | "close-to-right"
   | "close-all";
 
+export interface RightPanelTabSplitMenuOptions {
+  readonly canSplit: boolean;
+  readonly activeSurfaceId: string | null;
+  readonly secondarySurfaceId: string | null;
+}
+
 export function rightPanelTabContextMenuItems(
   surface: RightPanelSurface,
   surfaceIndex: number,
   surfaceCount: number,
+  splitOptions?: RightPanelTabSplitMenuOptions,
 ): ContextMenuItem<TabContextMenuAction>[] {
   const items: ContextMenuItem<TabContextMenuAction>[] = [];
   if (surface.kind === "file") {
@@ -182,9 +215,26 @@ export function rightPanelTabContextMenuItems(
   if (surface.kind === "side-chat") {
     items.push({ id: "copy-chat-id", label: "Copy chat ID" });
   }
-  items.push({ id: "rename", label: "Rename" });
-  if (surface.customTitle) {
-    items.push({ id: "reset-name", label: "Reset name" });
+  if (splitOptions?.canSplit) {
+    if (
+      surfaceCount > 1 &&
+      surface.id !== splitOptions.activeSurfaceId &&
+      surface.id !== splitOptions.secondarySurfaceId
+    ) {
+      items.push({ id: "open-in-split", label: "Open in split pane" });
+    }
+    if (splitOptions.secondarySurfaceId !== null) {
+      items.push(
+        { id: "swap-split", label: "Swap split panes" },
+        { id: "close-split", label: "Close split pane" },
+      );
+    }
+  }
+  if (surface.kind !== "terminal") {
+    items.push({ id: "rename", label: "Rename" });
+    if (surface.kind !== "side-chat" && surface.customTitle) {
+      items.push({ id: "reset-name", label: "Reset name" });
+    }
   }
   items.push(
     { id: "close", label: "Close" },
@@ -316,7 +366,9 @@ export function routeCapturedHorizontalTabWheel(
 
 export type RightPanelNewSurfaceKind =
   | "browser"
+  | "simulator"
   | "terminal"
+  | "code"
   | "files"
   | "artifact"
   | "diff"
@@ -324,19 +376,12 @@ export type RightPanelNewSurfaceKind =
 
 export function rightPanelNewSurfaceKinds(
   artifactMenuAvailable: boolean,
-  agentSurfaces = false,
 ): readonly RightPanelNewSurfaceKind[] {
-  if (agentSurfaces) {
-    return [
-      "browser",
-      "terminal",
-      ...(artifactMenuAvailable ? (["artifact"] as const) : []),
-      "side-chat",
-    ];
-  }
   return [
     "browser",
+    "simulator",
     "terminal",
+    "code",
     "files",
     ...(artifactMenuAvailable ? (["artifact"] as const) : []),
     "diff",
@@ -377,19 +422,24 @@ const SURFACE_CARD_CLASS_NAME =
 
 export function RightPanelEmptyState(props: {
   onAddBrowser: () => void;
+  onAddSimulator?: (() => void) | undefined;
   onAddTerminal: () => void;
+  onAddCode?: (() => void) | undefined;
   onAddDiff: () => void;
   onAddFiles: () => void;
   onAddSideChat: () => void;
   browserAvailable: boolean;
+  simulatorAvailable?: boolean | undefined;
+  codeAvailable?: boolean | undefined;
   diffAvailable: boolean;
   filesAvailable: boolean;
   sideChatAvailable: boolean;
-  agentSurfaces?: boolean;
   /** Artifact choices behind the Artifacts card, the same ones the new-surface menu offers. */
   artifactMenu?: ReactNode;
 }) {
-  const allActions = [
+  const codeAvailable = props.codeAvailable ?? props.filesAvailable;
+  const simulatorAvailable = props.simulatorAvailable ?? props.browserAvailable;
+  const actions = [
     {
       label: "Browser",
       description: "Open a local app or URL.",
@@ -399,12 +449,28 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddBrowser,
     },
     {
+      label: "Simulator",
+      description: "Run and interact with iOS or Android simulators.",
+      icon: Smartphone,
+      available: simulatorAvailable && props.onAddSimulator !== undefined,
+      disabledReason: SURFACE_DISABLED_REASONS.simulator,
+      onClick: props.onAddSimulator ?? (() => undefined),
+    },
+    {
       label: "Terminal",
       description: "Start a shell in this workspace.",
       icon: TerminalSquare,
       available: true,
       disabledReason: null,
       onClick: props.onAddTerminal,
+    },
+    {
+      label: "Code",
+      description: "IDE with explorer, autocomplete, git blame, and debugging.",
+      icon: Code2,
+      available: codeAvailable && props.onAddCode !== undefined,
+      disabledReason: SURFACE_DISABLED_REASONS.code,
+      onClick: props.onAddCode ?? (() => undefined),
     },
     {
       label: "Files",
@@ -431,12 +497,6 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddSideChat,
     },
   ] as const;
-  const actions = props.agentSurfaces
-    ? allActions.filter(
-        (action) =>
-          action.label === "Browser" || action.label === "Terminal" || action.label === "Side Chat",
-      )
-    : allActions;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -495,7 +555,7 @@ export function RightPanelEmptyState(props: {
                   <Package className="mb-3 size-5" />
                   <span className="text-sm font-medium">Artifacts</span>
                   <span className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    Open something this thread published.
+                    Open or request an artifact for this thread.
                   </span>
                 </MenuTrigger>
                 <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-64">
@@ -513,27 +573,36 @@ export function RightPanelEmptyState(props: {
 export function resolveRightPanelSurfaceTitle(
   surface: RightPanelSurface,
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
-  terminalLabelsById: ReadonlyMap<string, string>,
+  _terminalLabelsById?: ReadonlyMap<string, string>,
 ): string {
+  // The shared terminal surface holds multiple shell tabs internally, so its
+  // outer panel tab always stays "Terminal". Side-chat titles are server-synced
+  // thread titles, so any legacy local customTitle never shadows them.
+  if (surface.kind === "terminal") return "Terminal";
+  if (surface.kind === "side-chat") return surface.title;
   if (surface.customTitle) return surface.customTitle;
   switch (surface.kind) {
     case "diff":
       return "Diff";
+    case "code":
+      return "Code";
     case "files":
       return "Files";
     case "file":
       return surface.relativePath.slice(surface.relativePath.lastIndexOf("/") + 1);
-    case "terminal":
-      return (
-        terminalLabelsById.get(surface.activeTerminalId) ??
-        getTerminalLabel(surface.activeTerminalId)
-      );
     case "plan":
       return "Plan";
-    case "side-chat":
-      return surface.title;
     case "artifact":
       return surface.title;
+    case "simulator": {
+      if (surface.resourceId !== null) {
+        const liveMeta = sessions[surface.resourceId]?.simulator ?? surface.simulator;
+        if (liveMeta.deviceName.trim().length > 0) {
+          return liveMeta.deviceName;
+        }
+      }
+      return "Simulator";
+    }
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return "Browser";
@@ -632,10 +701,14 @@ function SurfaceIcon({
 }) {
   switch (surface.kind) {
     case "preview": {
+      const snapshot = surface.resourceId ? sessions[surface.resourceId] : undefined;
       // Which tab is an agent actually in? The cursor only exists inside the
       // page it moves in, so with several tabs open the strip could not say.
+      // Pass explicit `"none"` when a snapshot has no active controller so a
+      // stale sticky desktop `agentActive` mark cannot hide the tab's favicon.
       const agentIndicator = resolvePreviewTabAgentIndicator(
         surface.resourceId ? previewControllerByTabId?.[surface.resourceId] : undefined,
+        snapshot ? (snapshot.controller ?? "none") : undefined,
       );
       if (agentIndicator !== null) {
         return (
@@ -670,12 +743,24 @@ function SurfaceIcon({
           />
         );
       }
-      const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       const url = !snapshot || snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
       return <PreviewFavicon url={url} />;
     }
     case "diff":
       return <FileDiff className="size-3.5 shrink-0" />;
+    case "simulator": {
+      const deviceKind =
+        surface.resourceId !== null
+          ? (sessions[surface.resourceId]?.simulator?.deviceKind ?? surface.simulator.deviceKind)
+          : "phone";
+      return deviceKind === "tablet" ? (
+        <Tablet className="size-3.5 shrink-0" />
+      ) : (
+        <Smartphone className="size-3.5 shrink-0" />
+      );
+    }
+    case "code":
+      return <Code2 className="size-3.5 shrink-0" />;
     case "files":
       return <Files className="size-3.5 shrink-0" />;
     case "file":
@@ -699,7 +784,11 @@ function SurfaceIcon({
     case "plan":
       return <ClipboardList className="size-3.5 shrink-0" />;
     case "artifact":
-      return <Package className="size-3.5 shrink-0" />;
+      return surface.revision === 0 ? (
+        <Clock3Icon className="size-3.5 shrink-0" />
+      ) : (
+        <Package className="size-3.5 shrink-0" />
+      );
     case "side-chat": {
       const icon =
         shouldShowSideChatProviderIcon(sideChatStatus) && sideChatStatus?.provider ? (
@@ -753,6 +842,9 @@ function SortableTab(props: {
   surface: RightPanelSurface;
   reorderable: boolean;
   active: boolean;
+  secondaryActive?: boolean;
+  /** Opened into a strip that was already on screen, so it eases in. */
+  entering: boolean;
   pending: boolean;
   title: string;
   sideChatStatus: SideChatTabStatus | null;
@@ -768,14 +860,15 @@ function SortableTab(props: {
   onCloseSurface: (surface: RightPanelSurface) => void;
   onTabMouseDown: (event: ReactMouseEvent) => void;
   onTabAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
-  onTabContextMenu: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
+  /** Opens the tab's menu at a viewport point: a right-click, or a finger held on a phone. */
+  onTabContextMenu: (point: { x: number; y: number }, surface: RightPanelSurface) => void;
   renaming: boolean;
   onRename: (surface: RightPanelSurface, title: string) => void;
   onCancelRename: () => void;
 }) {
   const floatingPreview = shouldShowFloatingPreviewIcon(
     props.surface,
-    props.active,
+    props.active || props.secondaryActive === true,
     props.floatingPreviewTabIds,
   );
   const {
@@ -788,25 +881,44 @@ function SortableTab(props: {
     isDragging,
     isOver,
   } = useSortable({ id: props.surface.id, disabled: !props.reorderable });
+  const longPress = useTouchLongPress((point) => props.onTabContextMenu(point, props.surface));
 
   return (
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       data-active-tab={props.active}
-      // A drag that ends without a trailing click would otherwise leave the
-      // suppression flag armed and swallow the next real activation.
-      onPointerDown={() => {
+      data-secondary-active-tab={props.secondaryActive ? "true" : undefined}
+      onPointerDown={(event) => {
+        // A drag that ends without a trailing click would otherwise leave the
+        // suppression flag armed and swallow the next real activation.
         props.dragSuppressedRef.current = false;
+        longPress.onPointerDown(event);
       }}
+      onPointerMove={longPress.onPointerMove}
+      onPointerUp={longPress.onPointerUp}
+      onPointerCancel={longPress.onPointerCancel}
+      onClickCapture={longPress.onClickCapture}
       onMouseDown={props.onTabMouseDown}
       onAuxClick={(event) => props.onTabAuxClick(event, props.surface)}
-      onContextMenu={(event) => void props.onTabContextMenu(event, props.surface)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (longPress.claimContextMenu()) return;
+        props.onTabContextMenu({ x: event.clientX, y: event.clientY }, props.surface);
+      }}
       className={cn(
-        "group flex h-7 min-w-25 max-w-44 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm",
+        // No iOS callout or text selection under a held finger: the hold opens the tab's menu.
+        "group flex h-7 min-w-25 max-w-44 shrink-0 items-center gap-1.5 rounded-md pr-1 pl-2 text-sm font-medium select-none [-webkit-touch-callout:none]",
         props.active
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+          ? "bg-[var(--gold-tint)] text-foreground shadow-[inset_0_-1.5px_0_var(--gold-500)]"
+          : props.secondaryActive
+            ? "bg-accent/65 text-foreground shadow-[inset_0_-1.5px_0_var(--muted-foreground)]"
+            : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+        // A tab opened into a strip that is already showing eases in; the
+        // strip's own first paint and a thread switch stay instant.
+        props.entering &&
+          "transition-[opacity,scale] duration-150 ease-out starting:scale-95 starting:opacity-0 motion-reduce:transition-none",
         isDragging && "z-20 opacity-80",
         isOver && !isDragging && "ring-1 ring-primary/40",
       )}
@@ -864,7 +976,14 @@ function SortableTab(props: {
               // chat is absent from the sidebar, so without this the only
               // signal that it is not an ordinary thread is which panel it
               // happens to be docked in.
-              <span className="block text-xs opacity-70">Side chat</span>
+              <>
+                <span className="block text-xs opacity-70">Side chat</span>
+                {formatPreviousThreadTitlesTooltip(props.sideChatStatus?.previousTitles) ? (
+                  <span className="block text-xs opacity-70">
+                    {formatPreviousThreadTitlesTooltip(props.sideChatStatus?.previousTitles)}
+                  </span>
+                ) : null}
+              </>
             ) : null}
             {floatingPreview ? (
               <span className="block text-xs text-gold-500 dark:text-gold-400">
@@ -879,7 +998,7 @@ function SortableTab(props: {
         // Always visible: a close control that appears only on hover cannot be
         // aimed at, and touch has no hover at all. An unsaved file keeps its
         // dot until hovered, like an editor tab.
-        className="relative flex size-4 shrink-0 items-center justify-center rounded hover:bg-muted"
+        className="relative flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground group-data-[active-tab=true]:text-muted-foreground"
         aria-label={`Close ${props.title}`}
         onClick={() => props.onCloseSurface(props.surface)}
       >
@@ -889,14 +1008,29 @@ function SortableTab(props: {
               className="size-2 rounded-full bg-current group-hover:hidden pointer-coarse:hidden"
               aria-hidden
             />
-            <X className="hidden size-3 group-hover:block pointer-coarse:block" />
+            <X className="hidden size-3.5 group-hover:block pointer-coarse:block" />
           </>
         ) : (
-          <X className="size-3" />
+          <X className="size-3.5" />
         )}
       </button>
     </div>
   );
+}
+
+/**
+ * The tabs that should ease in: ones added to a strip that keeps at least one
+ * tab it already had, or to an empty strip. Replacing every tab at once is a
+ * thread switch, which must not animate.
+ */
+export function resolveEnteringTabIds(
+  previousIds: ReadonlyArray<string>,
+  nextIds: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const previous = new Set(previousIds);
+  const added = nextIds.filter((id) => !previous.has(id));
+  if (added.length === nextIds.length && previous.size > 0) return new Set();
+  return new Set(added);
 }
 
 export function RightPanelTabs(props: RightPanelTabsProps) {
@@ -918,21 +1052,44 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
   const [renamingSurfaceId, setRenamingSurfaceId] = useState<string | null>(null);
+  const surfaceIdsKey = props.surfaces.map((surface) => surface.id).join("\n");
+  const [tabEntry, setTabEntry] = useState(() => ({
+    key: surfaceIdsKey,
+    entering: new Set<string>() as ReadonlySet<string>,
+  }));
+  if (tabEntry.key !== surfaceIdsKey) {
+    setTabEntry({
+      key: surfaceIdsKey,
+      entering: resolveEnteringTabIds(
+        tabEntry.key === "" ? [] : tabEntry.key.split("\n"),
+        props.surfaces.map((surface) => surface.id),
+      ),
+    });
+  }
+  const enteringTabIds = tabEntry.entering;
 
   const handleTabContextMenu = useCallback(
-    async (event: ReactMouseEvent, surface: RightPanelSurface) => {
-      event.preventDefault();
-      event.stopPropagation();
-
+    async (point: { x: number; y: number }, surface: RightPanelSurface) => {
       const api = readLocalApi();
       if (!api) return;
 
       const surfaceIndex = props.surfaces.findIndex((entry) => entry.id === surface.id);
       if (surfaceIndex < 0) return;
 
-      const items = rightPanelTabContextMenuItems(surface, surfaceIndex, props.surfaces.length);
+      const items = rightPanelTabContextMenuItems(
+        surface,
+        surfaceIndex,
+        props.surfaces.length,
+        props.mode === "inline" && props.onOpenInSplit
+          ? {
+              canSplit: true,
+              activeSurfaceId: props.activeSurfaceId,
+              secondarySurfaceId: props.secondarySurfaceId ?? null,
+            }
+          : undefined,
+      );
 
-      const action = await api.contextMenu.show(items, { x: event.clientX, y: event.clientY });
+      const action = await api.contextMenu.show(items, point);
       switch (action) {
         case "copy-path":
           if (surface.kind === "file") props.onCopyFilePath(surface.relativePath);
@@ -940,8 +1097,19 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         case "copy-chat-id":
           if (surface.kind === "side-chat") props.onCopySideChatId(surface.resourceId);
           break;
+        case "open-in-split":
+          props.onOpenInSplit?.(surface);
+          break;
+        case "swap-split":
+          props.onSwapSplit?.();
+          break;
+        case "close-split":
+          props.onCloseSplit?.();
+          break;
         case "rename":
-          setRenamingSurfaceId(surface.id);
+          if (surface.kind !== "terminal") {
+            setRenamingSurfaceId(surface.id);
+          }
           break;
         case "reset-name":
           props.onRenameSurface(surface, "");
@@ -1037,14 +1205,24 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         ? { open: props.open, onExitComplete: props.onExitComplete }
         : {})}
       {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
+      persistedWidth={props.panelWidth}
+      onWidthCommit={props.onPanelWidthChange}
     >
       <div
         className={cn(
           "workspace-topbar pointer-events-auto relative isolate gap-1 bg-background pl-2",
-          !ownsDesktopTitleBar && "[--workspace-topbar-height:--spacing(11)]",
+          // Docked beside the chat, the strip shares the chat header's height
+          // so the two read as one bar. A sheet has no neighbour to match.
+          props.mode !== "inline" && "[--workspace-topbar-height:--spacing(11)]",
           ownsDesktopTitleBar && "drag-region",
-          props.mode === "inline" ? "pr-28" : "pr-3",
-          ownsDesktopTitleBar && "wco:pr-[calc(var(--workspace-native-controls-inset)+6rem)]",
+          // Inline, the maximize and panel toggles sit absolutely at the right
+          // edge. Reserve exactly their width plus their own 4px gap, so the
+          // split button lines up with them instead of floating 40px away.
+          props.mode === "inline"
+            ? "pr-[calc(var(--workspace-controls-right)+2*var(--workspace-titlebar-control-size)+0.5rem)]"
+            : "pr-3",
+          ownsDesktopTitleBar &&
+            "wco:pr-[calc(var(--workspace-native-controls-inset)+2*var(--workspace-titlebar-control-size)+0.5rem)]",
           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
         style={{ zIndex: RIGHT_PANEL_HEADER_Z_INDEX }}
@@ -1079,6 +1257,12 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
                     surface={surface}
                     reorderable={canReorderTabs}
                     active={surface.id === props.activeSurfaceId}
+                    secondaryActive={
+                      props.mode === "inline" &&
+                      props.secondarySurfaceId != null &&
+                      surface.id === props.secondarySurfaceId
+                    }
+                    entering={enteringTabIds.has(surface.id)}
                     pending={props.pendingSurfaceIds.has(surface.id)}
                     title={resolveRightPanelSurfaceTitle(
                       surface,
@@ -1116,10 +1300,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
                   <Plus className="size-4" />
                 </MenuTrigger>
                 <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-44">
-                  {rightPanelNewSurfaceKinds(
-                    props.artifactMenu != null,
-                    props.agentSurfaces === true,
-                  ).map((kind) => {
+                  {rightPanelNewSurfaceKinds(props.artifactMenu != null).map((kind) => {
                     switch (kind) {
                       case "browser":
                         return (
@@ -1133,11 +1314,41 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
                             Browser
                           </SurfaceMenuItem>
                         );
+                      case "simulator":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={
+                              (props.simulatorAvailable ?? props.browserAvailable) &&
+                              props.onAddSimulator !== undefined
+                            }
+                            disabledReason={SURFACE_DISABLED_REASONS.simulator}
+                            onClick={() => props.onAddSimulator?.()}
+                          >
+                            <Smartphone />
+                            Simulator
+                          </SurfaceMenuItem>
+                        );
                       case "terminal":
                         return (
                           <SurfaceMenuItem key={kind} available onClick={props.onAddTerminal}>
                             <TerminalSquare />
                             Terminal
+                          </SurfaceMenuItem>
+                        );
+                      case "code":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={
+                              (props.codeAvailable ?? props.filesAvailable) &&
+                              props.onAddCode !== undefined
+                            }
+                            disabledReason={SURFACE_DISABLED_REASONS.code}
+                            onClick={() => props.onAddCode?.()}
+                          >
+                            <Code2 />
+                            Code
                           </SurfaceMenuItem>
                         );
                       case "files":
@@ -1193,6 +1404,173 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
             ) : null}
           </div>
         </ScrollArea>
+        {props.mode === "inline" && props.surfaces.length > 0 && props.onToggleSplit ? (
+          props.surfaces.length >= 2 || props.secondarySurfaceId ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={
+                      props.secondarySurfaceId ? "Close split right panel" : "Split right panel"
+                    }
+                    aria-pressed={Boolean(props.secondarySurfaceId)}
+                    data-right-panel-split-toggle
+                    className={cn(
+                      "inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors [-webkit-app-region:no-drag]",
+                      props.secondarySurfaceId
+                        ? "bg-[var(--gold-tint)] text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    )}
+                    onClick={props.onToggleSplit}
+                  >
+                    <Columns2 className="size-3.5" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {props.secondarySurfaceId ? "Close split pane" : "Split pane"}
+                {props.splitShortcutLabel ? ` (${props.splitShortcutLabel})` : ""}
+              </TooltipPopup>
+            </Tooltip>
+          ) : props.onOpenKindInSplit ? (
+            <Menu>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <MenuTrigger
+                      aria-label="Open surface in split pane"
+                      data-right-panel-split-toggle
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground [-webkit-app-region:no-drag]"
+                    >
+                      <Columns2 className="size-3.5" />
+                    </MenuTrigger>
+                  }
+                />
+                <TooltipPopup side="bottom">Open in split pane</TooltipPopup>
+              </Tooltip>
+              <MenuPopup align="end" side="bottom" sideOffset={6} className="min-w-44">
+                {rightPanelNewSurfaceKinds(false)
+                  .filter(
+                    (
+                      kind,
+                    ): kind is
+                      | "browser"
+                      | "simulator"
+                      | "terminal"
+                      | "code"
+                      | "files"
+                      | "diff"
+                      | "side-chat" => {
+                      if (kind === "artifact") return false;
+                      const loneSurface = props.surfaces[0];
+                      if (!loneSurface) return true;
+                      // Singleton kinds already open as the lone tab cannot split with themselves.
+                      if (kind === "diff" && loneSurface.kind === "diff") return false;
+                      if (kind === "code" && loneSurface.kind === "code") return false;
+                      if (kind === "files" && loneSurface.kind === "files") return false;
+                      if (kind === "terminal" && loneSurface.kind === "terminal") return false;
+                      if (
+                        kind === "simulator" &&
+                        loneSurface.kind === "simulator" &&
+                        loneSurface.resourceId === null
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    },
+                  )
+                  .map((kind) => {
+                    switch (kind) {
+                      case "browser":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.browserAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.browser}
+                            onClick={() => props.onOpenKindInSplit?.("browser")}
+                          >
+                            <Globe2 />
+                            Browser
+                          </SurfaceMenuItem>
+                        );
+                      case "simulator":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.simulatorAvailable ?? props.browserAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.simulator}
+                            onClick={() => props.onOpenKindInSplit?.("simulator")}
+                          >
+                            <Smartphone />
+                            Simulator
+                          </SurfaceMenuItem>
+                        );
+                      case "terminal":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available
+                            onClick={() => props.onOpenKindInSplit?.("terminal")}
+                          >
+                            <TerminalSquare />
+                            Terminal
+                          </SurfaceMenuItem>
+                        );
+                      case "code":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.codeAvailable ?? props.filesAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.code}
+                            onClick={() => props.onOpenKindInSplit?.("code")}
+                          >
+                            <Code2 />
+                            Code
+                          </SurfaceMenuItem>
+                        );
+                      case "files":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.filesAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.files}
+                            onClick={() => props.onOpenKindInSplit?.("files")}
+                          >
+                            <Files />
+                            Files
+                          </SurfaceMenuItem>
+                        );
+                      case "diff":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.diffAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.diff}
+                            onClick={() => props.onOpenKindInSplit?.("diff")}
+                          >
+                            <FileDiff />
+                            Diff
+                          </SurfaceMenuItem>
+                        );
+                      case "side-chat":
+                        return (
+                          <SurfaceMenuItem
+                            key={kind}
+                            available={props.sideChatAvailable}
+                            disabledReason={SURFACE_DISABLED_REASONS.sideChat}
+                            onClick={() => props.onOpenKindInSplit?.("side-chat")}
+                          >
+                            <MessagesSquare />
+                            Side Chat
+                          </SurfaceMenuItem>
+                        );
+                    }
+                  })}
+              </MenuPopup>
+            </Menu>
+          ) : null
+        ) : null}
         {props.layoutControls}
       </div>
       <div
@@ -1207,15 +1585,18 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         {props.activeSurfaceId === null ? (
           <RightPanelEmptyState
             onAddBrowser={props.onAddBrowser}
+            onAddSimulator={props.onAddSimulator}
             onAddTerminal={props.onAddTerminal}
+            onAddCode={props.onAddCode}
             onAddDiff={props.onAddDiff}
             onAddFiles={props.onAddFiles}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
+            simulatorAvailable={props.simulatorAvailable}
+            codeAvailable={props.codeAvailable}
             diffAvailable={props.diffAvailable}
             filesAvailable={props.filesAvailable}
             sideChatAvailable={props.sideChatAvailable}
-            agentSurfaces={props.agentSurfaces === true}
             artifactMenu={props.artifactMenu}
           />
         ) : (

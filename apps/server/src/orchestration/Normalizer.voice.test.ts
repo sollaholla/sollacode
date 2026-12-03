@@ -13,7 +13,7 @@ import * as Layer from "effect/Layer";
 import { ServerConfig } from "../config.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { voiceWavFixture } from "../voiceNote.test-fixture.ts";
+import { soundingVoiceWavFixture } from "../voiceNote.test-fixture.ts";
 import { normalizeDispatchCommand } from "./Normalizer.ts";
 
 const native = vi.hoisted(() => vi.fn());
@@ -27,11 +27,7 @@ vi.mock("../voiceNoteMlxRuntime.ts", () => ({
   resolveVoiceMlxRuntime: () => Promise.resolve(null),
 }));
 
-function recordedVoiceFixture() {
-  const bytes = voiceWavFixture();
-  new DataView(bytes.buffer).setInt16(44, 1, true);
-  return bytes;
-}
+const recordedVoiceFixture = soundingVoiceWavFixture;
 
 function command(): ClientOrchestrationCommand {
   const bytes = recordedVoiceFixture();

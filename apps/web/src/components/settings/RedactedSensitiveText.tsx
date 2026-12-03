@@ -87,25 +87,25 @@ export function RedactedSensitiveText(props: {
       </Tooltip>
       {confirming ? (
         <span
-          className="order-last flex min-w-0 basis-full flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-left"
+          className="order-last flex w-full min-w-0 basis-full flex-col gap-2.5 rounded-lg border border-border/70 bg-background/60 px-3 py-2.5 text-left"
           role="group"
           aria-label="Confirm account reveal"
         >
-          <span className="text-xs leading-relaxed text-muted-foreground">
+          <span className="text-xs leading-snug text-muted-foreground">
             {props.confirmationMessage ?? DEFAULT_REVEAL_CONFIRMATION}
           </span>
-          <span className="flex flex-wrap items-center gap-2">
+          <span className="grid grid-cols-2 gap-2">
+            <Button size="sm" variant="outline" onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
             <Button
-              size="xs"
+              size="sm"
               onClick={() => {
                 setConfirming(false);
                 setRevealed(true);
               }}
             >
               Reveal
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => setConfirming(false)}>
-              Cancel
             </Button>
           </span>
         </span>

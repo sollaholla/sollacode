@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { discoverClaudeSkills } from "./ClaudeSkills.ts";
+import { discoverClaudeSkills, discoverSollaClaudeSkills } from "./ClaudeSkills.ts";
 
 const writeSkill = Effect.fn(function* (
   skillsDir: string,
@@ -200,6 +200,20 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       );
 
       assert.deepEqual(skills, []);
+    }),
+  );
+
+  it.effect("lists Solla's plugin skills, bundled ones included, under the solla: prefix", () =>
+    Effect.gen(function* () {
+      const skills = yield* discoverSollaClaudeSkills();
+      const byName = new Map(skills.map((skill) => [skill.name, skill]));
+      assert.isTrue(byName.has("solla:verify-before-done"));
+      const unslop = byName.get("solla:unslop");
+      assert.isDefined(unslop);
+      assert.strictEqual(unslop?.displayName, "unslop");
+      assert.strictEqual(unslop?.scope, "solla");
+      assert.isTrue(unslop?.path.endsWith("unslop/SKILL.md"));
+      assert.isTrue(unslop?.description?.startsWith("Turns vibecoded"));
     }),
   );
 });

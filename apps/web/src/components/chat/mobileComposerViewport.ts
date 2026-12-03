@@ -24,12 +24,23 @@ export function resolvePhoneKeyboardInset(input: {
     return 0;
   }
 
+  // Test the keyboard's own coverage (layout bottom minus visual height) so a
+  // transient visualViewport.offsetTop scroll while typing on iOS Safari never
+  // collapses marginBottom from ~330px straight to 0 under the keyboard.
+  const rawKeyboardHeight = Math.max(0, Math.round(input.paneBottom - input.visualViewportHeight));
+  if (rawKeyboardHeight < PHONE_KEYBOARD_MINIMUM_INSET) {
+    return 0;
+  }
+
   const inset = visualViewportBottomInset({
     layoutViewportBottom: input.paneBottom,
     visualViewportHeight: input.visualViewportHeight,
     visualViewportOffsetTop: input.visualViewportOffsetTop,
   });
-  return inset >= PHONE_KEYBOARD_MINIMUM_INSET ? inset : 0;
+  if (input.currentInset > 0 && Math.abs(inset - input.currentInset) <= 2) {
+    return input.currentInset;
+  }
+  return inset;
 }
 
 export function composerViewportBottomInset(input: {
@@ -40,6 +51,81 @@ export function composerViewportBottomInset(input: {
   // footer stack plus the keyboard edge. The timeline itself does not use this
   // value because the active-chat footer participates in flex layout.
   return Math.max(0, input.composerHeight) + Math.max(0, input.keyboardInset);
+}
+
+export interface PaneSiblingLayoutBox {
+  readonly height: number;
+  readonly marginTop?: number;
+  readonly marginBottom?: number;
+  readonly isFlexible: boolean;
+  readonly isOutOfFlow: boolean;
+  readonly isFooter: boolean;
+}
+
+/**
+ * Sums the vertical space reserved by non-flexible in-flow siblings above the
+ * composer (such as notification highlights or header usage rows) inside the
+ * main chat pane so the pending approval/input surface can never overflow past
+ * the bottom edge of the viewport.
+ */
+export function sumPaneTopChromeHeights(siblings: ReadonlyArray<PaneSiblingLayoutBox>): number {
+  let total = 0;
+  for (const child of siblings) {
+    if (child.isFooter || child.isFlexible || child.isOutOfFlow) continue;
+    total +=
+      Math.max(0, child.height) +
+      Math.max(0, child.marginTop ?? 0) +
+      Math.max(0, child.marginBottom ?? 0);
+  }
+  return total;
+}
+
+/**
+ * Translates `visualViewport.offsetTop` into the same coordinate space as
+ * `Element.getBoundingClientRect()`.
+ *
+ * Standard browsers report `getBoundingClientRect()` relative to the layout
+ * viewport (`documentTop === -scrollY`), so the visual viewport starts at
+ * `visualViewport.offsetTop`. WebKit on iOS standalone PWAs and Safari can
+ * shift `getBoundingClientRect()` by `visualViewport.offsetTop` already
+ * (`documentTop === -(scrollY + visualViewport.offsetTop)`). Passing raw
+ * `offsetTop` in that mode double-subtracts the keyboard pan and collapses
+ * `--phone-pending-composer-max-height` to `0px`.
+ */
+export function resolveVisualViewportTopInRectSpace(input: {
+  readonly visualViewportOffsetTop: number;
+  readonly documentTop: number;
+  readonly scrollY: number;
+}): number {
+  const offsetTop = Math.max(0, input.visualViewportOffsetTop);
+  if (offsetTop === 0) return 0;
+  const visualShiftAlreadyInRects = Math.max(0, -(input.documentTop + input.scrollY));
+  return Math.max(0, offsetTop - visualShiftAlreadyInRects);
+}
+
+export function pendingComposerMaxHeight(input: {
+  readonly paneTop: number;
+  readonly paneBottom: number;
+  readonly viewportTop: number;
+  readonly viewportBottom: number;
+  readonly paneTopChromeHeight?: number;
+  readonly footerChromeHeight: number;
+  readonly prioritizeFocusedAnswer?: boolean;
+}): number {
+  const topChrome = Math.max(0, input.paneTopChromeHeight ?? 0);
+  const footerChrome = Math.max(0, input.footerChromeHeight);
+  // Top chrome sits at the top of the pane; once the visual viewport has
+  // scrolled past it, it no longer consumes height inside the visible band.
+  const top = Math.max(input.paneTop + topChrome, input.viewportTop);
+  const bottom = Math.min(input.paneBottom, input.viewportBottom);
+  const available = Math.floor(bottom - top - footerChrome);
+  if (!input.prioritizeFocusedAnswer) return Math.max(0, available);
+
+  // On iOS the viewport can pan while the answer gains focus. Chrome measured
+  // during that frame must not squeeze the focused card down to its border.
+  const visibleHeight = Math.max(0, Math.floor(input.viewportBottom - input.viewportTop));
+  const answerBudget = Math.min(216, Math.floor(visibleHeight * 0.65));
+  return Math.min(visibleHeight, Math.max(answerBudget, available));
 }
 
 export type ChatFooterLayoutMode = "draft-hero-flow" | "draft-docked-overlay" | "flow";

@@ -20,6 +20,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import {
   localTerminalGroupsToRemote,
   projectRemoteTerminalGroups,
+  terminalGroupsAsOneLayout,
   terminalGroupsSyncKey,
   useTerminalUiStateStore,
 } from "../terminalUiStateStore";
@@ -51,8 +52,19 @@ export function useTerminalLayoutSync(input: {
   const setLayoutMutation = useAtomCommand(terminalEnvironment.setLayout, {
     reportFailure: false,
   });
-  const applyRemoteTerminalLayout = useTerminalUiStateStore(
+  const applyRemoteTerminalLayoutToStore = useTerminalUiStateStore(
     (state) => state.applyRemoteTerminalLayout,
+  );
+  const flattenTerminalGroups = useTerminalUiStateStore((state) => state.flattenTerminalGroups);
+  // The surface shows one merged layout, so adopt a document already merged.
+  // Both store writes land before React renders: the panes never pass through
+  // a multi-group state that unmounts all but the active group.
+  const applyRemoteTerminalLayout = useMemo(
+    () => (ref: ScopedThreadRef, groups: TerminalThreadLayout["groups"]) => {
+      applyRemoteTerminalLayoutToStore(ref, groups);
+      flattenTerminalGroups(ref);
+    },
+    [applyRemoteTerminalLayoutToStore, flattenTerminalGroups],
   );
   const lastAppliedRevisionRef = useRef(0);
   const [mayPublishLayout, setMayPublishLayout] = useState(documentMayPublishLayout);
@@ -98,10 +110,13 @@ export function useTerminalLayoutSync(input: {
     }
     // Only genuine layout edits push: a document restricted to our ids that
     // already matches the local groups means there is nothing new to say.
+    // Compared as one merged layout: a document that only differs by how its
+    // panes are grouped is what the surface already shows.
+    const localKey = terminalGroupsSyncKey(terminalGroupsAsOneLayout(terminalGroups, terminalIds));
     const projected = doc === null ? null : projectRemoteTerminalGroups(doc.groups, terminalIds);
     if (
       projected !== null &&
-      terminalGroupsSyncKey(projected) === terminalGroupsSyncKey(terminalGroups)
+      terminalGroupsSyncKey(terminalGroupsAsOneLayout(projected, terminalIds)) === localKey
     ) {
       return;
     }
@@ -126,7 +141,10 @@ export function useTerminalLayoutSync(input: {
           // unchanged. Adopt that response immediately rather than leaving a
           // divergent local document ready to retry on its next render.
           const acceptedProjection = projectRemoteTerminalGroups(result.value.groups, terminalIds);
-          if (terminalGroupsSyncKey(acceptedProjection) !== terminalGroupsSyncKey(terminalGroups)) {
+          if (
+            terminalGroupsSyncKey(terminalGroupsAsOneLayout(acceptedProjection, terminalIds)) !==
+            localKey
+          ) {
             applyRemoteTerminalLayout(threadRef, result.value.groups);
           }
         }

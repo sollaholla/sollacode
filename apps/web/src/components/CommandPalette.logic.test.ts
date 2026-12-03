@@ -318,6 +318,26 @@ describe("buildThreadActionItems", () => {
 
     expect(items.map((item) => item.value)).toEqual(["thread:thread-active"]);
   });
+
+  it("includes previous aliases in searchTerms and description so renamed chats remain easy to find", () => {
+    const [item] = buildThreadActionItems({
+      threads: [
+        makeThread({
+          id: ThreadId.make("thread-renamed"),
+          title: "Final Release Cut",
+          previousTitles: ["Release QA", "Initial Draft"],
+        }),
+      ],
+      projectTitleById: new Map([[PROJECT_ID, "Acme"]]),
+      sortOrder: "updated_at",
+      icon: null,
+      runThread: async (_thread) => undefined,
+    });
+
+    expect(item?.searchTerms).toContain("Release QA");
+    expect(item?.searchTerms).toContain("Initial Draft");
+    expect(item?.description).toBe("Acme · Formerly: Release QA, Initial Draft");
+  });
 });
 
 describe("buildBrowseGroups", () => {

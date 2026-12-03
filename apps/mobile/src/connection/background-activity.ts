@@ -26,6 +26,17 @@ import {
 const REPORT_INTERVAL_MS = 25_000;
 const LEASE_TTL_MS = 45_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
+let lastInteractionAtMs = Date.now();
+const interactionListeners = new Set<() => void>();
+
+export function recordMobileBackgroundInteraction(): void {
+  const now = Date.now();
+  const wasRecent = now - lastInteractionAtMs <= LEASE_TTL_MS;
+  lastInteractionAtMs = now;
+  if (!wasRecent) {
+    for (const listener of interactionListeners) listener();
+  }
+}
 
 function normalizeAppState(
   state: AppStateStatus,
@@ -69,7 +80,7 @@ export const mobileBackgroundActivityReporterLayer = Layer.effectDiscard(
                 clientKind: "mobile",
                 visible: active,
                 focused: active,
-                recentlyInteracted: active,
+                recentlyInteracted: active && observedAtMs - lastInteractionAtMs <= LEASE_TTL_MS,
                 appState: normalizeAppState(appState),
                 scopes: [
                   ...BASELINE_SCOPES,
@@ -87,8 +98,10 @@ export const mobileBackgroundActivityReporterLayer = Layer.effectDiscard(
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const removeScopeListener = onRetainedMobileBackgroundScopesChange(requestReport);
+        interactionListeners.add(requestReport);
         const subscription = AppState.addEventListener("change", (nextState) => {
           appState = nextState;
+          if (nextState === "active") lastInteractionAtMs = Date.now();
           requestReport();
         });
         return { removeScopeListener, subscription };
@@ -96,6 +109,7 @@ export const mobileBackgroundActivityReporterLayer = Layer.effectDiscard(
       ({ removeScopeListener, subscription }) =>
         Effect.sync(() => {
           removeScopeListener();
+          interactionListeners.delete(requestReport);
           subscription.remove();
         }),
     );

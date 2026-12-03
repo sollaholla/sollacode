@@ -5,6 +5,7 @@ import {
   hasVisibleToastAction,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
+  clearableToastIds,
 } from "./toast.logic";
 
 describe("hasVisibleToastAction", () => {
@@ -179,5 +180,20 @@ describe("shouldRenderThreadScopedToast", () => {
       ),
       true,
     );
+  });
+});
+
+describe("clearableToastIds", () => {
+  it("clears every open notification, including ones queued past the visible limit", () => {
+    const toasts = Array.from({ length: 100 }, (_, index) => ({
+      id: `toast-${index}`,
+      ...(index === 3 ? { transitionStatus: "ending" as const } : {}),
+      ...(index === 5 ? { type: "loading" } : {}),
+    }));
+    const ids = clearableToastIds(toasts);
+    assert.lengthOf(ids, 98);
+    assert.notInclude(ids, "toast-3");
+    // A running action's toast keeps waiting for its result.
+    assert.notInclude(ids, "toast-5");
   });
 });

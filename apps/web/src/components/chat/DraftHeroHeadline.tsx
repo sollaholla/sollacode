@@ -1,6 +1,10 @@
-import type { ScopedProjectRef } from "@t3tools/contracts";
+import {
+  isQuickChatProjectId,
+  QUICK_CHAT_PROJECT_NAME,
+  type ScopedProjectRef,
+} from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { FolderPlusIcon } from "lucide-react";
+import { FolderPlusIcon, MessageSquareIcon } from "lucide-react";
 import { useCallback, useMemo } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -11,7 +15,7 @@ import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
 } from "~/sidebarProjectGrouping";
-import { useProjects, useThreadShells } from "~/state/entities";
+import { useListedProjects, useProjects, useThreadShells } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { sortLogicalProjectsForSidebar } from "../Sidebar.logic";
 import {
@@ -24,6 +28,8 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 
+const NO_PROJECT_MENU_VALUE = "__solla_no_project__";
+
 interface DraftHeroHeadlineProps {
   readonly activeProjectRef: ScopedProjectRef | null;
   readonly activeProjectTitle: string | null;
@@ -33,7 +39,8 @@ export function DraftHeroHeadline({
   activeProjectRef,
   activeProjectTitle,
 }: DraftHeroHeadlineProps) {
-  const projects = useProjects();
+  const projects = useListedProjects();
+  const allProjects = useProjects();
   const threads = useThreadShells();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -41,6 +48,18 @@ export function DraftHeroHeadline({
   const projectSortOrder = useClientSettings((settings) => settings.sidebarProjectSortOrder);
   const handleNewThread = useNewThreadHandler();
   const openAddProject = useCallback(() => openCommandPalette({ open: "add-project" }), []);
+
+  const quickChatProject = useMemo(() => {
+    const quickChatProjects = allProjects.filter((project) => isQuickChatProjectId(project.id));
+    if (quickChatProjects.length === 0) return null;
+    if (primaryEnvironmentId !== null) {
+      const primary = quickChatProjects.find(
+        (project) => project.environmentId === primaryEnvironmentId,
+      );
+      if (primary) return primary;
+    }
+    return quickChatProjects[0] ?? null;
+  }, [allProjects, primaryEnvironmentId]);
 
   const environmentLabelById = useMemo(
     () =>
@@ -83,18 +102,24 @@ export function DraftHeroHeadline({
     () => new Map(projectPickerEntries.map((entry) => [entry.group.projectKey, entry] as const)),
     [projectPickerEntries],
   );
+  const isQuickChatActive =
+    activeProjectRef !== null && isQuickChatProjectId(activeProjectRef.projectId);
   const activeProjectGroup =
-    activeProjectRef === null
+    activeProjectRef === null || isQuickChatActive
       ? null
       : (projectGroups.find((group) =>
           group.memberProjectRefs.some(
             (projectRef) => scopedProjectKey(projectRef) === scopedProjectKey(activeProjectRef),
           ),
         ) ?? null);
-  const activeProjectKey = activeProjectGroup?.projectKey ?? "";
-  const activeProjectDisplayName = activeProjectGroup?.displayName ?? activeProjectTitle;
-  const hasResolvedProject = activeProjectTitle !== null;
-  const canChooseProject = projectPickerEntries.length > 0;
+  const activeProjectKey = isQuickChatActive
+    ? NO_PROJECT_MENU_VALUE
+    : (activeProjectGroup?.projectKey ?? "");
+  const activeProjectDisplayName = isQuickChatActive
+    ? QUICK_CHAT_PROJECT_NAME
+    : (activeProjectGroup?.displayName ?? activeProjectTitle);
+  const hasResolvedProject = isQuickChatActive || activeProjectTitle !== null;
+  const canChooseProject = projectPickerEntries.length > 0 || quickChatProject !== null;
   const shouldShowProjectMenu = canChooseProject;
 
   const projectSelector = shouldShowProjectMenu ? (
@@ -106,10 +131,18 @@ export function DraftHeroHeadline({
       >
         {activeProjectDisplayName ?? "Choose a project"}
       </MenuTrigger>
-      <MenuPopup align="center" className="max-h-80 min-w-40! w-max max-w-64 overflow-y-auto">
+      <MenuPopup align="center" className="max-h-80 min-w-44! w-max max-w-64 overflow-y-auto">
         <MenuRadioGroup
           value={activeProjectKey}
           onValueChange={(value) => {
+            if (value === NO_PROJECT_MENU_VALUE) {
+              if (!quickChatProject || isQuickChatActive) return;
+              void handleNewThread(
+                scopeProjectRef(quickChatProject.environmentId, quickChatProject.id),
+                { replace: true },
+              );
+              return;
+            }
             const entry = projectEntryByKey.get(value as string);
             if (!entry || value === activeProjectKey) {
               return;
@@ -120,6 +153,18 @@ export function DraftHeroHeadline({
             });
           }}
         >
+          {quickChatProject ? (
+            <MenuRadioItem value={NO_PROJECT_MENU_VALUE} closeOnClick>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <MessageSquareIcon
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden
+                />
+                <span className="truncate">{QUICK_CHAT_PROJECT_NAME}</span>
+              </span>
+            </MenuRadioItem>
+          ) : null}
+          {quickChatProject && projectPickerEntries.length > 0 ? <MenuSeparator /> : null}
           {projectPickerEntries.map(({ group }) => {
             return (
               <MenuRadioItem key={group.projectKey} value={group.projectKey} closeOnClick>
@@ -148,17 +193,24 @@ export function DraftHeroHeadline({
   );
 
   return (
-    <h1
-      data-chat-draft-headline="true"
-      className="mx-auto w-full max-w-5xl text-center font-normal text-2xl text-foreground tracking-tight [overflow-wrap:anywhere] sm:text-3xl"
-    >
-      {hasResolvedProject ? (
-        <>What should we build in {projectSelector}?</>
-      ) : canChooseProject ? (
-        <>{projectSelector} to start</>
-      ) : (
-        <>Add a project to start</>
-      )}
-    </h1>
+    <div className="mx-auto w-full max-w-5xl text-center">
+      <h1
+        data-chat-draft-headline="true"
+        className="font-normal text-2xl text-foreground tracking-tight [overflow-wrap:anywhere] sm:text-3xl"
+      >
+        {isQuickChatActive ? (
+          <>What should we chat about?</>
+        ) : hasResolvedProject ? (
+          <>What should we build in {projectSelector}?</>
+        ) : canChooseProject ? (
+          <>{projectSelector} to start</>
+        ) : (
+          <>Add a project to start</>
+        )}
+      </h1>
+      {isQuickChatActive ? (
+        <p className="mt-1.5 text-sm text-muted-foreground">Quick chat · {projectSelector}</p>
+      ) : null}
+    </div>
   );
 }

@@ -11,7 +11,9 @@ export const makeProviderRegistryMock = (
   getProviders: Effect.succeed(providers),
   refresh: () => Effect.succeed(providers),
   refreshInstance: () => Effect.succeed(providers),
+  refreshStale: () => Effect.succeed(providers),
   consumeUsageReset: () => Effect.succeed("noCredit"),
+  applyUsageResetNotice: () => Effect.succeed([]),
   recordAccountUsage: () => Effect.succeed(providers),
   getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
     Effect.succeed(makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null })),

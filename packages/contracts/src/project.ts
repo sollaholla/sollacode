@@ -262,6 +262,7 @@ export const ProjectReadFileResult = Schema.Struct({
   contents: Schema.String,
   byteLength: NonNegativeInt,
   truncated: Schema.Boolean,
+  mtimeMs: Schema.optional(Schema.Number),
 });
 export type ProjectReadFileResult = typeof ProjectReadFileResult.Type;
 
@@ -270,6 +271,11 @@ export const ProjectFileFailure = Schema.Literals([
   "resolved_path_outside_root",
   "path_not_file",
   "binary_file",
+  "file_conflict",
+  "protected_path",
+  "target_exists",
+  "not_found",
+  "directory_not_empty",
   "operation_failed",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
@@ -279,10 +285,13 @@ export const ProjectFileOperation = Schema.Literals([
   "realpath-target",
   "open",
   "stat",
+  "lstat",
   "read",
   "close",
   "make-directory",
   "write-file",
+  "rename",
+  "remove",
 ]);
 export type ProjectFileOperation = typeof ProjectFileOperation.Type;
 
@@ -294,8 +303,22 @@ type ProjectFileFailureContext = {
   readonly resolvedWorkspaceRoot?: string;
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
+  readonly diskMtimeMs?: number;
   readonly cause?: unknown;
 };
+
+function defaultProjectFileWriteMessage(props: ProjectFileFailureContext): string {
+  switch (props.failure) {
+    case "file_conflict":
+      return `Workspace file '${props.relativePath}' changed on disk since it was loaded.`;
+    case "protected_path":
+      return `Workspace path '${props.relativePath}' is protected and cannot be modified.`;
+    case "target_exists":
+      return `Workspace path '${props.relativePath}' already exists.`;
+    default:
+      return `Failed to write workspace file '${props.relativePath}' in '${props.cwd}'.`;
+  }
+}
 
 export class ProjectReadFileError extends Schema.TaggedErrorClass<ProjectReadFileError>()(
   "ProjectReadFileError",
@@ -326,16 +349,54 @@ export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
   contents: Schema.String,
+  expectedMtimeMs: Schema.optional(Schema.Number),
+  createOnly: Schema.optional(Schema.Boolean),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 
 export const ProjectWriteFileResult = Schema.Struct({
   relativePath: TrimmedNonEmptyString,
+  mtimeMs: Schema.optional(Schema.Number),
 });
 export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 
 export class ProjectWriteFileError extends Schema.TaggedErrorClass<ProjectWriteFileError>()(
   "ProjectWriteFileError",
+  {
+    cwd: Schema.optional(TrimmedNonEmptyString),
+    relativePath: Schema.optional(TrimmedNonEmptyString),
+    failure: Schema.optional(ProjectFileFailure),
+    resolvedPath: Schema.optional(TrimmedNonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    operation: Schema.optional(ProjectFileOperation),
+    operationPath: Schema.optional(TrimmedNonEmptyString),
+    diskMtimeMs: Schema.optional(Schema.Number),
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  // @effect-diagnostics-next-line overriddenSchemaConstructor:off
+  constructor(props: ProjectFileFailureContext) {
+    super({
+      ...props,
+      message: decodedProjectErrorMessage(props) ?? defaultProjectFileWriteMessage(props),
+    } as any);
+  }
+}
+
+export const ProjectCreateDirectoryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
+});
+export type ProjectCreateDirectoryInput = typeof ProjectCreateDirectoryInput.Type;
+
+export const ProjectCreateDirectoryResult = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+});
+export type ProjectCreateDirectoryResult = typeof ProjectCreateDirectoryResult.Type;
+
+export class ProjectCreateDirectoryError extends Schema.TaggedErrorClass<ProjectCreateDirectoryError>()(
+  "ProjectCreateDirectoryError",
   {
     cwd: Schema.optional(TrimmedNonEmptyString),
     relativePath: Schema.optional(TrimmedNonEmptyString),
@@ -354,7 +415,109 @@ export class ProjectWriteFileError extends Schema.TaggedErrorClass<ProjectWriteF
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to write workspace file '${props.relativePath}' in '${props.cwd}'.`,
+        (props.failure === "target_exists"
+          ? `Workspace path '${props.relativePath}' already exists.`
+          : props.failure === "protected_path"
+            ? `Workspace path '${props.relativePath}' is protected and cannot be created.`
+            : `Failed to create workspace folder '${props.relativePath}' in '${props.cwd}'.`),
+    } as any);
+  }
+}
+
+export const ProjectRenameEntryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  fromRelativePath: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH),
+  ),
+  toRelativePath: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH),
+  ),
+});
+export type ProjectRenameEntryInput = typeof ProjectRenameEntryInput.Type;
+
+export const ProjectRenameEntryResult = Schema.Struct({
+  fromRelativePath: TrimmedNonEmptyString,
+  toRelativePath: TrimmedNonEmptyString,
+});
+export type ProjectRenameEntryResult = typeof ProjectRenameEntryResult.Type;
+
+export class ProjectRenameEntryError extends Schema.TaggedErrorClass<ProjectRenameEntryError>()(
+  "ProjectRenameEntryError",
+  {
+    cwd: Schema.optional(TrimmedNonEmptyString),
+    relativePath: Schema.optional(TrimmedNonEmptyString),
+    fromRelativePath: Schema.optional(TrimmedNonEmptyString),
+    toRelativePath: Schema.optional(TrimmedNonEmptyString),
+    failure: Schema.optional(ProjectFileFailure),
+    resolvedPath: Schema.optional(TrimmedNonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    operation: Schema.optional(ProjectFileOperation),
+    operationPath: Schema.optional(TrimmedNonEmptyString),
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  // @effect-diagnostics-next-line overriddenSchemaConstructor:off
+  constructor(
+    props: ProjectFileFailureContext & {
+      readonly fromRelativePath: string;
+      readonly toRelativePath: string;
+    },
+  ) {
+    super({
+      ...props,
+      message:
+        decodedProjectErrorMessage(props) ??
+        (props.failure === "target_exists"
+          ? `Cannot rename to '${props.toRelativePath}' because it already exists.`
+          : props.failure === "not_found"
+            ? `Workspace path '${props.fromRelativePath}' was not found.`
+            : props.failure === "protected_path"
+              ? `Workspace path '${props.relativePath}' is protected and cannot be renamed.`
+              : `Failed to rename '${props.fromRelativePath}' to '${props.toRelativePath}' in '${props.cwd}'.`),
+    } as any);
+  }
+}
+
+export const ProjectDeleteEntryInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
+  recursive: Schema.optional(Schema.Boolean),
+});
+export type ProjectDeleteEntryInput = typeof ProjectDeleteEntryInput.Type;
+
+export const ProjectDeleteEntryResult = Schema.Struct({
+  relativePath: TrimmedNonEmptyString,
+});
+export type ProjectDeleteEntryResult = typeof ProjectDeleteEntryResult.Type;
+
+export class ProjectDeleteEntryError extends Schema.TaggedErrorClass<ProjectDeleteEntryError>()(
+  "ProjectDeleteEntryError",
+  {
+    cwd: Schema.optional(TrimmedNonEmptyString),
+    relativePath: Schema.optional(TrimmedNonEmptyString),
+    failure: Schema.optional(ProjectFileFailure),
+    resolvedPath: Schema.optional(TrimmedNonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    operation: Schema.optional(ProjectFileOperation),
+    operationPath: Schema.optional(TrimmedNonEmptyString),
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  // @effect-diagnostics-next-line overriddenSchemaConstructor:off
+  constructor(props: ProjectFileFailureContext) {
+    super({
+      ...props,
+      message:
+        decodedProjectErrorMessage(props) ??
+        (props.failure === "not_found"
+          ? `Workspace path '${props.relativePath}' was not found.`
+          : props.failure === "protected_path"
+            ? `Workspace path '${props.relativePath}' is protected and cannot be deleted.`
+            : props.failure === "directory_not_empty"
+              ? `Workspace folder '${props.relativePath}' is not empty.`
+              : `Failed to delete workspace path '${props.relativePath}' in '${props.cwd}'.`),
     } as any);
   }
 }

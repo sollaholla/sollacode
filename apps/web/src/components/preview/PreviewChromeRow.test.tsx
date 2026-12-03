@@ -45,4 +45,53 @@ describe("preview address bar", () => {
       'aria-label="Open in system browser"',
     );
   });
+
+  it("renders promoted DevEx actions with active states, recording control, and a small error dot", () => {
+    const markup = renderToStaticMarkup(
+      <PreviewChromeRow
+        url="http://localhost:3000/"
+        loading={false}
+        loadProgress={0}
+        canGoBack={false}
+        canGoForward={false}
+        refreshDisabled={false}
+        onBack={() => {}}
+        onForward={() => {}}
+        onRefresh={() => {}}
+        onSubmit={() => {}}
+        onPickElement={() => {}}
+        pickShortcutLabel="⇧⌘C"
+        onToggleDeviceToolbar={() => {}}
+        deviceToolbarActive
+        deviceToolbarShortcutLabel="⇧⌘E"
+        colorScheme="dark"
+        onCycleColorScheme={() => {}}
+        onToggleDiagnostics={() => {}}
+        diagnosticsOpen
+        diagnosticsErrorCount={120}
+        diagnosticsShortcutLabel="⌥⌘J"
+        onToggleDevTools={() => {}}
+        devToolsOpen
+        devToolsShortcutLabel="⌥⌘I"
+        onCapture={() => {}}
+        onRecord={() => {}}
+        recording
+      />,
+    );
+
+    expect(markup).toContain('aria-label="Annotate preview"');
+    expect(markup).toContain('aria-label="Hide device toolbar"');
+    expect(markup).toContain('aria-label="Color scheme: Dark"');
+    expect(markup).toContain('aria-label="Hide console and network (120 errors)"');
+    // A small dot, not a numbered badge over the icon; the count is in the label.
+    expect(markup).toMatch(
+      /<span data-preview-diagnostics-badge="true" class="[^"]*size-1\.5[^"]*"><\/span>/,
+    );
+    expect(markup).not.toContain(">99+<");
+    expect(markup).toContain('aria-label="Close DevTools"');
+    expect(markup).toContain('aria-label="Capture screenshot"');
+    expect(markup).toContain('aria-label="Stop recording"');
+    expect(markup).toContain("data-preview-recording-dot");
+    expect(markup).not.toContain("animate-status-pulse");
+  });
 });

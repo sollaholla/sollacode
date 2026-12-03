@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  ClientOrchestrationCommand as ClientOrchestrationCommandSchema,
   CommandId,
   type ClientOrchestrationCommand,
   MessageId,
@@ -12,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
@@ -23,6 +25,7 @@ import {
   normalizeDispatchCommand,
 } from "./Normalizer.ts";
 
+const decodeClientCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommandSchema);
 const clientCreatedAt = "2031-01-01T00:00:00.000Z";
 const serverReceivedAt = "2026-07-18T00:00:00.000Z";
 
@@ -147,6 +150,42 @@ describe("normalizeDispatchCommand image compatibility", () => {
       expect(attachment.mimeType).toBe("image/jpeg");
       expect(attachment.sizeBytes).toBe(bytes.byteLength);
       expect(Array.from(bytes.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+    }).pipe(Effect.provide(testLayer));
+  });
+});
+
+describe("normalizeDispatchCommand running-turn guard", () => {
+  it.effect("carries a client's running-turn guard through to the decider's command", () => {
+    // Dropped anywhere between the wire and the decider, the guard would turn
+    // "move this working chat" into "start this chat", stopped or not.
+    const testLayer = Layer.mergeAll(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-normalizer-guard-test-" }),
+      WorkspacePaths.layer,
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+
+    return Effect.gen(function* () {
+      const decoded = yield* decodeClientCommand({
+        type: "thread.turn.start",
+        commandId: "command-guarded",
+        threadId: "thread-guarded",
+        expectedActiveTurnId: "turn-running",
+        message: {
+          messageId: "message-guarded",
+          role: "user",
+          text: "Settings updated: another-model. Apply these settings immediately.",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        createdAt: clientCreatedAt,
+      });
+      const normalized = yield* normalizeDispatchCommand(
+        canonicalizeClientCommandTimestamps(decoded, serverReceivedAt),
+      );
+      expect(normalized).toMatchObject({
+        type: "thread.turn.start",
+        expectedActiveTurnId: "turn-running",
+      });
     }).pipe(Effect.provide(testLayer));
   });
 });

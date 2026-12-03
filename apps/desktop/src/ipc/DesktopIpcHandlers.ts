@@ -63,12 +63,24 @@ import { publishMenuBarStats } from "./methods/menuBar.ts";
 import {
   activateRemoteControlHost,
   captureRemoteControlFrame,
+  copyRemoteControlSelection,
   listRemoteControlCaptureSources,
   readRemoteControlPointerLock,
   resetRemoteControlInput,
   sendRemoteControlInput,
 } from "./methods/remoteControl.ts";
+import {
+  applyHostElevationResponse,
+  getHostElevationStatus,
+  installHostElevationEventForwarding,
+  installWindowsElevationService,
+  pollHostElevationPrompt,
+  resolvePasskeyVerification,
+  setPasskeyApprovalRequired,
+  uninstallWindowsElevationService,
+} from "./methods/hostElevation.ts";
 import { getWslState, setWslBackendEnabled, setWslDistro, setWslOnly } from "./methods/wsl.ts";
+import { getLaunchAtStartupState, setLaunchAtStartupEnabled } from "./methods/launchAtStartup.ts";
 import { relaunchForDatabaseCompaction } from "./methods/databaseCompaction.ts";
 import {
   completeDesktopPermissionsOnboarding,
@@ -81,6 +93,7 @@ import {
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* PreviewIpc.installPreviewEventForwarding();
+  yield* installHostElevationEventForwarding();
 
   yield* ipc.handleSync(getAppBranding);
   yield* ipc.handleSync(getWindowFullscreenState);
@@ -116,6 +129,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(setWslBackendEnabled);
   yield* ipc.handle(setWslDistro);
   yield* ipc.handle(setWslOnly);
+  yield* ipc.handle(getLaunchAtStartupState);
+  yield* ipc.handle(setLaunchAtStartupEnabled);
 
   yield* ipc.handle(getDesktopPermissions);
   yield* ipc.handle(requestDesktopPermission);
@@ -141,6 +156,14 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(sendRemoteControlInput);
   yield* ipc.handle(readRemoteControlPointerLock);
   yield* ipc.handle(resetRemoteControlInput);
+  yield* ipc.handle(copyRemoteControlSelection);
+  yield* ipc.handle(getHostElevationStatus);
+  yield* ipc.handle(installWindowsElevationService);
+  yield* ipc.handle(uninstallWindowsElevationService);
+  yield* ipc.handle(pollHostElevationPrompt);
+  yield* ipc.handle(applyHostElevationResponse);
+  yield* ipc.handle(setPasskeyApprovalRequired);
+  yield* ipc.handle(resolvePasskeyVerification);
   yield* ipc.handle(startFileDrag);
   yield* ipc.handle(publishMenuBarStats);
   yield* ipc.handle(setOrchestratorBubbleVisible);

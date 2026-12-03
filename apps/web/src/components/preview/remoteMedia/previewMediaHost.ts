@@ -155,6 +155,9 @@ export function createPreviewMediaHost(options: PreviewMediaHostOptions) {
         ...approval,
       }));
     }
+    if (state.savedLogins) {
+      body.savedLogins = state.savedLogins.map((login) => ({ ...login }));
+    }
     if (state.agentPointer) body.agentPointer = { ...state.agentPointer };
     entry.publisher.broadcast(PREVIEW_MEDIA_PAGE_STATE_KEY, body);
   };

@@ -70,6 +70,7 @@ import {
   type AgentCallWatchTarget,
 } from "./AgentCallLive.ts";
 import { AgentCalls, layer as AgentCallsLayer } from "./AgentCalls.ts";
+import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
 
 const at = (second: number) => `2026-10-28T12:00:${String(second).padStart(2, "0")}.000Z`;
 const threadId = ThreadId.make("thread-scout");
@@ -974,8 +975,14 @@ function fixture(
     readonly voice?: VmAgent["voice"];
     /** Whether an xAI key is saved, for Grok calls. */
     readonly xaiKey?: boolean;
+    /** The first GPT-Live request never answers: its caller's link dropped. */
+    readonly holdFirstLive?: boolean;
   } = {},
 ) {
+  let liveEntered!: () => void;
+  const firstLive = new Promise<void>((resolve) => {
+    liveEntered = resolve;
+  });
   /** Every upstream URL called, in order. */
   const urls: string[] = [];
   const requests: Array<{ session: { instructions: string; audio: unknown } }> = [];
@@ -1029,6 +1036,12 @@ function fixture(
       if (String(url).startsWith("https://api.x.ai/"))
         return Response.json({ value: "xai-ephemeral", expires_at: 1_800_000_000 });
       requests.push(await decodeFetchBody(init));
+      if (options.holdFirstLive && requests.length === 1) {
+        liveEntered();
+        return new Promise<Response>((_, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+        );
+      }
       return options.liveStatus
         ? new Response("upstream", { status: options.liveStatus })
         : Response.json({
@@ -1039,6 +1052,7 @@ function fixture(
     { preconnect: () => undefined },
   );
   const base = Layer.mergeAll(
+    Layer.mock(BackgroundPolicy)({ focusedThread: () => Effect.succeed(undefined) }),
     Layer.mock(ServerSettingsService)({ getSettings: Effect.succeed(settings) }),
     Layer.mock(ServerSecretStore)({
       get: (name) =>
@@ -1060,6 +1074,8 @@ function fixture(
   return {
     requests,
     urls,
+    /** Resolves once the first GPT-Live request (held by `holdFirstLive`) arrives. */
+    firstLive,
     dispatched,
     setThread: (next: Partial<AgentCallThreadView["thread"]>) => {
       thread = { ...thread, ...next };
@@ -1337,6 +1353,86 @@ it.effect("answering claims the call once and opens GPT-Live as the agent", () =
         Option.getOrUndefined(yield* calls.get(rung.call.callId))?.status,
         "ended",
       );
+    }).pipe(Effect.provide(f.layer(events)));
+  }).pipe(Effect.scoped);
+});
+
+it.effect("the device whose start answer was lost retries the same attempt and gets voice", () => {
+  const f = fixture();
+  return Effect.gen(function* () {
+    const events = yield* PubSub.unbounded<OrchestrationEvent>();
+    yield* Effect.gen(function* () {
+      const calls = yield* AgentCalls;
+      const live = yield* makeAgentCallLive;
+      const rung = yield* calls.ring({
+        vmAgentId,
+        reason: "question",
+        topic: "A question.",
+        key: "question:retry",
+      });
+      if (rung.status !== "ringing") return assert.fail(rung.status);
+      const callId = rung.call.callId;
+      yield* live.start({ callId, ...offer, attemptId: "attempt-1" }, "Sol's iPhone");
+      // The answer never reached the phone; it tries the same start again.
+      const retried = yield* live.start(
+        { callId, ...offer, attemptId: "attempt-1" },
+        "Sol's iPhone",
+      );
+      assert.strictEqual(retried.sdp, "answer");
+      assert.strictEqual(f.requests.length, 2);
+      assert.strictEqual(Option.getOrUndefined(yield* calls.get(callId))?.status, "active");
+      yield* live.heartbeat(retried.sessionId);
+
+      // Another attempt, or the same attempt from another device, is still refused.
+      for (const [attemptId, device] of [
+        ["attempt-2", "Sol's iPhone"],
+        ["attempt-1", "Office Mac"],
+      ] as const) {
+        const refused = yield* Effect.flip(live.start({ callId, ...offer, attemptId }, device));
+        assert.strictEqual(refused.status, 409);
+        assert.strictEqual(refused.detail, "Answered on Sol's iPhone");
+      }
+      const unkeyed = yield* Effect.flip(live.start({ callId, ...offer }, "Sol's iPhone"));
+      assert.strictEqual(unkeyed.status, 409);
+      assert.strictEqual(f.requests.length, 2);
+
+      // Once the call is over, the attempt reopens nothing.
+      yield* live.release(retried.sessionId);
+      const over = yield* Effect.flip(
+        live.start({ callId, ...offer, attemptId: "attempt-1" }, "Sol's iPhone"),
+      );
+      assert.strictEqual(over.status, 409);
+    }).pipe(Effect.provide(f.layer(events)));
+  }).pipe(Effect.scoped);
+});
+
+it.effect("a start cut off midway keeps the claim for the device's retry", () => {
+  const f = fixture({ holdFirstLive: true });
+  return Effect.gen(function* () {
+    const events = yield* PubSub.unbounded<OrchestrationEvent>();
+    yield* Effect.gen(function* () {
+      const calls = yield* AgentCalls;
+      const live = yield* makeAgentCallLive;
+      const rung = yield* calls.ring({
+        vmAgentId,
+        reason: "question",
+        topic: "A question.",
+        key: "question:cut",
+      });
+      if (rung.status !== "ringing") return assert.fail(rung.status);
+      const callId = rung.call.callId;
+      const first = yield* live
+        .start({ callId, ...offer, attemptId: "attempt-1" }, "Sol's iPhone")
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => f.firstLive);
+      // The phone's link dropped the request: the host's handler is interrupted.
+      yield* Fiber.interrupt(first);
+      assert.strictEqual(Option.getOrUndefined(yield* calls.get(callId))?.status, "active");
+      const retried = yield* live.start(
+        { callId, ...offer, attemptId: "attempt-1" },
+        "Sol's iPhone",
+      );
+      assert.strictEqual(retried.sdp, "answer");
     }).pipe(Effect.provide(f.layer(events)));
   }).pipe(Effect.scoped);
 });
@@ -1869,6 +1965,9 @@ it.effect("a new job on a busy chat starts at once in a side chat", () =>
       if (started?.type !== "thread.turn.start") return assert.fail("expected its turn");
       assert.strictEqual(started.threadId, fork.threadId);
       assert.include(started.message.text, "Book the flights.");
+      // "Start chats in Agent mode" is off unless the person turns it on.
+      assert.strictEqual(fork.interactionMode, "default");
+      assert.strictEqual(started.interactionMode, "default");
     }),
   ),
 );
@@ -2372,9 +2471,9 @@ it.effect("a call starts with a roster its voice and its device share", () => {
       );
       yield* live.start({ callId: placed.callId, ...offer }, "Office Mac");
       const roster = yield* live.roster(placed.callId);
+      // Only agents: the plain chat is never offered.
       assert.deepStrictEqual(roster.entries, [
         { name: "Gregg", threadId: greggThreadId, vmAgentId: gregg.vmAgentId },
-        { name: "Release notes", threadId: ThreadId.make("thread-release"), vmAgentId: null },
       ]);
       // The device holding the call teaches the voice who they are.
       const instructions = f.requests[0]?.session.instructions ?? "";
@@ -2390,7 +2489,7 @@ it.effect("a call starts with a roster its voice and its device share", () => {
   }).pipe(Effect.scoped);
 });
 
-it.effect("chats join under their own names; internal or missing ones are refused", () => {
+it.effect("agents join under their own names; plain, internal or missing chats are refused", () => {
   const f = fixture();
   return Effect.gen(function* () {
     const events = yield* PubSub.unbounded<OrchestrationEvent>();
@@ -2404,12 +2503,14 @@ it.effect("chats join under their own names; internal or missing ones are refuse
       const join = (id: string) =>
         live.addParticipant({ callId: placed.callId, threadId: ThreadId.make(id) });
       // An agent's main chat joins as the agent.
-      yield* join(greggThreadId);
-      const joined = yield* join("thread-release");
+      const joined = yield* join(greggThreadId);
       assert.deepStrictEqual(joined.participants, [
         { threadId: greggThreadId, title: "Gregg", vmAgentId: gregg.vmAgentId },
-        { threadId: ThreadId.make("thread-release"), title: "Release notes", vmAgentId: null },
       ]);
+      assert.strictEqual(
+        (yield* Effect.flip(join("thread-release"))).detail,
+        "Only agents can join a call.",
+      );
       assert.strictEqual(
         (yield* Effect.flip(join(threadId))).detail,
         "You're already talking to Scout.",
@@ -2426,10 +2527,7 @@ it.effect("chats join under their own names; internal or missing ones are refuse
         callId: placed.callId,
         threadId: greggThreadId,
       });
-      assert.deepStrictEqual(
-        left.participants?.map((entry) => entry.title),
-        ["Release notes"],
-      );
+      assert.deepStrictEqual(left.participants, []);
     }).pipe(Effect.provide(f.layer(events)));
   }).pipe(Effect.scoped);
 });

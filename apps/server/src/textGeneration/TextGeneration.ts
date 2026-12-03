@@ -16,6 +16,9 @@ import type { ProviderInstance } from "../provider/ProviderDriver.ts";
 import type { TextGenerationPolicy } from "./TextGenerationPolicy.ts";
 
 export const VOICE_TRANSCRIPT_CORRECTION_TIMEOUT_MS = 18_000;
+export const FOLLOW_UP_SUGGESTION_TIMEOUT_MS = 90_000;
+export const MESSAGE_SUMMARY_TIMEOUT_MS = 60_000;
+export const PROVIDER_HANDOFF_GENERATION_TIMEOUT_MS = 45_000;
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -118,6 +121,67 @@ export interface PlanRefreshGenerationResult {
   steps: ReadonlyArray<PlanRefreshStep>;
 }
 
+export interface FollowUpSuggestionGenerationInput {
+  cwd: string;
+  /** The end of the conversation, oldest first, already bounded by the caller. */
+  conversation: string;
+  /** Messages the person typed themselves, newest first. */
+  voiceSamples: ReadonlyArray<string>;
+  modelSelection: ModelSelection;
+}
+
+export interface FollowUpSuggestionGenerationResult {
+  /** Empty when no follow-up is clearly likely. */
+  suggestion: string;
+}
+
+export interface MessageSummaryGenerationInput {
+  cwd: string;
+  agentName: string;
+  message: string;
+  /** The longest the summary should be, in characters. */
+  maxChars: number;
+  modelSelection: ModelSelection;
+}
+
+export interface MessageSummaryGenerationResult {
+  /** Empty when the model could not keep it short. */
+  summary: string;
+}
+
+export interface ProviderHandoffGenerationInput {
+  cwd: string;
+  threadTitle: string;
+  branch: string | null;
+  interactionMode: string;
+  runtimeMode: string;
+  fromProvider: string;
+  fromModel: string;
+  toProvider: string;
+  toModel: string;
+  reason: string;
+  threadHistoryToolAvailable: boolean;
+  /** Opening user request and earlier asks omitted from the recent transcript. */
+  earlierRequests: string;
+  /** Bounded recent conversation transcript, oldest first. */
+  recentTranscript: string;
+  /** Current task checklist steps, when present. */
+  currentPlanSteps: ReadonlyArray<PlanRefreshStep>;
+  /** Active or implemented proposed plan markdown, when present. */
+  proposedPlanMarkdown?: string | undefined;
+  /** Recent file changes, checkpoints, tool outcomes, and running background tasks. */
+  workEvidence: string;
+  /** The incoming user request that triggered the provider switch, when present. */
+  incomingRequest: string;
+  /** Outgoing provider instance and model that will author the handoff prompt. */
+  modelSelection: ModelSelection;
+}
+
+export interface ProviderHandoffGenerationResult {
+  /** Empty when the model produced unusable or refusal output. */
+  handoffPrompt: string;
+}
+
 export interface VmAgentTaskPromptGenerationInput {
   cwd: string;
   agentName: string;
@@ -177,6 +241,21 @@ export class TextGeneration extends Context.Service<
     readonly generateVmAgentTaskPrompt: (
       input: VmAgentTaskPromptGenerationInput,
     ) => Effect.Effect<VmAgentTaskPromptGenerationResult, TextGenerationError>;
+
+    /** Draft the person's likely next message, in their voice, for the composer. */
+    readonly generateFollowUpSuggestion: (
+      input: FollowUpSuggestionGenerationInput,
+    ) => Effect.Effect<FollowUpSuggestionGenerationResult, TextGenerationError>;
+
+    /** Rewrite a long agent update as a short text message, for Spark. */
+    readonly generateMessageSummary: (
+      input: MessageSummaryGenerationInput,
+    ) => Effect.Effect<MessageSummaryGenerationResult, TextGenerationError>;
+
+    /** Author a seamless handoff briefing from the outgoing provider before switching providers. */
+    readonly generateProviderHandoff: (
+      input: ProviderHandoffGenerationInput,
+    ) => Effect.Effect<ProviderHandoffGenerationResult, TextGenerationError>;
   }
 >()("t3/textGeneration/TextGeneration") {}
 
@@ -190,7 +269,10 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "correctVoiceTranscript"
   | "generatePlanRefresh"
-  | "generateVmAgentTaskPrompt";
+  | "generateVmAgentTaskPrompt"
+  | "generateFollowUpSuggestion"
+  | "generateMessageSummary"
+  | "generateProviderHandoff";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -261,6 +343,57 @@ export const makeTextGenerationFromRegistry = (
     generateVmAgentTaskPrompt: (input) =>
       resolveInstance(registry, "generateVmAgentTaskPrompt", input.modelSelection.instanceId).pipe(
         Effect.flatMap((textGeneration) => textGeneration.generateVmAgentTaskPrompt(input)),
+      ),
+    generateFollowUpSuggestion: (input) =>
+      resolveInstance(registry, "generateFollowUpSuggestion", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((textGeneration) => textGeneration.generateFollowUpSuggestion(input)),
+        Effect.timeoutOption(Duration.millis(FOLLOW_UP_SUGGESTION_TIMEOUT_MS)),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateFollowUpSuggestion",
+                  detail: "Follow-up suggestion timed out.",
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
+      ),
+    generateMessageSummary: (input) =>
+      resolveInstance(registry, "generateMessageSummary", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((textGeneration) => textGeneration.generateMessageSummary(input)),
+        Effect.timeoutOption(Duration.millis(MESSAGE_SUMMARY_TIMEOUT_MS)),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateMessageSummary",
+                  detail: "Message summary timed out.",
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
+      ),
+    generateProviderHandoff: (input) =>
+      resolveInstance(registry, "generateProviderHandoff", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((textGeneration) => textGeneration.generateProviderHandoff(input)),
+        Effect.timeoutOption(Duration.millis(PROVIDER_HANDOFF_GENERATION_TIMEOUT_MS)),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateProviderHandoff",
+                  detail: "Provider handoff generation timed out.",
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
       ),
   });
 

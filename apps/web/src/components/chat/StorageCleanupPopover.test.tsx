@@ -9,6 +9,7 @@ import { StorageCleanupPopover } from "./StorageCleanupPopover";
 
 const mocks = vi.hoisted(() => ({
   start: vi.fn(),
+  askChats: vi.fn(),
   navigate: vi.fn(),
   environment: vi.fn(),
   project: vi.fn(),
@@ -25,8 +26,12 @@ vi.mock("~/state/entities", () => ({
   useProjects: () => [],
   useThreadShells: () => [],
 }));
-vi.mock("~/state/server", () => ({ serverEnvironment: { startStorageCleanup: {} } }));
-vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => mocks.start }));
+vi.mock("~/state/server", () => ({
+  serverEnvironment: { startStorageCleanup: "start", askChatsToCleanStorage: "ask" },
+}));
+vi.mock("~/state/use-atom-command", () => ({
+  useAtomCommand: (command: string) => (command === "ask" ? mocks.askChats : mocks.start),
+}));
 const environmentId = EnvironmentId.make("host");
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -45,7 +50,7 @@ beforeEach(async () => {
   mocks.environment.mockReturnValue({
     label: "MacBook",
     connection: { phase: "connected" },
-    serverConfig: { storageCleanupThreads: true },
+    serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
   });
   mocks.project.mockReturnValue({ id: "cleanup-project" });
   mocks.thread.mockReturnValue({ id: "cleanup-thread" });
@@ -55,6 +60,9 @@ beforeEach(async () => {
       AsyncResult.success({ projectId: "cleanup-project", threadId: "cleanup-thread" }),
     );
   mocks.navigate.mockReset().mockResolvedValue(undefined);
+  mocks.askChats
+    .mockReset()
+    .mockResolvedValue(AsyncResult.success({ requested: 3, skipped: 1, failed: 0 }));
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -88,6 +96,69 @@ it("opens a descriptive popup and only creates a cleanup thread after the action
     to: "/$environmentId/$threadId",
     params: { environmentId: "host", threadId: "cleanup-thread" },
   });
+});
+
+it("asks chats on the displayed host, collapses the popover, and reports the receipt on the chip", async () => {
+  await click(button("5.0 GB"));
+  expect(document.body.textContent).toContain("Asks active project chats on MacBook.");
+  await click(button("Ask project chats to clean up"));
+  expect(mocks.askChats).toHaveBeenCalledWith({
+    environmentId,
+    input: { commandId: expect.any(String) },
+  });
+  expect(button("3 asked").getAttribute("aria-expanded")).toBe("false");
+  expect(mocks.start).not.toHaveBeenCalled();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  await click(button("3 asked"));
+  expect(document.body.textContent).toContain("3 chats asked · 1 paused or waiting");
+});
+
+it("resets bulk request state and targets the new host when environmentId changes", async () => {
+  const remoteEnvironmentId = EnvironmentId.make("studio-pc");
+  mocks.askChats.mockResolvedValueOnce(
+    AsyncResult.success({ requested: 1, skipped: 0, failed: 1 }),
+  );
+  await click(button("5.0 GB"));
+  await click(button("Ask project chats to clean up"));
+  expect(mocks.askChats).toHaveBeenLastCalledWith({
+    environmentId,
+    input: { commandId: expect.any(String) },
+  });
+  const firstCommandId = mocks.askChats.mock.calls[0]![0].input.commandId;
+
+  mocks.environment.mockReturnValue({
+    label: "Studio PC",
+    connection: { phase: "connected" },
+    serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+  });
+  await act(async () =>
+    root.render(
+      <StorageCleanupPopover
+        environmentId={remoteEnvironmentId}
+        storage={{ freeBytes: 93e9, totalBytes: 1e12 }}
+      />,
+    ),
+  );
+  await click(button("93 GB"));
+  expect(document.body.textContent).toContain("Asks active project chats on Studio PC.");
+  await click(button("Ask project chats to clean up"));
+  expect(mocks.askChats).toHaveBeenLastCalledWith({
+    environmentId: remoteEnvironmentId,
+    input: { commandId: expect.any(String) },
+  });
+  expect(mocks.askChats.mock.calls[1]![0].input.commandId).not.toBe(firstCommandId);
+});
+
+it("retries a partial delivery under the same cleanup operation", async () => {
+  mocks.askChats.mockResolvedValueOnce(
+    AsyncResult.success({ requested: 2, skipped: 0, failed: 1 }),
+  );
+  await click(button("5.0 GB"));
+  await click(button("Ask project chats to clean up"));
+  await click(button("Review cleanup"));
+  await click(button("Retry cleanup requests"));
+  expect(mocks.askChats).toHaveBeenCalledTimes(2);
+  expect(mocks.askChats.mock.calls[0]).toEqual(mocks.askChats.mock.calls[1]);
 });
 it("blocks repeated taps even if the popup is closed and reopened while creation is pending", async () => {
   let finish!: (value: ReturnType<typeof AsyncResult.success>) => void;

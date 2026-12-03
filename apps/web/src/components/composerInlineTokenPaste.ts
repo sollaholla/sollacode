@@ -1,4 +1,5 @@
 import { collectComposerInlineTokens } from "@t3tools/shared/composerInlineTokens";
+import type { ComposerReference } from "@t3tools/shared/composerReferences";
 import {
   $createLineBreakNode,
   $createTextNode,
@@ -12,7 +13,15 @@ import {
 } from "lexical";
 
 interface ComposerInlineTokenPasteOptions {
-  createMentionNode: (path: string) => LexicalNode;
+  /** The chat mention for clipboard text that is exactly one known chat id. */
+  resolvePastedChatLink?: (text: string) => string | null;
+  createMentionNode: (token: {
+    readonly path: string;
+    readonly source: string;
+    readonly reference?: ComposerReference | undefined;
+    readonly toolMention?: true | undefined;
+    readonly label?: string | undefined;
+  }) => LexicalNode;
   getExpandedAbsoluteOffsetForPoint: (node: LexicalNode, pointOffset: number) => number;
 }
 
@@ -29,15 +38,16 @@ export function registerComposerInlineTokenPaste(
       if (event.clipboardData.files.length > 0) {
         return false;
       }
-      const text = event.clipboardData.getData("text/plain");
+      const plain = event.clipboardData.getData("text/plain");
+      const text = options.resolvePastedChatLink?.(plain) ?? plain;
       if (text.length === 0) {
         return false;
       }
       // Token grammar requires trailing whitespace; a virtual newline lets a
       // mention at the very end of the pasted text still parse.
-      const mentions = collectComposerInlineTokens(`${text}\n`).filter(
-        (token) => token.type === "mention" && token.end <= text.length,
-      );
+      const mentions = collectComposerInlineTokens(`${text}\n`, {
+        includeSollaToolMentions: true,
+      }).filter((token) => token.type === "mention" && token.end <= text.length);
       if (mentions.length === 0) {
         return false;
       }
@@ -84,7 +94,15 @@ export function registerComposerInlineTokenPaste(
         if (mention.start > cursor) {
           appendText(text.slice(cursor, mention.start));
         }
-        nodes.push(options.createMentionNode(mention.value));
+        nodes.push(
+          options.createMentionNode({
+            path: mention.value,
+            source: mention.source,
+            toolMention: mention.type === "mention" ? mention.toolMention : undefined,
+            reference: mention.type === "mention" ? mention.reference : undefined,
+            label: mention.type === "mention" ? mention.label : undefined,
+          }),
+        );
         cursor = mention.end;
       }
       if (cursor < text.length) {

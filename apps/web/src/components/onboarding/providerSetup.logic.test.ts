@@ -12,6 +12,7 @@ import {
   deriveProviderSetupNeed,
   deriveProviderSetupOptions,
   describeProviderSetupDetection,
+  providerSetupDetectedAccount,
 } from "./providerSetup.logic";
 
 const codex = ProviderDriverKind.make("codex");
@@ -78,6 +79,12 @@ describe("provider setup", () => {
         option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),
       ),
     ).toBe("Signed in as a@b.c");
+    expect(
+      providerSetupDetectedAccount(
+        option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),
+      ),
+    ).toBe("a@b.c");
+    expect(providerSetupDetectedAccount(option(grok, [pending(grok)]))).toBeNull();
   });
 
   it("writes only the providers whose on/off state changes", () => {
@@ -117,6 +124,7 @@ describe("provider setup", () => {
               canUpdate: false,
               installCommand: "npm i -g @openai/codex",
               canInstall: true,
+              uninstall: null,
               checkedAt: null,
               message: null,
             },

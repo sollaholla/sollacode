@@ -41,6 +41,12 @@ export const T3ProjectFileScript = Schema.Struct({
         "When true, the script runs automatically after a worktree is created for a new thread.",
     }),
   ),
+  checkBeforeDone: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "When true, this is the project's check: the agent runs it before finishing a turn that edited files, and keeps working while it fails.",
+    }),
+  ),
   previewUrl: Schema.optionalKey(
     trimmedNonEmpty({
       description:

@@ -27,6 +27,7 @@ import {
   resolveProviderRefreshDelay,
   stabilizeProviderSnapshot,
 } from "./makeManagedServerProvider.ts";
+import type { ServerProviderShape } from "./Services/ServerProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
@@ -57,6 +58,7 @@ const maintenanceCapabilities = {
     lockKey: "npm-global",
   },
   install: null,
+  uninstall: null,
 } as const;
 
 const initialSnapshot: ServerProvider = {
@@ -320,6 +322,89 @@ describe("makeManagedServerProvider", () => {
       assert.isFalse(
         providerUsageIsDrifting(usageProvider({ auth: { status: "unauthenticated" } }), nowMs),
       );
+      assert.isFalse(
+        providerUsageIsDrifting(
+          usageProvider({
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: undefined,
+          }),
+          nowMs,
+        ),
+      );
+    });
+
+    it("chases an installed provider whose auth+usage probe transiently errored on startup", () => {
+      assert.isTrue(
+        providerUsageIsDrifting(
+          usageProvider({
+            installed: true,
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: { state: "error", message: "Timed out." },
+          }),
+          nowMs,
+        ),
+      );
+      assert.isFalse(
+        providerUsageIsDrifting(
+          usageProvider({
+            installed: false,
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: { state: "error", message: "Timed out." },
+          }),
+          nowMs,
+        ),
+      );
+    });
+
+    it("chases an installed provider whose CLI health probe transiently errored on startup", () => {
+      assert.isTrue(
+        providerUsageIsDrifting(
+          usageProvider({
+            installed: true,
+            status: "error",
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: undefined,
+            message:
+              "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+          }),
+          nowMs,
+        ),
+      );
+      assert.isFalse(
+        providerUsageIsDrifting(
+          usageProvider({
+            installed: false,
+            status: "error",
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: undefined,
+          }),
+          nowMs,
+        ),
+      );
+      assert.isFalse(
+        providerUsageIsDrifting(
+          usageProvider({
+            installed: true,
+            status: "error",
+            availability: "unavailable",
+            auth: { status: "unknown" },
+            accountUsage: undefined,
+            accountUsageReportedAt: undefined,
+            accountUsageStatus: undefined,
+          }),
+          nowMs,
+        ),
+      );
     });
 
     it("treats an unparseable timestamp as no evidence of freshness", () => {
@@ -384,6 +469,95 @@ describe("makeManagedServerProvider", () => {
           assert.strictEqual(yield* Ref.get(checkCalls), 1);
         }),
       ).pipe(Effect.provide(AlwaysRunTestLayer)),
+  );
+
+  it.effect("lays the host's current uninstall plan over every probe and enrichment", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // The capabilities an instance is created with say how the CLI stood
+        // then. Probes and enrichment build their advisory from those, so the
+        // plan clients see is re-read from the host and laid over both.
+        const npm = {
+          command: "npm uninstall -g --prefix /opt/tools @openai/codex",
+          executable: "npm",
+          args: ["uninstall", "-g", "--prefix", "/opt/tools", "@openai/codex"],
+          lockKey: "npm-global",
+        };
+        const onHost = yield* Ref.make<"missing" | "npm">("missing");
+        const capabilities: ServerProviderShape["maintenanceCapabilities"] = {
+          ...maintenanceCapabilities,
+          refresh: Ref.get(onHost).pipe(
+            Effect.map((state) => ({
+              ...maintenanceCapabilities,
+              uninstall: state === "npm" ? { kind: "command" as const, action: npm } : null,
+            })),
+          ),
+        };
+        const staleAdvisory = {
+          status: "unknown" as const,
+          currentVersion: null,
+          latestVersion: null,
+          updateCommand: null,
+          canUpdate: false,
+          installCommand: null,
+          canInstall: false,
+          // What the creation-time capabilities would have said.
+          uninstall: null,
+          checkedAt: null,
+          message: null,
+        };
+        const enrich = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          maintenanceCapabilities: capabilities,
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, versionAdvisory: staleAdvisory }),
+          enrichSnapshot: ({ snapshot, publishSnapshot }) =>
+            Deferred.await(enrich).pipe(
+              Effect.andThen(
+                publishSnapshot({
+                  ...snapshot,
+                  versionAdvisory: { ...staleAdvisory, latestVersion: "9.9.9" },
+                }),
+              ),
+            ),
+          refreshOnCreate: false,
+          refreshInterval: "1 hour",
+        });
+        const plan = Effect.map(
+          provider.getSnapshot,
+          (snapshot) => snapshot.versionAdvisory?.uninstall ?? null,
+        );
+
+        yield* provider.refresh;
+        assert.isNull(yield* plan);
+
+        // Installed while the instance runs: the next probe says so.
+        yield* Ref.set(onHost, "npm");
+        yield* provider.refresh;
+        const expected = { kind: "command" as const, command: npm.command, paths: [] };
+        assert.deepStrictEqual(yield* plan, expected);
+
+        // Enrichment rebuilt the advisory from the stale capabilities; the
+        // plan survives it.
+        const enriched = yield* Stream.take(provider.streamChanges, 1).pipe(
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(enrich, undefined);
+        const [published] = Array.from(yield* Fiber.join(enriched));
+        assert.strictEqual(published?.versionAdvisory?.latestVersion, "9.9.9");
+        assert.deepStrictEqual(published?.versionAdvisory?.uninstall, expected);
+
+        // Removed: nothing claims it can still be uninstalled.
+        yield* Ref.set(onHost, "missing");
+        yield* provider.refresh;
+        assert.isNull(yield* plan);
+      }),
+    ).pipe(Effect.provide(AlwaysRunTestLayer)),
   );
 
   it.effect("skips periodic provider refreshes without foreground provider-status demand", () =>

@@ -61,3 +61,15 @@ export const isOrchestratorThreadId = (threadId: string): boolean =>
 
 export const isOrchestratorProjectId = (projectId: string): boolean =>
   projectId === ORCHESTRATOR_PROJECT_ID;
+
+/**
+ * Built-in workspace backing "No project" quick chats. Like the orchestrator
+ * project, `projection_threads.project_id` is NOT NULL, so quick chats live
+ * under one dedicated non-removable project rooted in a clean directory under
+ * Solla home without cluttering user project lists or git controls.
+ */
+export const QUICK_CHAT_PROJECT_ID: ProjectId = ProjectId.make("solla-quick-chat");
+export const QUICK_CHAT_PROJECT_NAME = "No project";
+
+export const isQuickChatProjectId = (projectId: string): boolean =>
+  projectId === QUICK_CHAT_PROJECT_ID;

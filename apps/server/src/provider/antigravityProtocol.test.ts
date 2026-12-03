@@ -323,11 +323,17 @@ describe("buildAntigravityStreamArgs", () => {
       agent: "reviewer",
       conversationId: "abc",
       skipPermissions: true,
+      disableSlashCommands: true,
+      jsonSchema: '{"type":"object"}',
+      logFile: "/dev/stderr",
       addDirs: ["/w/a", "/w/b"],
     });
     NodeAssert.equal(args[args.length - 1], "-p=");
     NodeAssert.equal(args.indexOf("--model") < args.length - 1, true);
     NodeAssert.equal(args.includes("--dangerously-skip-permissions"), true);
+    NodeAssert.equal(args.includes("--disable-slash-commands"), true);
+    NodeAssert.equal(args[args.indexOf("--json-schema") + 1], '{"type":"object"}');
+    NodeAssert.equal(args[args.indexOf("--log-file") + 1], "/dev/stderr");
     NodeAssert.equal(args.filter((arg) => arg === "--add-dir").length, 2);
     NodeAssert.equal(args[args.indexOf("--conversation") + 1], "abc");
   });

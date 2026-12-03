@@ -25,6 +25,9 @@ describe("durable action approvals", () => {
     expect(actionApprovalAnswerFromUnknown({ t3_action_approval: "Approve" })).toEqual({
       status: "approved",
     });
+    expect(actionApprovalAnswerFromUnknown({ t3_action_approval: "Deny" })).toEqual({
+      status: "cancelled",
+    });
     expect(
       actionApprovalAnswerFromUnknown({
         t3_action_approval: "Use the work account instead.",

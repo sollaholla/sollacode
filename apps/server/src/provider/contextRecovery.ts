@@ -58,9 +58,9 @@ const REASON_PREAMBLE: Record<ContextRecoveryReason, string> = {
  */
 const REASON_CLOSING: Record<ContextRecoveryReason, string> = {
   compaction:
-    "Prefer querying it over guessing, asking the user to repeat themselves, or assuming work was never done.",
+    'Prefer querying it over guessing, asking the user to repeat themselves, or assuming work was never done. Before you call the work finished, check that the summary still holds everything the user asked for, from the request that started the thread to the latest addition; where it is vague, read the user\'s messages (roles ["user"]) instead of stopping at the newest one.',
   "provider-handoff":
-    "Read that history before you treat any task as finished or any instruction as satisfied: the digest cannot tell you what was left undone, and the messages it omitted are where that usually lives. Verify the current state yourself rather than trusting the summary, and treat anything the user asked for earlier as still owed unless the record shows it delivered.",
+    'Before you act, rebuild the whole job rather than only the newest message: read the request that opened the thread and every later request (the digest lists the ones its excerpt left out; query roles ["user"], order "asc" for any it could not list), and the replies around them to see what was delivered. The digest cannot tell you what was left undone, and the messages it omitted are where that usually lives. Treat every ask, correction, constraint and preference as still owed unless the record shows it delivered, and verify the current state yourself rather than trusting the summary. Then do the current request in that light, and when it is done, carry on with whatever else is still owed instead of stopping; stop only when every ask is delivered or one genuinely needs the user.',
 };
 
 /**
@@ -74,12 +74,12 @@ const REASON_CLOSING: Record<ContextRecoveryReason, string> = {
  * possible.
  */
 const HANDOFF_CLOSING_WITHOUT_TOOL =
-  "Do not ask the user to paste, repeat, or summarize earlier context, and do not report yourself blocked while the workspace can still be inspected. The digest cannot tell you what was left undone, so verify the current state yourself from the files, git history, and tests. Treat anything the user asked for earlier as still owed unless that evidence shows it delivered; if one concrete decision is genuinely undeterminable, ask exactly that question instead of stopping.";
+  "Do not ask the user to paste, repeat, or summarize earlier context, and do not report yourself blocked while the workspace can still be inspected. Rebuild the whole job first: the request that opened the thread and every later request the digest lists, not only the newest one. The digest cannot tell you what was left undone, so verify the current state yourself from the files, git history, and tests. Treat anything the user asked for earlier as still owed unless that evidence shows it delivered, and when the current request is done, carry on with what is still owed instead of stopping; if one concrete decision is genuinely undeterminable, ask exactly that question instead of stopping.";
 
 const HISTORY_TOOL_LINE = `The complete thread history is still stored and searchable — call the \`${CONTEXT_RECOVERY_TOOL_NAME}\` tool to read any earlier message, tool call, or decision verbatim.`;
 
 const WORKSPACE_ONLY_HISTORY_LINE =
-  "The complete thread history is still stored on the environment host, but this runtime does not expose a tool to read it. The workspace is the record you can inspect, so read the files the digest names, check git log/status/diff, and run the focused tests.";
+  "The complete thread history is still stored on the environment host; if your prompt includes the `[Solla host tools]` client you can query it via `thread_history_query`, otherwise this runtime does not expose a native tool to read it. The workspace is the record you can inspect, so read the files the digest names, check git log/status/diff, and run the focused tests.";
 
 const STALE_FAILURE_LINE_WITH_TOOL =
   "Earlier reports of missing tools, rejected credentials, or unavailable integrations describe that earlier session. Check the tools exposed in this session and make a fresh read-only call before treating an old failure as a current blocker. If the call fails, report the current error; do not assume access either way from the digest.";

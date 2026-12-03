@@ -6,6 +6,8 @@ const APP_SLASH_COMMAND_NAMES: ReadonlySet<string> = new Set([
   "plan",
   "default",
   "refresh-plan",
+  "action",
+  "noslop",
 ]);
 
 const LEADING_SLASH_COMMAND_PATTERN = /^(\s*)\/([^\s/]+)(?=\s|$)/u;

@@ -45,6 +45,26 @@ function BoundHostedBrowserWebview(props: {
 }) {
   const { hostSize, profileShell, runtimeTabId, snapshot, syncGeneration, threadRef, zoomFactor } =
     props;
+  // The desktop acts on control changes it cannot see from the page: a
+  // takeover (from this window, a phone or a browser) cancels agent actions
+  // already queued for the tab, and agent control returns the keyboard to the
+  // app. Mount reports it once too, after a reload or reconnect.
+  const controller = snapshot.controller ?? null;
+  useEffect(() => {
+    void window.desktopBridge?.preview
+      ?.setTabController?.(runtimeTabId, controller)
+      .catch(() => undefined);
+  }, [controller, runtimeTabId]);
+  // Forget the tab only when its guest goes away. Clearing on every change
+  // could land after the next value over IPC and erase a takeover.
+  useEffect(
+    () => () => {
+      void window.desktopBridge?.preview
+        ?.setTabController?.(runtimeTabId, null)
+        .catch(() => undefined);
+    },
+    [runtimeTabId],
+  );
   const profileBindingRef = useRef(resolveHostedBrowserProfileBinding(null, profileShell));
   profileBindingRef.current = resolveHostedBrowserProfileBinding(
     profileBindingRef.current,

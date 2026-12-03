@@ -1,10 +1,17 @@
 import { expect, it } from "@effect/vitest";
 import { describe } from "vite-plus/test";
 
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+
 import {
   assetCacheControlForUrl,
+  assetFileEtag,
   assetResponseHeaders,
+  assetThumbnailEtag,
+  assetThumbnailSize,
   artifactResponseHeaders,
+  heldAssetEtag,
   isLoopbackHostname,
   MUTABLE_ASSET_CACHE_CONTROL,
   REVISIONED_ASSET_CACHE_CONTROL,
@@ -101,6 +108,33 @@ describe("assetResponseHeaders", () => {
   });
 });
 
+describe("asset tags", () => {
+  const fileEtag = assetFileEtag({
+    size: 1_433_867n as never,
+    mtime: Option.some(DateTime.toDate(DateTime.makeUnsafe(1_794_279_600_000))),
+  });
+
+  it("tags a file by size and modification time, and its thumbnail apart from it", () => {
+    expect(fileEtag).toBe('W/"15e10b-1a1c365ef80"');
+    expect(assetThumbnailEtag(fileEtag)).toBe('W/"15e10b-1a1c365ef80-t320"');
+    expect(assetThumbnailEtag(fileEtag, 1024)).toBe('W/"15e10b-1a1c365ef80-t1024"');
+  });
+
+  it("recognises the tag a client already holds", () => {
+    const thumbnailEtag = assetThumbnailEtag(fileEtag);
+    expect(heldAssetEtag(undefined, [fileEtag])).toBeNull();
+    expect(heldAssetEtag(fileEtag, [fileEtag])).toBe(fileEtag);
+    // Proxies and browsers drop or add the weak prefix, and send lists.
+    expect(heldAssetEtag('"15e10b-1a1c365ef80"', [fileEtag])).toBe(fileEtag);
+    expect(heldAssetEtag(`"other", ${thumbnailEtag}`, [thumbnailEtag, fileEtag])).toBe(
+      thumbnailEtag,
+    );
+    // A thumbnail is not the file: holding one says nothing about the other.
+    expect(heldAssetEtag(thumbnailEtag, [fileEtag])).toBeNull();
+    expect(heldAssetEtag("*", [fileEtag])).toBe(fileEtag);
+  });
+});
+
 describe("wantsAssetThumbnail", () => {
   const file = { kind: "file", path: "/repo/shot.png" } as const;
   const thumbnailUrl = new URL(
@@ -112,6 +146,22 @@ describe("wantsAssetThumbnail", () => {
     expect(wantsAssetThumbnail(new URL("http://remote.test/api/assets/t/shot.png"), file)).toBe(
       false,
     );
+  });
+
+  it("reads the size a link asks for from a fixed list", () => {
+    const sized = (value: string) =>
+      assetThumbnailSize(new URL(`http://remote.test/api/assets/t/shot.png?thumbnail=${value}`));
+    expect(sized("1")).toBe(320);
+    expect(sized("640")).toBe(640);
+    expect(sized("1024")).toBe(1024);
+    expect(sized("2048")).toBe(2048);
+    // Anything else is the original, as an older server would send.
+    expect(sized("2000")).toBeNull();
+    expect(sized("0")).toBeNull();
+    expect(assetThumbnailSize(new URL("http://remote.test/api/assets/t/shot.png"))).toBeNull();
+    expect(
+      wantsAssetThumbnail(new URL("http://remote.test/api/assets/t/shot.png?thumbnail=640"), file),
+    ).toBe(true);
   });
 
   it("never resizes artifacts or bytes made in memory", () => {

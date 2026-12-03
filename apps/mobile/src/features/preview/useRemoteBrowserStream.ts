@@ -92,6 +92,7 @@ export function useRemoteBrowserStream(options: {
                         ...held,
                         ...nextState,
                         pendingDownloadApprovals: nextState.pendingDownloadApprovals,
+                        savedLogins: nextState.savedLogins,
                         agentPointer: nextState.agentPointer,
                       },
                 );
@@ -108,6 +109,7 @@ export function useRemoteBrowserStream(options: {
                   loading: nextState?.loading ?? false,
                   capturedAt: new Date().toISOString(),
                   pendingDownloadApprovals: nextState?.pendingDownloadApprovals,
+                  savedLogins: nextState?.savedLogins,
                   agentPointer: nextState?.agentPointer,
                   screenshot: {
                     mimeType: "image/jpeg",

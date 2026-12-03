@@ -1,16 +1,28 @@
+import { isClaudeNoResponseLine } from "@t3tools/shared/resumePrompt";
 import { parseCredentialRequest, type CredentialRequest } from "@t3tools/shared/credentialRequest";
+import {
+  parseContactChangeRequest,
+  type ContactChangeRequest,
+} from "@t3tools/shared/contactChangeRequest";
+import {
+  parseResponseApprovalPrompt,
+  type ResponseApprovalPrompt,
+} from "@t3tools/shared/responseApprovalPrompt";
 import {
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   isPausedProviderFailureActivity,
   isProviderInterruptionErrorActivity,
+  withoutRedundantAutoAnswerResolutions,
 } from "@t3tools/client-runtime/state/thread-activity";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
   ApprovalRequestId,
   isToolLifecycleItemType,
   type OrchestrationLatestTurn,
   type OrchestrationThreadActivity,
   ProviderDriverKind,
+  SHIP_IT_CTA_ACTIVITY_KIND,
   type ToolLifecycleItemType,
   type UserInputQuestion,
   type ThreadId,
@@ -19,15 +31,18 @@ import {
 import {
   inlineToolImageDataUrl,
   previewSnapshotImage,
+  toolResultImageAttachmentId,
   isWorkspaceImagePreviewPath,
   readImageToolOutputPath,
 } from "@t3tools/shared/filePreview";
 import {
   MESSAGE_DELIVERED_ACTIVITY_KIND,
   QUEUED_MESSAGES_PROMOTED_ACTIVITY_KIND,
+  QUEUED_MESSAGE_STEERED_ACTIVITY_KIND,
+  QUEUED_MESSAGE_STEER_RETURNED_ACTIVITY_KIND,
 } from "./messageDelivery";
 import { normalizeEmbeddedWindowsAbsolutePath } from "@t3tools/shared/path";
-import { normalizeOpenCodeToolPayload } from "@t3tools/shared/toolActivity";
+import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
 import {
   newestProposedPlan,
   proposedPlanStatus,
@@ -35,7 +50,21 @@ import {
   type ProposedPlanStatus,
 } from "@t3tools/shared/proposedPlans";
 import { selectCurrentTaskList, TASK_LIST_ACTIVITY_KIND } from "@t3tools/shared/taskLists";
+import { MESSAGE_ERASED_ACTIVITY_KIND } from "@t3tools/shared/messageErase";
+import {
+  parseSollaToolUpdateActivity,
+  SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+  type ParsedSollaToolUpdate,
+} from "@t3tools/shared/sollaToolUpdate";
+import {
+  mergeSollaToolSentMessages,
+  recognizeSollaToolCall,
+  sollaToolSentMessage,
+  type SollaToolCall,
+  type SollaToolSentMessage,
+} from "@t3tools/shared/sollaToolCall";
 import { TURN_USAGE_ACTIVITY_KIND } from "@t3tools/shared/turnUsage";
+import { extractToolChangeDiff, type ToolChangeDiffSummary } from "./lib/toolChangeDiff";
 
 import type {
   ChatMessage,
@@ -114,9 +143,25 @@ export interface WorkLogEntry {
   turnId?: TurnId | null;
   label: string;
   detail?: string;
+  /**
+   * Everything the tool printed that this device holds, when that is more
+   * than `detail` (which the server stores cut short). Shown when the row is
+   * opened.
+   */
+  fullOutput?: string;
+  /** True when the server persists fuller content loadable on demand via HTTP. */
+  hasFullOutput?: boolean;
+  /** Activity id carrying the off-band full output when merged frames differ in id. */
+  fullOutputSourceActivityId?: string;
+  /** Preferred display format for the activity's output. */
+  outputFormat?: "markdown" | "plain";
+  /** The newest lines from a command that is still running. */
+  liveOutput?: string;
   command?: string;
   rawCommand?: string;
   changedFiles?: ReadonlyArray<string>;
+  /** Extracted or synthesized per-file unified diff for file-editing tool calls. */
+  fileChangeDiff?: ToolChangeDiffSummary;
   tone: "thinking" | "tool" | "info" | "error";
   toolTitle?: string;
   toolData?: unknown;
@@ -135,14 +180,25 @@ export interface WorkLogEntry {
    * behind `readImagePath`, and this copy is then the only one left.
    */
   readImageInlineSrc?: string;
+  /** The image the tool returned, stored by the host as an attachment (0.1.852+). */
+  readImageAttachmentId?: string;
   /** The page a `preview_snapshot` call captured, as a `data:` URL (rows saved before 0.1.708). */
   snapshotImageSrc?: string;
   /** The attachment the server stored a `preview_snapshot` call's page in. */
   snapshotAttachmentId?: string;
   /** From runtime item / task payload `status` when present (e.g. tool.updated). */
   toolLifecycleStatus?: WorkLogToolLifecycleStatus;
+  pausedForQueuedMessage?: true;
   /** Originating orchestration activity kind (e.g. `user-input.requested`) for row chrome. */
   sourceActivityKind?: OrchestrationThreadActivity["kind"];
+  /** A thought that is the model's own working: drawn folded to one line. */
+  folded?: boolean;
+  /** Parsed Solla MCP tool delta notice delivered to the provider session. */
+  sollaToolUpdate?: ParsedSollaToolUpdate;
+  /** A call to one of Solla's own MCP tools, drawn with its own icon and sentence. */
+  sollaTool?: SollaToolCall;
+  /** Structured message/task sent to another chat, rendered cleanly with a navigation button. */
+  sollaMessage?: SollaToolSentMessage;
   tokenOptimizer?: {
     readonly model?: string;
     readonly compressedChars: number;
@@ -198,6 +254,10 @@ export interface PendingUserInput {
   turnId: TurnId | null;
   /** Set when an agent asked the person to sign in: the card collects it instead. */
   credentialRequest?: CredentialRequest;
+  /** Set when an agent recommended adding or updating a contact in Contacts. */
+  contactChangeRequest?: ContactChangeRequest;
+  /** Set when a settled response asked the person a question needing approval/reply. */
+  responseApproval?: ResponseApprovalPrompt;
 }
 
 /**
@@ -575,9 +635,6 @@ function parseUserInputQuestions(
           };
         })
         .filter((option): option is UserInputQuestion["options"][number] => option !== null);
-      if (options.length === 0) {
-        return null;
-      }
       return {
         id: question.id,
         header: question.header,
@@ -590,19 +647,23 @@ function parseUserInputQuestions(
   return parsed.length > 0 ? parsed : null;
 }
 
+/**
+ * Questions still waiting on the person, oldest first.
+ *
+ * A question outlives the turn that asked it: after a restart, an interrupt or
+ * a follow-up message, the provider callback is gone, but the server delivers
+ * the answer as the person's next message (ProviderCommandReactor's
+ * deliverUnroutableUserInputAnswers). So every unresolved question stays
+ * answerable, matching the sidebar's "Input" state and the phone. Hiding the
+ * ones from earlier turns left a thread marked as asking with nowhere to answer.
+ */
 export function derivePendingUserInputs(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
   /**
-   * The turn currently in play. A request raised by an *earlier* turn cannot
-   * be answered any more — sending a follow-up instead of filling the form
-   * ends the turn that was waiting, and the provider callback goes with it —
-   * but nothing emitted `user-input.resolved` for it, so the form stayed on
-   * screen looking live and swallowed answers that could never be delivered.
-   *
-   * Optional: callers without a turn to compare against keep the old
-   * behaviour rather than silently dropping every open request.
+   * The turn in play. Its questions come first: the agent is waiting on them,
+   * and answering an older one starts a new message that could end that wait.
    */
-  latestTurnId?: TurnId,
+  currentTurnId?: TurnId | null,
 ): PendingUserInput[] {
   const openByRequestId = new Map<ApprovalRequestId, PendingUserInput>();
   const ordered = activities
@@ -631,12 +692,16 @@ export function derivePendingUserInputs(
         continue;
       }
       const credentialRequest = parseCredentialRequest(payload);
+      const contactChangeRequest = parseContactChangeRequest(payload);
+      const responseApproval = parseResponseApprovalPrompt(payload);
       openByRequestId.set(requestId, {
         requestId,
         createdAt: activity.createdAt,
         questions,
         turnId: activity.turnId ?? null,
         ...(credentialRequest ? { credentialRequest } : {}),
+        ...(contactChangeRequest ? { contactChangeRequest } : {}),
+        ...(responseApproval ? { responseApproval } : {}),
       });
       continue;
     }
@@ -655,15 +720,13 @@ export function derivePendingUserInputs(
     }
   }
 
-  return [...openByRequestId.values()]
-    .filter(
-      (pending) =>
-        // No turn to compare against, or the request carried none of its own:
-        // keep it. Only a request demonstrably belonging to a finished turn is
-        // dropped.
-        latestTurnId === undefined || pending.turnId === null || pending.turnId === latestTurnId,
-    )
-    .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const isCurrent = (pending: PendingUserInput) =>
+    currentTurnId != null && pending.turnId === currentTurnId;
+  return [...openByRequestId.values()].toSorted(
+    (left, right) =>
+      Number(isCurrent(right)) - Number(isCurrent(left)) ||
+      left.createdAt.localeCompare(right.createdAt),
+  );
 }
 
 export function deriveTaskListState(
@@ -766,10 +829,30 @@ export function findPanelProposedPlan(input: {
 export function deriveWorkLogEntries(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
 ): WorkLogEntry[] {
-  const shown = activities
+  const shown = withoutRedundantAutoAnswerResolutions(activities)
     .filter((activity) => isWorkLogActivity(activity))
     .toSorted(compareActivitiesByOrder);
-  return collapseDerivedWorkLogEntries(shown.map((activity) => toDerivedWorkLogEntry(activity)));
+  const handoffByTurn = new Map<TurnId, string>();
+  const entries = collapseDerivedWorkLogEntries(
+    shown.map((activity) => {
+      if (
+        activity.kind === "queue.message-send-now" &&
+        activity.turnId !== null &&
+        !handoffByTurn.has(activity.turnId)
+      ) {
+        handoffByTurn.set(activity.turnId, activity.createdAt);
+      }
+      return toDerivedWorkLogEntry(activity);
+    }),
+  );
+  if (handoffByTurn.size === 0) return entries;
+  return entries.map((entry) => {
+    if (entry.toolLifecycleStatus !== "stopped" || !entry.turnId) return entry;
+    const handoffAt = handoffByTurn.get(entry.turnId);
+    return handoffAt !== undefined && entry.createdAt >= handoffAt
+      ? { ...entry, pausedForQueuedMessage: true }
+      : entry;
+  });
 }
 
 function isWorkLogActivity(activity: OrchestrationThreadActivity): boolean {
@@ -785,13 +868,30 @@ function isWorkLogActivity(activity: OrchestrationThreadActivity): boolean {
   // optimizer summary pulled out of the log.
   if (
     activity.kind === MESSAGE_DELIVERED_ACTIVITY_KIND ||
-    activity.kind === QUEUED_MESSAGES_PROMOTED_ACTIVITY_KIND
+    activity.kind === QUEUED_MESSAGES_PROMOTED_ACTIVITY_KIND ||
+    activity.kind === QUEUED_MESSAGE_STEERED_ACTIVITY_KIND ||
+    activity.kind === QUEUED_MESSAGE_STEER_RETURNED_ACTIVITY_KIND
   ) {
     return false;
   }
   if (activity.kind === "provider.usage.updated") return false;
+  // An answered approval: the pending card already went away and the tool's
+  // own row shows how it ended. Full access answers one for every MCP call a
+  // Codex turn makes, so these were hundreds of "Approval resolved" lines.
+  if (activity.kind === "approval.resolved") return false;
   // Token accounting for Settings → Projects, not something that happened.
   if (activity.kind === TURN_USAGE_ACTIVITY_KIND) return false;
+  // The message it names is gone from the chat; that is all there is to see.
+  if (activity.kind === MESSAGE_ERASED_ACTIVITY_KIND) return false;
+  // The glowing Ship it CTA bar above the composer already presents this; no log noise row.
+  if (activity.kind === SHIP_IT_CTA_ACTIVITY_KIND) return false;
+  // Drop malformed or empty tool-update rows instead of leaking them into work cards.
+  if (
+    activity.kind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
+    parseSollaToolUpdateActivity(activity) === null
+  ) {
+    return false;
+  }
   // The retry marker already drives the Working row's "provider slow" label;
   // a second line in the log for the same fact was reported as noise.
   if (activity.kind === "provider.overload.retrying") return false;
@@ -842,7 +942,7 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   }
   const payload =
     activity.payload && typeof activity.payload === "object"
-      ? normalizeOpenCodeToolPayload(activity.payload as Record<string, unknown>)
+      ? normalizeToolActivityPayload(activity.payload as Record<string, unknown>)
       : null;
   const commandPreview = extractToolCommand(payload);
   const changedFiles = extractChangedFiles(payload);
@@ -884,6 +984,15 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
           : activity.tone,
     sourceActivityKind: activity.kind,
   };
+  if (activity.kind === "reasoning.updated" && payload?.folded === true) {
+    entry.folded = true;
+  }
+  if (activity.kind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND) {
+    const sollaToolUpdate = parseSollaToolUpdateActivity(activity);
+    if (sollaToolUpdate !== null) {
+      entry.sollaToolUpdate = sollaToolUpdate;
+    }
+  }
   if (activity.kind === "token-optimizer.applied" && payload) {
     const compressedChars = asNumber(payload.compressedChars);
     const pageCount = asNumber(payload.pageCount);
@@ -921,7 +1030,25 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     title: title ?? activity.summary,
   });
   if (detail && !readImagePath) {
-    entry.detail = detail;
+    entry.detail =
+      activity.kind === "user-input.auto-answered" ? notificationDisplayText(detail) : detail;
+  }
+  if (!isTaskActivity && !readImagePath) {
+    const fullOutput = extractToolFullOutput(payload);
+    if (fullOutput && fullOutput.length > (detail?.length ?? 0)) {
+      entry.fullOutput = fullOutput;
+    }
+    const data = asRecord(payload?.data);
+    if (data?.live === true && typeof data.output === "string" && data.output.length > 0) {
+      entry.liveOutput = data.output;
+    }
+  }
+  if (!readImagePath && payload?.hasFullOutput === true) {
+    entry.hasFullOutput = true;
+    entry.fullOutputSourceActivityId = activity.id;
+  }
+  if (payload?.outputFormat === "markdown" || payload?.outputFormat === "plain") {
+    entry.outputFormat = payload.outputFormat;
   }
   if (commandPreview.command) {
     entry.command = commandPreview.command;
@@ -931,6 +1058,19 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   }
   if (changedFiles.length > 0 && !readImagePath) {
     entry.changedFiles = changedFiles;
+  }
+  if (!isTaskActivity && !readImagePath) {
+    const fileChangeDiff = extractToolChangeDiff({
+      itemType,
+      payloadData: payload?.data,
+      changedFiles,
+    });
+    if (fileChangeDiff) {
+      entry.fileChangeDiff = fileChangeDiff;
+      if (!entry.changedFiles || entry.changedFiles.length === 0) {
+        entry.changedFiles = fileChangeDiff.files.map((file) => file.path);
+      }
+    }
   }
   if (title) {
     entry.toolTitle =
@@ -945,6 +1085,20 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
       entry.toolData = data.item;
     }
   }
+  if (activity.kind.startsWith("tool.")) {
+    const sollaTool = recognizeSollaToolCall({
+      title,
+      data: payload?.data,
+      detail: typeof payload?.detail === "string" ? payload.detail : null,
+    });
+    if (sollaTool) {
+      entry.sollaTool = sollaTool;
+      const sentMessage = sollaToolSentMessage(sollaTool, payload?.data);
+      if (sentMessage) {
+        entry.sollaMessage = sentMessage;
+      }
+    }
+  }
   if (itemType) {
     entry.itemType = itemType;
   }
@@ -957,6 +1111,10 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     const inlineSrc = inlineToolImageDataUrl(payload);
     if (inlineSrc) {
       entry.readImageInlineSrc = inlineSrc;
+    }
+    const attachmentId = toolResultImageAttachmentId(payload);
+    if (attachmentId) {
+      entry.readImageAttachmentId = attachmentId;
     }
   } else {
     const snapshotImage = previewSnapshotImage(payload, activity.summary);
@@ -988,15 +1146,42 @@ function collapseDerivedWorkLogEntries(
   entries: ReadonlyArray<DerivedWorkLogEntry>,
 ): DerivedWorkLogEntry[] {
   const collapsed: DerivedWorkLogEntry[] = [];
+  // Where each still-open tool call sits, by its call id. Tools that run side
+  // by side interleave their frames (start A, start B, end A, end B), so a
+  // call's end is not always next to its start; without this the start stayed
+  // behind as a second row that never finished.
+  const openIndexByToolCall = new Map<string, number>();
   for (const entry of entries) {
-    const previous = collapsed.at(-1);
+    const lastIndex = collapsed.length - 1;
+    const previous = collapsed[lastIndex];
+    const callKey = entry.toolCallId !== undefined ? entry[workLogCollapseKey] : undefined;
+    let mergeIndex = -1;
     if (previous && shouldCollapseToolLifecycleEntries(previous, entry)) {
-      collapsed[collapsed.length - 1] = mergeDerivedWorkLogEntriesOnce(previous, entry);
-      continue;
+      mergeIndex = lastIndex;
+    } else if (callKey !== undefined && isToolLifecycleEntry(entry)) {
+      const openIndex = openIndexByToolCall.get(callKey);
+      if (openIndex !== undefined && collapsed[openIndex]?.sourceActivityKind === "tool.updated") {
+        mergeIndex = openIndex;
+      }
     }
-    collapsed.push(entry);
+    if (mergeIndex === -1) {
+      collapsed.push(entry);
+      mergeIndex = collapsed.length - 1;
+    } else {
+      collapsed[mergeIndex] = mergeDerivedWorkLogEntriesOnce(collapsed[mergeIndex]!, entry);
+    }
+    if (callKey !== undefined) {
+      if (entry.sourceActivityKind === "tool.updated") openIndexByToolCall.set(callKey, mergeIndex);
+      else openIndexByToolCall.delete(callKey);
+    }
   }
   return collapsed;
+}
+
+function isToolLifecycleEntry(entry: DerivedWorkLogEntry): boolean {
+  return (
+    entry.sourceActivityKind === "tool.updated" || entry.sourceActivityKind === "tool.completed"
+  );
 }
 
 function mergeDerivedWorkLogEntriesOnce(
@@ -1056,12 +1241,30 @@ function mergeDerivedWorkLogEntries(
     ? next.readImageSourceActivityId
     : previous.readImageSourceActivityId;
   const readImageInlineSrc = next.readImageInlineSrc ?? previous.readImageInlineSrc;
+  const readImageAttachmentId = next.readImageAttachmentId ?? previous.readImageAttachmentId;
   const snapshotImageSrc = next.snapshotImageSrc ?? previous.snapshotImageSrc;
   const snapshotAttachmentId = next.snapshotAttachmentId ?? previous.snapshotAttachmentId;
   const changedFiles = readImagePath
     ? []
     : mergeChangedFiles(previous.changedFiles, next.changedFiles);
+  const fileChangeDiff = readImagePath
+    ? undefined
+    : (next.fileChangeDiff ?? previous.fileChangeDiff);
   const detail = readImagePath ? undefined : (next.detail ?? previous.detail);
+  const fullOutput = readImagePath ? undefined : (next.fullOutput ?? previous.fullOutput);
+  const hasFullOutput = readImagePath
+    ? undefined
+    : next.hasFullOutput === true || previous.hasFullOutput === true
+      ? true
+      : undefined;
+  const fullOutputSourceActivityId = readImagePath
+    ? undefined
+    : next.hasFullOutput === true
+      ? (next.fullOutputSourceActivityId ?? next.id)
+      : previous.hasFullOutput === true
+        ? (previous.fullOutputSourceActivityId ?? previous.id)
+        : undefined;
+  const outputFormat = next.outputFormat ?? previous.outputFormat;
   const command = next.command ?? previous.command;
   const rawCommand = next.rawCommand ?? previous.rawCommand;
   const toolTitle = next.toolTitle ?? previous.toolTitle;
@@ -1071,31 +1274,62 @@ function mergeDerivedWorkLogEntries(
   const toolCallId = next.toolCallId ?? previous.toolCallId;
   const toolLifecycleStatus = next.toolLifecycleStatus ?? previous.toolLifecycleStatus;
   const toolData = next.toolData ?? previous.toolData;
+  const sollaTool = mergeSollaToolCall(previous.sollaTool, next.sollaTool);
+  const sollaMessage = mergeSollaToolSentMessages(previous.sollaMessage, next.sollaMessage);
   const merged = {
     ...previous,
     ...next,
     ...(detail ? { detail } : {}),
+    ...(fullOutput ? { fullOutput } : {}),
+    ...(hasFullOutput ? { hasFullOutput } : {}),
+    ...(fullOutputSourceActivityId ? { fullOutputSourceActivityId } : {}),
+    ...(outputFormat ? { outputFormat } : {}),
     ...(command ? { command } : {}),
     ...(rawCommand ? { rawCommand } : {}),
     ...(changedFiles.length > 0 ? { changedFiles } : {}),
+    ...(fileChangeDiff ? { fileChangeDiff } : {}),
     ...(toolTitle ? { toolTitle } : {}),
     ...(itemType ? { itemType } : {}),
     ...(requestKind ? { requestKind } : {}),
     ...(readImagePath ? { readImagePath } : {}),
     ...(readImageSourceActivityId ? { readImageSourceActivityId } : {}),
     ...(readImageInlineSrc ? { readImageInlineSrc } : {}),
+    ...(readImageAttachmentId ? { readImageAttachmentId } : {}),
     ...(snapshotImageSrc ? { snapshotImageSrc } : {}),
     ...(snapshotAttachmentId ? { snapshotAttachmentId } : {}),
     ...(collapseKey ? { [workLogCollapseKey]: collapseKey } : {}),
     ...(toolCallId ? { toolCallId } : {}),
     ...(toolLifecycleStatus !== undefined ? { toolLifecycleStatus } : {}),
     ...(toolData !== undefined ? { toolData } : {}),
+    ...(sollaTool !== undefined ? { sollaTool } : {}),
+    ...(sollaMessage !== undefined ? { sollaMessage } : {}),
   };
   if (readImagePath) {
     delete merged.detail;
+    delete merged.fullOutput;
+    delete merged.hasFullOutput;
+    delete merged.fullOutputSourceActivityId;
     delete merged.changedFiles;
+    delete merged.fileChangeDiff;
+  }
+  // Live output belongs to the frame that carried it: a finished command
+  // shows its result, not the last lines it was caught printing.
+  if (next.liveOutput === undefined) {
+    delete merged.liveOutput;
   }
   return merged;
+}
+
+/** A started call often has no arguments yet; keep whichever frame reported them. */
+function mergeSollaToolCall(
+  previous: SollaToolCall | undefined,
+  next: SollaToolCall | undefined,
+): SollaToolCall | undefined {
+  const hasArgs = (call: SollaToolCall | undefined) =>
+    call?.args != null && Object.keys(call.args).length > 0;
+  if (hasArgs(next)) return next;
+  if (hasArgs(previous)) return previous;
+  return next ?? previous;
 }
 
 function mergeChangedFiles(
@@ -1515,6 +1749,41 @@ function summarizeToolRawOutput(payload: Record<string, unknown> | null): string
   return null;
 }
 
+/** Most output a row keeps for the opened view; the server stores no more. */
+const TOOL_FULL_OUTPUT_MAX_CHARS = 16_384;
+
+/**
+ * The text a tool printed, from wherever its provider put it: Antigravity's
+ * `output`, Codex's `aggregatedOutput`, or the `stdout`/`stderr`/`content` of
+ * an ACP `rawOutput`. Null when the payload holds none.
+ */
+function extractToolFullOutput(payload: Record<string, unknown> | null): string | null {
+  const data = asRecord(payload?.data);
+  if (!data) return null;
+  const item = asRecord(data.item);
+  const rawOutput = asRecord(data.rawOutput);
+  const parts: string[] = [];
+  for (const candidate of [
+    data.output,
+    data.aggregatedOutput,
+    item?.aggregatedOutput,
+    rawOutput?.aggregatedOutput,
+    rawOutput?.output,
+    rawOutput?.content,
+    rawOutput?.stdout,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      parts.push(candidate.trimEnd());
+      break;
+    }
+  }
+  const stderr = rawOutput?.stderr;
+  if (typeof stderr === "string" && stderr.trim().length > 0) parts.push(stderr.trimEnd());
+  if (parts.length === 0) return null;
+  const text = stripTrailingExitCode(parts.join("\n")).output;
+  return text ? text.slice(0, TOOL_FULL_OUTPUT_MAX_CHARS) : null;
+}
+
 function isCommandToolDetail(payload: Record<string, unknown> | null, heading: string): boolean {
   const data = asRecord(payload?.data);
   const kind = asTrimmedString(data?.kind)?.toLowerCase();
@@ -1714,12 +1983,14 @@ export function deriveTimelineEntries(
   proposedPlans: ReadonlyArray<ProposedPlan>,
   workEntries: ReadonlyArray<WorkLogEntry>,
 ): TimelineEntry[] {
-  const messageRows: TimelineEntry[] = messages.map((message) => ({
-    id: message.id,
-    kind: "message",
-    createdAt: message.createdAt,
-    message,
-  }));
+  const messageRows: TimelineEntry[] = messages
+    .filter((message) => !isClaudeNoResponseLine(message))
+    .map((message) => ({
+      id: message.id,
+      kind: "message",
+      createdAt: message.createdAt,
+      message,
+    }));
   const proposedPlanRows: TimelineEntry[] = proposedPlans.map((proposedPlan) => ({
     id: proposedPlan.id,
     kind: "proposed-plan",

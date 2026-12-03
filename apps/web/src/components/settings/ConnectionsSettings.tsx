@@ -134,6 +134,7 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { NearbySollaEnvironments } from "./NearbySollaEnvironments";
+import { HostApprovalSettingsSection } from "./HostApprovalSettingsSection";
 import { QuickConnectDevice } from "./QuickConnectDevice";
 import { ServerUpdateAction } from "../ServerUpdateAction";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
@@ -3596,6 +3597,8 @@ export function ConnectionsSettings() {
           ) : null}
         </SettingsSection>
       )}
+
+      <HostApprovalSettingsSection />
 
       <SettingsSection
         title="Remote environments"

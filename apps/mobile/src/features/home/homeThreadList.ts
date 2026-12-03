@@ -355,6 +355,8 @@ export function buildHomeThreadGroups(input: {
       : group.threads.filter(
           (thread) =>
             thread.title.toLocaleLowerCase().includes(query) ||
+            (thread.previousTitles?.some((alias) => alias.toLocaleLowerCase().includes(query)) ??
+              false) ||
             input.matchedThreadKeys?.has(
               threadSearchMatchKey({
                 environmentId: thread.environmentId,

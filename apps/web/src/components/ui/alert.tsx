@@ -40,62 +40,139 @@ function alertChildSlot(child: React.ReactElement): string | undefined {
 }
 
 function Alert({
+  actionLayout = "header",
   className,
   variant,
   children,
   ...props
-}: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+}: React.ComponentProps<"div"> &
+  VariantProps<typeof alertVariants> & {
+    /**
+     * Controls how actions lay out on a title+description alert: `"header"`
+     * keeps compact actions on a single non-wrapping row beside the title,
+     * while `"footer-on-narrow"` drops multi-button action bars below the
+     * description under 28rem so the title stays readable.
+     */
+    readonly actionLayout?: "header" | "footer-on-narrow";
+  }) {
   const icon: React.ReactNode[] = [];
-  const content: React.ReactNode[] = [];
+  const title: React.ReactNode[] = [];
+  const description: React.ReactNode[] = [];
   const action: React.ReactNode[] = [];
 
   Children.forEach(children, (child) => {
     if (!isValidElement(child)) {
-      content.push(child);
+      description.push(child);
       return;
     }
     const slot = alertChildSlot(child);
     if (slot === "alert-action") {
       action.push(child);
-    } else if (slot === "alert-title" || slot === "alert-description") {
-      content.push(child);
+    } else if (slot === "alert-title") {
+      title.push(child);
+    } else if (slot === "alert-description") {
+      description.push(child);
     } else {
       icon.push(child);
     }
   });
 
+  const hasHeaderAndBody = title.length > 0 && description.length > 0;
+  const content = [...title, ...description];
+  const footerOnNarrow = actionLayout === "footer-on-narrow" && action.length > 0;
+
   return (
     <div
-      className={cn(alertVariants({ variant }), className)}
+      className={cn(
+        alertVariants({ variant }),
+        // Only opt into inline-size containment when container queries are
+        // actually needed; putting `container-type: inline-size` on every
+        // Alert collapses shrink-to-fit (`w-fit`) wrappers to 0px content width.
+        hasHeaderAndBody && footerOnNarrow && "@container/alert w-full",
+        className,
+      )}
       data-slot="alert"
       role="alert"
       {...props}
     >
-      {/*
-        Wraps rather than holding one row. The actions are `shrink-0`, so on a
-        phone two buttons took their full width and left the message a column
-        barely wider than a word — the title broke one word per line and the
-        banner grew taller than the composer. Giving the message a basis wide
-        enough to be readable pushes the actions onto their own line instead,
-        while anything with room to spare stays on a single row.
-      */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-        <div className="flex min-w-0 flex-1 basis-64 items-center gap-2">
-          {icon.length > 0 && (
-            <div className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-full">
-              {icon}
+      {hasHeaderAndBody ? (
+        footerOnNarrow ? (
+          // Multi-button banners keep actions on the header row when wide, and
+          // move them to a footer row below the description when narrow so
+          // buttons never float in a gap between the title and its body copy.
+          <div className="grid grid-cols-1 gap-y-1.5 @[28rem]/alert:grid-cols-[minmax(0,1fr)_auto] @[28rem]/alert:items-center @[28rem]/alert:gap-x-3 @[28rem]/alert:gap-y-1">
+            <div className="flex min-w-0 items-center gap-2" data-slot="alert-header">
+              {icon.length > 0 && (
+                <div className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-full">
+                  {icon}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">{title}</div>
             </div>
-          )}
-          {content.length > 0 && (
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">{content}</div>
+            <div
+              className={cn(
+                "flex min-w-0 flex-col gap-0.5 @[28rem]/alert:col-span-2 @[28rem]/alert:row-start-2",
+                icon.length > 0 ? "ps-6" : undefined,
+              )}
+            >
+              {description}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 pt-0.5 @[28rem]/alert:col-start-2 @[28rem]/alert:row-start-1 @[28rem]/alert:pt-0">
+              {action}
+            </div>
+          </div>
+        ) : (
+          // Compact header actions stay on one non-wrapping row beside the
+          // icon and title, with full-width description directly underneath.
+          <div className="flex flex-col gap-1">
+            <div
+              className="flex min-w-0 items-center justify-between gap-2"
+              data-slot="alert-header"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                {icon.length > 0 && (
+                  <div className="flex size-4 shrink-0 items-center justify-center [&>svg]:size-full">
+                    {icon}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">{title}</div>
+              </div>
+              {action.length > 0 && (
+                <div className="flex shrink-0 items-center gap-1">{action}</div>
+              )}
+            </div>
+            <div
+              className={cn("flex min-w-0 flex-col gap-0.5", icon.length > 0 ? "ps-6" : undefined)}
+            >
+              {description}
+            </div>
+          </div>
+        )
+      ) : (
+        /*
+          Wraps rather than holding one row. The actions are `shrink-0`, so on a
+          phone two buttons took their full width and left the message a column
+          barely wider than a word — the title broke one word per line and the
+          banner grew taller than the composer. Giving the message a basis wide
+          enough to be readable pushes the actions onto their own line instead,
+          while anything with room to spare stays on a single row.
+        */
+        <div className="flex flex-wrap items-start gap-x-2.5 gap-y-2">
+          <div className="flex min-w-0 flex-1 basis-52 items-start gap-2">
+            {icon.length > 0 && (
+              <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center [&>svg]:size-full">
+                {icon}
+              </div>
+            )}
+            {content.length > 0 && (
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">{content}</div>
+            )}
+          </div>
+          {action.length > 0 && (
+            <div className="ml-auto flex shrink-0 items-center justify-end gap-1">{action}</div>
           )}
         </div>
-        {action.length > 0 && (
-          <div className="flex shrink-0 items-center gap-1 max-sm:w-full max-sm:justify-end">
-            {action}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
@@ -115,7 +192,9 @@ function AlertDescription({ className, ...props }: React.ComponentProps<"div">) 
 }
 
 function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex gap-1", className)} data-slot="alert-action" {...props} />;
+  return (
+    <div className={cn("flex items-center gap-1", className)} data-slot="alert-action" {...props} />
+  );
 }
 
 AlertTitle.displayName = "AlertTitle";

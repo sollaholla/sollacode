@@ -404,6 +404,64 @@ it.layer(stores())("VmAgentWorkspaceStore: a rarely-used agent", (it) => {
   );
 });
 
+it.layer(stores())("VmAgentWorkspaceStore: scheduled task notifications", (it) => {
+  it.effect("omits historical scheduled outcomes from the chat, inbox and counts", () =>
+    Effect.gen(function* () {
+      const store = yield* VmAgentWorkspaceStore;
+      const scheduled = yield* givenTask({ kind: "interval", everyMinutes: 60 }, createdAt);
+      const manual = yield* store.createTask({
+        ...scheduled,
+        taskId: VmAgentTaskId.make("manual-task"),
+        schedule: null,
+        nextRunAt: null,
+      });
+      for (const [id, kind, taskId] of [
+        ["scheduled-completed", "task-completed", scheduled.taskId],
+        ["scheduled-failed", "task-failed", scheduled.taskId],
+        ["task-run:pruned:completed", "task-completed", null],
+        ["direct-alert", "agent-message", scheduled.taskId],
+        ["manual-completed", "task-completed", manual.taskId],
+      ] as const) {
+        yield* store.createNotification({
+          notificationId: VmAgentNotificationId.make(id),
+          vmAgentId,
+          taskId,
+          runId: null,
+          kind,
+          title: "Task update",
+          body: "Details",
+          deepLink: `/agents/${vmAgentId}`,
+          dedupeKey: id,
+          createdAt,
+        });
+      }
+
+      const expected = ["direct-alert", "manual-completed"];
+      const workspace = yield* store.snapshot(vmAgentId);
+      const attention = yield* store.attentionSnapshot();
+      const page = yield* store.inboxPage({
+        kind: "agent-alert",
+        id: "cursor",
+        occurredAt: "2027-01-01T00:00:00.000Z",
+      });
+      assert.deepStrictEqual(
+        workspace.notifications.map((item) => item.notificationId).sort(),
+        expected,
+      );
+      assert.deepStrictEqual(
+        attention.items?.map((item) => item.id),
+        expected,
+      );
+      assert.deepStrictEqual(
+        page.map((item) => item.id),
+        expected,
+      );
+      assert.strictEqual(attention.inboxTotal, 2);
+      assert.strictEqual(attention.agents[0]?.unreadNotificationCount, 2);
+    }),
+  );
+});
+
 it.layer(stores())("VmAgentWorkspaceStore: notification retention", (it) => {
   it.effect("prunes the alerts those runs raised on the same rule", () =>
     Effect.gen(function* () {

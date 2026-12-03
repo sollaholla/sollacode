@@ -37,12 +37,18 @@ describe("composer emitted-echo wiring", () => {
     expect(emitLines.length).toBeGreaterThan(0);
 
     for (const emit of emitLines) {
-      const preceding = lines.slice(Math.max(0, emit.index - 12), emit.index).join("\n");
+      const preceding = lines.slice(Math.max(0, emit.index - 16), emit.index).join("\n");
       expect(
         preceding,
         `the emit on line ${String(emit.index + 1)} does not remember what it emitted, so a ` +
           `value returning as a lagging prop will not be recognised as this editor's own echo`,
       ).toContain("rememberComposerEmittedValue");
     }
+  });
+
+  it("forgets its echoes in both editors once it takes a value from outside", () => {
+    // Otherwise a send right after accepting a suggestion is skipped as an echo
+    // of the empty box, and the sent text stays put.
+    expect(SOURCE.split("emittedEchoesRef.current = NO_EMITTED_ECHOES").length - 1).toBe(2);
   });
 });

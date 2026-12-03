@@ -24,7 +24,10 @@ import * as BrowserSession from "./BrowserSession.ts";
 import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
 import { VIDEO_SOURCE_CHANGED_CHANNEL } from "./GuestProtocol.ts";
 import * as PreviewManager from "./Manager.ts";
-import { PREVIEW_POPUP_WEB_PREFERENCES } from "./WebviewPreferences.ts";
+import {
+  GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES,
+  PREVIEW_POPUP_WEB_PREFERENCES,
+} from "./WebviewPreferences.ts";
 
 describe("fitPictureInPictureContentSize", () => {
   it("preserves the PiP content area across aspect-ratio changes", () => {
@@ -256,7 +259,7 @@ const {
   })),
   createFromPath: vi.fn((): { readonly isEmpty: () => boolean } => ({ isEmpty: () => false })),
   fromId: vi.fn((_id?: number): Electron.WebContents | null => null),
-  getFocusedWebContents: vi.fn(() => null),
+  getFocusedWebContents: vi.fn<() => Electron.WebContents | null>(() => null),
   mkdir: vi.fn((_path: string) => undefined),
   showItemInFolder: vi.fn(),
   webviewSend: vi.fn(),
@@ -292,6 +295,9 @@ let downloadListener: ((webContentsId: number, download: PreviewDownload) => voi
 let downloadApprovalListener:
   | ((webContentsId: number, event: BrowserSession.DownloadApprovalEvent) => void)
   | null = null;
+/** Captured so a test can emit live non-CDP network events. */
+let networkEventListener: ((event: BrowserSession.BrowserSessionNetworkEvent) => void) | null =
+  null;
 const answeredDownloadApprovals: Array<{ readonly id: string; readonly decision: string }> = [];
 
 const browserSessionLayer = Layer.succeed(
@@ -304,6 +310,9 @@ const browserSessionLayer = Layer.succeed(
     },
     onDownloadApproval: (listener) => {
       downloadApprovalListener = listener;
+    },
+    onNetworkEvent: (listener) => {
+      networkEventListener = listener;
     },
     answerDownloadApproval: (id, decision) => {
       answeredDownloadApprovals.push({ id, decision });
@@ -3399,6 +3408,112 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect(
+    "keeps a takeover's hold alive on scrolls and hands keys back to the app under agent control",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          let beforeMouse: ((event: unknown, mouse: Electron.MouseInputEvent) => void) | undefined;
+          let beforeInput: ((event: unknown, input: Electron.Input) => void) | undefined;
+          const hostWebContents = {
+            isDestroyed: () => false,
+            focus: vi.fn(),
+            executeJavaScript: vi.fn(async () => true),
+            sendInputEvent: vi.fn(),
+            on: vi.fn(),
+            off: vi.fn(),
+          };
+          yield* manager.setMainWindow({
+            isDestroyed: () => false,
+            focus: vi.fn(),
+            once: vi.fn(),
+            on: vi.fn(),
+            off: vi.fn(),
+            webContents: hostWebContents,
+          } as never);
+          const guest = {
+            id: 42,
+            hostWebContents,
+            isDestroyed: () => false,
+            getType: () => "webview",
+            getURL: () => "https://example.com/",
+            getTitle: () => "Example",
+            isLoading: () => false,
+            getZoomFactor: () => 1,
+            setZoomFactor: vi.fn(),
+            on: vi.fn((event: string, listener: unknown) => {
+              if (event === "before-mouse-event") beforeMouse = listener as typeof beforeMouse;
+              if (event === "before-input-event") beforeInput = listener as typeof beforeInput;
+            }),
+            off: vi.fn(),
+            ipc: { on: vi.fn(), off: vi.fn() },
+            send: webviewSend,
+            invalidate: vi.fn(),
+            navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+            setWindowOpenHandler: vi.fn(),
+            debugger: {
+              isAttached: () => false,
+              attach: vi.fn(),
+              sendCommand: vi.fn(async () => undefined),
+              on: vi.fn(),
+              off: vi.fn(),
+            },
+          } as never;
+          fromId.mockReturnValue(guest);
+          const states: PreviewManager.PreviewTabState[] = [];
+          yield* manager.subscribeStateChanges((_tabId, state) =>
+            Effect.sync(() => states.push(state)),
+          );
+          yield* manager.createTab("tab_scroll");
+          yield* manager.registerWebview("tab_scroll", 42);
+          yield* manager.setUiActivity("tab_scroll", "visible-surface", true);
+          getFocusedWebContents.mockReturnValue(guest);
+          yield* TestClock.adjust(10_000);
+
+          // A scroll stamps activity once a second and is nothing more: no
+          // "human" controller, which would interrupt or hold an agent.
+          beforeMouse?.({}, { type: "mouseWheel", x: 10, y: 10 } as Electron.MouseInputEvent);
+          yield* Effect.yieldNow;
+          const stamped = states.at(-1)?.lastInteractionAt;
+          expect(stamped).toEqual(expect.any(String));
+          expect(states.at(-1)?.controller).not.toBe("human");
+          beforeMouse?.({}, { type: "mouseWheel", x: 10, y: 12 } as Electron.MouseInputEvent);
+          yield* Effect.yieldNow;
+          expect(states.at(-1)?.lastInteractionAt).toBe(stamped);
+          yield* TestClock.adjust(1_000);
+          beforeMouse?.({}, { type: "mouseMove", x: 12, y: 12 } as Electron.MouseInputEvent);
+          yield* Effect.yieldNow;
+          expect(states.at(-1)?.lastInteractionAt).not.toBe(stamped);
+
+          // The person clicked into the page, so it has their keys...
+          const key: Electron.Input = {
+            type: "keyDown",
+            key: "a",
+            code: "KeyA",
+            isAutoRepeat: false,
+            isComposing: false,
+            shift: false,
+            control: false,
+            alt: false,
+            meta: false,
+            location: 0,
+            modifiers: [],
+          };
+          const keyReclaimed = () => {
+            const event = { preventDefault: vi.fn() };
+            beforeInput?.(event, key);
+            return event.preventDefault.mock.calls.length > 0;
+          };
+          beforeMouse?.({}, { type: "mouseDown", x: 200, y: 120, button: "left" });
+          yield* Effect.yieldNow;
+          expect(keyReclaimed()).toBe(false);
+          // ...until an agent takes the tab: the page is covered, keys go to the app.
+          yield* manager.setTabController("tab_scroll", "agent");
+          expect(keyReclaimed()).toBe(true);
+        }),
+      ),
+  );
+
+  effectIt.effect(
     "keeps the keyboard in a guest the user just clicked while its panel flickers",
     () =>
       withManager((manager) =>
@@ -3641,7 +3756,8 @@ describe("PreviewManager", () => {
           overrideBrowserWindowOptions: {
             autoHideMenuBar: true,
             center: true,
-            webPreferences: PREVIEW_POPUP_WEB_PREFERENCES,
+            // Google's window goes without WebAuthn: its passkey prompt can only fail here.
+            webPreferences: GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES,
           },
         });
         expect(requests).toHaveLength(2);
@@ -3897,8 +4013,10 @@ describe("PreviewManager", () => {
           const parsed = new URL(url);
           popupNavigationSteps.push(`load:${parsed.origin}${parsed.pathname}`);
         });
+        const popupSendInputEvent = vi.fn();
         const popupWebContents = {
           id: 43,
+          sendInputEvent: popupSendInputEvent,
           getMediaSourceId: popupCapture,
           executeJavaScriptInIsolatedWorld: vi.fn(async () => ({
             width: 500,
@@ -3990,10 +4108,11 @@ describe("PreviewManager", () => {
         yield* Deferred.await(resizeReceipt);
         resizeReceipt = undefined;
         yield* manager.automationPress("runtime-oauth", { key: "Enter" });
-        expect(popupSendCommand).toHaveBeenCalledWith(
-          "Input.dispatchKeyEvent",
-          expect.objectContaining({ type: "keyDown", key: "Enter" }),
-        );
+        expect(popupSendInputEvent).toHaveBeenCalledWith({
+          type: "keyDown",
+          keyCode: "Enter",
+          modifiers: [],
+        });
         const preventOauthCallback = vi.fn();
         popupWillNavigate?.({
           isMainFrame: true,
@@ -4528,6 +4647,7 @@ describe("PreviewManager", () => {
             isDevToolsOpened: () => false,
             getZoomFactor: () => 1,
             setZoomFactor: vi.fn(),
+            focus: vi.fn(),
             on: vi.fn(),
             off: vi.fn(),
             ipc: { on: vi.fn(), off: vi.fn() },
@@ -4565,6 +4685,29 @@ describe("PreviewManager", () => {
             .pipe(Effect.forkChild({ startImmediately: true }));
           yield* TestClock.adjust(12_000);
           expect(sendCommand).not.toHaveBeenCalled();
+
+          // A remote person's click and keys must pass the waiting agent before
+          // the local hold is released or the clock moves another tick.
+          yield* manager.automationClick(
+            "tab_dictation",
+            { x: 24, y: 36 },
+            { remoteUserInput: true },
+          );
+          getFocusedWebContents.mockReturnValue(fromId(42));
+          yield* manager.automationPress("tab_dictation", { key: "x" }, { remoteUserInput: true });
+          getFocusedWebContents.mockReturnValue(null);
+
+          expect(
+            sendCommand.mock.calls
+              .filter(([method]) => method === "Input.dispatchMouseEvent")
+              .map(([, params]) => params?.type),
+          ).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+          expect(
+            sendCommand.mock.calls
+              .filter(([method]) => method === "Input.dispatchKeyEvent")
+              .map(([, params]) => params?.type),
+          ).toEqual(["keyDown", "keyUp"]);
+          sendCommand.mockClear();
 
           mainWindowListeners.get("before-input-event")?.({} as Electron.Event, {
             type: "keyUp",
@@ -4773,6 +4916,104 @@ describe("PreviewManager", () => {
         ).toEqual([]);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "drops an agent click that was waiting its turn when the person takes the tab",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const sendCommand = vi.fn<(method: string, params?: unknown) => Promise<unknown>>(
+            async () => undefined,
+          );
+          const mainWindowListeners = new Map<
+            string,
+            (event: Electron.Event, input: Electron.Input) => void
+          >();
+          const mainWebContents = {
+            sendInputEvent: vi.fn(),
+            on: vi.fn(
+              (event: string, listener: (event: Electron.Event, input: Electron.Input) => void) => {
+                mainWindowListeners.set(event, listener);
+              },
+            ),
+            off: vi.fn(),
+          };
+          yield* manager.setMainWindow({
+            isDestroyed: () => false,
+            once: vi.fn(),
+            on: vi.fn(),
+            off: vi.fn(),
+            webContents: mainWebContents,
+          } as never);
+          fromId.mockReturnValue({
+            id: 42,
+            hostWebContents: mainWebContents,
+            isDestroyed: () => false,
+            getType: () => "webview",
+            getURL: () => "https://example.com",
+            getTitle: () => "Example",
+            isLoading: () => false,
+            isDevToolsOpened: () => false,
+            getZoomFactor: () => 1,
+            setZoomFactor: vi.fn(),
+            session: {},
+            on: vi.fn(),
+            off: vi.fn(),
+            ipc: { on: vi.fn(), off: vi.fn() },
+            send: vi.fn(),
+            navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+            setWindowOpenHandler: vi.fn(),
+            debugger: {
+              isAttached: () => false,
+              attach: vi.fn(),
+              sendCommand,
+              on: vi.fn(),
+              off: vi.fn(),
+            },
+          } as never);
+          yield* manager.createTab("tab_taken");
+          yield* manager.registerWebview("tab_taken", 42);
+          yield* manager.setTabController("tab_taken", "agent");
+          yield* TestClock.adjust(10_000);
+          // The person is typing, so the agent's click waits its turn.
+          mainWindowListeners.get("before-input-event")?.({} as Electron.Event, {
+            type: "keyDown",
+            key: "a",
+            code: "KeyA",
+            isAutoRepeat: false,
+            isComposing: false,
+            shift: false,
+            control: false,
+            alt: false,
+            meta: false,
+            location: 0,
+            modifiers: [],
+          });
+          yield* Effect.yieldNow;
+          const click = yield* manager
+            .automationClick("tab_taken", { x: 120, y: 80 })
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust(1_000);
+          // ...and then takes the tab over before the wait ends.
+          yield* manager.setTabController("tab_taken", "user");
+          yield* TestClock.adjust(PreviewManager.USER_INPUT_DEFERRAL_MS + 500);
+
+          const exit = yield* Fiber.await(click);
+          expect(Exit.isFailure(exit)).toBe(true);
+          if (Exit.isSuccess(exit)) return;
+          const found = Cause.findErrorOption(exit.cause);
+          if (Option.isNone(found)) throw new Error(`no typed error: ${Cause.pretty(exit.cause)}`);
+          expect(found.value).toMatchObject({
+            _tag: "PreviewAutomationControlInterruptedError",
+            operation: "click",
+            tabId: "tab_taken",
+          });
+          expect(
+            sendCommand.mock.calls.filter(([method]) => method === "Input.dispatchMouseEvent"),
+          ).toEqual([]);
+        }),
+      ),
   );
 
   effectIt.effect.each(["renderer-fresh", "renderer-repeat", "native-repeat"] as const)(
@@ -5667,6 +5908,64 @@ describe("PreviewManager", () => {
         expect(String((error as { readonly cause?: unknown }).cause)).toContain(
           "was destroyed before captureScreenshot.capturePage",
         );
+      }),
+    ),
+  );
+
+  effectIt.effect("captures a hover thumbnail without staging the tab or taking control", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const frame = Buffer.from("thumbnail");
+        const capturePage = vi.fn(async () => ({
+          getSize: () => ({ width: 400, height: 240 }),
+          toJPEG: () => frame,
+        }));
+        const attach = vi.fn();
+        const focus = vi.fn();
+        fromId.mockReturnValue({
+          id: 42,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          isLoading: () => false,
+          isDevToolsOpened: () => false,
+          getZoomFactor: () => 1,
+          setZoomFactor: vi.fn(),
+          getURL: () => "https://example.com/",
+          getTitle: () => "Example",
+          on: vi.fn(),
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          send: vi.fn(),
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          setWindowOpenHandler: vi.fn(),
+          debugger: { isAttached: () => false, attach, on: vi.fn(), off: vi.fn() },
+          capturePage,
+          focus,
+        } as never);
+
+        yield* manager.createTab("tab_thumbnail");
+        yield* manager.registerWebview("tab_thumbnail", 42);
+        const states: PreviewManager.PreviewTabState[] = [];
+        yield* manager.subscribeStateChanges((_tabId, state) =>
+          Effect.sync(() => {
+            states.push(state);
+          }),
+        );
+        attach.mockClear();
+        focus.mockClear();
+
+        const result = yield* manager.automationSnapshot("tab_thumbnail", true);
+
+        expect(capturePage).toHaveBeenCalledExactlyOnceWith(undefined, { stayHidden: true });
+        expect(result.screenshot).toEqual({
+          mimeType: "image/jpeg",
+          data: frame.toString("base64"),
+          width: 400,
+          height: 240,
+        });
+        expect(states).toEqual([]);
+        expect(attach).not.toHaveBeenCalled();
+        expect(focus).not.toHaveBeenCalled();
       }),
     ),
   );
@@ -7701,6 +8000,223 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect("sends a click over a cross-origin iframe to that frame's own session", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        // Live 2026-11-16 (Azure portal): every blade, toolbar included, is a
+        // cross-origin iframe. A parked guest is `pointer-events: none`, so
+        // input on the page's session stopped at the <iframe> element.
+        let debuggerMessage:
+          | ((event: unknown, method: string, params: unknown, sessionId?: string) => void)
+          | undefined;
+        const sendCommand = vi.fn(
+          async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+            if (method === "Runtime.evaluate") {
+              const expression = String(params?.["expression"] ?? "");
+              if (expression.endsWith('"geometry")')) {
+                return {
+                  result: {
+                    value: sessionId === undefined ? { ox: 100, oy: 50, sx: 1, sy: 1 } : null,
+                  },
+                };
+              }
+              if (expression.endsWith('"element")')) return { result: { objectId: "iframe-1" } };
+              return { result: { value: { width: 800, height: 600 } } };
+            }
+            if (method === "DOM.describeNode") return { node: { frameId: "FRAME-1" } };
+            if (method === "Target.setAutoAttach" && sessionId === undefined) {
+              debuggerMessage?.({}, "Target.attachedToTarget", {
+                sessionId: "SESSION-1",
+                targetInfo: { type: "iframe", targetId: "FRAME-1" },
+              });
+            }
+            return undefined;
+          },
+        );
+        fromId.mockReturnValue({
+          id: 42,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          getURL: () => "https://portal.example.com",
+          getTitle: () => "Portal",
+          isLoading: () => false,
+          isDevToolsOpened: () => false,
+          getZoomFactor: () => 1,
+          setZoomFactor: vi.fn(),
+          on: vi.fn(),
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          send: webviewSend,
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          setWindowOpenHandler: vi.fn(),
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            sendCommand,
+            on: vi.fn((event: string, listener: typeof debuggerMessage) => {
+              if (event === "message") debuggerMessage = listener;
+            }),
+            off: vi.fn(),
+          },
+        } as never);
+
+        yield* manager.createTab("tab_frame");
+        yield* manager.registerWebview("tab_frame", 42);
+        const click = yield* manager
+          .automationClick("tab_frame", { x: 120, y: 80 })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust(200);
+        yield* Fiber.join(click);
+
+        const dispatched = sendCommand.mock.calls.filter(
+          ([method]) => method === "Input.dispatchMouseEvent",
+        );
+        expect(dispatched.map(([, params, sessionId]) => [params?.["type"], sessionId])).toEqual([
+          ["mouseMoved", "SESSION-1"],
+          ["mousePressed", "SESSION-1"],
+          ["mouseReleased", "SESSION-1"],
+        ]);
+        // In the frame's own coordinates: its content starts at (100, 50).
+        expect(dispatched[1]?.[1]).toMatchObject({ x: 20, y: 30, button: "left" });
+        expect(sendCommand).toHaveBeenCalledWith(
+          "Target.setAutoAttach",
+          expect.objectContaining({ autoAttach: true, flatten: true }),
+        );
+
+        // The next click is routed again from its own point.
+        const again = yield* manager
+          .automationClick("tab_frame", { x: 130, y: 90 })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust(200);
+        yield* Fiber.join(again);
+        expect(
+          sendCommand.mock.calls.findLast(([method]) => method === "Input.dispatchMouseEvent"),
+        ).toEqual([
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: 30, y: 40, button: "left", clickCount: 1 },
+          "SESSION-1",
+        ]);
+      }),
+    ),
+  );
+
+  effectIt.effect("keeps routing into an iframe while a viewer holds the session open", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        // A remote viewer (or a non-system colour scheme) keeps the debugger
+        // attached between actions, so later clicks find the frame in the
+        // registry instead of auto-attaching again.
+        let debuggerMessage:
+          | ((event: unknown, method: string, params: unknown, sessionId?: string) => void)
+          | undefined;
+        const edits: Array<string | undefined> = [];
+        const sendCommand = vi.fn(
+          async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+            if (method === "Runtime.evaluate") {
+              const expression = String(params?.["expression"] ?? "");
+              if (expression.endsWith('"geometry")')) {
+                return {
+                  result: {
+                    value: sessionId === undefined ? { ox: 100, oy: 50, sx: 1, sy: 1 } : null,
+                  },
+                };
+              }
+              if (expression.endsWith('"element")')) return { result: { objectId: "iframe-1" } };
+              if (expression.includes("credentialFieldRejected")) {
+                edits.push(sessionId);
+                return { result: { value: { ok: true } } };
+              }
+              if (expression.includes("doc.activeElement")) {
+                return sessionId === undefined
+                  ? { result: { objectId: "iframe-1" } }
+                  : { result: { value: null } };
+              }
+              return { result: { value: { width: 800, height: 600 } } };
+            }
+            if (method === "DOM.describeNode") return { node: { frameId: "FRAME-1" } };
+            if (method === "Target.setAutoAttach" && sessionId === undefined) {
+              debuggerMessage?.({}, "Target.attachedToTarget", {
+                sessionId: "SESSION-1",
+                targetInfo: { type: "iframe", targetId: "FRAME-1" },
+              });
+            }
+            return undefined;
+          },
+        );
+        fromId.mockReturnValue({
+          id: 42,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          getURL: () => "https://portal.example.com",
+          getTitle: () => "Portal",
+          isLoading: () => false,
+          isDevToolsOpened: () => false,
+          getZoomFactor: () => 1,
+          setZoomFactor: vi.fn(),
+          on: vi.fn(),
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          send: webviewSend,
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          setWindowOpenHandler: vi.fn(),
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            sendCommand,
+            on: vi.fn((event: string, listener: typeof debuggerMessage) => {
+              if (event === "message") debuggerMessage = listener;
+            }),
+            off: vi.fn(),
+          },
+        } as never);
+
+        yield* manager.createTab("tab_held_frame");
+        yield* manager.registerWebview("tab_held_frame", 42);
+        yield* Effect.yieldNow;
+        yield* manager.setColorScheme("tab_held_frame", "dark");
+
+        const clickAt = (x: number, y: number) =>
+          Effect.gen(function* () {
+            const click = yield* manager
+              .automationClick("tab_held_frame", { x, y })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            yield* TestClock.adjust(200);
+            yield* Fiber.join(click);
+            return sendCommand.mock.calls.findLast(
+              ([method]) => method === "Input.dispatchMouseEvent",
+            );
+          });
+
+        expect((yield* clickAt(120, 80))?.[2]).toBe("SESSION-1");
+        expect(yield* clickAt(130, 90)).toEqual([
+          "Input.dispatchMouseEvent",
+          { type: "mouseReleased", x: 30, y: 40, button: "left", clickCount: 1 },
+          "SESSION-1",
+        ]);
+        expect(
+          sendCommand.mock.calls.filter(([method]) => method === "Target.setAutoAttach"),
+        ).toHaveLength(1);
+
+        // The frame navigated to another process: its target comes back
+        // under a new session, and the next click follows it.
+        debuggerMessage?.({}, "Target.detachedFromTarget", { sessionId: "SESSION-1" });
+        debuggerMessage?.({}, "Target.attachedToTarget", {
+          sessionId: "SESSION-2",
+          targetInfo: { type: "iframe", targetId: "FRAME-1" },
+        });
+        expect((yield* clickAt(120, 80))?.[2]).toBe("SESSION-2");
+
+        // Typing with no point goes to the frame that holds focus.
+        const typing = yield* manager
+          .automationType("tab_held_frame", { text: "hello world" })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust(200);
+        yield* Fiber.join(typing);
+        expect(edits).toEqual(["SESSION-2"]);
+      }),
+    ),
+  );
+
   effectIt.effect(
     "presses, drags through interpolated held moves, and releases along a stroke",
     () =>
@@ -8230,7 +8746,8 @@ describe("PreviewManager", () => {
     () =>
       withManager((manager) =>
         Effect.gen(function* () {
-          let failKeyDown = false;
+          let failDirectChar = false;
+          let reclaimedDuringDispatch = 0;
           let keyUpFailuresRemaining = 0;
           let interruptText = false;
           let guestKey: ((event: Electron.Event, input: Electron.Input) => void) | undefined;
@@ -8278,13 +8795,6 @@ describe("PreviewManager", () => {
               throw new Error("Invalid 'text' parameter");
             }
             if (
-              failKeyDown &&
-              method === "Input.dispatchKeyEvent" &&
-              (params?.["type"] === "keyDown" || params?.["type"] === "rawKeyDown")
-            ) {
-              throw new Error("key dispatch failed");
-            }
-            if (
               method === "Input.dispatchKeyEvent" &&
               (params?.["type"] === "keyDown" || params?.["type"] === "rawKeyDown")
             ) {
@@ -8316,8 +8826,21 @@ describe("PreviewManager", () => {
             focusedWebContents = previousFocusTarget;
           });
           getFocusedWebContents.mockImplementation(() => focusedWebContents as never);
+          // Electron runs the tab's before-input-event inside sendInputEvent,
+          // and the page's preload reports the key-down it sees.
+          const guestSendInputEvent = vi.fn((event: Electron.KeyboardInputEvent) => {
+            if (failDirectChar && event.type === "char") throw new Error("key dispatch failed");
+            if (event.type === "char") return;
+            const preventDefault = vi.fn();
+            guestKey?.(
+              { preventDefault } as unknown as Electron.Event,
+              { type: event.type, key: event.keyCode, code: "" } as Electron.Input,
+            );
+            if (preventDefault.mock.calls.length > 0) reclaimedDuringDispatch += 1;
+          });
           fromId.mockReturnValue({
             hostWebContents: mainWebContents,
+            sendInputEvent: guestSendInputEvent,
             id: 42,
             isDestroyed: () => false,
             getType: () => "webview",
@@ -8363,6 +8886,8 @@ describe("PreviewManager", () => {
           yield* TestClock.adjust(200);
           yield* Fiber.join(coordinateType);
           yield* manager.automationType("tab_input", { text: "", clear: true });
+          // The person is in the app: the window's keyboard is on the composer.
+          focusedWebContents = previousFocusTarget;
           yield* manager.automationPress("tab_input", { key: "x" });
 
           const calls = sendCommand.mock.calls;
@@ -8371,18 +8896,6 @@ describe("PreviewManager", () => {
           const focusOnIndex = calls.findIndex(
             ([method, params]) =>
               method === "Emulation.setFocusEmulationEnabled" && params?.["enabled"] === true,
-          );
-          const xKeyDownIndex = calls.findIndex(
-            ([method, params]) =>
-              method === "Input.dispatchKeyEvent" &&
-              params?.["type"] === "keyDown" &&
-              params?.["key"] === "x",
-          );
-          const xKeyUpIndex = calls.findIndex(
-            ([method, params]) =>
-              method === "Input.dispatchKeyEvent" &&
-              params?.["type"] === "keyUp" &&
-              params?.["key"] === "x",
           );
           const focusOffIndex = calls.findIndex(
             ([method, params]) =>
@@ -8397,79 +8910,90 @@ describe("PreviewManager", () => {
           expect(textEdits[0]?.[1]?.expression).toContain('const text = "hello"');
           expect(textEdits[1]?.[1]?.expression).toContain('{"kind":"point","x":120,"y":80}');
           expect(textEdits[2]?.[1]?.expression).toContain('doc.execCommand("delete"');
-          expect(
-            calls.filter(
-              ([method, params]) => method === "Input.dispatchKeyEvent" && params?.type === "char",
-            ),
-          ).toEqual([]);
           expect(calls.filter(([method]) => method === "Input.dispatchMouseEvent")).toEqual([]);
-          // Only the explicit press borrows native focus; none of the three text edits do.
-          expect(focus).toHaveBeenCalledTimes(1);
-          expect(restoreFocus).toHaveBeenCalledTimes(1);
+          // A plain key goes to the tab's own page, never through the window's
+          // focus: no CDP key, no borrowed focus, and nothing for the composer.
+          expect(calls.filter(([method]) => method === "Input.dispatchKeyEvent")).toEqual([]);
+          expect(guestSendInputEvent.mock.calls).toEqual([
+            [{ type: "keyDown", keyCode: "x", modifiers: [] }],
+            [{ type: "char", keyCode: "x", modifiers: [] }],
+            [{ type: "keyUp", keyCode: "x", modifiers: [] }],
+          ]);
+          expect(focus).not.toHaveBeenCalled();
+          expect(restoreFocus).not.toHaveBeenCalled();
+          expect(reclaimedDuringDispatch).toBe(0);
+          expect(mainWebContents.sendInputEvent).not.toHaveBeenCalled();
           expect(enableIndex).toBeLessThan(focusOnIndex);
           expect(focusOnIndex).toBeLessThan(focusOffIndex);
-          expect(xKeyDownIndex).toBeLessThan(xKeyUpIndex);
-          expect(
-            calls.filter(
-              ([method, params]) =>
-                method === "Input.dispatchKeyEvent" && params?.["type"] === "keyUp",
-            ),
-          ).toHaveLength(1);
           expect(sendCommand).toHaveBeenCalledWith("Input.setIgnoreInputEvents", { ignore: false });
 
-          // A user clicking into the visible preview mid-dispatch must win.
-          // Handing focus back to whoever held it before would drop their next
-          // keystroke or paste into the composer instead of the page.
-          const restoreCallsBeforeStolenFocus = restoreFocus.mock.calls.length;
-          focus.mockImplementationOnce(() => {
-            focusedWebContents = { id: 99 };
-          });
-          yield* manager.automationPress("tab_input", { key: "z" });
-          expect(restoreFocus.mock.calls.length).toBe(restoreCallsBeforeStolenFocus);
-          focusedWebContents = previousFocusTarget;
+          guestSendInputEvent.mockClear();
+          yield* manager.automationPress("tab_input", { key: "!" });
+          expect(guestSendInputEvent.mock.calls.map(([event]) => event.keyCode)).toEqual([
+            "!",
+            "!",
+            "!",
+          ]);
 
+          // A failure after the key went down still lets it up.
           sendCommand.mockClear();
-          failKeyDown = true;
+          guestSendInputEvent.mockClear();
+          failDirectChar = true;
           const failedPress = yield* Effect.exit(
             manager.automationPress("tab_input", { key: "y" }),
           );
-
+          failDirectChar = false;
           expect(Exit.isFailure(failedPress)).toBe(true);
-          expect(sendCommand).toHaveBeenCalledWith("Input.dispatchKeyEvent", {
-            type: "keyUp",
-            key: "y",
-            code: "KeyY",
-            modifiers: 0,
-            windowsVirtualKeyCode: 89,
-            location: 0,
-            isKeypad: false,
-          });
+          expect(guestSendInputEvent.mock.calls.at(-1)).toEqual([
+            { type: "keyUp", keyCode: "y", modifiers: [] },
+          ]);
           expect(sendCommand).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", {
             enabled: false,
           });
-          expect(restoreFocus).toHaveBeenCalledTimes(2);
+
+          // While the tab holds the keyboard, a plain key keeps the CDP packet.
+          sendCommand.mockClear();
+          guestSendInputEvent.mockClear();
+          focusedWebContents = { id: 42 };
+          yield* manager.automationPress("tab_input", { key: "k" });
+          expect(guestSendInputEvent).not.toHaveBeenCalled();
           expect(
             sendCommand.mock.calls.filter(
-              ([method, params]) =>
-                method === "Input.dispatchKeyEvent" && params?.["type"] === "keyUp",
+              ([method, params]) => method === "Input.dispatchKeyEvent" && params?.["key"] === "k",
             ),
-          ).toHaveLength(1);
+          ).toHaveLength(2);
+          focusedWebContents = previousFocusTarget;
+          const restoresBeforeShortcut = restoreFocus.mock.calls.length;
 
+          // A shortcut needs the tab to hold the keyboard. Focusing the tab
+          // here takes it, so the CDP packet goes and focus is handed back.
           sendCommand.mockClear();
-          failKeyDown = false;
-          yield* manager.automationPress("tab_input", { key: "!" });
-          expect(sendCommand).toHaveBeenCalledWith("Input.dispatchKeyEvent", {
-            type: "keyDown",
-            key: "!",
-            code: "Digit1",
-            modifiers: 0,
-            windowsVirtualKeyCode: 49,
-            location: 0,
-            isKeypad: false,
-            text: "!",
-            unmodifiedText: "!",
+          focus.mockImplementationOnce(() => {
+            focusedWebContents = { id: 42 };
           });
-          expect(restoreFocus).toHaveBeenCalledTimes(3);
+          yield* manager.automationPress("tab_input", { key: "a", modifiers: ["Meta"] });
+          expect(
+            sendCommand.mock.calls.filter(
+              ([method, params]) => method === "Input.dispatchKeyEvent" && params?.["key"] === "a",
+            ),
+          ).toHaveLength(2);
+          expect(restoreFocus).toHaveBeenCalledTimes(restoresBeforeShortcut + 1);
+
+          // When the composer keeps the keyboard, the shortcut is not sent.
+          sendCommand.mockClear();
+          focus.mockImplementationOnce(() => {
+            focusedWebContents = previousFocusTarget;
+          });
+          const refusedShortcut = yield* Effect.exit(
+            manager.automationPress("tab_input", { key: "v", modifiers: ["Meta"] }),
+          );
+          expect(Exit.isFailure(refusedShortcut)).toBe(true);
+          expect(
+            sendCommand.mock.calls.filter(([method]) => method === "Input.dispatchKeyEvent"),
+          ).toEqual([]);
+          expect(mainWebContents.sendInputEvent).not.toHaveBeenCalled();
+          focusedWebContents = previousFocusTarget;
+
           // A rejected release must not report a successful press. Try the
           // owned key's release again during cleanup, including when the
           // transport also rejects that second attempt.
@@ -8477,7 +9001,7 @@ describe("PreviewManager", () => {
             sendCommand.mockClear();
             keyUpFailuresRemaining = failures;
             const failedRelease = yield* Effect.exit(
-              manager.automationPress("tab_input", { key: "ArrowDown" }),
+              manager.automationPress("tab_input", { key: "ArrowDown", modifiers: ["Meta"] }),
             );
             expect(Exit.isFailure(failedRelease)).toBe(true);
             expect(
@@ -8850,6 +9374,61 @@ describe("PreviewManager", () => {
           detailLength: text.length,
           cause: exceptionDetails,
         });
+      }),
+    ),
+  );
+
+  effectIt.effect("returns a large result only when the server saves it to a file", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        // A canvas render: far over what is handed back to a model.
+        const render = `data:image/png;base64,${"A".repeat(200_000)}`;
+        const sendCommand = vi.fn(async (method: string) =>
+          method === "Runtime.evaluate" ? { result: { type: "string", value: render } } : {},
+        );
+        fromId.mockReturnValue({
+          id: 42,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          getURL: () => "https://example.com",
+          getTitle: () => "Example",
+          isLoading: () => false,
+          isDevToolsOpened: () => false,
+          getZoomFactor: () => 1,
+          setZoomFactor: vi.fn(),
+          on: vi.fn(),
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          send: webviewSend,
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          setWindowOpenHandler: vi.fn(),
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            sendCommand,
+            on: vi.fn(),
+            off: vi.fn(),
+          },
+        } as never);
+
+        yield* manager.createTab("tab_1");
+        yield* manager.registerWebview("tab_1", 42);
+        const returned = yield* Effect.exit(
+          manager.automationEvaluate("tab_1", { expression: "canvas.toDataURL()" }),
+        );
+        expect(Exit.isFailure(returned)).toBe(true);
+        if (Exit.isSuccess(returned)) return;
+        expect(Option.getOrThrow(Cause.findErrorOption(returned.cause))).toMatchObject({
+          _tag: "PreviewAutomationResultTooLargeError",
+          maximumBytes: 64_000,
+        });
+
+        expect(
+          yield* manager.automationEvaluate("tab_1", {
+            expression: "canvas.toDataURL()",
+            saveTo: "/tmp/render.png",
+          }),
+        ).toBe(render);
       }),
     ),
   );
@@ -9354,4 +9933,343 @@ describe("PREVIEW_INSERT_TEXT_JS", () => {
       vi.useRealTimers();
     }
   });
+});
+
+describe("parseWebContentsConsoleMessage", () => {
+  it("parses Electron 41 event objects with sourceId and lineNumber", () => {
+    expect(
+      PreviewManager.parseWebContentsConsoleMessage({
+        level: "error",
+        message: "Boom",
+        lineNumber: 42,
+        sourceId: "http://localhost:3000/app.tsx",
+      }),
+    ).toEqual({
+      level: "error",
+      text: "Boom",
+      source: "http://localhost:3000/app.tsx:42",
+    });
+  });
+
+  it("parses legacy positional console-message arguments", () => {
+    expect(
+      PreviewManager.parseWebContentsConsoleMessage(
+        {},
+        2,
+        "Deprecated API",
+        17,
+        "http://localhost:3000/legacy.js",
+      ),
+    ).toEqual({
+      level: "warning",
+      text: "Deprecated API",
+      source: "http://localhost:3000/legacy.js:17",
+    });
+  });
+
+  it("returns null for unrecognized payloads", () => {
+    expect(PreviewManager.parseWebContentsConsoleMessage(null)).toBeNull();
+  });
+});
+
+describe("PreviewManager live diagnostics, DevTools toggle, and forwarded shortcuts", () => {
+  effectIt.effect(
+    "captures live console and network entries without CDP, clears them, and toggles DevTools",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+          let devToolsOpen = false;
+          const openDevTools = vi.fn(() => {
+            devToolsOpen = true;
+            for (const fn of listeners.get("devtools-opened") ?? []) fn();
+          });
+          const closeDevTools = vi.fn(() => {
+            devToolsOpen = false;
+            for (const fn of listeners.get("devtools-closed") ?? []) fn();
+          });
+          const webContents = Object.assign(
+            makeTestPreviewWebContents(
+              () => Promise.reject(new Error("no capture in this test")),
+              901,
+            ) as Record<string, unknown>,
+            {
+              isDevToolsOpened: () => devToolsOpen,
+              openDevTools,
+              closeDevTools,
+              once: vi.fn(),
+              on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+                const bucket = listeners.get(event) ?? [];
+                bucket.push(listener);
+                listeners.set(event, bucket);
+              }),
+              off: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+                const bucket = listeners.get(event);
+                if (!bucket) return;
+                listeners.set(
+                  event,
+                  bucket.filter((entry) => entry !== listener),
+                );
+              }),
+            },
+          ) as never;
+          fromId.mockImplementation((id) => (id === 901 ? webContents : null));
+
+          const states: Array<{ tabId: string; state: PreviewManager.PreviewTabState }> = [];
+          yield* manager.subscribeStateChanges((tabId, state) =>
+            Effect.sync(() => {
+              states.push({ tabId, state });
+            }),
+          );
+
+          yield* manager.createTab("tab_live_diag");
+          yield* manager.registerWebview("tab_live_diag", 901);
+
+          for (const fn of listeners.get("console-message") ?? []) {
+            fn({
+              level: "error",
+              message: "ReferenceError: chart is not defined",
+              lineNumber: 15,
+              sourceId: "http://localhost:3000/Chart.tsx",
+            });
+          }
+          networkEventListener?.({
+            webContentsId: 901,
+            entry: {
+              url: "http://localhost:3000/api/metrics",
+              method: "GET",
+              status: 500,
+              failed: true,
+              timestamp: "2026-11-21T10:00:00.000Z",
+            },
+          });
+
+          // Coalesced diagnostics publish runs after 120ms.
+          yield* TestClock.adjust("150 millis");
+
+          const afterCapture = states.at(-1)?.state;
+          expect(afterCapture?.consoleEntries).toHaveLength(1);
+          expect(afterCapture?.consoleEntries?.[0]).toMatchObject({
+            level: "error",
+            text: "ReferenceError: chart is not defined",
+            source: "http://localhost:3000/Chart.tsx:15",
+          });
+          expect(afterCapture?.networkEntries).toHaveLength(1);
+          expect(afterCapture?.networkEntries?.[0]).toMatchObject({
+            url: "http://localhost:3000/api/metrics",
+            method: "GET",
+            status: 500,
+            failed: true,
+          });
+
+          yield* manager.clearDiagnostics("tab_live_diag");
+          const afterClear = states.at(-1)?.state;
+          expect(afterClear?.consoleEntries).toEqual([]);
+          expect(afterClear?.networkEntries).toEqual([]);
+
+          yield* manager.toggleDevTools("tab_live_diag");
+          expect(openDevTools).toHaveBeenCalledTimes(1);
+          expect(states.at(-1)?.state.devToolsOpen).toBe(true);
+
+          yield* manager.toggleDevTools("tab_live_diag");
+          expect(closeDevTools).toHaveBeenCalledTimes(1);
+          expect(states.at(-1)?.state.devToolsOpen).toBe(false);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "forwards DevEx shortcuts including macOS Option dead-key codes from guest webviews",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          let beforeInput: ((event: Electron.Event, input: Electron.Input) => void) | undefined;
+          const forwarded: Array<Electron.KeyboardInputEvent> = [];
+          const mainWindow = {
+            isDestroyed: () => false,
+            isFocused: () => true,
+            on: vi.fn(),
+            once: vi.fn(),
+            off: vi.fn(),
+            webContents: {
+              isDestroyed: () => false,
+              on: vi.fn(),
+              off: vi.fn(),
+              send: vi.fn(),
+              sendInputEvent: vi.fn((inputEvent: Electron.KeyboardInputEvent) => {
+                forwarded.push(inputEvent);
+              }),
+            },
+          } as unknown as Electron.BrowserWindow;
+          yield* manager.setMainWindow(mainWindow);
+
+          const webContents = Object.assign(
+            makeTestPreviewWebContents(
+              () => Promise.reject(new Error("no capture in this test")),
+              902,
+            ) as Record<string, unknown>,
+            {
+              hostWebContents: mainWindow.webContents,
+              on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+                if (event === "before-input-event") {
+                  beforeInput = listener as typeof beforeInput;
+                }
+              }),
+            },
+          ) as never;
+          fromId.mockImplementation((id) => (id === 902 ? webContents : null));
+
+          yield* manager.createTab("tab_shortcuts");
+          yield* manager.registerWebview("tab_shortcuts", 902);
+          expect(beforeInput).toBeDefined();
+
+          const prevent1 = vi.fn();
+          beforeInput?.({ preventDefault: prevent1 } as unknown as Electron.Event, {
+            type: "keyDown",
+            key: "Dead",
+            code: "KeyI",
+            meta: true,
+            control: false,
+            shift: false,
+            alt: true,
+            isAutoRepeat: false,
+            isComposing: false,
+            location: 0,
+            modifiers: ["meta", "alt"],
+          });
+          expect(prevent1).toHaveBeenCalledTimes(1);
+
+          const prevent2 = vi.fn();
+          beforeInput?.({ preventDefault: prevent2 } as unknown as Electron.Event, {
+            type: "keyDown",
+            key: "C",
+            code: "KeyC",
+            meta: true,
+            control: false,
+            shift: true,
+            alt: false,
+            isAutoRepeat: false,
+            isComposing: false,
+            location: 0,
+            modifiers: ["meta", "shift"],
+          });
+          expect(prevent2).toHaveBeenCalledTimes(1);
+          yield* TestClock.adjust("1 millis");
+
+          expect(forwarded).toEqual([
+            {
+              type: "keyDown",
+              keyCode: "i",
+              modifiers: ["meta", "alt"],
+            },
+            {
+              type: "keyDown",
+              keyCode: "c",
+              modifiers: ["meta", "shift"],
+            },
+          ]);
+
+          // Non-QWERTY layouts (e.g. Dvorak where physical KeyC emits a different letter without Alt):
+          // must NOT hijack logical "x" into "c" via physical code fallback.
+          beforeInput?.({ preventDefault: vi.fn() } as unknown as Electron.Event, {
+            type: "keyDown",
+            key: "x",
+            code: "KeyC",
+            meta: true,
+            control: false,
+            shift: true,
+            alt: false,
+            isAutoRepeat: false,
+            isComposing: false,
+            location: 0,
+            modifiers: ["meta", "shift"],
+          });
+          yield* TestClock.adjust("1 millis");
+          expect(forwarded.filter((entry) => entry.keyCode === "c")).toHaveLength(1);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "bounds huge console messages, resets diagnostics and devToolsOpen on destroy/close, and coalesces bursts",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+          const webContents = Object.assign(
+            makeTestPreviewWebContents(
+              () => Promise.reject(new Error("no capture in this test")),
+              903,
+            ) as Record<string, unknown>,
+            {
+              isDevToolsOpened: () => true,
+              on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+                const bucket = listeners.get(event) ?? [];
+                bucket.push(listener);
+                listeners.set(event, bucket);
+              }),
+              off: vi.fn(),
+            },
+          ) as never;
+          fromId.mockImplementation((id) => (id === 903 ? webContents : null));
+
+          const states: Array<PreviewManager.PreviewTabState> = [];
+          yield* manager.subscribeStateChanges((tabId, state) =>
+            Effect.sync(() => {
+              if (tabId === "tab_lifecycle_diag") states.push(state);
+            }),
+          );
+
+          yield* manager.createTab("tab_lifecycle_diag");
+          yield* manager.registerWebview("tab_lifecycle_diag", 903);
+          const countBeforeBurst = states.length;
+
+          // Emit 5 rapid console entries including a huge 10KB string.
+          const hugeMessage = "x".repeat(10_000);
+          for (const fn of listeners.get("console-message") ?? []) {
+            fn({
+              level: "error",
+              message: hugeMessage,
+              lineNumber: 1,
+              sourceId: "http://localhost:3000/a.ts",
+            });
+            fn({
+              level: "info",
+              message: "burst-2",
+              lineNumber: 2,
+              sourceId: "http://localhost:3000/a.ts",
+            });
+            fn({
+              level: "info",
+              message: "burst-3",
+              lineNumber: 3,
+              sourceId: "http://localhost:3000/a.ts",
+            });
+          }
+
+          yield* TestClock.adjust("150 millis");
+          const publishedAfterBurst = states.slice(countBeforeBurst);
+          expect(publishedAfterBurst.length).toBeLessThanOrEqual(2);
+          const latest = states.at(-1);
+          expect(latest?.consoleEntries).toHaveLength(3);
+          expect(latest?.consoleEntries?.[0]?.text.length).toBeLessThanOrEqual(2_048);
+          expect(latest?.consoleEntries?.[0]?.text.endsWith("…")).toBe(true);
+
+          // Destroy guest webContents -> devToolsOpen and buffered entries must reset.
+          for (const fn of listeners.get("destroyed") ?? []) fn();
+          yield* TestClock.adjust("10 millis");
+          const afterDestroy = states.at(-1);
+          expect(afterDestroy?.webContentsId).toBeNull();
+          expect(afterDestroy?.devToolsOpen).toBe(false);
+          expect(afterDestroy?.consoleEntries).toEqual([]);
+          expect(afterDestroy?.networkEntries).toEqual([]);
+
+          yield* manager.closeTab("tab_lifecycle_diag");
+          const afterClose = states.at(-1);
+          expect(afterClose?.devToolsOpen).toBe(false);
+          expect(afterClose?.consoleEntries).toEqual([]);
+          expect(afterClose?.networkEntries).toEqual([]);
+        }),
+      ),
+  );
 });

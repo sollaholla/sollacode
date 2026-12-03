@@ -1,6 +1,13 @@
+// @effect-diagnostics globalTimers:off - The remote asset deadline is cleared as soon as the host answers, so a long video keeps streaming.
+import { isTailscaleIpv4Address } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The Electron protocol handler needs a dedicated socket pool and a native streaming response.
+import * as NodeHttp from "node:http";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Tailnet HTTPS assets use the same streaming transport as the local HTTP backend.
+import * as NodeHttps from "node:https";
+import * as NodeStream from "node:stream";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -14,6 +21,15 @@ export const DESKTOP_DEVELOPMENT_SCHEME = "t3code-dev";
 export const DESKTOP_REMOTE_ASSET_PROXY_PATH = "/__solla/remote-asset";
 export const DESKTOP_REMOTE_ARTIFACT_PROXY_PATH = "/__solla/remote-artifact";
 export const DESKTOP_REMOTE_ASSET_CACHE_CONTROL = "private, max-age=300, immutable";
+/**
+ * How long a remote host's asset may take to start answering. Neither Chromium
+ * nor `net.fetch` time a custom-protocol request out, so a stalled connection
+ * to another computer left every image behind it pending forever: blank tiles
+ * that never errored and never retried. A host makes a thumbnail in a few
+ * seconds and starts streaming an original at once, so this only cuts off
+ * requests that are not coming back.
+ */
+export const DESKTOP_REMOTE_ASSET_RESPONSE_DEADLINE_MS = 30_000;
 
 export function getDesktopScheme(isDevelopment: boolean): string {
   return isDevelopment ? DESKTOP_DEVELOPMENT_SCHEME : DESKTOP_PRODUCTION_SCHEME;
@@ -111,7 +127,7 @@ function withContentSecurityPolicy(response: Response, policy: string): Response
 
 function withRemoteAssetCachePolicy(response: Response, requestUrl: URL): Response {
   const revision = requestUrl.searchParams.get("solla_revision")?.trim();
-  if (!revision) return response;
+  if (!revision || !response.ok) return response;
 
   const headers = new Headers(response.headers);
   // The host correctly marks workspace files as no-store because a path is
@@ -232,7 +248,14 @@ function makeDesktopArtifactContentSecurityPolicy(requestUrl: URL): string {
 
 function remoteAssetRequestHeaders(request: Request): Headers {
   const headers = new Headers();
-  for (const name of ["accept", "accept-language", "if-modified-since", "if-none-match", "range"]) {
+  for (const name of [
+    "accept",
+    "accept-language",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "range",
+  ]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
@@ -240,6 +263,84 @@ function remoteAssetRequestHeaders(request: Request): Headers {
 }
 
 type ProxyFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+function isBundledDesktopResource(target: URL, backendOrigin: URL): boolean {
+  return (
+    target.origin === backendOrigin.origin &&
+    target.protocol === "http:" &&
+    target.pathname.startsWith("/assets/")
+  );
+}
+
+function makeDesktopResourceFetch(backendOrigin: URL, electronFetch: ProxyFetch) {
+  const agentOptions = { keepAlive: true, maxSockets: 8, maxFreeSockets: 2, maxTotalSockets: 32 };
+  const httpAgent = new NodeHttp.Agent(agentOptions);
+  const httpsAgent = new NodeHttps.Agent(agentOptions);
+  const fetch: ProxyFetch = (url, init) => {
+    const target = new URL(url);
+    const https = target.protocol === "https:";
+    const localAsset = target.origin === backendOrigin.origin && target.protocol === "http:";
+    const tailnetAsset = https
+      ? /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\.?$/iu.test(target.hostname)
+      : isTailscaleIpv4Address(target.hostname);
+    const useDirectTransport =
+      isBundledDesktopResource(target, backendOrigin) ||
+      ((localAsset || tailnetAsset) && REMOTE_ASSET_PATH_PATTERN.test(target.pathname));
+    if (!useDirectTransport) {
+      return electronFetch(url, init);
+    }
+
+    // Separate signed media and app code from Chromium's main-process loader.
+    // Other remote origins keep Electron's proxy and certificate handling.
+    const transport = https ? NodeHttps : NodeHttp;
+    return new Promise<Response>((resolve, reject) => {
+      const outgoing = transport.request(
+        target,
+        {
+          agent: https ? httpsAgent : httpAgent,
+          method: init.method,
+          headers: Object.fromEntries(new Headers(init.headers)),
+          signal: init.signal ?? undefined,
+        },
+        (incoming) => {
+          const status = incoming.statusCode ?? 502;
+          if (status >= 300 && status < 400 && incoming.headers.location !== undefined) {
+            incoming.destroy();
+            reject(new Error("Unexpected redirect from asset server."));
+            return;
+          }
+          const headers = new Headers();
+          for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
+            headers.append(incoming.rawHeaders[index]!, incoming.rawHeaders[index + 1]!);
+          }
+          const hasBody =
+            init.method !== "HEAD" && status !== 204 && status !== 205 && status !== 304;
+          // Node's adapter returns a WHATWG stream. Its declarations and the
+          // DOM's differ in the BYOB overload, which Response doesn't use here.
+          const body = hasBody
+            ? (NodeStream.Readable.toWeb(incoming, {
+                strategy: {
+                  highWaterMark: incoming.readableHighWaterMark,
+                  size: (chunk: Uint8Array) => chunk.byteLength,
+                },
+              }) as unknown as ReadableStream<Uint8Array>)
+            : null;
+          if (!hasBody) incoming.resume();
+          resolve(new Response(body, { headers, status }));
+        },
+      );
+      outgoing.on("error", reject);
+      outgoing.end();
+    });
+  };
+  return {
+    fetch,
+    close: () => {
+      httpAgent.destroy();
+      httpsAgent.destroy();
+    },
+  };
+}
 
 const NETWORK_SERVICE_NAME = "network.mojom.NetworkService";
 
@@ -275,8 +376,10 @@ export function makeProxyFetch() {
 async function proxyRequest(
   request: Request,
   targetOrigin: URL,
+  backendOrigin: URL,
   contentSecurityPolicy: string,
   proxyFetch: ProxyFetch,
+  resourceFetch: ProxyFetch,
 ): Promise<Response> {
   const requestUrl = new URL(request.url);
   if (requestUrl.host !== DESKTOP_HOST) {
@@ -291,11 +394,11 @@ async function proxyRequest(
     if (remoteAssetUrl === null) {
       return new Response(null, { status: 400 });
     }
-    const response = await fetchWithTransientRetry(proxyFetch, remoteAssetUrl.toString(), {
-      method: request.method,
-      headers: remoteAssetRequestHeaders(request),
-      redirect: "error",
-    });
+    const response = await fetchRemoteWithDeadline(
+      resourceFetch,
+      remoteAssetUrl.toString(),
+      request,
+    );
     return withContentSecurityPolicy(
       withRemoteAssetCachePolicy(response, requestUrl),
       contentSecurityPolicy,
@@ -310,11 +413,11 @@ async function proxyRequest(
     if (remoteArtifactUrl === null) {
       return new Response(null, { status: 400 });
     }
-    const response = await fetchWithTransientRetry(proxyFetch, remoteArtifactUrl.toString(), {
-      method: request.method,
-      headers: remoteAssetRequestHeaders(request),
-      redirect: "error",
-    });
+    const response = await fetchRemoteWithDeadline(
+      resourceFetch,
+      remoteArtifactUrl.toString(),
+      request,
+    );
     return withContentSecurityPolicy(
       response,
       makeDesktopArtifactContentSecurityPolicy(requestUrl),
@@ -322,6 +425,13 @@ async function proxyRequest(
   }
 
   const targetUrl = new URL(`${requestUrl.pathname}${requestUrl.search}`, targetOrigin);
+  if (
+    (request.method === "GET" || request.method === "HEAD") &&
+    isBundledDesktopResource(targetUrl, backendOrigin)
+  ) {
+    const response = await fetchRemoteWithDeadline(resourceFetch, targetUrl.toString(), request);
+    return withContentSecurityPolicy(response, contentSecurityPolicy);
+  }
   const headers = new Headers(request.headers);
   const headersToRemove: string[] = [];
   for (const name of headers.keys()) {
@@ -366,6 +476,8 @@ async function fetchWithTransientRetry(
   let lastError: unknown;
 
   for (const delayMs of TRANSIENT_FETCH_RETRY_DELAYS_MS) {
+    // An aborted request (deadline or the page letting go) is not transient.
+    if (init.signal?.aborted) break;
     if (delayMs > 0) {
       await NodeTimersPromises.setTimeout(delayMs);
     }
@@ -377,7 +489,57 @@ async function fetchWithTransientRetry(
     }
   }
 
-  throw lastError;
+  throw lastError ?? init.signal?.reason;
+}
+
+/**
+ * Fetches a remote host's asset for the page, answering 504 when the host has
+ * not started responding within the deadline, so the page's image fails (and
+ * can retry) instead of waiting forever. The deadline covers only the wait for
+ * the response headers; a long video keeps streaming. The page abandoning the
+ * request aborts the upstream fetch too.
+ */
+export async function fetchRemoteWithDeadline(
+  proxyFetch: ProxyFetch,
+  url: string,
+  request: Request,
+  deadlineMs: number = DESKTOP_REMOTE_ASSET_RESPONSE_DEADLINE_MS,
+): Promise<Response> {
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([request.signal, deadline.signal]);
+  const timer = setTimeout(() => {
+    deadline.abort(new Error(`Remote asset did not respond within ${deadlineMs} ms.`));
+  }, deadlineMs);
+  let onAbort: (() => void) | undefined;
+  try {
+    signal.throwIfAborted();
+    // Electron can leave a request pending even after abort. Settle the
+    // protocol response by the deadline regardless of the upstream loader.
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    return await Promise.race([
+      fetchWithTransientRetry(proxyFetch, url, {
+        method: request.method,
+        headers: remoteAssetRequestHeaders(request),
+        redirect: "error",
+        signal,
+      }),
+      aborted,
+    ]);
+  } catch (error) {
+    if (request.signal.aborted) throw error;
+    return new Response(
+      deadline.signal.aborted
+        ? "The preview host took too long to respond. Reopen the preview to try again."
+        : "The preview host could not be reached. Reopen the preview to try again.",
+      { status: deadline.signal.aborted ? 504 : 502, headers: { "cache-control": "no-store" } },
+    );
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }
 
 export const make = Effect.gen(function* () {
@@ -389,6 +551,10 @@ export const make = Effect.gen(function* () {
 
       const contentSecurityPolicy = makeDesktopContentSecurityPolicy(input);
       const proxyFetch = makeProxyFetch();
+      const resourceFetch = yield* Effect.acquireRelease(
+        Effect.sync(() => makeDesktopResourceFetch(input.backendOrigin, proxyFetch.fetch)),
+        (localResources) => Effect.sync(localResources.close),
+      );
 
       yield* Effect.acquireRelease(
         Effect.sync(() => Electron.app.on("child-process-gone", proxyFetch.onChildProcessGone)),
@@ -399,7 +565,14 @@ export const make = Effect.gen(function* () {
         Effect.try({
           try: () => {
             Electron.protocol.handle(input.scheme, (request) =>
-              proxyRequest(request, input.targetOrigin, contentSecurityPolicy, proxyFetch.fetch),
+              proxyRequest(
+                request,
+                input.targetOrigin,
+                input.backendOrigin,
+                contentSecurityPolicy,
+                proxyFetch.fetch,
+                resourceFetch.fetch,
+              ),
             );
           },
           catch: (cause) => new ElectronProtocolRegistrationError({ scheme: input.scheme, cause }),

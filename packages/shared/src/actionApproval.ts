@@ -3,6 +3,8 @@ import type { UserInputQuestion } from "@t3tools/contracts";
 /** Reserved MCP elicitation field used for Solla's external-action approval UI. */
 export const ACTION_APPROVAL_QUESTION_ID = "t3_action_approval";
 export const ACTION_APPROVAL_CHOICE = "Approve";
+/** The answer that declines an action outright, as a one-tap Deny sends. */
+export const ACTION_APPROVAL_DENY_CHOICE = "Deny";
 export const ACTION_APPROVAL_REQUEST_ID_PREFIX = "action-approval:";
 /**
  * Message-id prefix of the turn that carries the person's answer back to the
@@ -29,6 +31,9 @@ export function actionApprovalAnswerFromUnknown(
   const raw = answers[ACTION_APPROVAL_QUESTION_ID];
   if (typeof raw !== "string" || raw.trim().length === 0) return { status: "cancelled" };
   const answer = raw.trim();
+  if (answer.toLowerCase() === ACTION_APPROVAL_DENY_CHOICE.toLowerCase()) {
+    return { status: "cancelled" };
+  }
   return answer.toLowerCase() === ACTION_APPROVAL_CHOICE.toLowerCase()
     ? { status: "approved" }
     : { status: "changes_requested", feedback: answer };

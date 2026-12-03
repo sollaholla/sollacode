@@ -7,16 +7,60 @@ Any chat can message another chat or a custom agent, and get the reply back. Mes
 Agents send these messages with the `workspace_consult` tool, which every chat has, including agent CLIs started in a Solla terminal:
 
 - `list_threads` and `list_projects` show what exists. Agent chats are marked, so a chat can find an agent to talk to. `agent_collaboration` `list_agents` lists the agents too.
-- `ask` with a thread sends the question into that chat and waits for its reply, a minute by default and at most two. With `waitMs` 0 it just sends. `read_thread` collects a reply that was still being written.
+- `ask` with a thread sends the question into that chat and waits for its reply, a minute by default and at most two. With `waitMs` 0 it sends without waiting — and if the target chat is currently waiting on your answer, `waitMs` 0 delivers your reply straight to its live wait without looping or interrupting it.
+- `read_thread` reads a conversation's recent messages (default up to 16,000 characters per message, `maxChars` up to 120,000). When a long reply is truncated, the result includes its `messageId` (or `answerMessageId` on `ask`) and `nextCharOffset`, so passing `messageId` + `charOffset` to `read_thread` reads the full message cleanly.
 - `ask` with a project opens a new chat there for the question. When an agent asks, the new chat uses that agent’s browser profile; otherwise it uses the project’s. It is marked with who created it (see below).
 
 The sender is the asking chat’s title, or the agent’s name when an agent, one of its side chats, or one of its delegated workers asks.
+
+The receiving model is told who sent each message: a line naming the sending chat and its thread id
+sits above the message in what the provider reads. The same line tells it that the sender doesn't see
+what it writes in its own chat, except an answer that arrives while the sender is still waiting on its
+question (two minutes at most). It also says how to message the sender back. Replying is the
+receiver's choice; it does so when the sender should be told. It is never stored or shown, so the message keeps
+the text as written and the sender appears only as the name above it. Agents therefore start with the
+point instead of introducing themselves. Messages written before 0.1.898 often open with "From the …
+chat:", "Heads-up from the … chat." or "Ada, from the … chat on the Windows PC."; the web app, desktop,
+phone app and Spark hide that opening clause and keep the rest. Your own messages and texts relayed
+from Messages are never rewritten.
 
 A question that lands while the other chat is busy joins its running turn, and that turn’s reply counts as the answer. Kimi, Deep Code and Antigravity can’t take a message in the middle of a turn, so on those a question stops the running turn and runs as the next one, the same as a message you type mid-turn.
 
 To have the person called, a chat asks an agent this way to use `call_user`; see [When an agent calls you](./custom-agents.md#when-an-agent-calls-you). The call’s conversation happens in that agent’s chat.
 
-Only the orchestrator can post into another chat as if the person had typed it, or interrupt its turn other than in the case above, with `workspace_orchestration` `send_to_thread` and `interrupt_thread`. Every chat can look across threads and terminals with `workspace_orchestration` `list_threads`, `describe_thread`, `list_terminals`, and `read_terminal`, and can list, read and type into any live terminal pane with `thread_terminals`. See [the orchestrator](./orchestrator.md#what-stays-with-the-orchestrator).
+Only the orchestrator can post into another chat as if the person had typed it, or interrupt its turn other than in the case above, with `workspace_orchestration` `send_to_thread` and `interrupt_thread`. Every chat can look across threads and terminals with `workspace_orchestration` `list_threads`, `describe_thread`, `list_terminals`, and `read_terminal`, check provider accounts with `provider_usage` and move another chat's next-turn model and effort with `set_thread_model` (see [provider usage](./provider-usage.md#agents-can-read-usage-and-move-chats)), and can list, read and type into any live terminal pane with `thread_terminals`. See [the orchestrator](./orchestrator.md#what-stays-with-the-orchestrator).
+
+## Handing a task to a new chat
+
+`ask` is for questions: the asker waits up to two minutes and then has to check back. For a piece of work, an agent uses `project_chat` instead, which every chat has.
+
+- `start` with a project and a task opens a new chat there, gives it the task, and returns straight away. The task arrives in the new chat as a message from the chat that started it.
+- `list` shows the chats this chat started that are still open, and what each is doing.
+
+The agent doesn't poll. Solla watches the new chat and, once it has been quiet for a couple of seconds, writes one message into the chat that started it when the new chat:
+
+- **finishes its turn.** The message quotes its last reply, up to 1,500 characters, and says whether it will go on. A chat that isn't in Agent mode does one turn and stops until it is sent a message. A chat in Agent mode is reported once it ends its run, not after each turn. A turn that a follow-up message replaced, or that is being retried, isn't reported: the chat is still working.
+- **stops to wait** for an approval, an answer to a question, or a plan to be approved. Those are answered in that chat, so the starting chat is told it may want to let you know.
+- **fails**, or never starts.
+
+The message appears in the starting chat as a folded chip, such as **Chat finished: Fix the login test**. Open it to read what the agent was told. The agent decides what to do with it: often nothing, sometimes a follow-up with `ask`, sometimes a word to you. It starts a turn in the starting chat, like any message from another chat.
+
+Each state is reported once. A chat that waits, is answered, and waits again is reported again. If the starting chat follows up with a waiting `ask` and gets the reply back as that tool's result, it isn't also sent a "finished" message for the same turn. Restarting Solla doesn't repeat a message or report a chat as finished because the restart interrupted it.
+
+Kimi, Deep Code and Antigravity can't take a message in the middle of a turn. When the starting chat is on one of those and busy, the message waits until its turn ends instead of cutting it off. A stopped agent's chat isn't woken either: it gets the message when it next runs.
+
+What the new chat gets:
+
+- **Model.** The project's default model. The tool doesn't choose one.
+- **Access.** Auto, or the starting chat's own access when that is lower. A chat in Full access doesn't hand Full access on; you can raise it in the new chat yourself.
+- **Mode.** Default, or Plan. Agent mode only when the starting chat is in Agent mode.
+- **Browser.** The starting chat's browser profile, as with `ask`.
+
+It is marked in the sidebar with who created it (see [Chats opened by another chat](#chats-opened-by-another-chat)). Nothing is reported while either chat is archived; restoring them resumes it.
+
+Spark shows the message as one from the new chat, in full. The phone app shows it the same way until its next build, which folds it into the chip.
+
+Limits: a chat started this way can't start others, delegated workers can't use the tool, the agents and orchestrator projects aren't valid targets, and the 10 open chats a chat may have created count `ask` and `project_chat` together. It works on this computer only.
 
 ## Chats on connected computers
 
@@ -61,11 +105,11 @@ Chats asking chats can loop, so the server refuses an `ask` that would:
 - leave more than three chats blocked waiting along one chain: you ask A and wait, A asks B and waits, B asks C and waits, and C has to answer itself. Only live waits count, so a send-only message or an ask already answered doesn't deepen the chain, and a long-running chat nobody is waiting on can always ask. A message from you or the orchestrator starts a new chain.
 - reach a stopped agent’s chat. An agent under your control still receives it, since you see it.
 - go past 20 asks from one chat in 10 minutes.
-- open a new chat when the asking chat already created 10 that aren’t archived, or when it is a delegated worker. A worker can still message existing chats.
+- open a new chat when the asking chat already created 10 that aren’t archived (with `ask` or `project_chat`), or when it is a delegated worker. A worker can still message existing chats.
 
 ## Approvals
 
-In Agent mode, a turn normally approves its own `request_action_approval` calls. A turn that received another chat’s message does not, whether the message started the turn or joined it while it ran: it asks you, the same as delegated work. The turns Agent mode continues with on its own after it ask you too, until you or the orchestrator send the chat a message. Your answer to an approval card is not such a message: the work it lets go on still asks you, even when you or a scheduled task started something else in that chat before you answered. A message between a main chat and its side chats counts as whatever started the sending chat's work when it was sent, yours or another chat's; what that chat does later doesn't change it. Turns started by you or by the orchestrator are otherwise unchanged. While that chat is open in an app in Agent mode, Agent mode approves the card for you.
+A chat in Agent mode approves its own `request_action_approval` calls, whoever started the work: you, the orchestrator, another chat's message, or delegated work. The server decides this, so it does not depend on the chat being open in an app, and it does not call or notify you. A chat in any other mode shows the approval card and waits for you.
 
 Tasks an agent adds, or whose title, prompt, criteria or schedule it changes, in such a turn are saved as drafts that wait for your approval; see [Scheduling and approval](./custom-agents.md#scheduling-and-approval).
 

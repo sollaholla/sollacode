@@ -22,10 +22,16 @@ import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult } from "./review.t
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
 import type { AssetCreateUrlInput, AssetCreateUrlResult } from "./assets.ts";
 import type {
+  ProjectCreateDirectoryInput,
+  ProjectCreateDirectoryResult,
+  ProjectDeleteEntryInput,
+  ProjectDeleteEntryResult,
   ProjectListEntriesInput,
   ProjectListEntriesResult,
   ProjectReadFileInput,
   ProjectReadFileResult,
+  ProjectRenameEntryInput,
+  ProjectRenameEntryResult,
   ProjectSearchEntriesInput,
   ProjectSearchEntriesResult,
   ProjectWriteFileInput,
@@ -48,10 +54,22 @@ import type {
 } from "./terminal.ts";
 import * as Schema from "effect/Schema";
 import {
+  REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS,
   RemoteControlCursorShape,
   RemoteControlHostStatusReason,
   RemoteControlInput,
 } from "./remoteControl.ts";
+import {
+  HOST_APPROVAL_PROMPT_IMAGE_MAX_BASE64_LENGTH,
+  HOST_APPROVAL_SECRET_MAX_LENGTH,
+  HostApprovalAction,
+  HostApprovalInputMode,
+  HostApprovalKind,
+  HostApprovalRequestId,
+  HostApprovalNativeChoice,
+  HostApprovalNativeChoices,
+  HostKeychainPreference,
+} from "./hostApproval.ts";
 import type {
   DiscoveredLocalServerList,
   PreviewCloseInput,
@@ -68,12 +86,14 @@ import type {
 } from "./preview.ts";
 import {
   PreviewAutomationClickInput,
+  PreviewAutomationConsoleEntry,
   PreviewAutomationContextMenuInput,
   PreviewAutomationContextMenuResult,
   PreviewAutomationDragInput,
   PreviewAutomationEvaluateInput,
   PreviewAutomationHost,
   PreviewAutomationHostFocus,
+  PreviewAutomationNetworkEntry,
   PreviewAutomationPressInput,
   PreviewAutomationResponse,
   PreviewAutomationScrollInput,
@@ -143,6 +163,8 @@ export interface ContextMenuItem<T extends string = string> {
   disabled?: boolean;
   /** Renders as a non-interactive section header label. Web fallback only — stripped on desktop native menus. */
   header?: boolean;
+  /** Renders a horizontal divider line above this item when preceded by another item. */
+  separatorBefore?: boolean;
   /** Icon keyword resolved by the web fallback. Stripped on desktop native menus. */
   icon?: string;
   children?: readonly ContextMenuItem<T>[];
@@ -154,6 +176,7 @@ export interface ContextMenuItemSchemaType {
   readonly destructive?: boolean;
   readonly disabled?: boolean;
   readonly header?: boolean;
+  readonly separatorBefore?: boolean;
   readonly icon?: string;
   readonly children?: readonly ContextMenuItemSchemaType[];
 }
@@ -164,6 +187,7 @@ export const ContextMenuItemSchema: Schema.Codec<ContextMenuItemSchemaType> = Sc
   destructive: Schema.optionalKey(Schema.Boolean),
   disabled: Schema.optionalKey(Schema.Boolean),
   header: Schema.optionalKey(Schema.Boolean),
+  separatorBefore: Schema.optionalKey(Schema.Boolean),
   icon: Schema.optionalKey(Schema.String),
   children: Schema.optionalKey(
     Schema.Array(
@@ -499,6 +523,32 @@ export const PickFolderOptionsSchema = Schema.Struct({
   targetEnvironmentId: Schema.optionalKey(Schema.String),
 });
 
+export type DesktopLaunchAtStartupUnavailableReason = "unsupported-platform" | "packaged-only";
+
+export const DesktopLaunchAtStartupUnavailableReasonSchema = Schema.Literals([
+  "unsupported-platform",
+  "packaged-only",
+]);
+
+export interface DesktopLaunchAtStartupState {
+  readonly supported: boolean;
+  /** True when the OS is configured to launch Solla Code at sign-in and has not deactivated it. */
+  readonly enabled: boolean;
+  /**
+   * True when an OS login entry exists but is blocked by system settings
+   * (disabled in Windows Startup Apps / Task Manager, or awaiting approval in macOS Login Items).
+   */
+  readonly disabledBySystem: boolean;
+  readonly unavailableReason: DesktopLaunchAtStartupUnavailableReason | null;
+}
+
+export const DesktopLaunchAtStartupStateSchema = Schema.Struct({
+  supported: Schema.Boolean,
+  enabled: Schema.Boolean,
+  disabledBySystem: Schema.Boolean,
+  unavailableReason: Schema.NullOr(DesktopLaunchAtStartupUnavailableReasonSchema),
+});
+
 export interface DesktopWslDistro {
   name: string;
   isDefault: boolean;
@@ -607,6 +657,12 @@ export interface DesktopPreviewTabState {
   accountPrompts?: ReadonlyArray<PreviewAccountPrompt>;
   /** Whether the page is making sound right now; absent until it first does. */
   audible?: boolean;
+  /** Whether detached DevTools is currently open for this tab. */
+  devToolsOpen?: boolean;
+  /** Bounded live console entries captured for this tab (newest last). */
+  consoleEntries?: ReadonlyArray<PreviewAutomationConsoleEntry>;
+  /** Bounded live network entries captured for this tab (newest last). */
+  networkEntries?: ReadonlyArray<PreviewAutomationNetworkEntry>;
   updatedAt: string;
 }
 
@@ -1136,28 +1192,36 @@ const DesktopPreviewAutomationExpiryFields = {
   expiresAt: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 };
 
+const DesktopPreviewInputSourceFields = {
+  remoteUserInput: Schema.optional(Schema.Literal(true)),
+};
+
 export const DesktopPreviewAutomationClickInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationClickInput,
   ...DesktopPreviewAutomationExpiryFields,
+  ...DesktopPreviewInputSourceFields,
 });
 
 export const DesktopPreviewAutomationDragInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationDragInput,
   ...DesktopPreviewAutomationExpiryFields,
+  ...DesktopPreviewInputSourceFields,
 });
 
 export const DesktopPreviewAutomationContextMenuInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationContextMenuInput,
   ...DesktopPreviewAutomationExpiryFields,
+  ...DesktopPreviewInputSourceFields,
 });
 
 export const DesktopPreviewAutomationTypeInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationTypeInput,
   ...DesktopPreviewAutomationExpiryFields,
+  ...DesktopPreviewInputSourceFields,
 });
 
 export const DesktopPreviewAccountsSnapshotInputSchema = Schema.Struct({
@@ -1167,6 +1231,7 @@ export const DesktopPreviewAccountsSnapshotInputSchema = Schema.Struct({
 export const DesktopPreviewAccountPromptAnswerInputSchema = Schema.Struct({
   id: Schema.String,
   answer: PreviewAccountPromptAnswer,
+  fillForTab: Schema.optionalKey(DesktopPreviewTabIdSchema),
 });
 
 export const DesktopPreviewCredentialSaveInputSchema = PreviewCredentialSaveInput;
@@ -1199,6 +1264,7 @@ export const DesktopPreviewAutomationPressInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationPressInput,
   ...DesktopPreviewAutomationExpiryFields,
+  ...DesktopPreviewInputSourceFields,
 });
 
 export const DesktopPreviewAutomationScrollInputSchema = Schema.Struct({
@@ -1291,8 +1357,21 @@ export const DesktopRemoteControlInputResultSchema = Schema.Struct({
   // Windows only: whether UAC still draws on its secure desktop. Separates a
   // block the owner can act on from one no setting will change.
   secureDesktopPrompt: Schema.optional(Schema.Boolean),
+  // Windows only: true while the elevated SYSTEM service is actively routing
+  // input onto WinSta0\Winlogon so the host switches capture to Winlogon frames.
+  secureDesktopActive: Schema.optional(Schema.Boolean),
 });
 export type DesktopRemoteControlInputResult = typeof DesktopRemoteControlInputResultSchema.Type;
+
+/** What the host's copy shortcut put on its clipboard, for a remote Copy. */
+export const DesktopRemoteControlCopyResultSchema = Schema.Struct({
+  /** The clipboard changed: something was selected and copied. */
+  copied: Schema.Boolean,
+  /** The copied text; empty unless `copied`. */
+  text: Schema.String.check(Schema.isMaxLength(REMOTE_CONTROL_CLIPBOARD_TEXT_MAX_CHARS)),
+  blocked: Schema.optional(RemoteControlHostStatusReason),
+});
+export type DesktopRemoteControlCopyResult = typeof DesktopRemoteControlCopyResultSchema.Type;
 
 export const DesktopRemoteControlHostStateSchema = Schema.Struct({
   locked: Schema.Boolean,
@@ -1302,8 +1381,91 @@ export const DesktopRemoteControlHostStateSchema = Schema.Struct({
   // Windows only: whether UAC still draws on its secure desktop. Separates a
   // block the owner can act on from one no setting will change.
   secureDesktopPrompt: Schema.optional(Schema.Boolean),
+  // Windows only: true while the elevated SYSTEM service is actively routing
+  // input onto WinSta0\Winlogon so the host switches capture to Winlogon frames.
+  secureDesktopActive: Schema.optional(Schema.Boolean),
 });
 export type DesktopRemoteControlHostState = typeof DesktopRemoteControlHostStateSchema.Type;
+
+export const DesktopHostElevationServiceStateSchema = Schema.Literals([
+  "unsupported",
+  "not-installed",
+  "stopped",
+  "running",
+]);
+export type DesktopHostElevationServiceState = typeof DesktopHostElevationServiceStateSchema.Type;
+
+export const DesktopHostElevationStatusSchema = Schema.Struct({
+  platform: Schema.Literals(["darwin", "win32", "linux", "other"]),
+  windowsServiceState: DesktopHostElevationServiceStateSchema,
+  windowsServiceDetail: Schema.optional(Schema.String),
+  macosKeychainUnlockSupported: Schema.Boolean,
+  sudoAskpassSupported: Schema.Boolean,
+});
+export type DesktopHostElevationStatus = typeof DesktopHostElevationStatusSchema.Type;
+
+export const DesktopHostElevationDetectedPromptSchema = Schema.Struct({
+  promptId: HostApprovalRequestId,
+  kind: HostApprovalKind,
+  inputMode: HostApprovalInputMode,
+  title: Schema.String.check(Schema.isMinLength(1)),
+  message: Schema.String.check(Schema.isMinLength(1)),
+  appName: Schema.optional(Schema.String),
+  publisher: Schema.optional(Schema.String),
+  commandLine: Schema.optional(Schema.String),
+  promptImageBase64: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(HOST_APPROVAL_PROMPT_IMAGE_MAX_BASE64_LENGTH)),
+  ),
+  promptImageMimeType: Schema.optional(Schema.Literals(["image/png", "image/jpeg"])),
+  canUnlockKeychainFallback: Schema.optional(Schema.Boolean),
+  macosPrivacyPrompt: Schema.optional(Schema.Literal(true)),
+  nativeChoices: Schema.optional(HostApprovalNativeChoices),
+});
+export type DesktopHostElevationDetectedPrompt =
+  typeof DesktopHostElevationDetectedPromptSchema.Type;
+
+export const DesktopHostElevationApplyInputSchema = Schema.Struct({
+  promptId: HostApprovalRequestId,
+  kind: HostApprovalKind,
+  decision: Schema.Literals(["approve", "deny"]),
+  secret: Schema.optional(Schema.String.check(Schema.isMaxLength(HOST_APPROVAL_SECRET_MAX_LENGTH))),
+  action: Schema.optional(HostApprovalAction),
+  keychainPreference: Schema.optional(HostKeychainPreference),
+  nativeChoice: Schema.optional(HostApprovalNativeChoice),
+});
+export type DesktopHostElevationApplyInput = typeof DesktopHostElevationApplyInputSchema.Type;
+
+export const DesktopHostElevationApplyResultSchema = Schema.Struct({
+  applied: Schema.Boolean,
+  detail: Schema.optional(Schema.String),
+});
+export type DesktopHostElevationApplyResult = typeof DesktopHostElevationApplyResultSchema.Type;
+
+export const DesktopPasskeyVerificationRequestSchema = Schema.Struct({
+  requestId: HostApprovalRequestId,
+  rpId: Schema.String.check(Schema.isMinLength(1)),
+  operation: Schema.Literals(["get", "create"]),
+  accountName: Schema.optional(Schema.String),
+  origin: Schema.optional(Schema.String),
+});
+export type DesktopPasskeyVerificationRequest = typeof DesktopPasskeyVerificationRequestSchema.Type;
+
+export interface DesktopHostElevationBridge {
+  getStatus: () => Promise<DesktopHostElevationStatus>;
+  installWindowsService: () => Promise<DesktopHostElevationStatus>;
+  uninstallWindowsService: () => Promise<DesktopHostElevationStatus>;
+  pollPrompt: (options?: {
+    readonly enabled: boolean;
+  }) => Promise<DesktopHostElevationDetectedPrompt | null>;
+  applyPromptResponse: (
+    input: DesktopHostElevationApplyInput,
+  ) => Promise<DesktopHostElevationApplyResult>;
+  setPasskeyApprovalRequired: (required: boolean) => Promise<void>;
+  onPasskeyVerificationRequested: (
+    listener: (request: DesktopPasskeyVerificationRequest) => void,
+  ) => () => void;
+  resolvePasskeyVerification: (requestId: string, approved: boolean) => Promise<void>;
+}
 
 /**
  * Clipboard representations for moving a composer draft between desktop tabs.
@@ -1397,6 +1559,9 @@ export interface DesktopBridge {
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;
   setWslDistro: (distro: string | null) => Promise<DesktopWslState>;
   setWslOnly: (enabled: boolean) => Promise<DesktopWslState>;
+  /** Launch-at-startup state on Windows and macOS desktop builds. Undefined in web builds and older preloads. */
+  getLaunchAtStartupState?: () => Promise<DesktopLaunchAtStartupState>;
+  setLaunchAtStartupEnabled?: (enabled: boolean) => Promise<DesktopLaunchAtStartupState>;
   pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
   confirm: (message: string) => Promise<boolean>;
   setTheme: (theme: DesktopTheme) => Promise<void>;
@@ -1438,6 +1603,11 @@ export interface DesktopBridge {
   ) => Promise<DesktopRemoteControlInputResult>;
   resetRemoteControlInput: () => Promise<void>;
   /**
+   * Presses the host's copy shortcut and reads back what it copied, for a
+   * remote viewer's Copy. Undefined in older preloads.
+   */
+  copyRemoteControlSelection?: () => Promise<DesktopRemoteControlCopyResult>;
+  /**
    * Whether an app on the host has captured the cursor. Mirrored into browser
    * pointer lock on the controller so mouse-look works and the two cursors do
    * not diverge.
@@ -1472,6 +1642,11 @@ export interface DesktopBridge {
   orchestratorBubble?: DesktopOrchestratorBubbleBridge;
   /** Keeps the macOS menu bar item current. `undefined` in web builds and old preloads. */
   publishMenuBarStats?: (stats: DesktopMenuBarStats) => Promise<void>;
+  /**
+   * Host-level elevation (Windows UAC service, macOS Keychain/auth prompts) and
+   * interactive passkey verification bridge. `undefined` in web builds and old preloads.
+   */
+  hostElevation?: DesktopHostElevationBridge;
 }
 
 /** One chat the macOS menu bar names. */
@@ -1484,6 +1659,7 @@ export interface DesktopMenuBarChat {
 
 /** What the app window reports about every computer's chats. */
 export interface DesktopMenuBarStats {
+  readonly notificationCount?: number;
   readonly working: number;
   readonly waiting: number;
   readonly paused: number;
@@ -1583,6 +1759,10 @@ export interface DesktopPreviewBridge {
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
   /** Open the guest webview's DevTools (detached). */
   openDevTools: (tabId: string) => Promise<void>;
+  /** Toggle the guest webview's DevTools open or closed. */
+  toggleDevTools?: (tabId: string) => Promise<void>;
+  /** Clear buffered console and network diagnostics for this tab. */
+  clearDiagnostics?: (tabId: string) => Promise<void>;
   /** Drop cookies + storage data for the preview partition (all tabs). */
   clearCookies: () => Promise<void>;
   /** Drop the HTTP cache for the preview partition (all tabs). */
@@ -1643,7 +1823,11 @@ export interface DesktopPreviewBridge {
     snapshot: (input?: { refresh?: boolean }) => Promise<PreviewAccountsSnapshot>;
     signOut: (input: PreviewAccountSignOutInput) => Promise<void>;
     link: (input: PreviewAccountLinkInput) => Promise<void>;
-    answerPrompt: (id: string, answer: PreviewAccountPromptAnswer) => Promise<void>;
+    answerPrompt: (
+      id: string,
+      answer: PreviewAccountPromptAnswer,
+      fillForTab?: string,
+    ) => Promise<void>;
     /** A sign-in or sign-out in any browser profile. */
     onEvent: (listener: (event: PreviewAccountEvent) => void) => () => void;
   };
@@ -1681,6 +1865,14 @@ export interface DesktopPreviewBridge {
   revealArtifact: (path: string) => Promise<void>;
   /** Show a finished download in Finder / File Explorer. */
   revealPreviewDownload: (path: string) => Promise<void>;
+  /**
+   * Tells the desktop who the server says controls a tab. "user" (the person
+   * took it over) cancels agent actions already queued or running on it, so
+   * an action admitted before the takeover cannot land after it. "agent"
+   * hands the keyboard back to the app, so the person's keys cannot reach a
+   * page an agent is driving. Absent on desktops that predate explicit control.
+   */
+  setTabController?: (tabId: string, controller: "agent" | "user" | null) => Promise<void>;
   /** Answer a held download: allow this site from now on, allow one file, or deny. */
   answerPreviewDownloadApproval: (
     id: string,
@@ -1723,16 +1915,32 @@ export interface DesktopPreviewBridge {
     /** Keep every preview guest running as foreground while an agent is actively using it. */
     renewForeground: () => Promise<void>;
     status: (tabId: string) => Promise<DesktopPreviewAutomationStatus>;
-    snapshot: (tabId: string) => Promise<PreviewAutomationSnapshot>;
-    click: (tabId: string, input: PreviewAutomationClickInput, expiresAt?: number) => Promise<void>;
-    drag: (tabId: string, input: PreviewAutomationDragInput, expiresAt?: number) => Promise<void>;
+    snapshot: (tabId: string, thumbnail?: true) => Promise<PreviewAutomationSnapshot>;
+    click: (
+      tabId: string,
+      input: PreviewAutomationClickInput,
+      expiresAt?: number,
+      remoteUserInput?: true,
+    ) => Promise<void>;
+    drag: (
+      tabId: string,
+      input: PreviewAutomationDragInput,
+      expiresAt?: number,
+      remoteUserInput?: true,
+    ) => Promise<void>;
     /** Remote-viewer right-click: returns the guest's menu target instead of a native host menu. */
     contextMenu: (
       tabId: string,
       input: PreviewAutomationContextMenuInput,
       expiresAt?: number,
+      remoteUserInput?: true,
     ) => Promise<PreviewAutomationContextMenuResult>;
-    type: (tabId: string, input: PreviewAutomationTypeInput, expiresAt?: number) => Promise<void>;
+    type: (
+      tabId: string,
+      input: PreviewAutomationTypeInput,
+      expiresAt?: number,
+      remoteUserInput?: true,
+    ) => Promise<void>;
     upload: (
       tabId: string,
       input: PreviewAutomationUploadInput,
@@ -1742,7 +1950,12 @@ export interface DesktopPreviewBridge {
       tabId: string,
       input: PreviewAutomationSelectOptionInput,
     ) => Promise<PreviewAutomationSelectOptionResult>;
-    press: (tabId: string, input: PreviewAutomationPressInput, expiresAt?: number) => Promise<void>;
+    press: (
+      tabId: string,
+      input: PreviewAutomationPressInput,
+      expiresAt?: number,
+      remoteUserInput?: true,
+    ) => Promise<void>;
     scroll: (tabId: string, input: PreviewAutomationScrollInput) => Promise<void>;
     evaluate: (tabId: string, input: PreviewAutomationEvaluateInput) => Promise<unknown>;
     waitFor: (tabId: string, input: PreviewAutomationWaitForInput) => Promise<void>;
@@ -1824,6 +2037,9 @@ export interface EnvironmentApi {
     readFile: (input: ProjectReadFileInput) => Promise<ProjectReadFileResult>;
     searchEntries: (input: ProjectSearchEntriesInput) => Promise<ProjectSearchEntriesResult>;
     writeFile: (input: ProjectWriteFileInput) => Promise<ProjectWriteFileResult>;
+    createDirectory: (input: ProjectCreateDirectoryInput) => Promise<ProjectCreateDirectoryResult>;
+    renameEntry: (input: ProjectRenameEntryInput) => Promise<ProjectRenameEntryResult>;
+    deleteEntry: (input: ProjectDeleteEntryInput) => Promise<ProjectDeleteEntryResult>;
   };
   filesystem: {
     browse: (input: FilesystemBrowseInput) => Promise<FilesystemBrowseResult>;

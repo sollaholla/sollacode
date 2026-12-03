@@ -1,7 +1,7 @@
 import { NativeHeaderToolbar, NativeStackScreenOptions } from "../../native/StackHeader";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { SymbolView } from "../../components/AppSymbol";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { QUICK_CHAT_PROJECT_NAME, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import { useEffect, useMemo, useRef } from "react";
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,7 +11,12 @@ import { cn } from "../../lib/cn";
 import { AndroidScreenHeader } from "../../components/AndroidScreenHeader";
 import { AppText as Text } from "../../components/AppText";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { useProjects, useThreadShells } from "../../state/entities";
+import {
+  useCreatableProjects,
+  useProjects,
+  useQuickChatProject,
+  useThreadShells,
+} from "../../state/entities";
 import { deriveHomeEmptyState } from "../home/home-empty-state";
 import { useWorkspaceState } from "../../state/workspace";
 import { groupProjectsByRepository } from "../../lib/repositoryGroups";
@@ -23,7 +28,9 @@ type NewTaskRouteParams = {
 };
 
 export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRouteParams | undefined>) {
-  const projects = useProjects();
+  const projects = useCreatableProjects();
+  const allProjects = useProjects();
+  const quickChatProject = useQuickChatProject();
   const threads = useThreadShells();
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
@@ -55,8 +62,21 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       readonly id: ProjectId;
       readonly key: string;
       readonly title: string;
+      readonly subtitle?: string;
       readonly workspaceRoot: string;
+      readonly isQuickChat?: boolean;
     }> = [];
+    if (quickChatProject) {
+      nextItems.push({
+        environmentId: quickChatProject.environmentId,
+        id: quickChatProject.id,
+        key: `quick-chat:${quickChatProject.environmentId}:${quickChatProject.id}`,
+        title: QUICK_CHAT_PROJECT_NAME,
+        subtitle: "Quick chat without a project",
+        workspaceRoot: quickChatProject.workspaceRoot,
+        isQuickChat: true,
+      });
+    }
     for (const group of repositoryGroups) {
       const project = group.projects[0]?.project;
       if (!project) {
@@ -71,11 +91,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       });
     }
     return nextItems;
-  }, [repositoryGroups]);
+  }, [quickChatProject, repositoryGroups]);
   const projectEmptyState = deriveHomeEmptyState({ catalogState, projectCount: projects.length });
   const resumedDestinationKeyRef = useRef<string | null>(null);
   const reservedDestinationProject = incomingShare?.destination
-    ? (projects.find(
+    ? (allProjects.find(
         (project) =>
           project.environmentId === incomingShare.destination?.environmentId &&
           project.id === incomingShare.destination?.projectId,
@@ -247,15 +267,22 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 >
                   <View className="flex-row items-center justify-between gap-3">
                     <View className="h-7 w-7 items-center justify-center">
-                      <ProjectFavicon
-                        environmentId={item.environmentId}
-                        size={20}
-                        projectTitle={item.title}
-                        workspaceRoot={item.workspaceRoot}
-                      />
+                      {item.isQuickChat ? (
+                        <SymbolView name="bubble.left" size={18} tintColor={accentColor} />
+                      ) : (
+                        <ProjectFavicon
+                          environmentId={item.environmentId}
+                          size={20}
+                          projectTitle={item.title}
+                          workspaceRoot={item.workspaceRoot}
+                        />
+                      )}
                     </View>
                     <View className="flex-1">
                       <Text className="text-base leading-snug font-t3-bold">{item.title}</Text>
+                      {item.subtitle ? (
+                        <Text className="text-xs text-foreground-muted">{item.subtitle}</Text>
+                      ) : null}
                     </View>
                     <SymbolView
                       name="chevron.right"

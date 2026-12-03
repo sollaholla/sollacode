@@ -1,6 +1,7 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   isAgentBuilderThreadId,
+  isAgentsProjectId,
   isOrchestratorThreadId,
   type EnvironmentId,
   type ProjectId,
@@ -52,7 +53,11 @@ export function resolveNewDraftStartFromOrigin(input: {
 export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
-  if (context.activeThread?.id !== undefined && isSingletonChat(context.activeThread.id)) {
+  if (
+    context.activeThread !== undefined &&
+    ((context.activeThread.id !== undefined && isSingletonChat(context.activeThread.id)) ||
+      isAgentsProjectId(context.activeThread.projectId))
+  ) {
     return context.defaultProjectRef;
   }
   if (context.activeThread) {

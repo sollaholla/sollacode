@@ -25,3 +25,27 @@ If the Windows host has swapped its primary mouse button, Solla accounts for tha
 setting so a normal click still selects and a secondary click opens the context
 menu. The host’s mouse preference stays unchanged. A drag releases the same
 physical button it pressed, even if the preference changes while it is held.
+
+## Copy and paste
+
+**Copy** in the viewer's bottom strip copies what is selected on the remote
+computer onto your device. The remote computer presses its own copy shortcut,
+Command+C on a Mac and Ctrl+Insert on Windows and Linux (Ctrl+Insert copies in
+terminals too, where Ctrl+C would interrupt). If nothing new lands on its
+clipboard within a second, Copy says nothing is selected rather than handing over
+what was already there. Where your browser copies only on a tap of its own, the
+notice that follows has a Copy button.
+
+**Paste** types your device's clipboard on the remote computer, as if you had
+typed it: each line break becomes an Enter. The remote computer types a key at a
+time, so a paste stops after 2,000 characters and says so.
+
+Both need keyboard access to the session, and Copy needs a remote computer on
+this version or newer.
+
+## Privileged prompts (Windows UAC, macOS sudo & Xcode signing)
+
+To answer Windows UAC prompts (consent, password, or Windows Hello PIN), macOS `sudo`
+prompts, or Xcode login-keychain prompts from an interactive in-app card, turn on
+**Remote elevation & verification approvals** in **Settings → Connections**. See
+[Remote elevation and passkey approvals](./remote-elevation-and-passkeys.md).

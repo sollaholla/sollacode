@@ -16,27 +16,54 @@ code is not saved in account-switch state. You can cancel while authentication i
 If that login has already ended or the host restarted, the stale panel clears without requiring a
 page refresh. **Close** hides the panel while sign-in continues on the host; it does not cancel login.
 
+On a phone or another computer, a login that asks for a code (Claude Code, Antigravity) finishes
+on that device: choose **Open sign-in page**, sign in, and paste the code it shows
+into the panel. **Open on the host instead** opens the page in the host's browser. A Codex login
+returns to a page on the host itself, so finish it there or over remote control.
+
 Remote control opens above the login panel, so you can complete browser sign-in on the host from
 your phone when remote control is available and authorized. Closing remote control returns you to
 the login panel.
+
+A sign-in keeps running on the host when you reload or reconnect, and the panel comes back. If you
+closed it, the login's row reads **Finish signing in**; choose it to reopen the panel.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,
 and subsequent provider work uses the newly authenticated account.
 
-Solla Code does not maintain an account list or store provider passwords. Switching replaces the
-account in the selected provider instance's own credential directory.
+Solla Code does not store provider passwords. **Switch user** replaces the account in the selected
+provider instance's own credential directory.
 
-Antigravity uses a sign-in link and code flow that also works from a remote phone. Complete `agy`'s
-one-time terms and data-sharing setup in a host terminal first. Solla reports this requirement before
-signing out and never accepts those choices automatically. Gemini API key mode has no Google
-account to switch. The provider's model menu groups effort variants into one model with a separate
-**Effort** selector; saved Low/Medium/High choices are preserved.
+### More than one Claude login
 
-The Antigravity account control shows the email confirmed by its native status check. A signed-in
-account can still have no Gemini quota remaining. If Google rejects a turn with `RESOURCE_EXHAUSTED
-(429)`, Solla keeps the error in the conversation and stops automatic recovery retries. Switch to an
-account with available quota or wait for its quota to reset before sending again.
+Claude can keep several subscription logins side by side. The account control beside the composer
+lists every Claude login with its plan, its email (blurred until you click it), and its own usage:
+the session, weekly and Fable limits Claude reports for that login. The login this chat uses has a
+gold check. The usage strip above the composer shows only that login, so it never repeats Claude.
+
+- **Use another login for this chat:** choose its row. The choice applies when you send or apply it,
+  and the chat continues with its full history on the other login.
+- **Add a login:** choose **Add account** and finish the browser login. The new login appears as
+  **Claude 2** (then **Claude 3**, and so on) and this chat switches to it. Cancelling that first
+  sign-in removes it again; if the sign-in fails, it stays in the list with **Sign in** so you can retry.
+- **A login that is not signed in** shows **Sign in**, and an added one can be removed with ×.
+- **Sign in to the current login with a different account** with the link under **Add account**.
+- **Rename or remove** logins under **Manage** (Settings → Providers).
+
+If two logins turn out to be the same Claude account, the second one is marked "same as" the first.
+
+Switching is always yours to make: Solla Code does not move a chat between logins by itself.
+
+Each login has its own folder under `~/.claude-accounts`, holding only its credentials and account
+state. Conversations, settings, skills, and plugins are shared with your main Claude folder, so a chat
+continues with its full history on the other login. The prompt cache does not carry over, so the
+first message after a switch costs more. Sonnet and Haiku 5.5 sign their thinking per account, so a
+chat with that history may need to compact or restart on the new login. MCP servers you added at
+Claude's user scope stay with the main login. Removing a login leaves its folder on disk, so adding it
+back with the same name is still signed in.
+
+Phones can pick any login from the model picker and use the same account control in the browser.
 
 ### Model choice across devices
 

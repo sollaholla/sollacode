@@ -4,7 +4,7 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { memo, useEffect, useMemo, useState } from "react";
-import { XIcon } from "lucide-react";
+import { CircleAlertIcon, XIcon } from "lucide-react";
 import type { VariantProps } from "class-variance-authority";
 import { buttonVariants } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -17,11 +17,43 @@ import {
   getTriggerDisplayModelLabel,
   getTriggerDisplayModelName,
 } from "./providerIconUtils";
-import type { ProviderInstanceEntry } from "../../providerInstances";
+import {
+  isProviderInstancePickerVisible,
+  type ProviderInstanceEntry,
+} from "../../providerInstances";
 import { ComposerControl, ComposerControlChevron } from "./ComposerControl";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { Dialog, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { shouldUseFullScreenModelPicker } from "./modelPickerPresentation";
+
+/**
+ * Whether the composer should mount the interactive model picker instead of a
+ * dead disabled indicator.
+ *
+ * When the thread's persisted provider instance is unknown or unavailable on
+ * this environment, the user still needs the picker to switch to any other
+ * compatible provider that is configured here. Only when zero compatible
+ * providers exist to pick from should the control fall back to disabled.
+ */
+export function canOpenModelPickerForSelection(input: {
+  readonly activeInstanceId: ProviderInstanceId;
+  readonly activeProviderAvailable: boolean;
+  readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly lockedProvider: ProviderDriverKind | null;
+  readonly lockedContinuationGroupKey?: string | null;
+}): boolean {
+  if (input.activeProviderAvailable) {
+    return true;
+  }
+  return input.instanceEntries.some(
+    (entry) =>
+      isProviderInstancePickerVisible(entry) &&
+      entry.instanceId !== input.activeInstanceId &&
+      (input.lockedProvider === null || entry.driverKind === input.lockedProvider) &&
+      (!input.lockedContinuationGroupKey ||
+        entry.continuationGroupKey === input.lockedContinuationGroupKey),
+  );
+}
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /** Opens the provider's account screen from the picker's empty-pane notice. */
@@ -48,6 +80,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   triggerVariant?: VariantProps<typeof buttonVariants>["variant"];
   triggerClassName?: string;
   triggerAriaLabel?: string;
+  /** Label shown on the trigger when `activeInstanceId` is unknown or unavailable. */
+  unavailableLabel?: string;
   onOpenChange?: (open: boolean) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
@@ -69,6 +103,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   }, [props.activeInstanceId, props.instanceEntries]);
 
   const activeInstanceId = props.activeInstanceId;
+  const isActiveProviderUnavailable =
+    activeEntry === null || !activeEntry.enabled || !activeEntry.isAvailable;
+  const unavailableTriggerLabel =
+    props.unavailableLabel ??
+    (activeEntry ? `${activeEntry.displayName} unavailable` : "Provider unavailable");
   const selectedInstanceOptions = props.modelOptionsByInstance.get(activeInstanceId) ?? [];
   // If the current slug belongs to a different instance (for example after
   // a provider switch or disable), prefer the active instance's first
@@ -77,8 +116,16 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const selectedModel =
     selectedInstanceOptions.find((option) => option.slug === props.model) ??
     selectedInstanceOptions[0];
-  const triggerTitle = selectedModel ? getTriggerDisplayModelName(selectedModel) : props.model;
-  const triggerLabel = selectedModel ? getTriggerDisplayModelLabel(selectedModel) : props.model;
+  const triggerTitle = isActiveProviderUnavailable
+    ? unavailableTriggerLabel
+    : selectedModel
+      ? getTriggerDisplayModelName(selectedModel)
+      : props.model;
+  const triggerLabel = isActiveProviderUnavailable
+    ? unavailableTriggerLabel
+    : selectedModel
+      ? getTriggerDisplayModelLabel(selectedModel)
+      : props.model;
   const duplicateDriverCount = props.instanceEntries.filter(
     (entry) => activeEntry !== null && entry.driverKind === activeEntry.driverKind,
   ).length;
@@ -155,14 +202,20 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     <ComposerControl
       aria-label={
         props.triggerAriaLabel ??
-        (props.iconOnly ? `Choose model, currently ${triggerLabel}` : undefined)
+        (isActiveProviderUnavailable
+          ? `Choose provider, currently ${unavailableTriggerLabel}`
+          : props.iconOnly
+            ? `Choose model, currently ${triggerLabel}`
+            : undefined)
       }
-      title={props.iconOnly ? triggerLabel : undefined}
+      title={props.iconOnly || isActiveProviderUnavailable ? triggerLabel : undefined}
       variant={props.triggerVariant ?? "ghost"}
       data-chat-provider-model-picker="true"
+      data-chat-provider-unavailable={isActiveProviderUnavailable ? "true" : undefined}
       data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
       className={cn(
         "min-w-0 justify-between whitespace-nowrap",
+        isActiveProviderUnavailable && "text-muted-foreground",
         props.iconOnly
           ? "size-8 shrink-0 justify-center px-0"
           : props.compact
@@ -178,7 +231,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           props.iconOnly ? "justify-center" : "flex-1",
         )}
       >
-        {activeEntry ? (
+        {isActiveProviderUnavailable ? (
+          <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning/90" />
+        ) : activeEntry ? (
           <ProviderInstanceIcon
             driverKind={activeEntry.driverKind}
             displayName={activeEntry.displayName}

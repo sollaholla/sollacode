@@ -1,19 +1,25 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { STORAGE_CLEANUP_DESCRIPTION } from "@t3tools/client-runtime/operations/storage-cleanup";
+import {
+  describeProjectStorageCleanup,
+  PROJECT_STORAGE_CLEANUP_LABEL,
+  STORAGE_CLEANUP_DESCRIPTION,
+} from "@t3tools/client-runtime/operations/storage-cleanup";
 import { storageCleanupThreads } from "@t3tools/client-runtime/state/project-statistics";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
+  CommandId,
   EnvironmentId,
   HostVitals,
   ProjectId,
   ThreadId,
   StorageCleanupStartInput,
+  StorageCleanupAskChatsResult,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { HardDriveIcon } from "lucide-react";
+import { HardDriveIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn, newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { useProject, useProjects, useThreadShell, useThreadShells } from "~/state/entities";
@@ -70,9 +76,73 @@ export function StorageCleanupPopover({
   const start = useAtomCommand(serverEnvironment.startStorageCleanup, { reportFailure: false });
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
+  const askChats = useAtomCommand(serverEnvironment.askChatsToCleanStorage, {
+    reportFailure: false,
+  });
+  const bulkCommand = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly commandId: CommandId;
+  } | null>(null);
+  const bulkInFlight = useRef(false);
+  const [askingChats, setAskingChats] = useState(false);
+  const [chatReceipt, setChatReceipt] = useState<StorageCleanupAskChatsResult | null>(null);
+  const [chatError, setChatError] = useState(false);
+  const canAskChats = connected && environment?.serverConfig?.storageCleanupAskChats === true;
+  const hostLabel = environment?.label ?? "this machine";
+  const bulkStatus = askingChats
+    ? "Asking chats…"
+    : chatError || chatReceipt?.failed
+      ? "Review cleanup"
+      : chatReceipt && chatReceipt.requested > 0
+        ? `${chatReceipt.requested} asked`
+        : chatReceipt
+          ? "No chats asked"
+          : null;
+
+  useEffect(() => {
+    if (bulkCommand.current && bulkCommand.current.environmentId !== environmentId) {
+      bulkCommand.current = null;
+    }
+    if (request.current && request.current.environmentId !== environmentId) {
+      request.current = null;
+    }
+    setChatReceipt(null);
+    setChatError(false);
+  }, [environmentId]);
+
+  const askProjectChats = async () => {
+    if (!canAskChats || bulkInFlight.current || inFlight.current) return;
+    bulkInFlight.current = true;
+    const targetEnvironmentId = environmentId;
+    if (bulkCommand.current?.environmentId !== targetEnvironmentId) {
+      bulkCommand.current = { environmentId: targetEnvironmentId, commandId: newCommandId() };
+    }
+    const { commandId } = bulkCommand.current;
+    setOpen(false);
+    setAskingChats(true);
+    setChatError(false);
+    setChatReceipt(null);
+    try {
+      const result = await askChats({
+        environmentId: targetEnvironmentId,
+        input: { commandId },
+      });
+      if (result._tag !== "Success") {
+        setChatError(true);
+        return;
+      }
+      setChatReceipt(result.value);
+      if (result.value.failed === 0 && bulkCommand.current?.environmentId === targetEnvironmentId) {
+        bulkCommand.current = null;
+      }
+    } finally {
+      bulkInFlight.current = false;
+      setAskingChats(false);
+    }
+  };
 
   const create = async () => {
-    if (inFlight.current || !connected || !supported) return;
+    if (inFlight.current || bulkInFlight.current || !connected || !supported) return;
     if (created) {
       setError(null);
       setNavigationFailed(false);
@@ -127,14 +197,26 @@ export function StorageCleanupPopover({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        aria-label={`Storage: ${describeStorage(storage)}. Free up storage space`}
+        aria-label={`Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`}
         className={cn(
           "inline-flex min-h-8 items-center gap-1 rounded-md px-1 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}
       >
-        <HardDriveIcon className="size-3.5" aria-hidden />
+        {askingChats ? (
+          <LoaderCircleIcon
+            className="size-3.5 animate-spin motion-reduce:animate-none"
+            aria-hidden
+          />
+        ) : (
+          <HardDriveIcon className="size-3.5" aria-hidden />
+        )}
         {formatStorageBytes(storage.freeBytes)}
+        {bulkStatus ? (
+          <span role="status" className="rounded-full bg-surface-hover px-1.5 text-foreground">
+            {bulkStatus}
+          </span>
+        ) : null}
       </PopoverTrigger>
       <PopoverPopup side="bottom" align="end" className="w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="text-sm">Free up storage space</PopoverTitle>
@@ -150,7 +232,7 @@ export function StorageCleanupPopover({
               ? "Connect to this machine to start cleanup."
               : !supported
                 ? "Update Solla Code on this machine to start a dedicated cleanup thread."
-                : `Dedicated workspace on ${environment?.label ?? "this machine"}`}
+                : `Dedicated workspace on ${hostLabel}`}
           </p>
           {created && !navigationFailed ? (
             <p role="status" className="text-xs text-muted-foreground">
@@ -167,7 +249,11 @@ export function StorageCleanupPopover({
           <Button
             className="w-full"
             disabled={
-              pending || (created !== null && !navigationFailed) || !connected || !supported
+              pending ||
+              askingChats ||
+              (created !== null && !navigationFailed) ||
+              !connected ||
+              !supported
             }
             onClick={() => void create()}
           >
@@ -179,6 +265,36 @@ export function StorageCleanupPopover({
                   : "Opening thread…"
                 : "Create cleanup thread"}
           </Button>
+          {environment?.serverConfig?.storageCleanupAskChats === true ? (
+            <div className="space-y-2 border-t border-border pt-3">
+              <p className="text-xs text-muted-foreground">
+                Asks active project chats on {hostLabel}. Each chat uses its current settings.
+                Cleanup waits for active work to finish.
+              </p>
+              {chatReceipt ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {describeProjectStorageCleanup(chatReceipt)}
+                </p>
+              ) : null}
+              {chatError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  The host didn’t confirm the requests. Retry to check delivery.
+                </p>
+              ) : null}
+              <Button
+                className="w-full"
+                variant="outline"
+                disabled={!canAskChats || askingChats || pending}
+                onClick={() => void askProjectChats()}
+              >
+                {askingChats
+                  ? "Asking chats…"
+                  : chatError || chatReceipt?.failed
+                    ? "Retry cleanup requests"
+                    : PROJECT_STORAGE_CLEANUP_LABEL}
+              </Button>
+            </div>
+          ) : null}
           {created ? null : (
             <LastCleanupButton
               environmentId={environmentId}

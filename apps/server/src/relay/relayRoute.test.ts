@@ -17,10 +17,13 @@ import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../auth/EnvironmentAuth.ts";
+import { httpCompressionLayer } from "../http.ts";
+import * as HttpResponseCompression from "../httpCompression/HttpResponseCompression.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import {
   parseRelayPath,
+  relayBuffersForCompression,
   relayPathIsPublic,
   relayRequestHeaders,
   relayedContentSecurityPolicy,
@@ -93,6 +96,32 @@ describe("relay paths", () => {
       "content-length": "10",
       "content-range": "bytes 0-9/100",
     });
+  });
+
+  it("reads whole only complete JSON answers, so ranges, media and streams keep streaming", () => {
+    expect(relayBuffersForCompression(200, { "content-type": "application/json" })).toBe(true);
+    expect(
+      relayBuffersForCompression(200, {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "55000",
+      }),
+    ).toBe(true);
+    expect(
+      relayBuffersForCompression(200, {
+        "content-type": "application/json",
+        "content-length": String(64 * 1024 * 1024),
+      }),
+    ).toBe(false);
+    expect(relayBuffersForCompression(206, { "content-type": "application/json" })).toBe(false);
+    expect(
+      relayBuffersForCompression(200, {
+        "content-type": "application/json",
+        "content-range": "bytes 0-9/100",
+      }),
+    ).toBe(false);
+    expect(relayBuffersForCompression(200, { "content-type": "video/mp4" })).toBe(false);
+    expect(relayBuffersForCompression(200, { "content-type": "application/x-ndjson" })).toBe(false);
+    expect(relayBuffersForCompression(200, { "content-type": "text/event-stream" })).toBe(false);
   });
 
   it("points an artifact's policy at the address the page was really opened from", () => {
@@ -168,8 +197,14 @@ function relayFixture(
       }),
     ),
   );
+  // Behind the host's gzip middleware, as in the server. The CompressionStream
+  // implementation suits this web handler; it only acts on requests that ask.
   const app = HttpRouter.toWebHandler(
-    relayRouteLayer.pipe(HttpRouter.provideRequest(dependencies)),
+    relayRouteLayer.pipe(
+      HttpRouter.provideRequest(dependencies),
+      Layer.provide(httpCompressionLayer),
+      Layer.provideMerge(HttpResponseCompression.layerBun),
+    ),
     {
       disableLogger: true,
     },
@@ -197,6 +232,55 @@ describe("relay route", () => {
         "http://10.0.0.5:3773/api/orchestration/shell?after=3",
       ]);
       expect(upstream[0]?.headers.authorization).toBe("Bearer host-token");
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("compresses a relayed JSON answer for the phone, which the other machine's gzip never reaches", async () => {
+    const shell = JSON.stringify({ threads: Array.from({ length: 200 }, (_, i) => ({ id: i })) });
+    const { app, call } = relayFixture(
+      () =>
+        new Response(shell, {
+          headers: { "content-type": "application/json", "content-length": String(shell.length) },
+        }),
+    );
+    try {
+      const response = await call("windows-env/api/orchestration/shell", {
+        headers: { authorization: "Bearer caller", "accept-encoding": "gzip" },
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-encoding")).toBe("gzip");
+      expect(response.headers.get("content-length")).toBeNull();
+      const body = new Uint8Array(await response.arrayBuffer());
+      expect(body.length).toBeLessThan(shell.length);
+      const { gunzipSync } = await import("node:zlib");
+      expect(gunzipSync(body).toString("utf8")).toBe(shell);
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("streams a relayed video range untouched, with its length", async () => {
+    const { app, call } = relayFixture(
+      () =>
+        new Response(new Uint8Array(10), {
+          status: 206,
+          headers: {
+            "content-type": "video/mp4",
+            "content-length": "10",
+            "content-range": "bytes 0-9/100",
+          },
+        }),
+    );
+    try {
+      const response = await call("windows-env/api/assets/payload.sig/clip.mp4", {
+        headers: { range: "bytes=0-9", "accept-encoding": "gzip" },
+      });
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-encoding")).toBeNull();
+      expect(response.headers.get("content-length")).toBe("10");
+      expect((await response.arrayBuffer()).byteLength).toBe(10);
     } finally {
       await app.dispose();
     }
@@ -268,6 +352,19 @@ describe("relay route", () => {
       ).toBe(404);
       expect((await call("windows-env/api/assets/payload.sig/a.png")).status).toBe(404);
       expect(upstream).toHaveLength(0);
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("treats the media channel as a socket, not a page to forward", async () => {
+    const { app, call, upstream } = relayFixture(() => new Response("{}", { status: 400 }));
+    const upgrade = { connection: "Upgrade", upgrade: "websocket" };
+    try {
+      // A browser tab's video rides /ws/media with its own one-time ticket.
+      expect((await call("windows-env/ws/media", { headers: upgrade })).status).toBe(401);
+      expect((await call("someone-else/ws/media?ticket=t", { headers: upgrade })).status).toBe(404);
+      expect(upstream).toEqual([]);
     } finally {
       await app.dispose();
     }

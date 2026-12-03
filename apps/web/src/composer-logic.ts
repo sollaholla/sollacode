@@ -3,7 +3,13 @@ import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default" | "refresh-plan";
+export type ComposerSlashCommand =
+  | "model"
+  | "plan"
+  | "default"
+  | "refresh-plan"
+  | "action"
+  | "noslop";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -331,7 +337,7 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
 
 export function parseStandaloneComposerSlashCommand(
   text: string,
-): Exclude<ComposerSlashCommand, "model"> | null {
+): Exclude<ComposerSlashCommand, "model" | "action" | "noslop"> | null {
   // "refresh-plan" is listed before "plan" so the alternation cannot match the
   // shorter name first and read `/refresh-plan` as a mode switch.
   const match = /^\/(refresh-plan|plan|default)\s*$/i.exec(text.trim());

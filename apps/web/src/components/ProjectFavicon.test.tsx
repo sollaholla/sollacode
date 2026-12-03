@@ -55,7 +55,7 @@ vi.mock("../assets/assetUrls", () => ({
   useAssetUrl: () => testState.faviconUrl,
 }));
 
-import { ProjectFavicon } from "./ProjectFavicon";
+import { ProjectFavicon, resolveProjectMonogramLetter } from "./ProjectFavicon";
 
 type ProjectFaviconImageProps = {
   readonly cacheKey: string;
@@ -124,5 +124,12 @@ describe("ProjectFavicon", () => {
     const afterDisplayedError = renderImage(Component, refreshedProps).props.children;
     expect(afterDisplayedError[0]).not.toBeNull();
     expect(afterDisplayedError[1]).toBeNull();
+  });
+
+  it("derives the first uppercase letter from projectName or cwd for the default monogram", () => {
+    expect(resolveProjectMonogramLetter("Solla Code", "/Users/me/t3-fork")).toBe("S");
+    expect(resolveProjectMonogramLetter(null, "/Users/me/acme-api")).toBe("A");
+    expect(resolveProjectMonogramLetter(undefined, "/Users/me/.config")).toBe("C");
+    expect(resolveProjectMonogramLetter("   ", "")).toBeNull();
   });
 });

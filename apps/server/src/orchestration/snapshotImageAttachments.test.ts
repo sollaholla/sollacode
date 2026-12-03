@@ -30,7 +30,6 @@ describe("externalizeSnapshotImages", () => {
   it("moves a Codex snapshot's picture into a file named by its bytes", () => {
     const moved = externalizeSnapshotImages({
       payload: codexSnapshot,
-      summary: "t3-code · preview_snapshot",
       threadId: "Thread-1",
     });
     assert.isNotNull(moved);
@@ -61,7 +60,6 @@ describe("externalizeSnapshotImages", () => {
           },
         },
       },
-      summary: "MCP tool call",
       threadId: "thread-1",
     });
     assert.equal(moved?.files.length, 1);
@@ -72,15 +70,34 @@ describe("externalizeSnapshotImages", () => {
     );
   });
 
-  it("leaves every other tool's result alone", () => {
+  it("moves the picture a Read tool returned, so a cap cannot cut it", () => {
+    const moved = externalizeSnapshotImages({
+      payload: {
+        itemType: "dynamic_tool_call",
+        data: {
+          toolName: "Read",
+          input: { file_path: "/tmp/shot.jpg" },
+          result: {
+            type: "tool_result",
+            content: [
+              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpeg } },
+            ],
+          },
+        },
+      },
+      threadId: "thread-1",
+    });
+    assert.equal(moved?.files.length, 1);
+  });
+
+  it("leaves a result without an image alone", () => {
     assert.isNull(
       externalizeSnapshotImages({
         payload: {
           ...codexSnapshot,
           title: "t3-code · vm_computer",
-          data: { item: { tool: "x" } },
+          data: { item: { tool: "x", result: { content: [{ type: "text", text: "ok" }] } } },
         },
-        summary: "t3-code · vm_computer",
         threadId: "thread-1",
       }),
     );
@@ -104,5 +121,80 @@ it.effect("stores the picture once and hands back the activity that references i
     );
     assert.deepEqual([...bytes], [0xff, 0xd8, 0xff, 0xd9]);
     yield* Effect.promise(() => NodeFSP.rm(attachmentsDir, { recursive: true, force: true }));
+  }),
+);
+
+it.effect("snapshots path-only Read image rows from disk so previews survive file deletion", () =>
+  Effect.gen(function* () {
+    const tempDir = yield* Effect.promise(() =>
+      NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "snapshot-read-image-")),
+    );
+    const attachmentsDir = NodePath.join(tempDir, "attachments");
+    const imagePath = NodePath.join(tempDir, "scene_plan.png");
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    yield* Effect.promise(() => NodeFSP.writeFile(imagePath, pngBytes));
+
+    const activity = {
+      summary: "Read image",
+      payload: {
+        itemType: "image_view",
+        title: "Read image",
+        detail: "Showing binary file of type image/png",
+        data: {
+          name: "read_file",
+          arguments: { Path: imagePath },
+          output: "Showing binary file of type image/png",
+          kind: "read",
+          path: imagePath,
+        },
+      },
+    };
+    const stored = yield* storeSnapshotImages({ activity, threadId: "thread-1", attachmentsDir });
+    const result = (
+      stored.payload as {
+        readonly data: {
+          readonly result?: {
+            readonly content?: ReadonlyArray<{
+              readonly type: string;
+              readonly mimeType: string;
+              readonly attachmentId: string;
+            }>;
+          };
+        };
+      }
+    ).data.result;
+    assert.equal(result?.content?.length, 1);
+    const block = result!.content![0]!;
+    assert.equal(block.type, "image");
+    assert.equal(block.mimeType, "image/png");
+    assert.match(block.attachmentId, /^thread-1-/u);
+
+    const storedBytes = yield* Effect.promise(() =>
+      NodeFSP.readFile(NodePath.join(attachmentsDir, `${block.attachmentId}.png`)),
+    );
+    assert.deepEqual([...storedBytes], [...pngBytes]);
+
+    // Missing files leave the activity untouched without failing.
+    const missingPath = NodePath.join(tempDir, "missing.png");
+    const missing = yield* storeSnapshotImages({
+      activity: {
+        ...activity,
+        payload: {
+          ...activity.payload,
+          data: {
+            ...activity.payload.data,
+            arguments: { Path: missingPath },
+            path: missingPath,
+          },
+        },
+      },
+      threadId: "thread-1",
+      attachmentsDir,
+    });
+    assert.isUndefined(
+      (missing.payload as { readonly data: { readonly result?: unknown } }).data.result,
+    );
+
+    yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
   }),
 );

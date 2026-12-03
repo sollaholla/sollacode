@@ -1,5 +1,6 @@
 import {
   AGENT_CALL_NATIVE_MESSAGE_TYPE,
+  ThreadId,
   type AgentCall,
   type AgentCallNativeMessage,
 } from "@t3tools/contracts";
@@ -53,19 +54,33 @@ describe("agentCallPage", () => {
     const page = agentCallPage("env-1", "call-1");
     expect(
       buildOrchestratorUrl("https://relay.example.com/solla/", page.routePath, page.query),
-    ).toBe("https://relay.example.com/solla/call/env-1/call-1?embedded=1");
+    ).toBe("https://relay.example.com/solla/call/env-1/call-1?embedded=1&openRequest=1");
   });
 
   it("keeps ids that need escaping inside their own path segment", () => {
     const page = agentCallPage("env/1", "call 1");
     expect(buildOrchestratorUrl("http://mac.local:3773", page.routePath, page.query)).toBe(
-      "http://mac.local:3773/call/env%2F1/call%201?embedded=1",
+      "http://mac.local:3773/call/env%2F1/call%201?embedded=1&openRequest=1",
     );
   });
 });
 
 describe("selectIncomingCallToPresent", () => {
   const nothingPresented = () => false;
+
+  it("shows a direct call scoped to a composer without presenting the incoming call screen", () => {
+    const composerThreadId = ThreadId.make("thread-1");
+    const call = makeCall({ reason: "request", composerThreadId });
+    const input = {
+      environmentId: "env-1",
+      calls: [call],
+      alreadyPresented: nothingPresented,
+      nowMs: NOW,
+    };
+    expect(selectIncomingCallToPresent(input)).toBeNull();
+    expect(selectIncomingCallToPresent({ ...input, composerThreadId })).toBe(call);
+    expect(agentCallPage("env-1", call.callId, true).query).toContain("answer=1");
+  });
 
   it("presents an agent's ringing call", () => {
     const call = makeCall();
@@ -238,6 +253,17 @@ describe("resolveAgentCallScreenAction", () => {
 
 describe("parseAgentCallNativeMessage", () => {
   const post = (message: unknown) => JSON.stringify(message);
+
+  it("reads an open-request action without claiming the call", () => {
+    const message = {
+      type: AGENT_CALL_NATIVE_MESSAGE_TYPE,
+      event: "open-request",
+      callId: "call-1",
+    } as const;
+    expect(parseAgentCallNativeMessage(post(message))).toEqual(message);
+    const hold = initialAgentCallScreenHold({ callId: "call-1", placedHere: false });
+    expect(applyAgentCallNativeMessage(hold, message)).toBe(hold);
+  });
 
   it("reads the page's held, connected, released and failed messages", () => {
     expect(

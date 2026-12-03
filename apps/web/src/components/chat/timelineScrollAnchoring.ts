@@ -100,6 +100,14 @@ export function shouldReleaseTimelineLiveFollowForWheel(deltaY: number): boolean
 }
 
 /**
+ * How far a finger must travel toward older content before a touch counts as
+ * leaving the live edge. A tap or a resting thumb drifts a pixel or two, and
+ * iOS doesn't start scrolling until the finger passes its own, larger slop, so
+ * a smaller wobble moved nothing and must not stop following.
+ */
+export const TIMELINE_TOUCH_SLOP_PX = 4;
+
+/**
  * On a touch surface, dragging a finger down moves the timeline toward older
  * content. Touch-start alone is not navigation and must not disable follow.
  */
@@ -148,6 +156,15 @@ export function resolveTimelineManualScrollDirection(
  * requiring an exact match made people chase it.
  */
 export const TIMELINE_END_REJOIN_PX = 48;
+
+/**
+ * Physical-bottom tolerance in CSS pixels. `scrollHeight` and `clientHeight`
+ * are rounded integers while `scrollTop` can be fractional on 2x/3x Retina
+ * screens (up to ~1.33px short at the clamped bottom when opposing integer
+ * roundings combine with subpixel clamping), while a deliberate 2px upward
+ * move stays strictly outside this band.
+ */
+export const TIMELINE_PHYSICAL_END_EPSILON_PX = 1.5;
 
 /**
  * Whether the person's own scrolling has brought them back to the live edge.
@@ -350,3 +367,12 @@ export function shouldClearOlderNavigationIntent(input: {
  * and short enough that a settled list stops being treated as gesturing.
  */
 export const TIMELINE_MOMENTUM_SETTLE_MS = 150;
+
+/**
+ * Failsafe deadline when a browser exposes `scrollend` but omits the event
+ * (for example iOS Safari stopping on a clamped edge or cancelling overscroll
+ * bounce). Long enough to preserve real compositor momentum gaps — including
+ * 400ms+ main-thread render pauses when mounting rows on a phone — while still
+ * ensuring scrolling to the bottom never deadlocks gesture ownership.
+ */
+export const TIMELINE_NATIVE_SCROLL_END_FALLBACK_MS = 1_200;

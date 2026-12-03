@@ -326,6 +326,12 @@ export const ThreadTokenUsageSnapshot = Schema.Struct({
   lastOutputTokens: Schema.optional(NonNegativeInt),
   lastReasoningOutputTokens: Schema.optional(NonNegativeInt),
   compactsAutomatically: Schema.optional(Schema.Boolean),
+  /**
+   * When the provider's prompt cache for this conversation lapses, counted
+   * from the start of its last request. Claude only: the cache lasts an hour
+   * on a subscription and five minutes on an API key.
+   */
+  promptCacheExpiresAt: Schema.optional(IsoDateTime),
 });
 export type ThreadTokenUsageSnapshot = typeof ThreadTokenUsageSnapshot.Type;
 
@@ -366,6 +372,20 @@ const TurnStartedPayload = Schema.Struct({
 export type TurnStartedPayload = typeof TurnStartedPayload.Type;
 
 /**
+ * Estimated input tokens Solla added to a turn's prompt and session context
+ * (system policies, agent/side-chat context, host-tools hints, automated
+ * follow-up prompts). Subset of total input tokens, not added on top.
+ */
+export const ProviderTurnAdeInjection = Schema.Struct({
+  sessionPolicies: NonNegativeInt,
+  agentAndSideChatContext: NonNegativeInt,
+  hostToolsHints: NonNegativeInt,
+  automatedPrompts: NonNegativeInt,
+  totalTokens: NonNegativeInt,
+});
+export type ProviderTurnAdeInjection = typeof ProviderTurnAdeInjection.Type;
+
+/**
  * What one turn consumed, normalized by the adapter from the provider's own
  * accounting, sub-agents included where the provider reports them.
  *
@@ -383,6 +403,10 @@ export const ProviderTurnUsage = Schema.Struct({
   costUsd: Schema.optional(Schema.Number),
   /** The model that did most of the turn's work. */
   model: Schema.optional(TrimmedNonEmptyStringSchema),
+  /** Solla's own ADE prompt/context injections measured at dispatch time. */
+  adeInjection: Schema.optional(ProviderTurnAdeInjection),
+  /** Set when Solla initiated the turn automatically (e.g. "agent-continue", "project-check"). */
+  automatedKind: Schema.optional(TrimmedNonEmptyStringSchema),
 });
 export type ProviderTurnUsage = typeof ProviderTurnUsage.Type;
 
@@ -436,6 +460,12 @@ export const ItemLifecyclePayload = Schema.Struct({
   title: Schema.optional(TrimmedNonEmptyStringSchema),
   detail: Schema.optional(TrimmedNonEmptyStringSchema),
   data: Schema.optional(Schema.Unknown),
+  /**
+   * Reasoning the model did for itself (raw thinking such as Gemini's or
+   * DeepSeek's), not words written for the reader. Clients show it folded to
+   * one line, a click away.
+   */
+  folded: Schema.optional(Schema.Boolean),
 });
 export type ItemLifecyclePayload = typeof ItemLifecyclePayload.Type;
 
@@ -510,11 +540,16 @@ const MessageDeliveredPayload = Schema.Struct({
 });
 export type MessageDeliveredPayload = typeof MessageDeliveredPayload.Type;
 
+const TaskOutputFormat = Schema.Literals(["markdown", "plain"]);
+
 const TaskProgressPayload = Schema.Struct({
   taskId: RuntimeTaskId,
   title: Schema.optional(TrimmedNonEmptyStringSchema),
   description: TrimmedNonEmptyStringSchema,
   summary: Schema.optional(TrimmedNonEmptyStringSchema),
+  /** Full untruncated output persisted off-band and loaded on client request. */
+  output: Schema.optional(TrimmedNonEmptyStringSchema),
+  outputFormat: Schema.optional(TaskOutputFormat),
   usage: Schema.optional(Schema.Unknown),
   lastToolName: Schema.optional(TrimmedNonEmptyStringSchema),
 });
@@ -527,6 +562,9 @@ const TaskCompletedPayload = Schema.Struct({
   metadataOnly: Schema.optional(Schema.Boolean),
   status: Schema.Literals(["completed", "failed", "stopped"]),
   summary: Schema.optional(TrimmedNonEmptyStringSchema),
+  /** Full untruncated output persisted off-band and loaded on client request. */
+  output: Schema.optional(TrimmedNonEmptyStringSchema),
+  outputFormat: Schema.optional(TaskOutputFormat),
   usage: Schema.optional(Schema.Unknown),
 });
 export type TaskCompletedPayload = typeof TaskCompletedPayload.Type;

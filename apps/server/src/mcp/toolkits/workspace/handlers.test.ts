@@ -6,6 +6,7 @@ import {
   makeRemoteThreadId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   TerminalSessionLookupError,
   ThreadId,
@@ -15,6 +16,7 @@ import {
   type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type ServerProvider,
   type TerminalSessionSnapshot,
   type TerminalSummary,
   type TerminalWriteInput,
@@ -28,6 +30,8 @@ import * as Stream from "effect/Stream";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
 import { TerminalManager } from "../../../terminal/Manager.ts";
 import { handleWorkspaceOrchestration, summarizeThread } from "./handlers.ts";
@@ -149,6 +153,97 @@ const makeTerminalSummary = (overrides: Partial<TerminalSummary> = {}): Terminal
   ...overrides,
 });
 
+const effortCapabilities = (id: string, levels: ReadonlyArray<string>, defaultLevel: string) => ({
+  optionDescriptors: [
+    {
+      id,
+      label: "Reasoning",
+      type: "select" as const,
+      options: levels.map((level) => ({
+        id: level,
+        label: level,
+        ...(level === defaultLevel ? { isDefault: true } : {}),
+      })),
+      ...(id === "effort" ? { promptInjectedValues: ["ultrathink"] } : {}),
+    },
+  ],
+});
+
+const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+// 35% of the session, 100% of the week: out until the weekly reset.
+const weeklyResetAt = "2026-08-18T12:00:00.000Z";
+const exhaustedClaude: ServerProvider = {
+  instanceId: claudeInstanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  displayName: "Claude",
+  enabled: true,
+  installed: true,
+  version: "2.1.0",
+  status: "ready",
+  auth: { status: "authenticated", email: "work@example.com" },
+  checkedAt: createdAt,
+  availability: "available",
+  accountUsage: {
+    rate_limits: {
+      five_hour: { utilization: 35, resets_at: "2026-08-16T15:00:00.000Z" },
+      seven_day: { utilization: 100, resets_at: weeklyResetAt },
+      seven_day_fable: { utilization: 20, resets_at: weeklyResetAt },
+    },
+  },
+  accountUsageReportedAt: createdAt,
+  models: [
+    {
+      slug: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
+      isCustom: false,
+      capabilities: effortCapabilities(
+        "effort",
+        ["low", "medium", "high", "xhigh", "max", "ultrathink"],
+        "high",
+      ),
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+};
+const codexWithHeadroom: ServerProvider = {
+  ...exhaustedClaude,
+  instanceId: codexInstanceId,
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "Codex",
+  accountUsage: {
+    rateLimits: {
+      limitId: "codex",
+      primary: { usedPercent: 59, windowDurationMins: 10080, resetsAt: 1_755_600_000 },
+      secondary: null,
+      credits: { balance: "0", hasCredits: false, unlimited: false },
+    },
+  },
+  models: [
+    {
+      slug: "gpt-5.6-sol",
+      name: "GPT-5.6 Sol",
+      isCustom: false,
+      capabilities: effortCapabilities(
+        "reasoningEffort",
+        ["low", "medium", "high", "xhigh"],
+        "medium",
+      ),
+    },
+  ],
+};
+const signedOutGrok: ServerProvider = {
+  ...exhaustedClaude,
+  instanceId: ProviderInstanceId.make("grok"),
+  driver: ProviderDriverKind.make("grok"),
+  displayName: "Grok",
+  auth: { status: "unauthenticated" },
+  accountUsage: undefined,
+  accountUsageReportedAt: undefined,
+  models: [{ slug: "grok-build", name: "Grok Build", isCustom: false, capabilities: null }],
+};
+const DEFAULT_PROVIDERS = [exhaustedClaude, codexWithHeadroom, signedOutGrok];
+
 const makeHarness = (
   threads: ReadonlyArray<OrchestrationThreadShell> = DEFAULT_THREADS,
   options: {
@@ -158,6 +253,10 @@ const makeHarness = (
     readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
     /** The chats whose messages started the caller's current work. */
     readonly senders?: ReadonlyArray<ThreadId>;
+    readonly providers?: ReadonlyArray<ServerProvider>;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+    /** Fail activity appends, as when the notice cannot be written. */
+    readonly failNotices?: boolean;
   } = {},
 ) => {
   const commands: Array<OrchestrationCommand> = [];
@@ -195,10 +294,12 @@ const makeHarness = (
 
   const engineLayer = Layer.mock(OrchestrationEngineService)({
     dispatch: (command: OrchestrationCommand) =>
-      Effect.sync(() => {
-        commands.push(command);
-        return { sequence: commands.length };
-      }),
+      options.failNotices === true && command.type === "thread.activity.append"
+        ? Effect.die("activity store unavailable")
+        : Effect.sync(() => {
+            commands.push(command);
+            return { sequence: commands.length };
+          }),
     readEvents: () => Stream.empty,
     streamDomainEvents: options.events ?? Stream.empty,
     latestSequence: Effect.sync(() => commands.length),
@@ -257,7 +358,17 @@ const makeHarness = (
     writes,
     rings,
     closedTerminals,
-    layer: Layer.mergeAll(projectionLayer, engineLayer, terminalLayer, callsLayer),
+    layer: Layer.mergeAll(
+      projectionLayer,
+      engineLayer,
+      terminalLayer,
+      callsLayer,
+      Layer.mock(ProviderRegistry)({
+        getProviders: Effect.succeed(options.providers ?? DEFAULT_PROVIDERS),
+        refreshStale: () => Effect.succeed(options.providers ?? DEFAULT_PROVIDERS),
+      }),
+      ServerSettings.layerTest(options.settings ?? {}),
+    ),
   };
 };
 
@@ -1153,6 +1264,281 @@ it.layer(NodeServices.layer)("workspace orchestration toolkit", (it) => {
         "WorkspaceOrchestrationOperationFailedError",
       );
       expect(harness.writes).toHaveLength(0);
+    }),
+  );
+  it.effect("reports each account's usage as the usage bar reads it", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      const result = yield* runAs(
+        workingThreadId,
+        harness,
+        handleWorkspaceOrchestration({ action: "provider_usage" }),
+      );
+      if (result.action !== "provider_usage") throw new Error("wrong action");
+      const claude = result.providers.find((provider) => provider.instanceId === claudeInstanceId)!;
+      expect(claude.status).toBe("exhausted");
+      expect(claude.account).toBe("work@example.com");
+      expect(claude.usableAgainAt).toBe(weeklyResetAt);
+      expect(claude.windows.map((window) => [window.label, window.usedPercent])).toEqual([
+        ["Current session", 35],
+        ["Weekly", 100],
+        ["Fable", 20],
+      ]);
+      expect(claude.windows.find((window) => window.label === "Fable")?.appliesTo).toBe(
+        "Fable models",
+      );
+      // ultrathink rides on the prompt, so it is not a level to switch to.
+      expect(claude.models[0]?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+
+      const codex = result.providers.find((provider) => provider.instanceId === codexInstanceId)!;
+      expect(codex.status).toBe("ok");
+      expect(codex.highestUsedPercent).toBe(59);
+      expect(codex.windows[0]?.label).toBe("Weekly");
+
+      const grok = result.providers.find((provider) => provider.driver === "grok")!;
+      expect(grok.status).toBe("unknown");
+      expect(grok.usable).toBe(false);
+    }),
+  );
+
+  it.effect("moves another chat to a model and effort, leaving a notice and its modes alone", () =>
+    Effect.gen(function* () {
+      const onClaude = makeThread(blockedThreadId, "On Claude", {
+        modelSelection: {
+          instanceId: claudeInstanceId,
+          model: "claude-opus-5-5",
+          options: [{ id: "effort", value: "max" }],
+        },
+      });
+      const harness = makeHarness([
+        ...DEFAULT_THREADS.filter((t) => t.id !== blockedThreadId),
+        onClaude,
+      ]);
+      const listed = yield* runAs(
+        workingThreadId,
+        harness,
+        handleWorkspaceOrchestration({ action: "list_threads" }),
+      );
+      if (listed.action !== "list_threads") throw new Error("wrong action");
+      expect(listed.threads.find((thread) => thread.threadId === blockedThreadId)?.model).toEqual({
+        instanceId: claudeInstanceId,
+        model: "claude-opus-5-5",
+        effort: "max",
+      });
+
+      const result = yield* runAs(
+        workingThreadId,
+        harness,
+        handleWorkspaceOrchestration({
+          action: "set_thread_model",
+          threadId: blockedThreadId,
+          instanceId: codexInstanceId,
+          model: "gpt-5.6-sol",
+          effort: "high",
+          reason: "Claude is out of usage until Monday",
+        }),
+      );
+      if (result.action !== "set_thread_model") throw new Error("wrong action");
+      expect(result.changed).toBe(true);
+      expect(result.noticePosted).toBe(true);
+      expect(result.previousModelSelection).toEqual(onClaude.modelSelection);
+      // Claude's `effort: max` does not travel to Codex.
+      expect(result.modelSelection).toEqual({
+        instanceId: codexInstanceId,
+        model: "gpt-5.6-sol",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      });
+      expect(harness.commands.map((command) => command.type)).toEqual([
+        "thread.meta.update",
+        "thread.activity.append",
+      ]);
+      const notice = harness.commands[1];
+      if (notice?.type !== "thread.activity.append") throw new Error("no notice");
+      expect(notice.threadId).toBe(blockedThreadId);
+      expect(notice.activity.summary).toBe(
+        'Model switched to GPT-5.6 Sol on Codex (high) by "Working": Claude is out of usage until Monday',
+      );
+    }),
+  );
+
+  it.effect(
+    "changes only the effort when the model stays, and does nothing when nothing changes",
+    () =>
+      Effect.gen(function* () {
+        const onCodex = makeThread(blockedThreadId, "On Codex", {
+          modelSelection: {
+            instanceId: codexInstanceId,
+            model: "gpt-5.6-sol",
+            options: [
+              { id: "reasoningEffort", value: "low" },
+              { id: "serviceTier", value: "fast" },
+            ],
+          },
+        });
+        const harness = makeHarness([onCodex]);
+        const result = yield* runAs(
+          workingThreadId,
+          harness,
+          handleWorkspaceOrchestration({
+            action: "set_thread_model",
+            threadId: blockedThreadId,
+            instanceId: codexInstanceId,
+            model: "gpt-5.6-sol",
+            effort: "xhigh",
+          }),
+        );
+        if (result.action !== "set_thread_model") throw new Error("wrong action");
+        expect(result.modelSelection.options).toEqual([
+          { id: "serviceTier", value: "fast" },
+          { id: "reasoningEffort", value: "xhigh" },
+        ]);
+
+        const same = makeHarness([onCodex]);
+        const unchanged = yield* runAs(
+          workingThreadId,
+          same,
+          handleWorkspaceOrchestration({
+            action: "set_thread_model",
+            threadId: blockedThreadId,
+            instanceId: codexInstanceId,
+            model: "gpt-5.6-sol",
+            effort: "low",
+          }),
+        );
+        if (unchanged.action !== "set_thread_model") throw new Error("wrong action");
+        expect(unchanged.changed).toBe(false);
+        expect(same.commands).toHaveLength(0);
+      }),
+  );
+
+  it.effect(
+    "refuses archived chats, unknown models, unsupported efforts and signed-out accounts",
+    () =>
+      Effect.gen(function* () {
+        const archived = makeThread(settledThreadId, "Archived", { archivedAt: createdAt });
+        const harness = makeHarness([
+          ...DEFAULT_THREADS.filter((t) => t.id !== settledThreadId),
+          archived,
+        ]);
+        const attempt = (input: Partial<Parameters<typeof handleWorkspaceOrchestration>[0]>) =>
+          Effect.flip(
+            runAs(
+              workingThreadId,
+              harness,
+              handleWorkspaceOrchestration({
+                action: "set_thread_model",
+                threadId: blockedThreadId,
+                instanceId: codexInstanceId,
+                model: "gpt-5.6-sol",
+                ...input,
+              }),
+            ),
+          ).pipe(
+            Effect.map((error) => error as { readonly _tag: string; readonly message: string }),
+          );
+
+        expect((yield* attempt({ threadId: settledThreadId })).message).toContain("archived");
+        expect((yield* attempt({ model: "gpt-9" })).message).toContain("not a model");
+        expect((yield* attempt({ effort: "max" })).message).toContain(
+          "Supported: low, medium, high, xhigh",
+        );
+        expect(
+          (yield* attempt({
+            instanceId: claudeInstanceId,
+            model: "claude-opus-5-5",
+            effort: "ultrathink",
+          })).message,
+        ).toContain("does not support effort");
+        expect(
+          (yield* attempt({ instanceId: ProviderInstanceId.make("grok"), model: "grok-build" }))
+            .message,
+        ).toContain("signed out");
+        expect((yield* attempt({ instanceId: ProviderInstanceId.make("nope") }))._tag).toBe(
+          "WorkspaceOrchestrationRefusedError",
+        );
+        expect((yield* attempt({ threadId: ORCHESTRATOR_THREAD_ID }))._tag).toBe(
+          "WorkspaceOrchestrationRefusedError",
+        );
+        expect((yield* attempt({ model: undefined }))._tag).toBe(
+          "WorkspaceOrchestrationInvalidInputError",
+        );
+        expect(harness.commands).toHaveLength(0);
+      }),
+  );
+  it.effect("honours model restrictions and providers that cannot switch mid-session", () =>
+    Effect.gen(function* () {
+      const restricted = makeHarness(DEFAULT_THREADS, {
+        settings: {
+          threadModelPolicies: {
+            [blockedThreadId]: {
+              mode: "block",
+              models: [{ instanceId: codexInstanceId, model: "gpt-5.6-sol" }],
+            },
+          },
+        },
+      });
+      const blocked = yield* Effect.flip(
+        runAs(
+          workingThreadId,
+          restricted,
+          handleWorkspaceOrchestration({
+            action: "set_thread_model",
+            threadId: blockedThreadId,
+            instanceId: codexInstanceId,
+            model: "gpt-5.6-sol",
+          }),
+        ),
+      );
+      expect((blocked as { readonly message: string }).message).toContain("Model restrictions");
+      expect(restricted.commands).toHaveLength(0);
+
+      const bridge: ServerProvider = {
+        ...codexWithHeadroom,
+        requiresNewThreadForModelChange: true,
+        models: [
+          ...codexWithHeadroom.models,
+          { slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null },
+        ],
+      };
+      const running = makeThread(blockedThreadId, "Bridged", {
+        session: { ...readySession(blockedThreadId), providerInstanceId: codexInstanceId },
+      });
+      const bridged = makeHarness([running], { providers: [bridge] });
+      const refused = yield* Effect.flip(
+        runAs(
+          workingThreadId,
+          bridged,
+          handleWorkspaceOrchestration({
+            action: "set_thread_model",
+            threadId: blockedThreadId,
+            instanceId: codexInstanceId,
+            model: "gpt-5.4",
+          }),
+        ),
+      );
+      expect((refused as { readonly message: string }).message).toContain("new chat");
+    }),
+  );
+
+  it.effect("still switches when the notice cannot be posted, and says so", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness(DEFAULT_THREADS, { failNotices: true });
+      const result = yield* runAs(
+        workingThreadId,
+        harness,
+        handleWorkspaceOrchestration({
+          action: "set_thread_model",
+          threadId: blockedThreadId,
+          instanceId: claudeInstanceId,
+          model: "claude-opus-5-5",
+        }),
+      );
+      if (result.action !== "set_thread_model") throw new Error("wrong action");
+      expect(result.changed).toBe(true);
+      expect(result.noticePosted).toBe(false);
+      // A new model starts from its own defaults.
+      expect(result.modelSelection.options).toEqual([{ id: "effort", value: "high" }]);
+      expect(harness.commands.map((command) => command.type)).toEqual(["thread.meta.update"]);
     }),
   );
 });

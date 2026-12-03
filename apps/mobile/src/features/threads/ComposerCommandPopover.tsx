@@ -1,18 +1,33 @@
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import type { ComposerResourceMentionItem } from "@t3tools/shared/composerReferenceSearch";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { previewEnvironment } from "../../state/preview";
 import { isLiquidGlassSupported, LiquidGlassView } from "@callstack/liquid-glass";
+import type { SollaToolMentionItem } from "@t3tools/shared/sollaToolMentions";
+import type { ComposerReference } from "@t3tools/shared/composerReferences";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import type { ServerProviderSkill, ServerProviderSlashCommand } from "@t3tools/contracts";
 import { SymbolView } from "../../components/AppSymbol";
-import { memo } from "react";
-import { Pressable, ScrollView, useColorScheme, View, type ViewStyle } from "react-native";
+import { Fragment, memo, useEffect, useState } from "react";
+import { Image, Pressable, ScrollView, useColorScheme, View, type ViewStyle } from "react-native";
 
 import { AppText as Text } from "../../components/AppText";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 export type ComposerCommandItem =
+  | SollaToolMentionItem
+  | ComposerResourceMentionItem
   | {
       readonly id: string;
       readonly type: "path";
       readonly path: string;
       readonly kind: "file" | "directory";
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "chat" | "project" | "environment";
+      readonly reference: ComposerReference;
       readonly label: string;
       readonly description: string;
     }
@@ -40,6 +55,7 @@ export type ComposerCommandItem =
 
 interface ComposerCommandPopoverProps {
   readonly items: ReadonlyArray<ComposerCommandItem>;
+  readonly environmentId: EnvironmentId;
   readonly triggerKind: ComposerTriggerKind | null;
   readonly isLoading: boolean;
   readonly onSelect: (item: ComposerCommandItem) => void;
@@ -88,9 +104,21 @@ function PopoverSurface(props: {
 
 function itemIcon(item: ComposerCommandItem) {
   switch (item.type) {
+    case "chat":
+      return "text.bubble" as const;
+    case "project":
+      return "folder" as const;
+    case "environment":
+      return "desktopcomputer" as const;
+    case "artifact":
+      return "cube" as const;
+    case "tab":
+      return "globe" as const;
     case "slash-command":
     case "provider-slash-command":
       return "terminal" as const;
+    case "solla-tool":
+      return "wrench" as const;
     case "skill":
       return "cube" as const;
     case "path":
@@ -98,16 +126,27 @@ function itemIcon(item: ComposerCommandItem) {
   }
 }
 
-function groupLabel(triggerKind: ComposerTriggerKind | null): string | null {
-  switch (triggerKind) {
-    case "slash-command":
-      return "Commands";
-    case "skill":
-      return "Skills";
+function sectionLabelForItem(item: ComposerCommandItem): string {
+  switch (item.type) {
+    case "chat":
+      return "Chats";
+    case "project":
+      return "Projects";
+    case "environment":
+      return "Environments";
+    case "artifact":
+      return "Artifacts";
+    case "tab":
+      return "Browser tabs";
     case "path":
       return "Files";
-    default:
-      return null;
+    case "solla-tool":
+      return "Solla tools";
+    case "skill":
+      return "Skills";
+    case "slash-command":
+    case "provider-slash-command":
+      return "Commands";
   }
 }
 
@@ -117,7 +156,7 @@ function emptyText(triggerKind: ComposerTriggerKind | null, isLoading: boolean):
   }
   switch (triggerKind) {
     case "path":
-      return "No matching files or folders.";
+      return "No matching tools, artifacts, tabs, chats, projects, environments, or files.";
     case "skill":
       return "No skills found.";
     case "slash-command":
@@ -154,12 +193,19 @@ const CommandRow = memo(function CommandRow(props: {
       ) : iconName ? (
         <SymbolView name={iconName} size={14} tintColor={iconColor} type="monochrome" />
       ) : null}
-      <Text className="shrink-0 text-base font-t3-medium text-foreground" numberOfLines={1}>
+      <Text className="shrink text-base font-t3-medium text-foreground" numberOfLines={1}>
         {props.item.label}
       </Text>
       {props.item.description ? (
         <Text className="min-w-0 flex-1 text-xs text-zinc-400" numberOfLines={1}>
-          {props.item.description}
+          {props.item.type === "solla-tool" ? (
+            <>
+              Reference the <Text className="font-mono">{props.item.referenceName}</Text> tool to
+              your agent
+            </>
+          ) : (
+            props.item.description
+          )}
         </Text>
       ) : null}
     </Pressable>
@@ -170,31 +216,77 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
   props: ComposerCommandPopoverProps,
 ) {
   const isDarkMode = useColorScheme() === "dark";
-  const label = groupLabel(props.triggerKind);
+  const [previewedItemId, setPreviewedItemId] = useState<string | null>(null);
 
   return (
     <PopoverSurface isDarkMode={isDarkMode}>
-      {label ? (
-        <View className="px-3.5 pt-2.5 pb-1">
-          <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-            {label}
-          </Text>
-        </View>
-      ) : null}
       {props.items.length > 0 ? (
         <ScrollView
-          className="max-h-[180px]"
+          className="max-h-[220px]"
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator={false}
         >
-          {props.items.map((item, index) => (
-            <CommandRow
-              key={item.id}
-              item={item}
-              onPress={() => props.onSelect(item)}
-              isLast={index === props.items.length - 1}
-            />
-          ))}
+          {props.items.map((item, index) => {
+            const label = sectionLabelForItem(item);
+            const prevItem = index > 0 ? props.items[index - 1] : null;
+            const showHeader = !prevItem || sectionLabelForItem(prevItem) !== label;
+            const nextItem = index + 1 < props.items.length ? props.items[index + 1] : null;
+            const isSectionLast = !nextItem || sectionLabelForItem(nextItem) !== label;
+            return (
+              <Fragment key={item.id}>
+                {showHeader ? (
+                  <View
+                    className={
+                      index === 0
+                        ? "px-3.5 pt-2.5 pb-1"
+                        : "border-t border-white/10 px-3.5 pt-2.5 pb-1"
+                    }
+                  >
+                    <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
+                      {label}
+                    </Text>
+                  </View>
+                ) : null}
+                {item.type === "tab" && item.reference.threadId ? (
+                  <>
+                    <View className="flex-row items-center">
+                      <View className="min-w-0 flex-1">
+                        <CommandRow
+                          item={item}
+                          onPress={() => props.onSelect(item)}
+                          isLast={isSectionLast}
+                        />
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Preview ${item.label}`}
+                        accessibilityState={{ expanded: previewedItemId === item.id }}
+                        className="px-3 py-2.5 active:opacity-60"
+                        onPress={() =>
+                          setPreviewedItemId((current) => (current === item.id ? null : item.id))
+                        }
+                      >
+                        <SymbolView name="eye" size={15} tintColor="#a1a1aa" type="monochrome" />
+                      </Pressable>
+                    </View>
+                    {previewedItemId === item.id ? (
+                      <BrowserTabMentionThumbnail
+                        environmentId={props.environmentId}
+                        threadId={item.reference.threadId}
+                        tabId={item.reference.id}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <CommandRow
+                    item={item}
+                    onPress={() => props.onSelect(item)}
+                    isLast={isSectionLast}
+                  />
+                )}
+              </Fragment>
+            );
+          })}
         </ScrollView>
       ) : (
         <View className="px-3.5 py-2.5">
@@ -206,3 +298,49 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
     </PopoverSurface>
   );
 });
+
+function BrowserTabMentionThumbnail(props: {
+  environmentId: EnvironmentId;
+  threadId: string;
+  tabId: string;
+}) {
+  const { environmentId, threadId, tabId } = props;
+  const capture = useAtomCommand(previewEnvironment.remoteSnapshot, { reportFailure: false });
+  const [picture, setPicture] = useState<string | null>();
+  useEffect(() => {
+    let current = true;
+    void capture({ environmentId, input: { threadId: ThreadId.make(threadId), tabId } }).then(
+      (result) => {
+        if (!current) return;
+        setPicture(
+          result._tag === "Success" && "screenshot" in result.value
+            ? `data:image/jpeg;base64,${result.value.screenshot.data}`
+            : null,
+        );
+      },
+      () => {
+        if (current) setPicture(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [capture, environmentId, tabId, threadId]);
+
+  return (
+    <View className="min-h-20 items-center justify-center pb-2">
+      {picture ? (
+        <Image
+          source={{ uri: picture }}
+          style={{ width: 176, height: 96 }}
+          accessibilityLabel="Current browser tab"
+          resizeMode="contain"
+        />
+      ) : (
+        <Text className="text-xs text-foreground-muted">
+          {picture === null ? "Tab preview unavailable" : "Loading tab preview…"}
+        </Text>
+      )}
+    </View>
+  );
+}

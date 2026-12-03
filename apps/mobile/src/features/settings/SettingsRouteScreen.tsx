@@ -1,3 +1,4 @@
+import { ThreadProviderAssignments } from "./ThreadProviderAssignments";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { storageCleanupThreads } from "@t3tools/client-runtime/state/project-statistics";
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
@@ -39,8 +40,14 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-import { StorageCleanupRow } from "./StorageCleanupRow";
+import { grantMobileAccountsAccess, promptMobileAccountsConfirmation } from "./accountsAccessGate";
+import { AgentModeAutoShipRow } from "./AgentModeAutoShipRow";
+import { PasskeyApprovalRow, RemoteElevationApprovalRow } from "./HostApprovalSettingsRows";
+import { IdleCompactionRow } from "./IdleCompactionRow";
+import { SollaSkillsRow } from "./SollaSkillsRow";
+import { AskProjectChatsToCleanUp, StorageCleanupRow } from "./StorageCleanupRow";
 import { DatabaseStorageRow } from "./DatabaseStorageRow";
+import { ChatHistoryCleanupRow } from "./ChatHistoryCleanupRow";
 
 export function SettingsRouteScreen() {
   const navigation = useNavigation();
@@ -134,10 +141,36 @@ function LocalSettingsRouteScreen() {
       ),
     },
     {
+      id: "provider-assignments",
+      category: "AI",
+      terms: ["providers", "chat assignments", "provider", "model", "effort", "account", "bulk"],
+      content: <ThreadProviderAssignments />,
+    },
+    {
       id: "orchestrator",
       category: "AI",
       terms: ["orchestrator", "voice", "microphone", "talk"],
       content: <OrchestratorSettingsSection />,
+    },
+    {
+      id: "agent-mode-auto-ship",
+      category: "AI",
+      terms: ["agent mode", "auto ship", "auto-ships", "ship it", "deploy", "release"],
+      content: (
+        <SettingsSection title="Agent mode auto-ships">
+          {[...configs.keys()].map((environmentId) => (
+            <AgentModeAutoShipRow
+              key={environmentId}
+              environmentId={environmentId}
+              label={savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"}
+            />
+          ))}
+          <Text className="p-4 text-sm text-foreground-muted">
+            In a chat in Agent mode, automatically approve Ship it deploy actions instead of pausing
+            for confirmation. Off: Agent mode shows the Ship it button and waits. Tap to change.
+          </Text>
+        </SettingsSection>
+      ),
     },
     {
       id: "projects",
@@ -167,7 +200,101 @@ function LocalSettingsRouteScreen() {
             value={`${environmentCount}`}
             target="SettingsEnvironments"
           />
-          <SettingsRow icon="key" label="Accounts" target="SettingsCredentials" />
+          <SettingsRow
+            icon="key"
+            label="Accounts"
+            onPress={() =>
+              promptMobileAccountsConfirmation({
+                onConfirm: () => {
+                  grantMobileAccountsAccess();
+                  navigation.navigate("SettingsSheet", { screen: "SettingsCredentials" });
+                },
+              })
+            }
+          />
+        </SettingsSection>
+      ),
+    },
+    {
+      id: "host-elevation-approvals",
+      category: "Access",
+      terms: [
+        "uac",
+        "elevation",
+        "administrator",
+        "sudo",
+        "xcode",
+        "keychain",
+        "codesign",
+        "pin",
+        "password",
+        "passkey",
+        "verification",
+      ],
+      content: (
+        <SettingsSection title="Remote elevation & verification">
+          {[...configs.keys()].map((environmentId) => (
+            <RemoteElevationApprovalRow
+              key={`elevation:${environmentId}`}
+              environmentId={environmentId}
+              label={`${savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"} · Elevation`}
+            />
+          ))}
+          {[...configs.keys()].map((environmentId) => (
+            <PasskeyApprovalRow
+              key={`passkey:${environmentId}`}
+              environmentId={environmentId}
+              label={`${savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"} · Passkey prompt`}
+            />
+          ))}
+          <Text className="p-4 text-sm text-foreground-muted">
+            When enabled on a computer, Windows UAC dialogs (with the Windows UAC service
+            installed), macOS sudo and Xcode login keychain unlocks, and Solla passkey sign-ins
+            appear as interactive Approve / Password / PIN cards on your devices. Tap to change.
+          </Text>
+        </SettingsSection>
+      ),
+    },
+    {
+      id: "idle-claude-chats",
+      category: "System",
+      terms: ["idle claude chats", "compact", "compaction", "cache", "tokens", "history"],
+      content: (
+        <SettingsSection title="Idle Claude chats">
+          {[...configs.keys()].map((environmentId) => (
+            <IdleCompactionRow
+              key={environmentId}
+              environmentId={environmentId}
+              label={savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"}
+            />
+          ))}
+          <Text className="p-4 text-sm text-foreground-muted">
+            After about an hour without a reply, the next message to a Claude chat re-sends its
+            whole history at full price. For chats over 200,000 tokens, each computer can compact
+            the history when you come back, or a few minutes before the hour is up. Tap to change.
+            The transcript you see is never shortened.
+          </Text>
+        </SettingsSection>
+      ),
+    },
+    {
+      id: "solla-skills",
+      category: "System",
+      terms: ["solla skills", "skills", "verify", "review", "plan", "claude"],
+      content: (
+        <SettingsSection title="Solla skills">
+          {[...configs.keys()].map((environmentId) => (
+            <SollaSkillsRow
+              key={environmentId}
+              environmentId={environmentId}
+              label={savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"}
+            />
+          ))}
+          <Text className="p-4 text-sm text-foreground-muted">
+            New Claude sessions get three skills: verify before done, fresh-eyes review of a larger
+            diff, and plan first for multi-file changes. Only their names sit in context until
+            Claude uses one. Tap to change.
+          </Text>
         </SettingsSection>
       ),
     },
@@ -188,6 +315,17 @@ function LocalSettingsRouteScreen() {
             Clears inactive desktop browser caches and obsolete update files on each computer.
             Cookies, logins, site data, chats, and projects are kept.
           </Text>
+          {[...configs].map(([environmentId, config]) =>
+            config.storageCleanupAskChats ? (
+              <AskProjectChatsToCleanUp
+                key={environmentId}
+                environmentId={environmentId}
+                label={
+                  savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"
+                }
+              />
+            ) : null,
+          )}
           {[...configs.keys()].map((environmentId) => {
             const lastCleanup = storageCleanupThreads(threads, projects, environmentId)[0];
             return lastCleanup ? (
@@ -211,7 +349,15 @@ function LocalSettingsRouteScreen() {
     {
       id: "database",
       category: "System",
-      terms: ["database", "storage", "compact", "size"],
+      terms: [
+        "database",
+        "storage",
+        "compact",
+        "size",
+        "chat history",
+        "delete old chats",
+        "retention",
+      ],
       content: (
         <DatabaseStorageSection
           configs={configs}
@@ -312,14 +458,18 @@ function DatabaseStorageSection(props: {
   return (
     <View className="gap-3">
       <SettingsSection title="Storage" card>
-        {environmentIds.map((environmentId, index) => (
-          <DatabaseStorageRow
-            key={environmentId}
-            environmentId={environmentId}
-            label={props.labelFor(environmentId)}
-            first={index === 0}
-          />
-        ))}
+        {environmentIds.map((environmentId, index) => {
+          const label = props.labelFor(environmentId);
+          return (
+            <View key={environmentId}>
+              <DatabaseStorageRow environmentId={environmentId} label={label} first={index === 0} />
+              {props.configs.get(environmentId)?.environment.capabilities.chatHistoryCleanup ===
+              true ? (
+                <ChatHistoryCleanupRow environmentId={environmentId} label={label} />
+              ) : null}
+            </View>
+          );
+        })}
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         Compaction rewrites a computer's database without its free space the next time Solla Code

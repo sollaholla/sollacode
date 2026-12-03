@@ -185,29 +185,30 @@ describe("resolveSpokenNames", () => {
 });
 
 describe("callRosterInstructions", () => {
-  it("teaches the exact phrases only when there is someone to name", () => {
+  it("teaches the exact phrases only when there is an agent to name", () => {
     expect(callRosterInstructions([])).toEqual([]);
     const lines = callRosterInstructions([gregg, nova, entry("Release notes", false)]);
     expect(lines).toEqual([
-      "If the person asks to talk to, be transferred to, or be put through to one of the agents on your transfer list, say exactly 'Transferring you to <Name>.' and nothing after it; the call moves to them at once. Moving the call is yours alone, never your work's: never delegate a transfer or start work for one. If they ask for someone not on that list, say you can't reach them.",
-      "Your transfer list: Gregg, Nóva.",
+      expect.stringContaining("say exactly 'Transferring you to <Name>.'"),
       expect.stringContaining("end what you say with exactly 'Adding <Name> to the call.'"),
       expect.stringContaining("Read those out as theirs."),
-      "Your call list: Gregg, Nóva, Release notes.",
+      // A plain chat from an older host's roster is never offered.
+      "Your call list: Gregg, Nóva.",
     ]);
-    expect(lines[2]).toContain("end with exactly 'Removing <Name> from the call.'");
-    // Only chats: nobody to transfer to. A title with a comma changes the separator.
-    const chatsOnly = callRosterInstructions([
-      entry("Login, again", false),
-      entry("Release notes", false),
-    ]);
-    expect(chatsOnly).toHaveLength(3);
-    expect(chatsOnly.at(-1)).toBe("Your call list: Login, again; Release notes.");
+    expect(lines[1]).toContain("end with exactly 'Removing <Name> from the call.'");
+    // Only plain chats: nothing to teach.
+    expect(
+      callRosterInstructions([entry("Login, again", false), entry("Release notes", false)]),
+    ).toEqual([]);
+    // A name with a comma changes the separator.
+    expect(callRosterInstructions([entry("Login, again", true), gregg]).at(-1)).toBe(
+      "Your call list: Login, again; Gregg.",
+    );
   });
 
   it("fits every line in one append, never cutting a name or a phrase", () => {
     const names = Array.from({ length: 30 }, (_, index) =>
-      entry(`${"調査報告".repeat(12)}${index}`, index < 10),
+      entry(`${"調査報告".repeat(12)}${index}`, true),
     );
     const lines = callRosterInstructions(names);
     const bytes = (text: string) => new TextEncoder().encode(text).length;

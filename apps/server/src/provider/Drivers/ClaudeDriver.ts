@@ -13,10 +13,13 @@
  * @module provider/Drivers/ClaudeDriver
  */
 import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { HttpClient } from "effect/unstable/http";
@@ -27,6 +30,14 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import {
+  claudeAccountUsageEnvelope,
+  claudeAccountUsageMessage,
+  type ClaudeAccountUsageRead,
+  type ClaudeAccountUsageState,
+  fetchClaudeAccountUsage,
+  makeClaudeAccountUsageCache,
+} from "./ClaudeAccountUsage.ts";
 import { makeClaudeAdapter } from "../Layers/ClaudeAdapter.ts";
 import {
   checkClaudeProviderStatus,
@@ -56,12 +67,14 @@ import {
 import {
   claimClaudeBankedReset,
   ClaudeBankedResetError,
-  fetchClaudeBankedResets,
-  makeClaudeBankedResetCache,
   readClaudeOAuthCredentials,
-  withClaudeResetCredits,
 } from "./ClaudeBankedResets.ts";
-import { makeClaudeContinuationGroupKey, makeClaudeEnvironment } from "./ClaudeHome.ts";
+import {
+  makeClaudeContinuationGroupKey,
+  makeClaudeEnvironment,
+  materializeClaudeShadowHome,
+  resolveClaudeHomeLayout,
+} from "./ClaudeHome.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -114,6 +127,37 @@ const withInstanceIdentity =
     continuation: { groupKey: input.continuationGroupKey },
   });
 
+/**
+ * Puts the cached usage reading on a health-check snapshot, dated when it was
+ * read. With no reading the snapshot carries none, so the registry keeps the
+ * last one (or a newer live reading from a running turn).
+ */
+export function withClaudeAccountUsage(
+  provider: ServerProviderDraft,
+  usage: ClaudeAccountUsageState,
+  nowMs: number,
+): ServerProviderDraft {
+  const {
+    accountUsage: _usage,
+    accountUsageReportedAt: _reportedAt,
+    accountUsageStatus: _status,
+    ...rest
+  } = provider;
+  const message = claudeAccountUsageMessage(usage, nowMs);
+  return {
+    ...rest,
+    ...(usage.reading
+      ? {
+          accountUsage: claudeAccountUsageEnvelope(usage.reading),
+          accountUsageReportedAt: DateTime.formatIso(DateTime.makeUnsafe(usage.reading.readAtMs)),
+        }
+      : {}),
+    ...(message
+      ? { accountUsageStatus: { state: usage.reading ? "available" : "unavailable", message } }
+      : {}),
+  };
+}
+
 export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
   driverKind: DRIVER_KIND,
   metadata: {
@@ -136,13 +180,31 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         driverKind: DRIVER_KIND,
         instanceId,
       });
-      const effectiveConfig = { ...config, enabled } satisfies ClaudeSettings;
+      const homeLayout = yield* resolveClaudeHomeLayout(config, processEnv);
+      yield* materializeClaudeShadowHome(homeLayout).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      );
+      // Everything downstream reads `homePath`, so an account folder takes its
+      // place. Only the continuation key below keeps the shared folder.
+      const effectiveConfig = {
+        ...config,
+        enabled,
+        homePath: homeLayout.shadowConfigPath ?? config.homePath,
+      } satisfies ClaudeSettings;
       const accountEnvironment = yield* makeClaudeEnvironment(effectiveConfig, processEnv);
       const maintenanceCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
         binaryPath: effectiveConfig.binaryPath,
         env: processEnv,
       });
-      const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig);
+      const continuationGroupKey = yield* makeClaudeContinuationGroupKey(config);
       const stampIdentity = withInstanceIdentity({
         instanceId,
         displayName,
@@ -169,16 +231,31 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );
-      const bankedResets = yield* makeClaudeBankedResetCache(
+      // Usage comes straight from the OAuth usage endpoint, paced by the
+      // cache. Without a readable stored sign-in, the CLI is asked instead.
+      const readUsageThroughCli = probeClaudeCapabilities(effectiveConfig, processEnv, cwd, {
+        includeUsage: true,
+      }).pipe(
+        Effect.map((capabilities): ClaudeAccountUsageRead => {
+          const rateLimits = capabilities?.accountUsage?.rate_limits;
+          return Predicate.isObject(rateLimits)
+            ? { status: "ok", rateLimits, credits: undefined }
+            : { status: "failed" };
+        }),
+        Effect.provideService(Path.Path, path),
+      );
+      const usage = yield* makeClaudeAccountUsageCache(
         readCredentials.pipe(
-          Effect.flatMap((credentials) =>
-            credentials === null
-              ? Effect.succeed({ status: "signedOut" } as const)
-              : cliVersion === null
-                ? Effect.succeed({ status: "failed" } as const)
-                : fetchClaudeBankedResets(credentials.accessToken, cliVersion),
+          Effect.flatMap(
+            (credentials): Effect.Effect<ClaudeAccountUsageRead> =>
+              credentials === null
+                ? readUsageThroughCli
+                : cliVersion === null
+                  ? Effect.succeed({ status: "failed" })
+                  : fetchClaudeAccountUsage(credentials.accessToken, cliVersion).pipe(
+                      Effect.provideService(HttpClient.HttpClient, httpClient),
+                    ),
           ),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
         ),
       );
 
@@ -205,17 +282,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
           }),
         ),
         Effect.flatMap((next) =>
-          // Only alongside real usage: the registry keeps the previous usage
-          // when a check has none, and a bank-only envelope would replace it.
-          next.status === "ready" &&
-          next.auth.status === "authenticated" &&
-          next.accountUsage !== undefined
-            ? bankedResets.current.pipe(
-                Effect.map((credits) => ({
-                  ...next,
-                  accountUsage: withClaudeResetCredits(next.accountUsage, credits),
-                })),
-              )
+          next.status === "ready" && next.auth.status === "authenticated"
+            ? usage
+                .current(next.auth.email ?? null)
+                .pipe(
+                  Effect.flatMap((state) =>
+                    Clock.currentTimeMillis.pipe(
+                      Effect.map((nowMs) => withClaudeAccountUsage(next, state, nowMs)),
+                    ),
+                  ),
+                )
             : Effect.succeed(next),
         ),
         Effect.map((next) => {
@@ -265,11 +341,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         continuationIdentity: {
           ...fallbackContinuationIdentity,
           continuationKey: continuationGroupKey,
+          resumesAcrossInstances: true,
         },
         displayName,
         accentColor,
         enabled,
-        snapshot,
+        snapshot: {
+          maintenanceCapabilities: snapshot.maintenanceCapabilities,
+          getSnapshot: snapshot.getSnapshot,
+          // Refresh is the person asking: read usage now unless that would
+          // break the endpoint's pace.
+          refresh: usage.requestFresh.pipe(Effect.andThen(snapshot.refresh)),
+          get streamChanges() {
+            return snapshot.streamChanges;
+          },
+        },
         adapter,
         textGeneration,
         usageReset: {
@@ -301,12 +387,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
                 grantId: creditId,
                 requestId: idempotencyKey,
               });
-              if (outcome === "reset") yield* bankedResets.spend(creditId);
+              if (outcome === "reset") yield* usage.spend(creditId);
               return outcome;
             }).pipe(
               Effect.provideService(HttpClient.HttpClient, httpClient),
               // Whatever happened, the bank changed or needs checking.
-              Effect.ensuring(bankedResets.invalidate),
+              Effect.ensuring(usage.invalidate),
             ),
         },
         accountAuth: {

@@ -144,13 +144,49 @@ export function getProviderVersionAdvisoryPresentation(
  * resolves the right channel per host (npm/bun/pnpm global, Homebrew, or the
  * vendor's own installer).
  */
-export function getProviderInstallPresentation(provider: ServerProvider | undefined): {
+export function getProviderInstallPresentation(
+  provider: ServerProvider | undefined,
+  options?: { readonly driverInstalled?: boolean | undefined },
+): {
   readonly installCommand: string | null;
 } | null {
-  if (!provider || provider.installed || provider.availability === "unavailable") return null;
+  if (
+    !provider ||
+    provider.installed ||
+    options?.driverInstalled === true ||
+    provider.availability === "unavailable"
+  ) {
+    return null;
+  }
   const advisory = provider.versionAdvisory;
-  if (!advisory?.canInstall) return null;
+  // A non-null uninstall plan means the server already found the CLI on disk
+  // (e.g. a disabled provider whose probe was skipped), so don't offer Install.
+  if (!advisory?.canInstall || advisory.uninstall !== null) return null;
   return { installCommand: advisory.installCommand ?? null };
+}
+
+/**
+ * What uninstalling an installed provider would do, as the server worked it
+ * out from where the CLI is. Null when the CLI is not installed, or the host
+ * does not say (an older server, a driver this build does not ship).
+ *
+ * `manual` means the server found the CLI but will not remove it, because it
+ * cannot tell how it was installed: the card says where it is instead of
+ * offering a button.
+ */
+export function getProviderUninstallPresentation(provider: ServerProvider | undefined): {
+  readonly kind: "command" | "files" | "manual";
+  /** The command that will run, for `command`. */
+  readonly command: string | null;
+  /** What will be removed, for `files`; where the CLI is, for `manual`. */
+  readonly paths: ReadonlyArray<string>;
+} | null {
+  if (!provider || !provider.installed || provider.availability === "unavailable") return null;
+  const plan = provider.versionAdvisory?.uninstall;
+  if (!plan) return null;
+  if (plan.kind === "command" && !plan.command) return null;
+  if (plan.kind !== "command" && plan.paths.length === 0) return null;
+  return { kind: plan.kind, command: plan.command, paths: plan.paths };
 }
 
 /**

@@ -14,6 +14,8 @@ export interface SettingsSearchEntry {
   readonly anchor?: string;
   /** Only meaningful when the desktop bridge exposes it. */
   readonly desktopOnly?: boolean;
+  /** Only meaningful when this window's host is a Mac (Messages). */
+  readonly macHostOnly?: boolean;
 }
 
 /** Row id derived from a title: "Glass opacity" → "setting-glass-opacity". */
@@ -82,11 +84,46 @@ const SETTINGS_PAGE_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
 }));
 
 export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
+  {
+    title: "Launch at startup",
+    tab: "/settings/general",
+    tabLabel: "General",
+    section: "Desktop",
+    anchor: "setting-launch-at-startup",
+    keywords: [
+      "startup",
+      "boot",
+      "login",
+      "sign in",
+      "autostart",
+      "auto launch",
+      "reboot",
+      "windows",
+      "macos",
+    ],
+    desktopOnly: true,
+  },
   ...entries("/settings/general", "General", "Threads", [
     { title: "New threads", keywords: ["worktree", "local", "default mode", "draft"] },
     { title: "Start from origin", keywords: ["worktree", "branch", "remote"] },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
+    {
+      title: "Agent mode answers for you",
+      keywords: ["agent mode", "auto answer", "auto approve", "questions", "approvals"],
+    },
+    {
+      title: "Agent mode auto-ships",
+      keywords: ["agent mode", "auto ship", "ship it", "deploy", "release", "confirm"],
+    },
+    {
+      title: "Start chats in Agent mode",
+      keywords: ["agent mode", "side chats", "delegated", "default mode"],
+    },
     { title: "Auto-open task panel", keywords: ["plan", "tasks", "right panel"] },
+    {
+      title: "Suggest follow-ups",
+      keywords: ["suggestions", "autocomplete", "ghost text", "tab", "next message", "reply"],
+    },
     { title: "Archive confirmation", keywords: ["confirm", "archive"] },
     { title: "Delete confirmation", keywords: ["confirm", "delete", "history"] },
   ]),
@@ -96,7 +133,15 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   ]),
   ...entries("/settings/providers", "Providers", "Models", [
     { title: "Utility AI model", keywords: ["titles", "task drafting", "plan", "text generation"] },
+    {
+      title: "Solla skills",
+      keywords: ["claude", "skills", "verify", "review", "plan", "tests", "lint"],
+    },
     { title: "Token Optimizer", keywords: ["claude", "context", "images", "roi", "tokens"] },
+    {
+      title: "Idle Claude chats",
+      keywords: ["compact", "compaction", "cache", "tokens", "context", "history", "expire"],
+    },
   ]),
   ...entries("/settings/storage", "Storage", "Background work", [
     {
@@ -129,6 +174,11 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   ]),
   ...entries("/settings/general", "General", "About", [
     { title: "Version", anchor: "setting-version", keywords: ["update track", "release", "about"] },
+    {
+      title: "App updates",
+      anchor: "setting-app-updates",
+      keywords: ["update", "upgrade", "download", "install", "release", "github"],
+    },
     { title: "Update track", keywords: ["nightly", "stable", "release channel"] },
     { title: "Welcome tour", keywords: ["tutorial", "help", "how to use", "getting started"] },
     { title: "Diagnostics", keywords: ["tracing", "otlp", "logs", "performance", "spans"] },
@@ -163,6 +213,14 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Hide whitespace changes", keywords: ["diff", "whitespace", "ignore"] },
   ]),
   ...entries("/settings/sound", "Sound & voice", "Sound", [
+    {
+      title: "Task completion sound",
+      keywords: ["audio", "chime", "ding", "bell", "finished", "done", "notification", "sound"],
+    },
+    {
+      title: "Completion sound volume",
+      keywords: ["audio", "chime", "loudness", "volume", "sound"],
+    },
     { title: "Sound cues", keywords: ["audio", "tones", "voice", "microphone", "beep"] },
     { title: "Cue volume", keywords: ["audio", "loudness", "sound"] },
     {
@@ -176,6 +234,10 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   ]),
   ...entries("/settings/appearance", "Appearance", "Thread list", [
     { title: "Flat thread list", keywords: ["sidebar", "projects", "grouping"] },
+    {
+      title: "Thread view",
+      keywords: ["sidebar", "simple", "grouped", "working", "finished", "idle", "inbox"],
+    },
     { title: "Auto-settle inactive threads", keywords: ["sidebar", "settle", "inactive", "tidy"] },
   ]),
   ...entries("/settings/keybindings", "Keybindings", "Keybindings", [
@@ -200,6 +262,11 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
         "cli",
         "models",
       ],
+    },
+    {
+      title: "Chat assignments",
+      anchor: "setting-provider-chat-assignments",
+      keywords: ["bulk", "provider", "account", "model", "effort"],
     },
     { title: "Health check interval", keywords: ["refresh", "availability", "versions", "probe"] },
   ]),
@@ -240,6 +307,40 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Enable Agent Stack", keywords: ["custom agents", "sidebar", "agents"] },
     { title: "Desktop agent alerts", keywords: ["notifications", "agents", "blockers"] },
   ]),
+  ...entries("/settings/spark", "Spark", "Spark for iPhone", [
+    {
+      title: "Connect your iPhone",
+      keywords: ["spark", "iphone", "phone", "app", "pair", "qr", "text agents", "call agents"],
+    },
+    { title: "Phones", keywords: ["spark", "iphone", "remove phone", "devices"] },
+  ]),
+  ...entries("/settings/spark", "Spark", "Summaries", [
+    {
+      title: "Summarize agent updates",
+      keywords: ["spark", "summary", "short", "texts", "agent mode", "readable"],
+    },
+    { title: "Summary length", keywords: ["spark", "summary", "short", "slider", "characters"] },
+    {
+      title: "Summary model",
+      keywords: ["spark", "summary", "haiku", "openai", "claude", "model"],
+    },
+  ]),
+  ...entries("/settings/messages", "Messages (Mac)", "Messages", [
+    {
+      title: "Set up Messages",
+      anchor: "messages-setup",
+      keywords: ["imessage", "sms", "texts", "full disk access", "automation", "agents"],
+    },
+    {
+      title: "Agents and people",
+      anchor: "messages-agents",
+      keywords: ["imessage", "contacts", "note to self", "listen only", "reply", "send test"],
+    },
+    { title: "Texting rules", anchor: "messages-rules", keywords: ["imessage", "rules", "agents"] },
+  ]).map((entry) => ({ ...entry, macHostOnly: true })),
+  ...entries("/settings/messages", "Messages (Mac)", "Privacy", [
+    { title: "Messages connection", keywords: ["imessage", "turn off", "disconnect", "texts"] },
+  ]).map((entry) => ({ ...entry, macHostOnly: true })),
   ...entries("/settings/source-control", "Source Control", "Version Control", [
     {
       title: "Version Control",
@@ -271,6 +372,47 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
       title: "Share with connected devices and agents",
       keywords: ["relay", "share", "other computers", "phone", "tailscale", "remote environments"],
     },
+    {
+      title: "Remote elevation & verification",
+      anchor: "setting-host-approvals",
+      keywords: [
+        "uac",
+        "windows",
+        "elevation",
+        "administrator",
+        "sudo",
+        "xcode",
+        "keychain",
+        "codesign",
+        "pin",
+        "password",
+        "remote control",
+      ],
+    },
+    {
+      title: "Remote elevation & verification approvals",
+      keywords: [
+        "uac",
+        "windows",
+        "elevation",
+        "administrator",
+        "sudo",
+        "xcode",
+        "keychain",
+        "codesign",
+        "pin",
+        "password",
+        "remote control",
+      ],
+    },
+    {
+      title: "Windows UAC elevation service",
+      keywords: ["uac", "windows", "service", "localsystem", "winlogon", "elevation", "pin"],
+    },
+    {
+      title: "Ask before using Solla passkeys",
+      keywords: ["passkey", "passkeys", "webauthn", "verification", "confirm", "touch id"],
+    },
     { title: "WSL backend", keywords: ["windows", "linux", "distro"] },
   ]),
   ...entries("/settings/projects", "Projects", "Projects", [
@@ -301,6 +443,47 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
       title: "Project token usage",
       anchor: "setting-project-tokens",
       keywords: ["spend", "cost", "dollars", "billing", "usage"],
+    },
+    {
+      title: "Usage analytics",
+      anchor: "setting-usage-analytics",
+      keywords: ["tokens", "analytics", "mac storage bar", "breakdown", "categories", "projects"],
+    },
+    {
+      title: "Usage by project",
+      anchor: "setting-usage-by-project",
+      keywords: ["tokens", "project share", "storage bar", "stacked bar"],
+    },
+    {
+      title: "Usage by provider",
+      anchor: "setting-usage-by-provider",
+      keywords: [
+        "tokens",
+        "provider",
+        "claude",
+        "codex",
+        "antigravity",
+        "cursor",
+        "grok",
+        "opencode",
+        "breakdown",
+        "cache",
+      ],
+    },
+    {
+      title: "Usage by category",
+      anchor: "setting-usage-by-category",
+      keywords: ["side chats", "agents", "orchestrator", "automated", "aspect", "category"],
+    },
+    {
+      title: "Cache usage",
+      anchor: "setting-cache-usage",
+      keywords: ["cache", "cached tokens", "cache hit rate", "cache writes", "estimated"],
+    },
+    {
+      title: "ADE prompt injections",
+      anchor: "setting-ade-injections",
+      keywords: ["ade", "injection", "hints", "policies", "mcp", "host tools", "system prompt"],
     },
   ]),
   ...entries("/settings/archived", "Archive", "Archived threads", [
@@ -411,6 +594,7 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Automatic storage cleanup", keywords: ["disk", "space", "delete", "old builds"] },
     { title: "Auto-delete archived chats", keywords: ["retention", "48 hours", "archive"] },
     { title: "Last compaction", keywords: ["database", "compact", "vacuum"] },
+    { title: "Chat history", keywords: ["delete old chats", "days", "estimate", "retention"] },
   ]),
   ...entries("/settings/archived", "Archive", "Archived threads", [
     { title: "Archive cleanup", keywords: ["delete", "old chats", "bulk"] },
@@ -479,13 +663,14 @@ function normalize(value: string): string {
 export function searchSettings(
   query: string,
   index: ReadonlyArray<SettingsSearchEntry> = SETTINGS_SEARCH_INDEX,
-  options: { readonly includeDesktopOnly?: boolean } = {},
+  options: { readonly includeDesktopOnly?: boolean; readonly includeMacHostOnly?: boolean } = {},
 ): SettingsSearchResult[] {
   const tokens = normalize(query).split(" ").filter(Boolean);
   if (tokens.length === 0) return [];
   const results: SettingsSearchResult[] = [];
   for (const entry of index) {
     if (entry.desktopOnly && !options.includeDesktopOnly) continue;
+    if (entry.macHostOnly && !options.includeMacHostOnly) continue;
     const title = normalize(entry.title);
     const context = normalize(`${entry.section} ${entry.tabLabel}`);
     const keywords = (entry.keywords ?? []).map(normalize);

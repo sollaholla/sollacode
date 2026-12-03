@@ -3957,6 +3957,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
         const messageC = MessageId.make("message-pending-c");
         const turnB = TurnId.make("turn-pending-b");
         const turnC = TurnId.make("turn-pending-c");
+        const oldProviderTurn = TurnId.make("turn-pending-a-previous-provider");
 
         for (const [index, messageId] of [messageB, messageC].entries()) {
           const createdAt = `2026-02-26T14:30:0${index}.000Z`;
@@ -3973,6 +3974,10 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
             payload: {
               threadId,
               messageId,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.6-sol",
+              },
               runtimeMode: "approval-required",
               createdAt,
             },
@@ -3982,9 +3987,10 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
 
         const appendSession = (
           suffix: string,
-          status: "running" | "ready",
+          status: "running" | "ready" | "interrupted",
           activeTurnId: TurnId | null,
           updatedAt: string,
+          providerName: "codex" | "antigravity" = "codex",
         ) =>
           eventStore.append({
             type: "thread.session-set",
@@ -4001,7 +4007,8 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
               session: {
                 threadId,
                 status,
-                providerName: "codex",
+                providerName,
+                providerInstanceId: ProviderInstanceId.make(providerName),
                 runtimeMode: "approval-required",
                 activeTurnId,
                 lastError: null,
@@ -4010,6 +4017,21 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
             },
           });
 
+        yield* appendSession(
+          "old-running",
+          "running",
+          oldProviderTurn,
+          "2026-02-26T14:30:01.000Z",
+          "antigravity",
+        );
+        yield* appendSession(
+          "old-interrupted",
+          "interrupted",
+          null,
+          "2026-02-26T14:30:01.100Z",
+          "antigravity",
+        );
+        yield* projectionPipeline.bootstrap;
         yield* appendSession("b-running", "running", turnB, "2026-02-26T14:30:02.000Z");
         yield* projectionPipeline.bootstrap;
         yield* appendSession("b-repeated", "running", turnB, "2026-02-26T14:30:03.000Z");
@@ -4042,6 +4064,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-pending-turn-terminal-test-
           ORDER BY turn_id ASC
         `;
         assert.deepEqual(concrete, [
+          { turnId: oldProviderTurn, messageId: null },
           { turnId: turnB, messageId: messageB },
           { turnId: turnC, messageId: messageC },
         ]);
@@ -5600,7 +5623,7 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
     }),
   );
 
-  it.effect("does not enqueue Agent continuation for settings turns or a later real user", () =>
+  it.effect("distinguishes settings-only turns, delivered steers, and newer queued intent", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngineService;
       const sql = yield* SqlClient.SqlClient;
@@ -5646,6 +5669,7 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
         readonly laterUserText?: string;
         readonly laterUserBeforeAssistant?: boolean;
         readonly removeLaterUser?: boolean;
+        readonly deliverLaterUser?: boolean;
       }) =>
         Effect.gen(function* () {
           yield* engine.dispatch({
@@ -5723,6 +5747,23 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
           if (input.laterUserText !== undefined && input.laterUserBeforeAssistant !== true) {
             yield* enqueueLaterUser(input.laterUserText);
           }
+          if (input.deliverLaterUser) {
+            yield* engine.dispatch({
+              type: "thread.activity.append",
+              commandId: CommandId.make(`cmd-agent-guards-steer-${input.suffix}`),
+              threadId: input.threadId,
+              activity: {
+                id: EventId.make(`agent-steer-delivery-${input.suffix}`),
+                kind: "message.delivered",
+                tone: "info",
+                summary: "Message delivered",
+                payload: { messageId: `held-user-message:agent-guards-later-user-${input.suffix}` },
+                turnId: input.turnId,
+                createdAt: "2026-01-01T00:00:04.200Z",
+              },
+              createdAt: "2026-01-01T00:00:04.200Z",
+            });
+          }
           if (input.removeLaterUser) {
             yield* engine.dispatch({
               type: "thread.queued-message.remove",
@@ -5778,6 +5819,22 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
           AND thread_id IN (${settingsThreadId}, ${userRaceThreadId})
       `;
       assert.deepEqual(continuationRows, []);
+      const steeredSettingsThreadId = ThreadId.make("thread-agent-settings-with-steer");
+      yield* createThread(steeredSettingsThreadId, "settings-with-steer");
+      yield* finishTurn({
+        threadId: steeredSettingsThreadId,
+        suffix: "settings-with-steer",
+        turnId: TurnId.make("turn-agent-settings-with-steer"),
+        sourceText: "Settings updated: use max effort. Apply immediately.",
+        laterUserText: "Also finish the review.",
+        laterUserBeforeAssistant: true,
+        deliverLaterUser: true,
+      });
+      const afterSteeredSettings = yield* sql<{ readonly state: string }>`
+        SELECT state FROM thread_work_obligations
+        WHERE thread_id = ${steeredSettingsThreadId} AND kind = 'agent-continuation'
+      `;
+      assert.deepEqual(afterSteeredSettings, [{ state: "pending" }]);
       // Removing the blocker after the turn settled must also wake the loop.
       yield* engine.dispatch({
         type: "thread.queued-message.remove",
@@ -7451,6 +7508,445 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
             ["signed-off", "new-intent", "missing-source"].includes(scenario)
               ? []
               : [{ state: "pending" }],
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "enqueues Agent continuation after reactive provider turns and supersedes stale prior-turn obligations",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const projectId = ProjectId.make("project-reactive-agent-continuation");
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("create-reactive-project"),
+          projectId,
+          title: "Reactive Agent",
+          workspaceRoot: "/tmp/project-reactive-agent-continuation",
+          defaultModelSelection: { instanceId: providerInstanceId, model: "gpt-5.6-sol" },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+
+        for (const scenario of [
+          "reactive-continues",
+          "chained-reactive",
+          "reactive-after-steer",
+          "reactive-signed-off",
+          "reactive-new-intent",
+          "reactive-default-origin",
+          "reactive-after-stop",
+          "reactive-auth-failure",
+          "reactive-auth-default-origin",
+        ] as const) {
+          const threadId = ThreadId.make(`thread-reactive-${scenario}`);
+          const turn1 = TurnId.make(`turn1-${scenario}`);
+          const turn2 = TurnId.make(`turn2-${scenario}`);
+          const turn3 = TurnId.make(`turn3-${scenario}`);
+          const userMessageId = MessageId.make(`user-${scenario}`);
+          const cmd = (suffix: string) => CommandId.make(`reactive-${scenario}-${suffix}`);
+          const setSession = (id: TurnId | null, at: string, suffix: string) =>
+            engine.dispatch({
+              type: "thread.session.set",
+              commandId: cmd(suffix),
+              threadId,
+              session: {
+                threadId,
+                status: id === null ? "ready" : "running",
+                providerName: "codex",
+                providerInstanceId,
+                runtimeMode: "full-access",
+                activeTurnId: id,
+                lastError: null,
+                updatedAt: at,
+              },
+              createdAt: at,
+            });
+          const sendAssistant = (turnId: TurnId, text: string, at: string, suffix: string) =>
+            Effect.gen(function* () {
+              const messageId = MessageId.make(`assistant-${scenario}-${suffix}`);
+              yield* engine.dispatch({
+                type: "thread.message.assistant.delta",
+                commandId: cmd(`${suffix}-delta`),
+                threadId,
+                messageId,
+                delta: text,
+                turnId,
+                createdAt: at,
+              });
+              yield* engine.dispatch({
+                type: "thread.message.assistant.complete",
+                commandId: cmd(`${suffix}-complete`),
+                threadId,
+                messageId,
+                turnId,
+                createdAt: at,
+              });
+            });
+
+          const startMode =
+            scenario === "reactive-default-origin" || scenario === "reactive-auth-default-origin"
+              ? "default"
+              : "agent";
+          yield* engine.dispatch({
+            type: "thread.create",
+            commandId: cmd("create"),
+            threadId,
+            projectId,
+            title: scenario,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.6-sol" },
+            interactionMode: startMode,
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.turn.start",
+            commandId: cmd("start"),
+            threadId,
+            message: {
+              messageId: userMessageId,
+              role: "user",
+              text: "Run the background render and finish verification.",
+              attachments: [],
+            },
+            interactionMode: startMode,
+            runtimeMode: "full-access",
+            createdAt: "2026-01-01T00:00:01.000Z",
+          });
+          yield* setSession(turn1, "2026-01-01T00:00:02.000Z", "t1-running");
+
+          if (scenario === "reactive-after-steer") {
+            const steerId = MessageId.make(`steer-${scenario}`);
+            yield* engine.dispatch({
+              type: "thread.turn.start",
+              commandId: cmd("steer"),
+              threadId,
+              message: {
+                messageId: steerId,
+                role: "user",
+                text: "Also check the build artifacts.",
+                attachments: [],
+              },
+              interactionMode: "agent",
+              runtimeMode: "full-access",
+              createdAt: "2026-01-01T00:00:02.500Z",
+            });
+            yield* engine.dispatch({
+              type: "thread.activity.append",
+              commandId: cmd("steer-delivered"),
+              threadId,
+              activity: {
+                id: EventId.make(`steer-delivered-${scenario}`),
+                tone: "info",
+                kind: "message.delivered",
+                summary: "Message delivered",
+                payload: { messageId: steerId },
+                turnId: turn1,
+                createdAt: "2026-01-01T00:00:02.750Z",
+              },
+              createdAt: "2026-01-01T00:00:02.750Z",
+            });
+          }
+
+          if (scenario === "reactive-after-stop") {
+            yield* engine.dispatch({
+              type: "thread.turn.interrupt",
+              commandId: cmd("interrupt"),
+              threadId,
+              turnId: turn1,
+              createdAt: "2026-01-01T00:00:03.000Z",
+            });
+          } else {
+            yield* sendAssistant(
+              turn1,
+              "Launched the background task and waiting for it.",
+              "2026-01-01T00:00:03.000Z",
+              "t1",
+            );
+            yield* setSession(null, "2026-01-01T00:00:04.000Z", "t1-ready");
+          }
+
+          if (
+            scenario === "reactive-default-origin" ||
+            scenario === "reactive-auth-default-origin"
+          ) {
+            yield* engine.dispatch({
+              type: "thread.interaction-mode.set",
+              commandId: cmd("switch-to-agent"),
+              threadId,
+              interactionMode: "agent",
+              createdAt: "2026-01-01T00:00:04.500Z",
+            });
+          }
+
+          // Provider autonomously opens reactive turn 2 with no new thread.turn.start.
+          yield* setSession(turn2, "2026-01-01T00:00:05.000Z", "t2-running");
+
+          if (scenario === "reactive-new-intent") {
+            yield* engine.dispatch({
+              type: "thread.turn.start",
+              commandId: cmd("new-intent"),
+              threadId,
+              message: {
+                messageId: MessageId.make(`held-user-message:newer-${scenario}`),
+                role: "user",
+                text: "Switch to a different task instead.",
+                attachments: [],
+              },
+              interactionMode: "agent",
+              runtimeMode: "full-access",
+              createdAt: "2026-01-01T00:00:05.500Z",
+            });
+          }
+
+          const turn2Text =
+            scenario === "reactive-signed-off"
+              ? "Render passed and everything is verified.\n\nAGENT_STOP"
+              : scenario === "reactive-auth-failure" || scenario === "reactive-auth-default-origin"
+                ? "Failed to authenticate: OAuth session expired and could not be refreshed"
+                : "Background check passed; starting the next render step.";
+          yield* sendAssistant(turn2, turn2Text, "2026-01-01T00:00:06.000Z", "t2");
+          yield* setSession(null, "2026-01-01T00:00:07.000Z", "t2-ready");
+
+          if (scenario === "chained-reactive") {
+            const reactiveSteerId = MessageId.make(`steer-t2-${scenario}`);
+            yield* engine.dispatch({
+              type: "thread.turn.start",
+              commandId: cmd("t2-steer"),
+              threadId,
+              message: {
+                messageId: reactiveSteerId,
+                role: "user",
+                text: "Verify the final output hash too.",
+                attachments: [],
+              },
+              interactionMode: "agent",
+              runtimeMode: "full-access",
+              createdAt: "2026-01-01T00:00:07.500Z",
+            });
+            yield* engine.dispatch({
+              type: "thread.activity.append",
+              commandId: cmd("t2-steer-delivered"),
+              threadId,
+              activity: {
+                id: EventId.make(`steer-t2-delivered-${scenario}`),
+                tone: "info",
+                kind: "message.delivered",
+                summary: "Message delivered",
+                payload: { messageId: reactiveSteerId },
+                turnId: turn2,
+                createdAt: "2026-01-01T00:00:07.750Z",
+              },
+              createdAt: "2026-01-01T00:00:07.750Z",
+            });
+            yield* setSession(turn3, "2026-01-01T00:00:08.000Z", "t3-running");
+            yield* sendAssistant(
+              turn3,
+              "Second reactive turn finished; standing by for final render.",
+              "2026-01-01T00:00:09.000Z",
+              "t3",
+            );
+            yield* setSession(null, "2026-01-01T00:00:10.000Z", "t3-ready");
+          }
+
+          const obligations = yield* sql<{
+            readonly sourceTurnId: string;
+            readonly kind: string;
+            readonly state: string;
+          }>`
+            SELECT source_turn_id AS "sourceTurnId", kind, state
+            FROM thread_work_obligations
+            WHERE thread_id = ${threadId}
+              AND kind IN ('agent-continuation', 'authentication-resume')
+            ORDER BY created_at ASC, obligation_id ASC
+          `;
+
+          if (scenario === "reactive-continues" || scenario === "reactive-after-steer") {
+            assert.deepEqual(obligations, [
+              { sourceTurnId: turn1, kind: "agent-continuation", state: "cancelled" },
+              { sourceTurnId: turn2, kind: "agent-continuation", state: "pending" },
+            ]);
+          } else if (scenario === "chained-reactive") {
+            assert.deepEqual(obligations, [
+              { sourceTurnId: turn1, kind: "agent-continuation", state: "cancelled" },
+              { sourceTurnId: turn2, kind: "agent-continuation", state: "cancelled" },
+              { sourceTurnId: turn3, kind: "agent-continuation", state: "pending" },
+            ]);
+          } else if (scenario === "reactive-signed-off" || scenario === "reactive-new-intent") {
+            assert.deepEqual(obligations, [
+              { sourceTurnId: turn1, kind: "agent-continuation", state: "cancelled" },
+            ]);
+          } else if (
+            scenario === "reactive-default-origin" ||
+            scenario === "reactive-auth-default-origin" ||
+            scenario === "reactive-after-stop"
+          ) {
+            assert.deepEqual(obligations, []);
+          } else if (scenario === "reactive-auth-failure") {
+            assert.deepEqual(obligations, [
+              { sourceTurnId: turn1, kind: "agent-continuation", state: "cancelled" },
+              {
+                sourceTurnId: turn2,
+                kind: "authentication-resume",
+                state: "blocked-authentication",
+              },
+            ]);
+          }
+        }
+      }),
+  );
+
+  it.effect(
+    "cancels claimed and pre-admission executing prior-turn continuations when a reactive turn starts while sparing admitted dispatches",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const projectId = ProjectId.make("project-reactive-cancel-states");
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("create-reactive-cancel-project"),
+          projectId,
+          title: "Reactive Cancel States",
+          workspaceRoot: "/tmp/project-reactive-cancel-states",
+          defaultModelSelection: { instanceId: providerInstanceId, model: "gpt-5.6-sol" },
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+
+        for (const variant of ["claimed", "executing-unadmitted", "executing-admitted"] as const) {
+          const threadId = ThreadId.make(`thread-reactive-cancel-${variant}`);
+          const turn1 = TurnId.make(`turn1-cancel-${variant}`);
+          const turn2 = TurnId.make(`turn2-cancel-${variant}`);
+          const cmd = (suffix: string) => CommandId.make(`reactive-cancel-${variant}-${suffix}`);
+
+          yield* engine.dispatch({
+            type: "thread.create",
+            commandId: cmd("create"),
+            threadId,
+            projectId,
+            title: variant,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.6-sol" },
+            interactionMode: "agent",
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.turn.start",
+            commandId: cmd("start"),
+            threadId,
+            message: {
+              messageId: MessageId.make(`user-cancel-${variant}`),
+              role: "user",
+              text: "Run background job.",
+              attachments: [],
+            },
+            interactionMode: "agent",
+            runtimeMode: "full-access",
+            createdAt: "2026-01-01T00:00:01.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: cmd("t1-running"),
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              providerInstanceId,
+              runtimeMode: "full-access",
+              activeTurnId: turn1,
+              lastError: null,
+              updatedAt: "2026-01-01T00:00:02.000Z",
+            },
+            createdAt: "2026-01-01T00:00:02.000Z",
+          });
+          const msg1 = MessageId.make(`assistant-cancel-${variant}`);
+          yield* engine.dispatch({
+            type: "thread.message.assistant.delta",
+            commandId: cmd("t1-delta"),
+            threadId,
+            messageId: msg1,
+            delta: "Waiting for background job.",
+            turnId: turn1,
+            createdAt: "2026-01-01T00:00:03.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.message.assistant.complete",
+            commandId: cmd("t1-complete"),
+            threadId,
+            messageId: msg1,
+            turnId: turn1,
+            createdAt: "2026-01-01T00:00:03.000Z",
+          });
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: cmd("t1-ready"),
+            threadId,
+            session: {
+              threadId,
+              status: "ready",
+              providerName: "codex",
+              providerInstanceId,
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: "2026-01-01T00:00:04.000Z",
+            },
+            createdAt: "2026-01-01T00:00:04.000Z",
+          });
+
+          const nextState = variant === "claimed" ? "claimed" : "executing";
+          const nextBlockedReason =
+            variant === "executing-admitted" ? "native synthetic dispatch admitted" : null;
+          yield* sql`
+            UPDATE thread_work_obligations
+            SET state = ${nextState},
+                attempt = 1,
+                claimed_at = '2026-01-01T00:00:04.500Z',
+                lease_expires_at = '2026-01-01T00:01:04.500Z',
+                blocked_reason = ${nextBlockedReason}
+            WHERE thread_id = ${threadId}
+              AND source_turn_id = ${turn1}
+              AND kind = 'agent-continuation'
+          `;
+
+          // Reactive Turn 2 starts while Turn 1's obligation is in-flight.
+          yield* engine.dispatch({
+            type: "thread.session.set",
+            commandId: cmd("t2-running"),
+            threadId,
+            session: {
+              threadId,
+              status: "running",
+              providerName: "codex",
+              providerInstanceId,
+              runtimeMode: "full-access",
+              activeTurnId: turn2,
+              lastError: null,
+              updatedAt: "2026-01-01T00:00:05.000Z",
+            },
+            createdAt: "2026-01-01T00:00:05.000Z",
+          });
+
+          const [row] = yield* sql<{ readonly state: string }>`
+            SELECT state
+            FROM thread_work_obligations
+            WHERE thread_id = ${threadId}
+              AND source_turn_id = ${turn1}
+              AND kind = 'agent-continuation'
+          `;
+          assert.equal(
+            row?.state,
+            variant === "executing-admitted" ? "executing" : "cancelled",
+            `unexpected state for ${variant}`,
           );
         }
       }),
@@ -9711,6 +10207,7 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
             completedAt: "2026-03-02T10:00:04.000Z",
             assistantText: "Working on it.",
             interactionMode,
+            pendingMessageId: `message-auth-error-${interactionMode}`,
           });
           yield* sql`
             UPDATE projection_thread_sessions
@@ -9950,6 +10447,204 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
 
         assert.deepEqual(yield* obligationsFor(threadId), []);
       }),
+    );
+
+    it.effect(
+      "backfills reactive turns at boot from inherited causality and fails closed on orphans",
+      () =>
+        Effect.gen(function* () {
+          const projectionPipeline = yield* OrchestrationProjectionPipeline;
+          const eventStore = yield* OrchestrationEventStore;
+          const sql = yield* SqlClient.SqlClient;
+
+          const seedReactiveBoot = (input: {
+            readonly threadId: string;
+            readonly originMode: "agent" | "default";
+            readonly interruptedAfterTurn1?: boolean;
+            readonly authError?: boolean;
+            readonly includePriorBoundTurn?: boolean;
+            readonly includeLaterUserTurn?: boolean;
+          }) =>
+            Effect.gen(function* () {
+              const turn1 = `turn1-${input.threadId}`;
+              const turn2 = `turn2-${input.threadId}`;
+              const msg1 = `msg1-${input.threadId}`;
+              const assistant2 = `assistant2-${input.threadId}`;
+              const settledAt = "2026-03-02T10:00:10.000Z";
+
+              yield* sql`
+                INSERT INTO projection_threads (
+                  thread_id, project_id, title, branch, worktree_path, latest_turn_id,
+                  created_at, updated_at, deleted_at, runtime_mode, interaction_mode,
+                  model_selection_json, latest_user_message_at,
+                  pending_approval_count, pending_user_input_count
+                ) VALUES (
+                  ${input.threadId}, 'project-recovery', 'Reactive Boot', NULL, NULL, ${turn2},
+                  '2026-03-02T10:00:00.000Z', ${settledAt}, NULL,
+                  'full-access', 'agent',
+                  '{"instanceId":"codex","model":"gpt-5.6-sol"}', '2026-03-02T10:00:01.000Z',
+                  0, 0
+                )
+              `;
+              if (input.includePriorBoundTurn !== false) {
+                yield* eventStore.append({
+                  type: "thread.turn-start-requested",
+                  eventId: EventId.make(`evt-boot-start-${input.threadId}`),
+                  aggregateKind: "thread",
+                  aggregateId: ThreadId.make(input.threadId),
+                  occurredAt: "2026-03-02T10:00:01.000Z",
+                  commandId: CommandId.make(`cmd-boot-start-${input.threadId}`),
+                  causationEventId: null,
+                  correlationId: null,
+                  metadata: {},
+                  payload: {
+                    threadId: ThreadId.make(input.threadId),
+                    messageId: MessageId.make(msg1),
+                    interactionMode: input.originMode,
+                    runtimeMode: "full-access",
+                    createdAt: "2026-03-02T10:00:01.000Z",
+                  },
+                });
+                yield* sql`
+                  INSERT INTO projection_turns (
+                    thread_id, turn_id, pending_message_id, assistant_message_id, state,
+                    requested_at, started_at, completed_at, checkpoint_files_json
+                  ) VALUES (
+                    ${input.threadId}, ${turn1}, ${msg1}, NULL, 'completed',
+                    '2026-03-02T10:00:01.000Z', '2026-03-02T10:00:02.000Z',
+                    '2026-03-02T10:00:04.000Z', '[]'
+                  )
+                `;
+              }
+              if (input.interruptedAfterTurn1) {
+                yield* eventStore.append({
+                  type: "thread.turn-interrupt-requested",
+                  eventId: EventId.make(`evt-boot-stop-${input.threadId}`),
+                  aggregateKind: "thread",
+                  aggregateId: ThreadId.make(input.threadId),
+                  occurredAt: "2026-03-02T10:00:05.000Z",
+                  commandId: CommandId.make(`cmd-boot-stop-${input.threadId}`),
+                  causationEventId: null,
+                  correlationId: null,
+                  metadata: {},
+                  payload: {
+                    threadId: ThreadId.make(input.threadId),
+                    turnId: TurnId.make(turn1),
+                    createdAt: "2026-03-02T10:00:05.000Z",
+                  },
+                });
+              }
+              if (input.includeLaterUserTurn) {
+                yield* eventStore.append({
+                  type: "thread.turn-start-requested",
+                  eventId: EventId.make(`evt-boot-later-${input.threadId}`),
+                  aggregateKind: "thread",
+                  aggregateId: ThreadId.make(input.threadId),
+                  occurredAt: "2026-03-02T10:00:11.000Z",
+                  commandId: CommandId.make(`cmd-boot-later-${input.threadId}`),
+                  causationEventId: null,
+                  correlationId: null,
+                  metadata: {},
+                  payload: {
+                    threadId: ThreadId.make(input.threadId),
+                    messageId: MessageId.make(`msg-later-${input.threadId}`),
+                    interactionMode: "agent",
+                    runtimeMode: "full-access",
+                    createdAt: "2026-03-02T10:00:11.000Z",
+                  },
+                });
+              }
+              yield* sql`
+                INSERT INTO projection_thread_messages (
+                  message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at
+                ) VALUES (
+                  ${assistant2}, ${input.threadId}, ${turn2}, 'assistant',
+                  ${
+                    input.authError
+                      ? "Failed to authenticate: OAuth session expired and could not be refreshed"
+                      : "Reactive turn finished and standing by."
+                  },
+                  0, ${settledAt}, ${settledAt}
+                )
+              `;
+              yield* sql`
+                INSERT INTO projection_turns (
+                  thread_id, turn_id, pending_message_id, assistant_message_id, state,
+                  requested_at, started_at, completed_at, checkpoint_files_json
+                ) VALUES (
+                  ${input.threadId}, ${turn2}, NULL, ${assistant2}, 'completed',
+                  '2026-03-02T10:00:06.000Z', '2026-03-02T10:00:06.000Z',
+                  ${settledAt}, '[]'
+                )
+              `;
+              yield* sql`
+                INSERT INTO projection_thread_sessions (
+                  thread_id, status, provider_name, provider_session_id, provider_thread_id,
+                  active_turn_id, last_error, updated_at, runtime_mode, provider_instance_id
+                ) VALUES (
+                  ${input.threadId},
+                  ${input.authError ? "error" : "ready"},
+                  'codex', NULL, NULL, NULL,
+                  ${
+                    input.authError
+                      ? "Failed to authenticate: OAuth session expired and could not be refreshed"
+                      : null
+                  },
+                  ${settledAt}, 'full-access', 'codex'
+                )
+              `;
+            });
+
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-continues",
+            originMode: "agent",
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-default-origin",
+            originMode: "default",
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-after-stop",
+            originMode: "agent",
+            interruptedAfterTurn1: true,
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-orphan-cont",
+            originMode: "agent",
+            includePriorBoundTurn: false,
+            includeLaterUserTurn: true,
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-orphan-auth",
+            originMode: "agent",
+            authError: true,
+            includePriorBoundTurn: false,
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-auth-default",
+            originMode: "default",
+            authError: true,
+          });
+          yield* seedReactiveBoot({
+            threadId: "thread-reactive-boot-auth-agent",
+            originMode: "agent",
+            authError: true,
+          });
+
+          yield* projectionPipeline.reconcileOrphanedInFlightWork;
+
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-continues"), [
+            { kind: "agent-continuation", state: "pending" },
+          ]);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-default-origin"), []);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-after-stop"), []);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-orphan-cont"), []);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-orphan-auth"), []);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-auth-default"), []);
+          assert.deepEqual(yield* obligationsFor("thread-reactive-boot-auth-agent"), [
+            { kind: "authentication-resume", state: "blocked-authentication" },
+          ]);
+        }),
     );
   },
 );

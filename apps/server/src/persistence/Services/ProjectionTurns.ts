@@ -14,6 +14,7 @@ import {
   OrchestrationProposedPlanId,
   OrchestrationCheckpointFile,
   OrchestrationCheckpointStatus,
+  ProviderInstanceId,
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
@@ -95,6 +96,14 @@ export const GetProjectionPendingTurnStartInput = Schema.Struct({
 });
 export type GetProjectionPendingTurnStartInput = typeof GetProjectionPendingTurnStartInput.Type;
 
+export const GetOldestProjectionPendingTurnStartInput =
+  GetProjectionPendingTurnStartInput.mapFields((fields) => ({
+    ...fields,
+    providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+  }));
+export type GetOldestProjectionPendingTurnStartInput =
+  typeof GetOldestProjectionPendingTurnStartInput.Type;
+
 export const DeleteProjectionPendingTurnStartInput = Schema.Struct({
   threadId: ThreadId,
   messageId: MessageId,
@@ -129,9 +138,9 @@ export interface ProjectionTurnRepositoryShape {
     row: ProjectionPendingTurnStart,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 
-  /** Returns the oldest queued pending-start placeholder for a thread, if present. */
+  /** Returns the oldest queued start, honoring an explicit provider selection when supplied. */
   readonly getOldestPendingTurnStartByThreadId: (
-    input: GetProjectionPendingTurnStartInput,
+    input: GetOldestProjectionPendingTurnStartInput,
   ) => Effect.Effect<Option.Option<ProjectionPendingTurnStart>, ProjectionRepositoryError>;
 
   /** Returns one exact pending-start placeholder by its immutable source message. */

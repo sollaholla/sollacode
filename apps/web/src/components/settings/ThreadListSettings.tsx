@@ -1,3 +1,4 @@
+import type { SidebarThreadViewMode } from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import { useEffect, useState } from "react";
 
 import {
@@ -5,7 +6,9 @@ import {
   useSidebarV2Enabled,
   useUpdateClientSettings,
 } from "../../hooks/useSettings";
+import { useUiStateStore } from "../../uiStateStore";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -60,11 +63,18 @@ function AutoSettleDaysInput({
  * Graduated out of the Beta section once the flat list and auto-settle had
  * been running as the default long enough to be ordinary behaviour.
  */
+const SIDEBAR_VIEW_MODE_LABELS: Record<SidebarThreadViewMode, string> = {
+  simple: "Simple",
+  grouped: "Grouped",
+};
+
 export function ThreadListSettingsSection() {
   const sidebarV2Enabled = useSidebarV2Enabled();
   const sidebarAutoSettleAfterDays = useClientSettings(
     (settings) => settings.sidebarAutoSettleAfterDays,
   );
+  const sidebarV2ViewMode = useUiStateStore((state) => state.sidebarV2ViewMode);
+  const setSidebarV2ViewMode = useUiStateStore((state) => state.setSidebarV2ViewMode);
   const updateSettings = useUpdateClientSettings();
 
   return (
@@ -89,6 +99,28 @@ export function ThreadListSettingsSection() {
       />
       {sidebarV2Enabled ? (
         <>
+          <SettingsRow
+            title="Thread view"
+            description="Simple keeps one chronological list. Grouped separates active chats into Working, Finished, and Idle dropdowns."
+            control={
+              <Select<SidebarThreadViewMode>
+                value={sidebarV2ViewMode}
+                onValueChange={(value) => {
+                  if (value === "simple" || value === "grouped") {
+                    setSidebarV2ViewMode(value);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-36" aria-label="Sidebar thread view mode">
+                  <SelectValue>{SIDEBAR_VIEW_MODE_LABELS[sidebarV2ViewMode]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="simple">Simple</SelectItem>
+                  <SelectItem value="grouped">Grouped</SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
           <SettingsRow
             title="Auto-settle inactive threads"
             description="Threads with no activity for this long settle automatically. Threads on merged or closed PRs always settle."

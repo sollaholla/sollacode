@@ -47,10 +47,15 @@ export class ElectronApp extends Context.Service<
     readonly quit: Effect.Effect<void>;
     readonly exit: (code: number) => Effect.Effect<void>;
     readonly relaunch: (options: Electron.RelaunchOptions) => Effect.Effect<void>;
+    readonly getPath: (name: Parameters<Electron.App["getPath"]>[0]) => Effect.Effect<string>;
     readonly setPath: (
       name: Parameters<Electron.App["setPath"]>[0],
       path: string,
     ) => Effect.Effect<void>;
+    readonly getLoginItemSettings: (
+      options?: Electron.LoginItemSettingsOptions,
+    ) => Effect.Effect<Electron.LoginItemSettings>;
+    readonly setLoginItemSettings: (settings: Electron.Settings) => Effect.Effect<void>;
     readonly setName: (name: string) => Effect.Effect<void>;
     readonly setAboutPanelOptions: (
       options: Electron.AboutPanelOptionsOptions,
@@ -134,9 +139,20 @@ export const make = ElectronApp.of({
     Effect.sync(() => {
       Electron.app.relaunch(options);
     }),
+  getPath: (name) => Effect.sync(() => Electron.app.getPath(name)),
   setPath: (name, path) =>
     Effect.sync(() => {
       Electron.app.setPath(name, path);
+    }),
+  getLoginItemSettings: (options) =>
+    Effect.sync(() =>
+      options === undefined
+        ? Electron.app.getLoginItemSettings()
+        : Electron.app.getLoginItemSettings(options),
+    ),
+  setLoginItemSettings: (settings) =>
+    Effect.sync(() => {
+      Electron.app.setLoginItemSettings(settings);
     }),
   setName: (name) =>
     Effect.sync(() => {

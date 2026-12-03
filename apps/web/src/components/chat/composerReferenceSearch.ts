@@ -1,0 +1,16 @@
+export {
+  COMPOSER_REFERENCE_CHAT_LIMIT,
+  COMPOSER_REFERENCE_ENVIRONMENT_LIMIT,
+  COMPOSER_REFERENCE_PROJECT_LIMIT,
+  composerQueryLooksLikePath,
+  formatEnvironmentPlatformOs,
+  formatEnvironmentReferenceDetail,
+  orderComposerMentionItems,
+  searchComposerReferenceChats,
+  searchComposerReferenceEnvironments,
+  searchComposerReferenceProjects,
+  type ComposerReferenceChatCandidate,
+  type ComposerReferenceEnvironmentCandidate,
+  type ComposerReferenceMatch,
+  type ComposerReferenceProjectCandidate,
+} from "@t3tools/shared/composerReferenceSearch";

@@ -164,6 +164,42 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
+  it.effect("keeps async question choices on agent messages from the wire", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const client = yield* CodexClient.make(stdio);
+      const received = yield* Queue.unbounded<unknown>();
+      yield* client.handleServerNotification("item/started", (payload) =>
+        Queue.offer(received, payload).pipe(Effect.asVoid),
+      );
+      yield* client.handleServerNotification("item/completed", (payload) =>
+        Queue.offer(received, payload).pipe(Effect.asVoid),
+      );
+      const params = {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        item: {
+          id: "question-1",
+          type: "agentMessage",
+          delivery: "async",
+          phase: "final_answer",
+          text: "Which layout?\n- Compact\n- Spacious",
+          questions: [{ title: "Which layout?", options: ["Compact", "Spacious"] }],
+        },
+      };
+      const started = { ...params, startedAtMs: 100 };
+      const completed = { ...started, completedAtMs: 200 };
+      yield* Queue.offer(input, encodeJsonl({ method: "item/started", params: started }));
+      yield* Queue.offer(input, encodeJsonl({ method: "item/completed", params: completed }));
+
+      const pending = yield* client.raw.request("thread/read", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(input, encodeJsonl({ id: 1, result: {} }));
+      yield* Fiber.join(pending);
+      assert.deepEqual(yield* Queue.takeAll(received), [started, completed]);
+    }),
+  );
+
   // Handlers run inside the transport's reader fiber. One defecting handler
   // must not kill the stream: later notifications and pending requests have to
   // keep flowing, otherwise the session goes silently deaf while the app

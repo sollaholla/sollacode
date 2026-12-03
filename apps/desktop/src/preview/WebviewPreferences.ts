@@ -61,3 +61,28 @@ export const PREVIEW_POPUP_WEB_PREFERENCES = {
   backgroundThrottling: false,
   disableBlinkFeatures: "FedCm",
 } as const;
+
+/**
+ * A Google sign-in window also goes without WebAuthn. Google offers an
+ * account's passkey first whenever the browser has the API, and none of the
+ * passkeys a person has can work here: iCloud's need an Apple entitlement
+ * Electron apps don't get, and a phone's need Bluetooth pairing UI Electron
+ * doesn't have, so the window ended on "Something went wrong. Make sure
+ * Bluetooth is on". Without the API Google asks for the password (or another
+ * method) straight away. Other sites keep it: Solla-held passkeys work there.
+ */
+export const GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES = {
+  backgroundThrottling: false,
+  disableBlinkFeatures: "FedCm,WebAuth",
+} as const;
+
+/** The preferences for a window a preview page opens to `url`. */
+export function previewPopupWebPreferences(
+  url: string,
+): typeof PREVIEW_POPUP_WEB_PREFERENCES | typeof GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES {
+  if (!URL.canParse(url)) return PREVIEW_POPUP_WEB_PREFERENCES;
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" && hostname === "accounts.google.com"
+    ? GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES
+    : PREVIEW_POPUP_WEB_PREFERENCES;
+}

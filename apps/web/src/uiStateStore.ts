@@ -1,3 +1,10 @@
+import {
+  DEFAULT_SIDEBAR_INBOX_GROUP_EXPANDED,
+  sanitizeSidebarInboxGroupExpanded,
+  sanitizeSidebarThreadViewMode,
+  type SidebarInboxGroup,
+  type SidebarThreadViewMode,
+} from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import { Debouncer } from "@tanstack/react-pacer";
 import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "./lib/projectPaths";
@@ -31,11 +38,15 @@ export interface PersistedUiState {
   defaultAdvertisedEndpointKey?: string | null;
   showProviderUsageBar?: boolean;
   settledShelfExpanded?: boolean;
+  snoozedShelfExpanded?: boolean;
+  sidebarV2ViewMode?: SidebarThreadViewMode;
+  sidebarV2GroupExpanded?: Partial<Record<SidebarInboxGroup, boolean>>;
   agentsSectionExpanded?: boolean;
   /** Computers whose agents are folded under their heading in the Agents section. */
   collapsedAgentEnvironmentIds?: string[];
   threadsSectionExpanded?: boolean;
   agentHeaderCollapsed?: boolean;
+  chatOverviewPanelCollapsed?: boolean;
   threadChangedFilesExpansionVersion?: typeof THREAD_CHANGED_FILES_EXPANSION_VERSION;
   threadChangedFilesExpandedById?: Record<string, Record<string, boolean>>;
   /**
@@ -67,6 +78,9 @@ export interface UiProviderUsageState {
 
 export interface UiSidebarShelfState {
   settledShelfExpanded: boolean;
+  snoozedShelfExpanded: boolean;
+  sidebarV2ViewMode: SidebarThreadViewMode;
+  sidebarV2GroupExpanded: Record<SidebarInboxGroup, boolean>;
 }
 
 export interface UiSidebarSectionState {
@@ -84,6 +98,14 @@ export interface UiAgentHeaderState {
   agentHeaderCollapsed: boolean;
 }
 
+/**
+ * Whether the wide-desktop chat overview rail in the right gutter is folded
+ * down to its restore button.
+ */
+export interface UiChatOverviewState {
+  chatOverviewPanelCollapsed: boolean;
+}
+
 export interface UiState
   extends
     UiProjectState,
@@ -92,7 +114,8 @@ export interface UiState
     UiProviderUsageState,
     UiSidebarShelfState,
     UiSidebarSectionState,
-    UiAgentHeaderState {}
+    UiAgentHeaderState,
+    UiChatOverviewState {}
 
 const initialState: UiState = {
   projectExpandedById: {},
@@ -103,10 +126,14 @@ const initialState: UiState = {
   defaultAdvertisedEndpointKey: null,
   showProviderUsageBar: true,
   settledShelfExpanded: false,
+  snoozedShelfExpanded: false,
+  sidebarV2ViewMode: "simple",
+  sidebarV2GroupExpanded: { ...DEFAULT_SIDEBAR_INBOX_GROUP_EXPANDED },
   agentsSectionExpanded: true,
   collapsedAgentEnvironmentIds: [],
   threadsSectionExpanded: true,
   agentHeaderCollapsed: false,
+  chatOverviewPanelCollapsed: false,
 };
 
 const LEGACY_PROJECT_CWD_PREFERENCE_PREFIX = "legacy-project-cwd:";
@@ -194,11 +221,15 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
         : null,
     showProviderUsageBar: parsed.showProviderUsageBar !== false,
     settledShelfExpanded: parsed.settledShelfExpanded === true,
+    snoozedShelfExpanded: parsed.snoozedShelfExpanded === true,
+    sidebarV2ViewMode: sanitizeSidebarThreadViewMode(parsed.sidebarV2ViewMode),
+    sidebarV2GroupExpanded: sanitizeSidebarInboxGroupExpanded(parsed.sidebarV2GroupExpanded),
     // Sidebar sections start open: absent means "never collapsed", not "collapsed".
     agentsSectionExpanded: parsed.agentsSectionExpanded !== false,
     collapsedAgentEnvironmentIds: sanitizeStringArray(parsed.collapsedAgentEnvironmentIds),
     threadsSectionExpanded: parsed.threadsSectionExpanded !== false,
     agentHeaderCollapsed: parsed.agentHeaderCollapsed === true,
+    chatOverviewPanelCollapsed: parsed.chatOverviewPanelCollapsed === true,
   };
 }
 
@@ -289,10 +320,14 @@ export function persistState(state: UiState): void {
         threadPanelExpandedById: state.threadPanelExpandedById,
         showProviderUsageBar: state.showProviderUsageBar,
         settledShelfExpanded: state.settledShelfExpanded,
+        snoozedShelfExpanded: state.snoozedShelfExpanded,
+        sidebarV2ViewMode: state.sidebarV2ViewMode,
+        sidebarV2GroupExpanded: state.sidebarV2GroupExpanded,
         agentsSectionExpanded: state.agentsSectionExpanded,
         collapsedAgentEnvironmentIds: state.collapsedAgentEnvironmentIds,
         threadsSectionExpanded: state.threadsSectionExpanded,
         agentHeaderCollapsed: state.agentHeaderCollapsed,
+        chatOverviewPanelCollapsed: state.chatOverviewPanelCollapsed,
       } satisfies PersistedUiState),
     );
     if (!legacyKeysCleanedUp) {
@@ -328,6 +363,36 @@ export function markThreadVisited(state: UiState, threadId: string, visitedAt: s
       ...state.threadLastVisitedAtById,
       [threadId]: visitedAt,
     },
+  };
+}
+
+export function markThreadsVisited(
+  state: UiState,
+  entries: ReadonlyArray<{ readonly threadId: string; readonly visitedAt: string }>,
+): UiState {
+  if (entries.length === 0) {
+    return state;
+  }
+  let nextMap: Record<string, string> | null = null;
+  for (const { threadId, visitedAt } of entries) {
+    const visitedAtMs = Date.parse(visitedAt);
+    if (!Number.isFinite(visitedAtMs)) {
+      continue;
+    }
+    const previousVisitedAt = (nextMap ?? state.threadLastVisitedAtById)[threadId];
+    const previousVisitedAtMs = previousVisitedAt ? Date.parse(previousVisitedAt) : NaN;
+    if (Number.isFinite(previousVisitedAtMs) && previousVisitedAtMs >= visitedAtMs) {
+      continue;
+    }
+    nextMap ??= { ...state.threadLastVisitedAtById };
+    nextMap[threadId] = visitedAt;
+  }
+  if (nextMap === null) {
+    return state;
+  }
+  return {
+    ...state,
+    threadLastVisitedAtById: nextMap,
   };
 }
 
@@ -508,16 +573,23 @@ export function setAgentEnvironmentCollapsed(
 
 interface UiStateStore extends UiState {
   markThreadVisited: (threadId: string, visitedAt: string) => void;
+  markThreadsVisited: (
+    entries: ReadonlyArray<{ readonly threadId: string; readonly visitedAt: string }>,
+  ) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
   setThreadChangedFilesExpanded: (threadId: string, turnId: string, expanded: boolean) => void;
   setThreadPanelExpanded: (threadId: string, panelId: string, expanded: boolean) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setShowProviderUsageBar: (visible: boolean) => void;
   setSettledShelfExpanded: (expanded: boolean) => void;
+  setSnoozedShelfExpanded: (expanded: boolean) => void;
+  setSidebarV2ViewMode: (mode: SidebarThreadViewMode) => void;
+  setSidebarV2GroupExpanded: (group: SidebarInboxGroup, expanded: boolean) => void;
   setAgentsSectionExpanded: (expanded: boolean) => void;
   setAgentEnvironmentCollapsed: (environmentId: string, collapsed: boolean) => void;
   setThreadsSectionExpanded: (expanded: boolean) => void;
   setAgentHeaderCollapsed: (collapsed: boolean) => void;
+  setChatOverviewPanelCollapsed: (collapsed: boolean) => void;
   setProjectExpanded: (projectIds: string | readonly string[], expanded: boolean) => void;
   reorderProjects: (
     currentProjectOrder: readonly string[],
@@ -530,6 +602,7 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   ...readPersistedState(),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => markThreadVisited(state, threadId, visitedAt)),
+  markThreadsVisited: (entries) => set((state) => markThreadsVisited(state, entries)),
   markThreadUnread: (threadId, latestTurnCompletedAt) =>
     set((state) => markThreadUnread(state, threadId, latestTurnCompletedAt)),
   setThreadChangedFilesExpanded: (threadId, turnId, expanded) =>
@@ -547,6 +620,28 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
       state.settledShelfExpanded === expanded
         ? state
         : { ...state, settledShelfExpanded: expanded },
+    ),
+  setSnoozedShelfExpanded: (expanded) =>
+    set((state) =>
+      state.snoozedShelfExpanded === expanded
+        ? state
+        : { ...state, snoozedShelfExpanded: expanded },
+    ),
+  setSidebarV2ViewMode: (mode) =>
+    set((state) =>
+      state.sidebarV2ViewMode === mode ? state : { ...state, sidebarV2ViewMode: mode },
+    ),
+  setSidebarV2GroupExpanded: (group, expanded) =>
+    set((state) =>
+      state.sidebarV2GroupExpanded[group] === expanded
+        ? state
+        : {
+            ...state,
+            sidebarV2GroupExpanded: {
+              ...state.sidebarV2GroupExpanded,
+              [group]: expanded,
+            },
+          },
     ),
   setAgentsSectionExpanded: (expanded) =>
     set((state) =>
@@ -567,6 +662,12 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
       state.agentHeaderCollapsed === collapsed
         ? state
         : { ...state, agentHeaderCollapsed: collapsed },
+    ),
+  setChatOverviewPanelCollapsed: (collapsed) =>
+    set((state) =>
+      state.chatOverviewPanelCollapsed === collapsed
+        ? state
+        : { ...state, chatOverviewPanelCollapsed: collapsed },
     ),
   setProjectExpanded: (projectIds, expanded) =>
     set((state) => setProjectExpanded(state, projectIds, expanded)),

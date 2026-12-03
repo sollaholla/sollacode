@@ -5,6 +5,7 @@ import {
   buildQuotedPrompt,
   composerQuoteTargetKey,
   formatQuoteBlock,
+  truncateReplyQuote,
   useComposerQuoteStore,
 } from "./composerQuote";
 
@@ -96,5 +97,14 @@ describe("useComposerQuoteStore", () => {
         acceptUntargeted: true,
       }),
     ).toBeNull();
+  });
+
+  it("truncates long reply quotes with trailing ... before quoting into the composer", () => {
+    const truncated = truncateReplyQuote(`Summary line. ${"detail ".repeat(60)}`, 80);
+    expect(truncated.length).toBeLessThanOrEqual(80);
+    expect(truncated.endsWith("...")).toBe(true);
+    useComposerQuoteStore.getState().requestQuote(truncated, "thread:main");
+    const taken = useComposerQuoteStore.getState().takeQuote({ targetKey: "thread:main" });
+    expect(taken).toBe(truncated);
   });
 });

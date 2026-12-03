@@ -77,6 +77,18 @@ export const CodexProviderMaintenance = makePackageManagedProviderMaintenanceRes
     isCommandPath: (commandPath) =>
       commandPath.replaceAll("\\", "/").includes("/.codex/packages/standalone/"),
   },
+  // Codex's standalone installer keeps every release, its `current` link and
+  // its lock under `<codex home>/packages/standalone`, and links a launcher
+  // to the current one. That folder holds nothing else: sign-in, settings and
+  // sessions sit beside `packages`, not in it (read on a 0.170 install).
+  standaloneInstall: ({ commandPath, realPath }) => {
+    const install = /^(.+\/packages\/standalone)\/releases\/[^/]+\/bin\/codex$/.exec(realPath);
+    if (!install?.[1]) return null;
+    return [
+      ...(commandPath === realPath ? [] : [{ path: commandPath, type: "file" as const }]),
+      { path: install[1], type: "directory" as const },
+    ];
+  },
 });
 
 /**

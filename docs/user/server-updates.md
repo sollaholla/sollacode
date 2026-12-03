@@ -37,6 +37,16 @@ The update does not remove saved threads, settings, or project files.
 The available action depends on how that server was started. Solla Code does not update connected
 servers silently in the background.
 
+## Updating the Desktop App from GitHub Releases
+
+Solla Code Desktop checks this fork's GitHub releases about half a minute after launch and then every hour. Drafts and prereleases are never offered. Only the desktop app on the machine itself offers updates; a browser or phone connected to it does not.
+
+When a newer release is out, Solla Code downloads the file for your platform in the background and checks it against its published SHA-256 checksum. Nothing is shown while that happens. Once it is ready, **Restart to update** appears at the bottom of the sidebar. Selecting it closes Solla Code, installs through the guarded installer, and reopens on the new version in about 15 seconds. Running chats resume.
+
+macOS and Windows install this way. Linux and any build without an installer get a link to the release page instead, and nothing is downloaded.
+
+The X on the notice hides that version until a newer one is published. **Settings → General → About → App updates** always shows the current state and download progress, and has **Check for updates**, **Cancel**, **Download**, and **Restart to update**. A cancelled version is not downloaded again unless you ask. A failed background download retries at the next check, and a failed restart shows the reason with **Try again**. Either way the app keeps running on its current version.
+
 ## Updating the Desktop App Through an Agent
 
 Agents running inside Solla Code Desktop can use the built-in `app_update` MCP tool with an
@@ -73,11 +83,16 @@ version, the warning and update action disappear. A browser that opens Solla Cod
 is still starting sees a short "Solla Code is starting…" page that refreshes itself until the server
 is ready.
 
-If a route change (for example, switching a thread from chat to terminal mode) reaches an old cached
-module after an update, Solla Code retries that route once with a fresh app-shell URL. The retry
-keeps the same route and runs only once for that app version and path during the recovery window. If
-the module still cannot load, the error screen remains available with **Reload app** instead of
-reloading in a loop.
+If the web app fails to load part of a page and confirms that the host is serving a different
+build, it can try a fresh app shell once while keeping the same route. If a route fails to load and
+shows an error screen, use **Reload app** to fetch the current build. A connection error still
+retries in place.
+
+When a paired iPhone or iPad starts a new web app page, it reports how the browser started
+the page and the previous page's most recent lifecycle events to the Solla Code host. This
+helps support distinguish a Solla reload from a browser restart. The report includes
+the app version, timing, and event categories. It contains no chat content, page URLs, or
+error messages.
 
 If the client reports a timeout, the server may still be finishing the update. Wait a minute, then
 reconnect or open **Settings** → **Connections** again. If the warning remains:

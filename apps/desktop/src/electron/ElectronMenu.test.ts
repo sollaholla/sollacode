@@ -216,4 +216,33 @@ describe("ElectronMenu", () => {
       }
     }).pipe(Effect.provide(TestLayer)),
   );
+
+  it.effect("inserts separators for separatorBefore without leading or duplicate dividers", () =>
+    Effect.gen(function* () {
+      buildFromTemplateMock.mockImplementation(() => ({
+        popup: (options: Electron.PopupOptions) => options.callback?.(),
+      }));
+
+      const electronMenu = yield* ElectronMenu.ElectronMenu;
+      yield* electronMenu.showContextMenu({
+        window: makeWindow(),
+        items: [
+          { id: "settle", label: "Settle thread", separatorBefore: true },
+          { id: "rename", label: "Rename thread", separatorBefore: true },
+          { id: "copy", label: "Copy thread ID" },
+          { id: "delete", label: "Delete", destructive: true, separatorBefore: true },
+        ],
+        position: Option.none(),
+      });
+
+      const template = buildFromTemplateMock.mock.calls[0]?.[0] as
+        | Electron.MenuItemConstructorOptions[]
+        | undefined;
+      assert.isDefined(template);
+      assert.deepEqual(
+        template.map((entry) => entry.type ?? entry.label),
+        ["Settle thread", "separator", "Rename thread", "Copy thread ID", "separator", "Delete"],
+      );
+    }).pipe(Effect.provide(TestLayer)),
+  );
 });

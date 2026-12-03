@@ -3,6 +3,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import React, { startTransition, useEffect, useRef, useState, useCallback } from "react";
 
 import { APP_DISPLAY_NAME } from "../../branding";
+import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { connectPairing } from "../../connection/onboarding";
 import {
   peekPairingTokenFromUrl,
@@ -178,7 +179,10 @@ export function PairingRouteSurface({
             </Button>
             <Button
               disabled={isSubmitting}
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                recordWebPageLifecycleEvent("reload-error-screen");
+                window.location.reload();
+              }}
               size="sm"
               variant="outline"
             >

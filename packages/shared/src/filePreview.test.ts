@@ -9,10 +9,12 @@ import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
   isWorkspaceMediaPreviewPath,
+  isWorkspaceModelPreviewPath,
   isWorkspacePdfPreviewPath,
   isWorkspacePreviewEntryPath,
   isWorkspaceVideoPreviewPath,
   workspaceAudioMimeType,
+  workspaceModelMimeType,
   workspaceVideoMimeType,
 } from "./filePreview.ts";
 
@@ -185,6 +187,15 @@ describe("workspace file previews", () => {
     expect(isWorkspaceMediaPreviewPath("spec.pdf")).toBe(true);
     expect(isWorkspaceMediaPreviewPath("icon.png")).toBe(true);
     expect(isWorkspaceMediaPreviewPath("notes.md")).toBe(false);
+  });
+
+  it("recognizes GLB 3D model files and maps their MIME type", () => {
+    expect(isWorkspaceModelPreviewPath("assets/hero.glb")).toBe(true);
+    expect(isWorkspaceModelPreviewPath("assets/HERO.GLB?revision=2")).toBe(true);
+    expect(isWorkspaceMediaPreviewPath("assets/hero.glb")).toBe(true);
+    expect(workspaceModelMimeType("assets/hero.glb")).toBe("model/gltf-binary");
+    expect(isWorkspaceModelPreviewPath("assets/hero.obj")).toBe(false);
+    expect(workspaceModelMimeType("assets/hero.obj")).toBeNull();
   });
 });
 

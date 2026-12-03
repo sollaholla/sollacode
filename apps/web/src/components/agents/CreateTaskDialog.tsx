@@ -167,7 +167,7 @@ export function CreateTaskDialog(props: {
             .filter(Boolean),
           status: "active",
           schedule: schedule(),
-          notificationPolicy,
+          notificationPolicy: scheduleKind === "none" ? notificationPolicy : "never",
         },
       });
       if (result._tag === "Failure") {
@@ -324,32 +324,34 @@ export function CreateTaskDialog(props: {
             )}
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground" id="task-notify-label">
-              Notify
-            </label>
-            <Select
-              value={notificationPolicy}
-              onValueChange={(value) =>
-                setNotificationPolicy(value as VmAgentTaskNotificationPolicy)
-              }
-              items={NOTIFICATION_POLICIES.map((policy) => ({
-                value: policy.value,
-                label: policy.label,
-              }))}
-            >
-              <SelectTrigger aria-labelledby="task-notify-label">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                {NOTIFICATION_POLICIES.map((policy) => (
-                  <SelectItem key={policy.value} value={policy.value}>
-                    {policy.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </div>
+          {scheduleKind === "none" ? (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium text-muted-foreground" id="task-notify-label">
+                Notify
+              </label>
+              <Select
+                value={notificationPolicy}
+                onValueChange={(value) =>
+                  setNotificationPolicy(value as VmAgentTaskNotificationPolicy)
+                }
+                items={NOTIFICATION_POLICIES.map((policy) => ({
+                  value: policy.value,
+                  label: policy.label,
+                }))}
+              >
+                <SelectTrigger aria-labelledby="task-notify-label">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {NOTIFICATION_POLICIES.map((policy) => (
+                    <SelectItem key={policy.value} value={policy.value}>
+                      {policy.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          ) : null}
 
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
         </DialogPanel>

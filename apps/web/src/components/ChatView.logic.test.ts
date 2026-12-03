@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ChatMessage, Thread, ThreadShell } from "../types";
+import type { Thread, ThreadShell } from "../types";
 import {
   MAX_HIDDEN_MOUNTED_PREVIEW_THREADS,
   authoritativeThreadSettingsFingerprint,
@@ -29,9 +29,9 @@ import {
   dismissBranchMismatchForSession,
   hasServerAcknowledgedLocalDispatch,
   isBranchMismatchDismissedForSession,
+  describeQueuedMessageActionError,
   isHeldMessageStillQueued,
   wasHeldMessageDelivered,
-  isSteerWaitingBehindSubagent,
   isThreadAlreadyExistsError,
   isThreadWorkInterruptible,
   reconcileRetainedMountedThreadIds,
@@ -118,113 +118,6 @@ const environmentId = EnvironmentId.make("environment-local");
 const projectId = ProjectId.make("project-1");
 const threadId = ThreadId.make("thread-1");
 const now = "2026-03-29T00:00:00.000Z";
-
-describe("isSteerWaitingBehindSubagent", () => {
-  const latestTurn = {
-    turnId: TurnId.make("turn-subagent"),
-    state: "running" as const,
-    requestedAt: "2026-09-17T05:56:50.000Z",
-    startedAt: "2026-09-17T05:56:50.000Z",
-    completedAt: null,
-    assistantMessageId: null,
-  };
-  const message = (input: {
-    id: string;
-    role: "user" | "assistant";
-    createdAt: string;
-    voiceTranscript?: boolean;
-  }): ChatMessage =>
-    ({
-      id: MessageId.make(input.id),
-      role: input.role,
-      text: input.id,
-      createdAt: input.createdAt,
-      ...(input.voiceTranscript === undefined ? {} : { voiceTranscript: input.voiceTranscript }),
-    }) as unknown as ChatMessage;
-  const taskStarted = {
-    id: "task-started" as never,
-    createdAt: "2026-09-17T05:58:49.000Z",
-    tone: "info" as const,
-    kind: "task.started",
-    summary: "subagent task started",
-    payload: { taskId: "ses-child", taskType: "subagent" },
-    turnId: latestTurn.turnId,
-  };
-  const taskCompleted = {
-    id: "task:thread-1:ses-child" as never,
-    createdAt: "2026-09-17T06:11:32.000Z",
-    tone: "info" as const,
-    kind: "task.completed",
-    summary: "Task completed",
-    payload: { taskId: "ses-child", status: "completed" },
-    turnId: latestTurn.turnId,
-  };
-  const opening = message({ id: "m-open", role: "user", createdAt: latestTurn.startedAt });
-  const steer = message({ id: "m-steer", role: "user", createdAt: "2026-09-17T06:02:25.000Z" });
-  const delivered = new Set(["m-open", "m-steer"]);
-
-  it("names a delivered steer held behind a subagent that started before it", () => {
-    expect(
-      isSteerWaitingBehindSubagent({
-        activities: [taskStarted],
-        messages: [opening, steer],
-        latestTurn,
-        isWorking: true,
-        deliveredMessageIds: delivered,
-      }),
-    ).toBe(true);
-  });
-
-  it("stays quiet once the subagent finished, the model answered, or nothing is working", () => {
-    const base = {
-      activities: [taskStarted],
-      messages: [opening, steer],
-      latestTurn,
-      isWorking: true,
-      deliveredMessageIds: delivered,
-    };
-    expect(
-      isSteerWaitingBehindSubagent({ ...base, activities: [taskStarted, taskCompleted] }),
-    ).toBe(false);
-    expect(
-      isSteerWaitingBehindSubagent({
-        ...base,
-        messages: [
-          opening,
-          steer,
-          message({ id: "m-reply", role: "assistant", createdAt: "2026-09-17T06:03:00.000Z" }),
-        ],
-      }),
-    ).toBe(false);
-    expect(isSteerWaitingBehindSubagent({ ...base, isWorking: false })).toBe(false);
-  });
-
-  it("does not claim the turn's own opening message, an undelivered steer, or a later subagent", () => {
-    const base = {
-      activities: [taskStarted],
-      messages: [opening, steer],
-      latestTurn,
-      isWorking: true,
-      deliveredMessageIds: delivered,
-    };
-    expect(isSteerWaitingBehindSubagent({ ...base, messages: [opening] })).toBe(false);
-    expect(
-      isSteerWaitingBehindSubagent({ ...base, deliveredMessageIds: new Set(["m-open"]) }),
-    ).toBe(false);
-    expect(
-      isSteerWaitingBehindSubagent({
-        ...base,
-        activities: [{ ...taskStarted, createdAt: "2026-09-17T06:05:00.000Z" }],
-      }),
-    ).toBe(false);
-    expect(
-      isSteerWaitingBehindSubagent({
-        ...base,
-        activities: [{ ...taskStarted, payload: { taskId: "mon", taskType: "local_monitor" } }],
-      }),
-    ).toBe(false);
-  });
-});
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -1437,6 +1330,25 @@ describe("describePendingTurnStart", () => {
     expect(
       describePendingTurnStart({ ...base, pendingWork: { ...queued, state: "waiting-approval" } }),
     ).toBeNull();
+  });
+});
+
+describe("describeQueuedMessageActionError", () => {
+  it("explains a cancel the server refused because the agent already has the message", () => {
+    expect(
+      describeQueuedMessageActionError(
+        new Error(
+          "Orchestration command invariant failed (thread.queued-message.remove): This message is already being sent or has been delivered.",
+        ),
+      ),
+    ).toBe("The agent already has this message, so it can't be cancelled or edited now.");
+  });
+
+  it("keeps other failures as they are", () => {
+    expect(describeQueuedMessageActionError(new Error("Attachment is still loading."))).toBe(
+      "Attachment is still loading.",
+    );
+    expect(describeQueuedMessageActionError("nope")).toBe("Could not update queued message.");
   });
 });
 

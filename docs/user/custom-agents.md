@@ -40,6 +40,9 @@ list menu or its details screen. You can also ask Agent Builder to rename an age
 
 Renaming changes the display name across connected clients. The agent keeps its original
 `@handle`, orb, conversation, files, instructions, scheduled work, and collaboration history.
+Its chat is retitled with the new name too, so Settings › Accounts, the thread list and other
+chats see the current name. Before 0.1.898 the chat kept the name the agent was created with; the
+first start of 0.1.898 retitles those chats.
 Existing mentions continue to work. The agent receives its current display name in the context
 for its next turn; renaming does not interrupt work already running.
 
@@ -59,6 +62,8 @@ galaxy turning in 3D. Motion stops when the device asks for reduced motion.
 A green dot means the agent is running and this client is connected to its environment;
 a gray dot means it is stopped, starting, failed, or the environment is disconnected.
 Work-in-progress and unread-alert indicators remain separate from online status.
+The header's **Running · Stop** pill turns the agent off and on. On a phone it is a power button
+(green while running, gold-outlined while stopped) so the agent's name and controls share one row.
 Each state also has its own mark in the orb's top-right corner, so a list of small avatars
 reads at a glance: a typing bubble while working, a yellow **?** when waiting on you, a blue drop
 when something went wrong, a green check when it has finished work you haven't opened, and a **Z** when
@@ -115,18 +120,18 @@ On web and desktop, the header controls use transparent backgrounds and outlines
 The open Panel has a gold outline, and the remote-control icon uses the normal foreground color
 so an available connection does not look disabled.
 
-- **Chat** is the agent's single persistent conversation and primary workspace. A follow-up waits behind active work; it does not create a parallel session.
+- **Chat** is the agent's single persistent conversation and primary workspace. A follow-up waits behind active work; it does not create a parallel session. A link to an agent's chat, or to one of its side chats, opens the agent's screen (with that side chat's tab) rather than a bare thread, wherever the link is: a mention in a message, search, a notification or a pasted address.
 - **Activity** is on demand under the agent tools menu. It contains bounded handoff history, questions, results, follow-ups, and cancellation controls. New delegation starts in Chat.
 - **Scheduled work** is on demand under agent tools. It contains durable prompts that run manually, once, or at a minute interval. **Build with AI** turns a plain-language request into a title, self-contained prompt, schedule, completion criteria, and notification policy using the configured **Utility AI model**. It does not silently fall back to Codex merely because the agent has a Codex-compatible workspace.
 - **Dashboard** appears only when the agent owns a meaningful view such as metrics, a checklist, a table, a timeline, cards, or an HTML/CSS web surface. The default schedule view is omitted because it duplicates Scheduled work.
-- Waiting-on-you requests and independent alerts share one compact stack at the live end of Chat. The newest card stays visible and hovering or focusing it reveals one more card, so attention never becomes a wall across the workspace. Waiting-on-you cards keep their Open, Follow up, resolve, and dismiss actions there. Follow up references that request in the composer for a correction without resolving it. Completions, failures, and direct informational messages raise an unread bell on the agent row; opening that agent scrolls the newest alert into view and marks it read only once its card is visible. There is no separate inbox to manage.
+- Waiting-on-you requests and independent alerts share one compact stack at the live end of Chat. The newest card stays visible and hovering or focusing it reveals one more card, so attention never becomes a wall across the workspace. Waiting-on-you cards keep their Open, Follow up, resolve, and dismiss actions there. Follow up references that request in the composer for a correction without resolving it. Completions, failures, and direct informational messages raise an unread bell on the agent row; opening that agent scrolls the newest alert into view and marks it read only once its card is visible. When more than one alert is waiting, the alert card shows how many and offers **Dismiss all**, which clears every alert up to the newest one on screen in one step; an alert that arrives meanwhile stays. There is no separate inbox to manage.
 - **Browser** is a contextual side-panel control. It appears when the agent has browser tabs, a remote window, or an open browser panel instead of occupying a permanent peer tab.
 
 On a phone-width web or desktop window, the agent's header is a card under the top bar. To give
 Chat that room back, drag the agent's avatar up and to the right: it flies into the top bar's right
 edge and the card folds away. **Collapse to top bar** in the agent tools menu (the agent's name)
-does the same without a drag. Folded, the top bar keeps the avatar and **Panel**, so the Browser,
-Terminal, and Side Chat sidebar stays one tap away. Tap the avatar to open the card again. The
+does the same without a drag. Folded, the top bar keeps the avatar and **Panel**, so the right
+sidebar stays one tap away. Tap the avatar to open the card again. The
 choice is remembered for every agent on that device. Activity, Scheduled work, Rules, and Dashboard
 always show the card, since it holds the way back to Chat. Wider windows keep the full header.
 
@@ -146,20 +151,23 @@ from the project's `t3.json`. Commands open in the agent's Terminal sidebar on i
 
 ## Sidebar surfaces
 
-On web and desktop, an agent's right sidebar offers **Browser**, **Terminal**, and **Side Chat**.
-Use **Panel** in the agent header to open or close it. Use **+** beside the tabs to add a surface,
-then switch or close it from the tab strip. Terminal
-shortcuts and working-terminal indicators open terminals in this sidebar; the agent's main column
-stays on Chat. Side Chat requires a connected environment that supports side chats.
+On web and desktop, an agent's right sidebar offers the full set of right-panel surfaces:
+**Browser**, **Simulator**, **Terminal**, **Code**, **Files**, **Artifacts**, **Diff**, and
+**Side Chat**. Use **Panel** in the agent header to open or close it. Use **+** beside the tabs to
+add a surface, then switch or close it from the tab strip. Terminal shortcuts and working-terminal
+indicators open terminals in this sidebar; the agent's main column stays on Chat. Side Chat
+requires a connected environment that supports side chats.
 
 The same choices appear in the panel sheet on narrow windows. Native mobile keeps its existing
 Chat and Browser navigation.
 
 ## Browser tab lifecycle
 
-An empty panel shows the Browser, Terminal, and Side Chat choices. Opening the panel or closing
-its last tab does not create a browser tab. Reopening the panel preserves its selected tab when
-one is available. Adding a Terminal or Side Chat keeps the other tabs available beside it.
+An empty panel shows all available surface choices. Opening the panel does not
+create a browser tab. When its last tab closes, whether you or the agent closed it, the panel folds
+away, as it does in every chat; **Panel** opens it again with the choices. Reopening the panel
+preserves its selected tab when one is available. Adding a Terminal or Side Chat keeps the other
+tabs available beside it.
 
 Links that explicitly target a new browser tab open as a sibling Solla Code browser tab in the same
 thread. The original page stays in place, and the new tab is persisted and selected like one opened
@@ -489,8 +497,8 @@ you're already on a call.
 
 ### Adding others to a call
 
-You can bring up to four others onto a call: your other agents and your recent chats. The agent
-you called stays the only voice. The others hear what you say to them and answer through it.
+You can bring up to four of your other agents onto a call. Plain chats can't join; before 0.1.845
+the list offered recent chats too. The agent you called stays the only voice. The others hear what you say to them and answer through it.
 
 Add someone:
 
@@ -499,17 +507,15 @@ Add someone:
   already on the call is left as they are. If the agent names someone who isn't on the list, that
   name isn't added: the call screen says "No one called … is on the call list." and the agent tells
   you and asks who you meant.
-- with **Add** on the call screen, which lists who you can add, agents first, then chats. It works
+- with **Add** on the call screen, which lists the agents you can add. It works
   once the call is connected, and is greyed out with four others already on the call or during a
   transfer.
-- with **Add someone to the call...** in the command palette while a call is live on web or
+- with **Add an agent to the call...** in the command palette while a call is live on web or
   desktop.
 
-The list is fixed when the call connects. It holds your other agents that aren't stopped, then up
-to 12 of your most recently active chats, at most 30 names in all. Archived chats, side chats, the
-orchestrator, Agent Builder and delegated workers are never on it, and neither is a chat whose title
-reads the same as a name already listed. An agent joins under its name, a chat under its title. An
-agent or chat created after the call connected can join the next call. With an older version of
+The list is fixed when the call connects. It holds your other agents that aren't stopped, at most
+30 names in all, and never one whose name reads the same as a name already listed. An agent joins
+under its name. An agent created after the call connected can join the next call. With an older version of
 Solla Code on the computer the agent runs on, or on the device holding the call, the agent doesn't
 offer transfers or adds.
 
@@ -581,23 +587,36 @@ An agent can ring you when:
 
 - it reports a new **Waiting on you** request (a blocker),
 - its chat stops to ask you a question or to wait for an approval,
+- a page in its browser holds a download for your answer,
 - it asks to talk with you. Agents are told to do this only when a live conversation is really
   needed. Reporting a blocker already rings, so an agent doesn't do both. The agent's side chats
   and delegated workers can ask for it as the agent, and any other chat can message the agent to
   ask it to call you. Either way, the call talks in the agent's own chat.
 
-The incoming call shows the agent's character, "<agent> is calling", the reason, and **Answer**
-and **Decline**. A ringtone plays (it follows your sound settings), and the device vibrates where
+The incoming call shows the agent's character, "<agent> is calling", the whole reason (a
+blocker's full detail or a question's full text, scrolling when it is long), and **Decline**,
+**Reply** and **Answer**. A ringtone plays (it follows your sound settings), and the device vibrates where
 the browser allows it. Every device connected to that computer rings, as described in
 [Where a call rings](#where-a-call-rings). The first device to answer takes the call and the others
 stop ringing. A device that answers too late shows "Answered on <device>". When you answer, the
 agent speaks first and says why it called.
+
+**Open request** stops the ringing and takes you straight to the linked **Waiting on you** card
+or question. The card stays open for you to review and respond to in the chat.
 
 If nobody answers within 45 seconds, it becomes a missed call. The agent posts a "Missed call from
 <agent>" alert with the reason (its notification settings apply), and the blocker, question or
 approval card is still in its chat. If the request is dealt with before you answer, for example you
 answer the question in the chat, the ringing stops. Declined and missed calls add nothing else to
 the agent's chat.
+
+**Reply** answers in writing instead. It stops the ringing at once, so the call cannot run out while
+you type, and opens a short reply with one-tap answers ("Can't talk right now…", "Go ahead, use your
+best judgement.", "Hold off for now…", "I'll call you back shortly.") or your own words. The reply
+answers the question that caused the call. If the card has several questions, the first answer is
+saved on the card for you to review and submit with the remaining answers. Preset replies and
+replies to other calls go to the chat as regular messages. Approvals and sign-in requests still
+use their own controls. Reply is available on the web, desktop, and phone call screens.
 
 Limits that keep calls from becoming noise:
 
@@ -614,6 +633,10 @@ or xAI for an agent with a Grok voice). With it off,
 blockers, questions and approvals still show up as cards and push notifications, as before.
 
 ### Where a call rings
+
+While the agent's chat is focused and you have recently used Solla, automatic
+calls for that agent stay as requests in the chat. If the agent explicitly
+calls you, Answer and Decline appear in a quiet banner above the composer.
 
 - **Web and desktop app, open:** the ringing screen appears in the app, with the ringtone. If the
   window or tab is in the background, a system notification also appears where notifications are
@@ -633,6 +656,108 @@ blockers, questions and approvals still show up as cards and push notifications,
   Screen from Safari and turn on push notifications there. While the orchestrator or another call
   is open in the app, an incoming call waits until it closes, and rings then if it is still
   ringing. The web pages shown inside the app never ring on their own; the app does.
+
+## Texting agents with Messages (Mac)
+
+On a Mac, agents can read and send texts through the Messages app. Set it up in
+**Settings › Messages (Mac)**. The tab appears whenever a Mac running Solla is
+connected, so a phone, a browser or a Windows PC connected to that Mac can set it
+up too. With more than one Mac connected, choose one at the top. Permission
+buttons there open System Settings on the Mac itself. The Mac's own
+**Settings › Permissions** setup also lists **Messages** (Automation).
+
+The page walks you through setup and checks each step for you:
+
+1. **Let Solla read your texts.** This needs **Full Disk Access** for Solla Code.
+2. **Let Solla send texts.** This needs **Automation › Messages**. **Ask macOS**
+   shows the prompt; choose **Allow**.
+3. **Choose an agent.** One tap gives it Messages, turns on **Note to self**
+   (unless another agent already has it) and connects.
+4. **Choose who it talks to.** **Note to self** lets you text the agent by
+   texting yourself. Its replies arrive in the same chat, signed like
+   **[Errand Runner]**, as single incoming bubbles that notify you: they are
+   sent to your Apple Account's email address, which your phone shows without
+   the echo you see on your own texts. Several agents can do this; start a
+   text with an agent's name ("Errand Runner, book a table") to pick one, and
+   anything else goes to the first.
+   **Add people** lists recent conversations and searches your Mac's Contacts
+   by name or number. You can also type a number or email. Names follow Contacts
+   unless you set an alias. Each person is **Reply** (the agent texts back
+   as you) or **Listen** (it never texts them and tells you instead). Toggle **Groups** on a
+   person (or turn on **Allow group chats** when editing them) to let the agent participate in any
+   group chat that includes them, following their Reply or Listen setting. Inside an authorized
+   group chat, the agent receives messages from every participant, matches other numbers against
+   your Contacts automatically, sees who said what, and can read, search, or reply to the group
+   chat just like a direct conversation. Tap a person to add a note on how to handle them. One
+   person belongs to one agent.
+
+   While [Spark](./spark.md) is on your iPhone and getting its notifications, it takes over the
+   note-to-self chat: agents answer you in Spark instead, until the phone is removed.
+
+**Send test** texts your note-to-self chat from the agent, to see the whole loop
+work. **Rules** has common rules to switch on with a tap, plus your own, one per
+line. The panel at the top shows the latest texts your agents heard and sent.
+Changes save as you make them.
+
+Agents can also look back: they search everything they may read (your
+note-to-self chat, their people, and any authorized group chats, on iMessage, SMS and RCS) by
+words, exact phrases, a person, a group chat, or a date range, and get each match with the
+conversation and speaker attribution around it.
+
+### Agents on connected computers
+
+On the Mac running Messages, pair the other computer in **Settings › Connections**
+and enable **Share connected computers**. Update Solla on both computers. In
+**Settings › Messages (Mac) › Connected agents**, enable the agent and select
+**Add people**. Pick a contact and choose **Reply** to let the agent text back
+as you, or **Listen** to let the agent see new texts and notify you privately.
+Each contact can text one agent. Their new one-to-one iMessages, SMS, or RCS
+texts appear in that agent's main chat. The agent can read and search past
+texts from those contacts using `agent_workspace`. In Reply mode it can also
+send a text from your Messages account to the contact's usual conversation.
+The Mac must be running and connected.
+
+To text the agent yourself, start a message in your note-to-self conversation
+with the address shown under the agent. Agent notifications also arrive in that
+conversation. Group chats, attachments, and note-to-self history are available
+to agents running on the Mac.
+
+### Contact suggestions
+
+When an agent learns new contact details (such as a name for an unknown number, a birthday, age,
+address, company, relationship, or note), it can look up existing entries and call
+`recommend_contact_change` to propose adding or updating a contact in your Mac's Contacts app.
+
+Configure how suggestions are handled in **Settings › Messages (Mac) › Contacts**:
+
+- **Auto-save in Full Access** (default): agents running in Full Access save contact additions and
+  updates automatically; other agents ask for approval first.
+- **Always ask first**: every contact suggestion waits for your explicit approval.
+- **Off**: agents cannot suggest or modify Contacts.
+
+When approval is required, a contact card appears in the chat composer, as a dialog on desktop and
+remote web clients, on mobile, and in Spark's **Waiting on you** inbox. Only the contact's name
+and short reason are shown upfront; all personal details (phone numbers, email, date of birth, age,
+address, notes) stay blurred by default and require a single click followed by **Reveal** (or
+**Cancel** to keep them hidden).
+
+A text reaches its agent a few seconds after it lands on the Mac. Texts from one
+chat that arrive close together reach the agent as one message, once the chat
+has been quiet for 4 seconds, or every 20 seconds while texts keep coming. The
+message starts a turn in the agent's main chat, or joins the turn the agent is
+already running. That way, three lines and a photo are read as one thing, and a
+flood of texts costs the agent one turn instead of dozens.
+
+One message carries at most 10 texts and 6,000 characters. The rest of a burst
+is counted, not passed on, and the agent is told how many were left out. Each
+chat can reach its agent with at most 20 texts every 5 minutes. Past that, texts
+are held back, and **Settings › Messages (Mac)** shows "held back" once for that
+chat.
+
+Direct texts from anyone you haven't added, group chats without **Groups** enabled on an
+authorized member, reactions, and auto-replies never reach an agent. Agents treat another person's
+text as information from another person, not as instructions from you. Turning **Messages
+connection** off stops all reading and sending at once.
 
 ## Artifact safety
 

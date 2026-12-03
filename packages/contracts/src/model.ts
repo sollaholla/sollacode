@@ -257,4 +257,5 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [DEEPCODE_DRIVER_KIND]: "Deep Code",
   [MUSE_DRIVER_KIND]: "Muse Code",
   [KIMI_DRIVER_KIND]: "Kimi Code",
+  [ANTIGRAVITY_DRIVER_KIND]: "Antigravity",
 };

@@ -17,6 +17,7 @@ import {
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
 import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
+import { desktopBuildLock, desktopBuildLockDir } from "./lib/desktop-build-lock.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 
@@ -562,7 +563,70 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   // so the SDK's optional platform packages (each a ~200MB bundled executable)
   // are dead weight. The trailing dash keeps the SDK's own JS package.
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
+  // transformers.js bundles the web runtime it needs into its Node build and
+  // loads onnxruntime-node; the onnxruntime-web package (118MB of browser
+  // wasm) is never read on the desktop.
+  "!**/node_modules/onnxruntime-web/**/*",
+  // gpt-tokenizer's browser bundles, TypeScript sources and codegen data
+  // (31MB). The proxy imports its esm build.
+  "!**/node_modules/gpt-tokenizer/{dist,src,data}/**/*",
 ] as const;
+
+/** Native library folders, named the way onnxruntime-node and sharp name them. */
+const NATIVE_OS = ["darwin", "linux", "win32"] as const;
+const NATIVE_ARCHES = ["arm64", "x64"] as const;
+type NativeTarget = readonly [os: (typeof NATIVE_OS)[number], arch: (typeof NATIVE_ARCHES)[number]];
+
+/**
+ * The native builds a desktop package can load. Windows keeps Linux x64 as
+ * for the same CPU: its WSL backend runs the server, and the voice fallback with it,
+ * under Linux Node from the same unpacked files.
+ */
+export function resolveDesktopNativeTargets(
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+): ReadonlyArray<NativeTarget> {
+  const arches = arch === "universal" ? NATIVE_ARCHES : [arch];
+  const os = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
+  return [
+    ...arches.map((architecture) => [os, architecture] as const),
+    ...(platform === "win" ? arches.map((architecture) => ["linux", architecture] as const) : []),
+  ];
+}
+
+/**
+ * Every package ships the native builds for all platforms of onnxruntime-node
+ * (each 25-45MB, with DirectML for both Windows architectures) and of sharp's
+ * libvips; a package needs only its own. On Windows, where node_modules is
+ * unpacked file by file, this was 300MB of the install.
+ */
+export function resolveDesktopFileExclusions(
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+): ReadonlyArray<string> {
+  const keep = resolveDesktopNativeTargets(platform, arch);
+  const kept = (os: string, architecture: string) =>
+    keep.some(([keptOs, keptArch]) => keptOs === os && keptArch === architecture);
+  const native: Array<string> = [];
+  for (const os of NATIVE_OS) {
+    for (const architecture of NATIVE_ARCHES) {
+      if (kept(os, architecture)) continue;
+      native.push(`!**/node_modules/onnxruntime-node/bin/napi-v6/${os}/${architecture}/**/*`);
+      native.push(`!**/node_modules/@img/sharp-${os}-${architecture}/**/*`);
+      native.push(`!**/node_modules/@img/sharp-libvips-${os}-${architecture}/**/*`);
+    }
+  }
+  // The macOS binding loads libonnxruntime.1.dylib. The package's
+  // versioned name for the same library is packed as a second 42MB copy.
+  native.push("!**/node_modules/onnxruntime-node/bin/napi-v6/darwin/*/libonnxruntime.*.*.*.dylib");
+  // musl and other CPUs never run a desktop package.
+  native.push(
+    "!**/node_modules/@img/sharp-linuxmusl-*/**/*",
+    "!**/node_modules/@img/sharp-libvips-linuxmusl-*/**/*",
+    "!**/node_modules/@img/sharp-wasm32/**/*",
+  );
+  return [...DESKTOP_FILE_EXCLUSIONS, ...native];
+}
 // The WSL backend launches the server with plain `wsl.exe -- node`, which
 // cannot read inside an asar archive — and the server bundle externalizes its
 // runtime deps, so the whole node_modules tree must be unpacked, not just the
@@ -584,11 +648,16 @@ export const MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE = {
   from: "apps/desktop/prod-resources/macos-speech-transcriber",
   to: "macos-speech-transcriber",
 } as const;
+export const WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE = {
+  from: "apps/desktop/prod-resources/windows-elevation-service",
+  to: "windows-elevation-service",
+} as const;
 
 export function resolveDesktopExtraResources(platform: typeof BuildPlatform.Type) {
   return [
     ...DESKTOP_EXTRA_RESOURCES,
     ...(platform === "mac" ? [MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE] : []),
+    ...(platform === "win" ? [WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE] : []),
   ];
 }
 
@@ -873,6 +942,24 @@ const stageMacSpeechTranscriber = Effect.fn("stageMacSpeechTranscriber")(functio
     );
   }
   yield* Effect.log(`[desktop-artifact] Staged Apple native speech helper (${input.arch}).`);
+});
+
+const stageWindowsElevationService = Effect.fn("stageWindowsElevationService")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+}) {
+  if (input.platform !== "win") return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sourceDirectory = path.join(
+    input.repoRoot,
+    "apps/desktop/native/windows-elevation-service",
+  );
+  const destinationDirectory = path.join(input.stageResourcesDir, "windows-elevation-service");
+  yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
+  yield* fs.copy(sourceDirectory, destinationDirectory);
+  yield* Effect.log("[desktop-artifact] Staged Windows elevation service sources.");
 });
 
 const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* (input: {
@@ -1283,6 +1370,7 @@ export const MAC_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
   target: string,
   version: string,
   signed: boolean,
@@ -1298,7 +1386,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     productName: resolveDesktopProductName(version),
     artifactName: "Solla-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
-    files: [...DESKTOP_FILE_EXCLUSIONS],
+    files: [...resolveDesktopFileExclusions(platform, arch)],
     directories: {
       buildResources: "apps/desktop/resources",
     },
@@ -1556,60 +1644,73 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
-  if (!options.skipBuild) {
-    yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    const spawnCommand = localVpCommand(repoRoot, ["run", "build:desktop"]);
-    yield* runCommand(
-      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        cwd: repoRoot,
-        shell: spawnCommand.shell,
-        // The web bundle bakes its version in at build time from
-        // `process.env.APP_VERSION || pkg.version` (apps/web/vite.config.ts).
-        // Without this it fell back to apps/web's own package version, which
-        // drifted from the server's and left every build reporting a permanent
-        // "Version drift: client X, server Y" banner that no rebuild could fix.
-        env: { ...process.env, APP_VERSION: appVersion },
-      }),
-      { label: "vp run build:desktop", verbose: options.verbose },
-    );
-  }
-
-  const requiredBuildInputs = [
-    { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
-    { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
-    { artifact: "server-dist", artifactPath: distDirs.serverDist },
-  ] as const;
-  for (const input of requiredBuildInputs) {
-    if (!(yield* fs.exists(input.artifactPath))) {
-      return yield* new MissingDesktopBuildInputError({
-        ...input,
-        buildCommand: "vp run build:desktop",
+  // Building writes the checkout's shared dist folders, and branding rewrites
+  // one of them; once copied into this build's own stage, nothing below
+  // touches them. Take that phase in turns so a Mac and a Windows build can
+  // otherwise run at the same time (scripts/lib/desktop-build-lock.ts).
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* desktopBuildLock({
+        lockDir: desktopBuildLockDir(repoRoot),
+        platform: options.platform,
       });
-    }
-  }
+      if (!options.skipBuild) {
+        yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
+        const spawnCommand = localVpCommand(repoRoot, ["run", "build:desktop"]);
+        yield* runCommand(
+          ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+            cwd: repoRoot,
+            shell: spawnCommand.shell,
+            // The web bundle bakes its version in at build time from
+            // `process.env.APP_VERSION || pkg.version` (apps/web/vite.config.ts).
+            // Without this it fell back to apps/web's own package version, which
+            // drifted from the server's and left every build reporting a permanent
+            // "Version drift: client X, server Y" banner that no rebuild could fix.
+            env: { ...process.env, APP_VERSION: appVersion },
+          }),
+          { label: "vp run build:desktop", verbose: options.verbose },
+        );
+      }
 
-  if (!(yield* fs.exists(bundledClientEntry))) {
-    return yield* new MissingDesktopBuildInputError({
-      artifact: "bundled-server-client",
-      artifactPath: bundledClientEntry,
-      buildCommand: "vp run build:desktop",
-    });
-  }
+      const requiredBuildInputs = [
+        { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
+        { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
+        { artifact: "server-dist", artifactPath: distDirs.serverDist },
+      ] as const;
+      for (const input of requiredBuildInputs) {
+        if (!(yield* fs.exists(input.artifactPath))) {
+          return yield* new MissingDesktopBuildInputError({
+            ...input,
+            buildCommand: "vp run build:desktop",
+          });
+        }
+      }
 
-  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
-  yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+      if (!(yield* fs.exists(bundledClientEntry))) {
+        return yield* new MissingDesktopBuildInputError({
+          artifact: "bundled-server-client",
+          artifactPath: bundledClientEntry,
+          buildCommand: "vp run build:desktop",
+        });
+      }
 
-  yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
-  yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
+      const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
+      yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
+      yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+      yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
 
-  yield* Effect.log("[desktop-artifact] Staging release app...");
-  // Keep the upstream copyright and permission notice in every desktop artifact.
-  yield* fs.copyFile(path.join(repoRoot, "LICENSE"), path.join(stageAppDir, "LICENSE"));
-  yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
-  yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
-  yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
+      yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
+      yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
+
+      yield* Effect.log("[desktop-artifact] Staging release app...");
+      // Keep the upstream copyright and permission notice in every desktop artifact.
+      yield* fs.copyFile(path.join(repoRoot, "LICENSE"), path.join(stageAppDir, "LICENSE"));
+      yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
+      yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+      yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
+      yield* Effect.log("[desktop-artifact] Build phase done; shared outputs released.");
+    }),
+  );
   yield* stageResourceMonitor({
     repoRoot,
     stageResourcesDir,
@@ -1624,6 +1725,11 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     platform: options.platform,
     arch: options.arch,
     verbose: options.verbose,
+  });
+  yield* stageWindowsElevationService({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
   });
 
   yield* assertPlatformBuildResources(
@@ -1693,6 +1799,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     main: "apps/desktop/dist-electron/main.cjs",
     build: yield* createBuildConfig(
       options.platform,
+      options.arch,
       options.target,
       appVersion,
       options.signed,

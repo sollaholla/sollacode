@@ -4,6 +4,7 @@ import type {
   ProjectScriptIcon,
   ResolvedKeybindingsConfig,
   T3ProjectFileScript,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
@@ -20,6 +21,7 @@ import {
   PlayIcon,
   PlusIcon,
   SettingsIcon,
+  SparklesIcon,
   WrenchIcon,
   ZapIcon,
 } from "lucide-react";
@@ -72,6 +74,7 @@ import {
   MenuTrigger,
 } from "./ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
@@ -105,6 +108,8 @@ export interface NewProjectScriptInput {
   command: string;
   icon: ProjectScriptIcon;
   runOnWorktreeCreate: boolean;
+  /** The agent runs this before finishing a turn that edited files. */
+  checkBeforeDone: boolean;
   keybinding: string | null;
   /** Optional URL to open in the in-app preview when this script runs. */
   previewUrl: string | null;
@@ -113,6 +118,17 @@ export interface NewProjectScriptInput {
 }
 
 export type ProjectScriptActionResult = AtomCommandResult<void, unknown>;
+
+/** The Add Action dialog's AI tab: an agent in one of these chats saves the action. */
+export interface ProjectActionAgentRequest {
+  /** This chat first, then its open side chats. */
+  readonly chats: ReadonlyArray<{ readonly threadId: ThreadId; readonly title: string }>;
+  /** Sends the request to the chat; resolves false when it could not be sent. */
+  readonly onAsk: (input: {
+    readonly request: string;
+    readonly threadId: ThreadId;
+  }) => Promise<boolean>;
+}
 
 const NO_FILE_SCRIPTS: ReadonlyArray<T3ProjectFileScript> = [];
 
@@ -135,6 +151,8 @@ interface ProjectScriptsControlProps {
     input: NewProjectScriptInput,
   ) => Promise<ProjectScriptActionResult>;
   onDeleteScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
+  /** Offers the AI tab when given and there is a chat to ask. */
+  agentRequest?: ProjectActionAgentRequest | undefined;
 }
 
 /** The same saved actions and t3.json imports in every workspace header. */
@@ -166,8 +184,14 @@ export default function ProjectScriptsControl({
   onAddScript,
   onUpdateScript,
   onDeleteScript,
+  agentRequest,
 }: ProjectScriptsControlProps) {
   const addScriptFormId = React.useId();
+  const askAgentFormId = React.useId();
+  const [addMode, setAddMode] = useState<"manual" | "ai">("manual");
+  const [agentPrompt, setAgentPrompt] = useState("");
+  const [agentThreadId, setAgentThreadId] = useState<ThreadId | null>(null);
+  const [askingAgent, setAskingAgent] = useState(false);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
   const [actionsMenuOpen, setActionsMenuOpen] = useState({
     scripts: false,
@@ -179,6 +203,7 @@ export default function ProjectScriptsControl({
   const [icon, setIcon] = useState<ProjectScriptIcon>("play");
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [runOnWorktreeCreate, setRunOnWorktreeCreate] = useState(false);
+  const [checkBeforeDone, setCheckBeforeDone] = useState(false);
   const [keybinding, setKeybinding] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
   const [autoOpenPreview, setAutoOpenPreview] = useState(false);
@@ -205,6 +230,13 @@ export default function ProjectScriptsControl({
     [fileScripts, scripts],
   );
   const isEditing = editingScriptId !== null;
+  const agentChats = agentRequest?.chats ?? [];
+  const canAskAgent = !isEditing && agentChats.length > 0;
+  const showAgentForm = canAskAgent && addMode === "ai";
+  const selectedAgentThreadId =
+    agentChats.find((chat) => chat.threadId === agentThreadId)?.threadId ??
+    agentChats[0]?.threadId ??
+    null;
   const dropdownItemClassName =
     "data-highlighted:bg-transparent data-highlighted:text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:hover:bg-accent data-highlighted:hover:text-accent-foreground data-highlighted:focus-visible:bg-accent data-highlighted:focus-visible:text-accent-foreground";
 
@@ -259,6 +291,7 @@ export default function ProjectScriptsControl({
         command: trimmedCommand,
         icon,
         runOnWorktreeCreate,
+        checkBeforeDone,
         keybinding: keybindingRule?.key ?? null,
         previewUrl: trimmedPreviewUrl.length > 0 ? trimmedPreviewUrl : null,
         autoOpenPreview: trimmedPreviewUrl.length > 0 ? autoOpenPreview : false,
@@ -282,13 +315,39 @@ export default function ProjectScriptsControl({
     setIconPickerOpen(false);
   };
 
+  const submitAskAgent = async (event: FormEvent) => {
+    event.preventDefault();
+    const request = agentPrompt.trim();
+    if (request.length === 0) {
+      setValidationError("Say what the action should do.");
+      return;
+    }
+    if (!agentRequest || selectedAgentThreadId === null || askingAgent) return;
+    setValidationError(null);
+    setAskingAgent(true);
+    try {
+      const sent = await agentRequest.onAsk({ request, threadId: selectedAgentThreadId });
+      if (!sent) {
+        setValidationError("Could not send the request to that chat.");
+        return;
+      }
+      setDialogOpen(false);
+    } finally {
+      setAskingAgent(false);
+    }
+  };
+
   const openAddDialog = () => {
+    setAddMode("manual");
+    setAgentPrompt("");
+    setAgentThreadId(null);
     setEditingScriptId(null);
     setName("");
     setCommand("");
     setIcon("play");
     setIconPickerOpen(false);
     setRunOnWorktreeCreate(false);
+    setCheckBeforeDone(false);
     setKeybinding("");
     setPreviewUrl("");
     setAutoOpenPreview(false);
@@ -304,6 +363,7 @@ export default function ProjectScriptsControl({
     setIcon(script.icon);
     setIconPickerOpen(false);
     setRunOnWorktreeCreate(script.runOnWorktreeCreate);
+    setCheckBeforeDone(script.checkBeforeDone ?? false);
     setKeybinding(keybindingValueForCommand(keybindings, commandForProjectScript(script.id)) ?? "");
     setPreviewUrl(script.previewUrl ?? "");
     setAutoOpenPreview(script.autoOpenPreview ?? false);
@@ -324,6 +384,7 @@ export default function ProjectScriptsControl({
       command: fileScript.command,
       icon: fileScript.icon ?? "play",
       runOnWorktreeCreate: fileScript.runOnWorktreeCreate ?? false,
+      checkBeforeDone: fileScript.checkBeforeDone ?? false,
       keybinding: null,
       previewUrl: fileScript.previewUrl ?? null,
       autoOpenPreview: fileScript.previewUrl ? (fileScript.autoOpenPreview ?? false) : false,
@@ -339,6 +400,7 @@ export default function ProjectScriptsControl({
       setIcon(payload.icon);
       setIconPickerOpen(false);
       setRunOnWorktreeCreate(payload.runOnWorktreeCreate);
+      setCheckBeforeDone(payload.checkBeforeDone);
       setKeybinding("");
       setPreviewUrl(payload.previewUrl ?? "");
       setAutoOpenPreview(payload.autoOpenPreview);
@@ -412,7 +474,11 @@ export default function ProjectScriptsControl({
                   >
                     <ScriptIcon icon={script.icon} className="size-4" />
                     <span className="truncate">
-                      {script.runOnWorktreeCreate ? `${script.name} (setup)` : script.name}
+                      {script.runOnWorktreeCreate
+                        ? `${script.name} (setup)`
+                        : script.checkBeforeDone
+                          ? `${script.name} (check)`
+                          : script.name}
                     </span>
                     <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
                       {shortcutLabel && (
@@ -502,113 +568,210 @@ export default function ProjectScriptsControl({
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
-            <form id={addScriptFormId} className="space-y-4" onSubmit={submitAddScript}>
-              <div className="space-y-1.5">
-                <Label htmlFor="script-name">Name</Label>
-                <div className="flex items-center gap-2">
-                  <Popover onOpenChange={setIconPickerOpen} open={iconPickerOpen}>
-                    <PopoverTrigger
-                      render={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="size-9 shrink-0 hover:bg-popover active:bg-popover data-pressed:bg-popover data-pressed:shadow-xs/5 data-pressed:before:shadow-[0_1px_--theme(--color-black/4%)] dark:border-transparent dark:bg-white/[0.035] dark:data-pressed:before:shadow-none"
-                          aria-label="Choose icon"
-                        />
-                      }
-                    >
-                      <ScriptIcon icon={icon} className="size-4.5" />
-                    </PopoverTrigger>
-                    <PopoverPopup align="start">
-                      <div className="grid grid-cols-3 gap-2">
-                        {SCRIPT_ICONS.map((entry) => {
-                          const isSelected = entry.id === icon;
-                          return (
-                            <button
-                              key={entry.id}
-                              type="button"
-                              className={`relative flex flex-col items-center gap-2 rounded-md border px-2 py-2 text-xs dark:border-transparent ${
-                                isSelected
-                                  ? "border-primary/70 bg-primary/10 dark:ring-1 dark:ring-primary/30"
-                                  : "border-border/70 hover:bg-accent/60 dark:bg-white/[0.035]"
-                              }`}
-                              onClick={() => {
-                                setIcon(entry.id);
-                                setIconPickerOpen(false);
-                              }}
-                            >
-                              <ScriptIcon icon={entry.id} className="size-4" />
-                              <span>{entry.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </PopoverPopup>
-                  </Popover>
-                  <Input
-                    id="script-name"
+            {canAskAgent ? (
+              <div
+                role="tablist"
+                aria-label="How to add the action"
+                className="mb-4 grid grid-cols-2 gap-1 rounded-lg border border-border/70 p-1 dark:border-transparent dark:bg-white/[0.035]"
+              >
+                {(
+                  [
+                    { id: "manual", label: "Manual", icon: <PlusIcon className="size-3.5" /> },
+                    { id: "ai", label: "AI", icon: <SparklesIcon className="size-3.5" /> },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={addMode === tab.id}
+                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-sm transition-colors ${
+                      addMode === tab.id
+                        ? "bg-background text-foreground shadow-xs dark:bg-white/[0.08]"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                    onClick={() => {
+                      setAddMode(tab.id);
+                      setValidationError(null);
+                    }}
+                  >
+                    {tab.icon}
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {showAgentForm ? (
+              <form id={askAgentFormId} className="space-y-4" onSubmit={submitAskAgent}>
+                <div className="space-y-1.5">
+                  <Label htmlFor="action-agent-prompt">What should the action do?</Label>
+                  <Textarea
+                    id="action-agent-prompt"
                     autoFocus
-                    placeholder="Test"
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    placeholder="Make it so I can launch the docs site"
+                    value={agentPrompt}
+                    onChange={(event) => setAgentPrompt(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    The agent looks at the project, picks the command, and saves the action. You can
+                    also type <code>/action</code> in the composer.
+                  </p>
+                </div>
+                {agentChats.length > 1 ? (
+                  <div className="space-y-1.5">
+                    <Label>Chat</Label>
+                    <Select
+                      value={selectedAgentThreadId}
+                      onValueChange={(value) => {
+                        if (value) setAgentThreadId(value);
+                      }}
+                    >
+                      <SelectTrigger className="w-full" aria-label="Chat to ask">
+                        <SelectValue>
+                          {agentChats.find((chat) => chat.threadId === selectedAgentThreadId)
+                            ?.title ?? "This chat"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup alignItemWithTrigger={false}>
+                        {agentChats.map((chat) => (
+                          <SelectItem key={chat.threadId} value={chat.threadId}>
+                            {chat.title}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : null}
+                {validationError && <p className="text-sm text-destructive">{validationError}</p>}
+              </form>
+            ) : (
+              <form id={addScriptFormId} className="space-y-4" onSubmit={submitAddScript}>
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-name">Name</Label>
+                  <div className="flex items-center gap-2">
+                    <Popover onOpenChange={setIconPickerOpen} open={iconPickerOpen}>
+                      <PopoverTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="size-9 shrink-0 hover:bg-popover active:bg-popover data-pressed:bg-popover data-pressed:shadow-xs/5 data-pressed:before:shadow-[0_1px_--theme(--color-black/4%)] dark:border-transparent dark:bg-white/[0.035] dark:data-pressed:before:shadow-none"
+                            aria-label="Choose icon"
+                          />
+                        }
+                      >
+                        <ScriptIcon icon={icon} className="size-4.5" />
+                      </PopoverTrigger>
+                      <PopoverPopup align="start">
+                        <div className="grid grid-cols-3 gap-2">
+                          {SCRIPT_ICONS.map((entry) => {
+                            const isSelected = entry.id === icon;
+                            return (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                className={`relative flex flex-col items-center gap-2 rounded-md border px-2 py-2 text-xs dark:border-transparent ${
+                                  isSelected
+                                    ? "border-primary/70 bg-primary/10 dark:ring-1 dark:ring-primary/30"
+                                    : "border-border/70 hover:bg-accent/60 dark:bg-white/[0.035]"
+                                }`}
+                                onClick={() => {
+                                  setIcon(entry.id);
+                                  setIconPickerOpen(false);
+                                }}
+                              >
+                                <ScriptIcon icon={entry.id} className="size-4" />
+                                <span>{entry.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </PopoverPopup>
+                    </Popover>
+                    <Input
+                      id="script-name"
+                      autoFocus
+                      placeholder="Test"
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-keybinding">Keybinding</Label>
+                  <Input
+                    id="script-keybinding"
+                    placeholder="Press shortcut"
+                    value={keybinding}
+                    readOnly
+                    onKeyDown={captureKeybinding}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Press a shortcut. Use <code>Backspace</code> to clear.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-command">Command</Label>
+                  <Textarea
+                    id="script-command"
+                    placeholder="bun test"
+                    value={command}
+                    onChange={(event) => setCommand(event.target.value)}
                   />
                 </div>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="script-keybinding">Keybinding</Label>
-                <Input
-                  id="script-keybinding"
-                  placeholder="Press shortcut"
-                  value={keybinding}
-                  readOnly
-                  onKeyDown={captureKeybinding}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Press a shortcut. Use <code>Backspace</code> to clear.
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="script-command">Command</Label>
-                <Textarea
-                  id="script-command"
-                  placeholder="bun test"
-                  value={command}
-                  onChange={(event) => setCommand(event.target.value)}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="script-preview-url">Preview URL (optional)</Label>
-                <Input
-                  id="script-preview-url"
-                  placeholder="http://localhost:5173"
-                  value={previewUrl}
-                  onChange={(event) => setPreviewUrl(event.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Open this URL in the in-app preview when this action runs.
-                </p>
-              </div>
-              <label className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm dark:border-transparent dark:bg-white/[0.035]">
-                <span>Run automatically on worktree creation</span>
-                <Switch
-                  checked={runOnWorktreeCreate}
-                  onCheckedChange={(checked) => setRunOnWorktreeCreate(Boolean(checked))}
-                />
-              </label>
-              <label
-                className={`flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm dark:border-transparent dark:bg-white/[0.035] ${
-                  previewUrl.trim().length === 0 ? "opacity-60" : ""
-                }`}
-              >
-                <span>Open preview automatically when this action runs</span>
-                <Switch
-                  checked={autoOpenPreview}
-                  disabled={previewUrl.trim().length === 0}
-                  onCheckedChange={(checked) => setAutoOpenPreview(Boolean(checked))}
-                />
-              </label>
-              {validationError && <p className="text-sm text-destructive">{validationError}</p>}
-            </form>
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-preview-url">Preview URL (optional)</Label>
+                  <Input
+                    id="script-preview-url"
+                    placeholder="http://localhost:5173"
+                    value={previewUrl}
+                    onChange={(event) => setPreviewUrl(event.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Open this URL in the in-app preview when this action runs.
+                  </p>
+                </div>
+                <label className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm dark:border-transparent dark:bg-white/[0.035]">
+                  <span>Run automatically on worktree creation</span>
+                  <Switch
+                    checked={runOnWorktreeCreate}
+                    onCheckedChange={(checked) => setRunOnWorktreeCreate(Boolean(checked))}
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm dark:border-transparent dark:bg-white/[0.035]">
+                  <span className="flex flex-col gap-0.5">
+                    <span>Check before finishing</span>
+                    <span className="text-xs text-muted-foreground">
+                      The agent runs this after editing files and keeps working until it passes.
+                    </span>
+                  </span>
+                  <Switch
+                    checked={checkBeforeDone}
+                    onCheckedChange={(checked) => setCheckBeforeDone(Boolean(checked))}
+                    aria-label="Check before finishing"
+                  />
+                </label>
+                <label
+                  className={`flex items-center justify-between gap-3 rounded-md border border-border/70 px-3 py-2 text-sm dark:border-transparent dark:bg-white/[0.035] ${
+                    previewUrl.trim().length === 0 ? "opacity-60" : ""
+                  }`}
+                >
+                  <span>Open preview automatically when this action runs</span>
+                  <Switch
+                    checked={autoOpenPreview}
+                    disabled={previewUrl.trim().length === 0}
+                    onCheckedChange={(checked) => setAutoOpenPreview(Boolean(checked))}
+                  />
+                </label>
+                {validationError && <p className="text-sm text-destructive">{validationError}</p>}
+              </form>
+            )}
           </DialogPanel>
           <DialogFooter className="dark:border-transparent dark:bg-transparent">
             {isEditing && (
@@ -630,9 +793,16 @@ export default function ProjectScriptsControl({
             >
               Cancel
             </Button>
-            <Button form={addScriptFormId} type="submit">
-              {isEditing ? "Save changes" : "Save action"}
-            </Button>
+            {showAgentForm ? (
+              <Button form={askAgentFormId} type="submit" disabled={askingAgent}>
+                <SparklesIcon className="size-4" />
+                Ask agent
+              </Button>
+            ) : (
+              <Button form={addScriptFormId} type="submit">
+                {isEditing ? "Save changes" : "Save action"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogPopup>
       </Dialog>

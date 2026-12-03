@@ -80,28 +80,86 @@ function isProviderSessionCookie(provider: PreviewAccountProvider, cookie: Cooki
   return cookie.name === name && (cookie.domain ?? "") === domain;
 }
 
+function canonicalCookiePath(path: string | undefined): string {
+  return path && path.length > 0 ? path : "/";
+}
+
+function isHostOnlyCookie(cookie: Cookie): boolean {
+  if (cookie.hostOnly !== undefined) return cookie.hostOnly;
+  const domain = (cookie.domain ?? "").trim();
+  return domain.length > 0 && !domain.startsWith(".");
+}
+
+function canonicalCookieDomain(cookie: Cookie): string {
+  const raw = (cookie.domain ?? "").trim().toLowerCase();
+  if (raw.length === 0) return "";
+  if (isHostOnlyCookie(cookie)) return raw.replace(/^\./, "");
+  return raw.startsWith(".") ? raw : `.${raw}`;
+}
+
 function cookieUrl(cookie: Cookie): string {
-  const host = (cookie.domain ?? "").replace(/^\./, "");
-  return `${cookie.secure ? "https" : "http"}://${host}${cookie.path ?? "/"}`;
+  const host = canonicalCookieDomain(cookie).replace(/^\./, "");
+  return `${cookie.secure ? "https" : "http"}://${host}${canonicalCookiePath(cookie.path)}`;
 }
 
 /** The arguments that recreate a stored cookie through Chromium's own API. */
 export function cookieSetDetails(cookie: Cookie): CookiesSetDetails {
+  const path = canonicalCookiePath(cookie.path);
+  const domain = canonicalCookieDomain(cookie);
   return {
     url: cookieUrl(cookie),
     name: cookie.name,
     value: cookie.value,
-    path: cookie.path ?? "/",
+    path,
     secure: cookie.secure ?? false,
     httpOnly: cookie.httpOnly ?? false,
-    ...(cookie.hostOnly ? {} : { domain: cookie.domain ?? "" }),
+    ...(isHostOnlyCookie(cookie) || domain.length === 0 ? {} : { domain }),
     ...(cookie.expirationDate === undefined ? {} : { expirationDate: cookie.expirationDate }),
     ...(cookie.sameSite === undefined ? {} : { sameSite: cookie.sameSite }),
   };
 }
 
+/**
+ * Every other profile reachable from `directory` for `provider` across the
+ * link graph. Fanning out directly across the connected component ensures a
+ * cyclic link graph never amplifies or relays cookie changes hop-by-hop.
+ */
+export function linkedProfilesFor(
+  links: ReadonlyArray<BrowserAccountLink>,
+  provider: PreviewAccountProvider,
+  directory: string,
+): ReadonlyArray<string> {
+  const visited = new Set<string>([directory]);
+  const queue: Array<string> = [directory];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    for (const link of links) {
+      if (link.provider !== provider) continue;
+      const [left, right] = link.profiles;
+      if (left === current && !visited.has(right)) {
+        visited.add(right);
+        queue.push(right);
+      } else if (right === current && !visited.has(left)) {
+        visited.add(left);
+        queue.push(left);
+      }
+    }
+  }
+  visited.delete(directory);
+  return [...visited];
+}
+
 const MAX_MEMORY_EVENTS = 200;
 const MAX_LOG_BYTES = 256 * 1024;
+export const OWN_WRITE_TTL_MS = 10_000;
+const OWN_REMOVAL_SETTLE_TTL_MS = 1_000;
+const MAX_OWN_WRITES = 4_096;
+const MAX_KNOWN_COOKIE_STATES = 8_192;
+const MAX_PENDING_WRITES_PER_TARGET = 512;
+export const COOKIE_SYNC_WINDOW_MS = 10_000;
+export const COOKIE_SYNC_MAX_WRITES_PER_WINDOW = 16;
+const MAX_SYNC_BUDGET_KEYS = 2_048;
 
 export interface BrowserAccountTrackerOptions {
   readonly logPath: string;
@@ -112,6 +170,8 @@ export interface BrowserAccountTrackerOptions {
   readonly openSession: (directory: string) => Promise<Session | null>;
   readonly onEvent: (event: PreviewAccountEvent) => void;
   readonly onFailure: (operation: string, cause: unknown) => void;
+  /** Clock override for deterministic tests. */
+  readonly now?: () => number;
 }
 
 interface KnownAccount {
@@ -141,12 +201,46 @@ export interface BrowserAccountTracker {
 export function makeBrowserAccountTracker(
   options: BrowserAccountTrackerOptions,
 ): BrowserAccountTracker {
+  const now = options.now ?? (() => Date.now());
   const sessions = new Map<string, Session>();
   /** Directory -> provider -> accounts. */
   const accounts = new Map<string, Map<PreviewAccountProvider, ReadonlyArray<KnownAccount>>>();
   const events: Array<PreviewAccountEvent> = readRecentEvents(options.logPath);
-  /** Changes this tracker made itself, so a linked write is not echoed back. */
-  const ownWrites = new Set<string>();
+  /**
+   * Reference-counted, expiring markers for writes this tracker initiated, so
+   * overlapping writes to the same target never collapse into a single Set
+   * entry and leak echoes back into a cyclic link graph.
+   */
+  const ownWrites = new Map<string, { count: number; expiresAt: number }>();
+  /**
+   * Short-lived suppression for `cookies.remove(url, name)`, which can delete
+   * multiple matching cookies across domains/paths and emit several `changed`
+   * callbacks from a single call.
+   */
+  const ownRemovalsByName = new Map<string, number>();
+  /** Last observed or synced cookie state per `(directory, canonicalCookieId)`. */
+  const knownCookieState = new Map<string, string>();
+  /** Per-target coalescing queue drained asynchronously so `changed` never recurses into `set`. */
+  const pendingWritesByTarget = new Map<
+    string,
+    Map<
+      string,
+      {
+        readonly provider: PreviewAccountProvider;
+        readonly cookie: Cookie;
+        readonly removed: boolean;
+        readonly idKey: string;
+        readonly stateValue: string;
+      }
+    >
+  >();
+  const drainingTargets = new Set<string>();
+  const scheduledTargets = new Set<string>();
+  /** Per-cookie sliding window rate limiter that bounds any unforeseen oscillation. */
+  const syncBudgetByCookie = new Map<
+    string,
+    { windowStart: number; count: number; warned: boolean }
+  >();
   const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Profile + provider being signed out from the Accounts page right now. */
   const signingOut = new Set<string>();
@@ -251,8 +345,215 @@ export function makeBrowserAccountTracker(
     );
   };
 
+  const cookieIdKey = (cookie: Cookie) =>
+    `${canonicalCookieDomain(cookie)}\u0000${canonicalCookiePath(cookie.path)}\u0000${cookie.name}`;
+
+  const cookieStateValue = (cookie: Cookie, removed: boolean) =>
+    removed ? "R" : `S:${cookie.value}`;
+
   const writeKey = (directory: string, cookie: Cookie, removed: boolean) =>
-    `${directory}\u0000${cookie.domain}\u0000${cookie.path}\u0000${cookie.name}\u0000${removed ? "" : cookie.value}`;
+    `${directory}\u0000${cookieIdKey(cookie)}\u0000${cookieStateValue(cookie, removed)}`;
+
+  const removalNameKey = (directory: string, provider: PreviewAccountProvider, name: string) =>
+    `${directory}\u0000${provider}\u0000${name}`;
+
+  const pruneOwnWrites = (timestamp: number) => {
+    for (const [key, entry] of ownWrites) {
+      if (entry.expiresAt <= timestamp || entry.count <= 0) {
+        ownWrites.delete(key);
+      }
+    }
+    while (ownWrites.size >= MAX_OWN_WRITES) {
+      const oldest = ownWrites.keys().next().value;
+      if (oldest === undefined) break;
+      ownWrites.delete(oldest);
+    }
+    for (const [key, expiresAt] of ownRemovalsByName) {
+      if (expiresAt <= timestamp) ownRemovalsByName.delete(key);
+    }
+  };
+
+  const recordOwnWrite = (key: string, timestamp: number) => {
+    if (ownWrites.size >= MAX_OWN_WRITES / 2) pruneOwnWrites(timestamp);
+    const existing = ownWrites.get(key);
+    const activeCount = existing && existing.expiresAt > timestamp ? existing.count : 0;
+    ownWrites.delete(key);
+    ownWrites.set(key, {
+      count: activeCount + 1,
+      expiresAt: timestamp + OWN_WRITE_TTL_MS,
+    });
+  };
+
+  const releaseOwnWrite = (key: string) => {
+    const existing = ownWrites.get(key);
+    if (!existing) return;
+    if (existing.count <= 1) {
+      ownWrites.delete(key);
+    } else {
+      existing.count -= 1;
+    }
+  };
+
+  const consumeOwnWrite = (
+    directory: string,
+    provider: PreviewAccountProvider,
+    cookie: Cookie,
+    removed: boolean,
+    timestamp: number,
+  ): boolean => {
+    const key = writeKey(directory, cookie, removed);
+    const existing = ownWrites.get(key);
+    if (existing) {
+      if (existing.expiresAt > timestamp) {
+        if (existing.count <= 1) {
+          ownWrites.delete(key);
+        } else {
+          existing.count -= 1;
+        }
+        return true;
+      }
+      ownWrites.delete(key);
+    }
+    if (removed) {
+      const nameKey = removalNameKey(directory, provider, cookie.name);
+      const expiresAt = ownRemovalsByName.get(nameKey);
+      if (expiresAt !== undefined) {
+        if (expiresAt > timestamp) return true;
+        ownRemovalsByName.delete(nameKey);
+      }
+    }
+    return false;
+  };
+
+  const knownStateKey = (directory: string, idKey: string) => `${directory}\u0000${idKey}`;
+
+  const setKnownCookieState = (directory: string, idKey: string, stateValue: string) => {
+    const key = knownStateKey(directory, idKey);
+    knownCookieState.delete(key);
+    if (knownCookieState.size >= MAX_KNOWN_COOKIE_STATES) {
+      const oldest = knownCookieState.keys().next().value;
+      if (oldest !== undefined) knownCookieState.delete(oldest);
+    }
+    knownCookieState.set(key, stateValue);
+  };
+
+  const consumeSyncBudget = (
+    target: string,
+    provider: PreviewAccountProvider,
+    idKey: string,
+    timestamp: number,
+  ): boolean => {
+    const key = `${target}\u0000${provider}\u0000${idKey}`;
+    if (syncBudgetByCookie.size >= MAX_SYNC_BUDGET_KEYS && !syncBudgetByCookie.has(key)) {
+      for (const [entryKey, entry] of syncBudgetByCookie) {
+        if (timestamp - entry.windowStart >= COOKIE_SYNC_WINDOW_MS) {
+          syncBudgetByCookie.delete(entryKey);
+        }
+      }
+      if (syncBudgetByCookie.size >= MAX_SYNC_BUDGET_KEYS) {
+        const oldest = syncBudgetByCookie.keys().next().value;
+        if (oldest !== undefined) syncBudgetByCookie.delete(oldest);
+      }
+    }
+    const existing = syncBudgetByCookie.get(key);
+    if (!existing || timestamp - existing.windowStart >= COOKIE_SYNC_WINDOW_MS) {
+      syncBudgetByCookie.delete(key);
+      syncBudgetByCookie.set(key, { windowStart: timestamp, count: 1, warned: false });
+      return true;
+    }
+    if (existing.count >= COOKIE_SYNC_MAX_WRITES_PER_WINDOW) {
+      if (!existing.warned) {
+        existing.warned = true;
+        options.onFailure(
+          "sync linked account",
+          new Error(`Throttled rapid linked cookie updates for ${provider}.`),
+        );
+      }
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  };
+
+  const drainTarget = async (target: string): Promise<void> => {
+    if (drainingTargets.has(target)) return;
+    drainingTargets.add(target);
+    try {
+      while (true) {
+        const pending = pendingWritesByTarget.get(target);
+        if (!pending || pending.size === 0) {
+          pendingWritesByTarget.delete(target);
+          break;
+        }
+        const firstEntry = pending.entries().next().value;
+        if (!firstEntry) break;
+        const [idKey, write] = firstEntry;
+        pending.delete(idKey);
+
+        try {
+          if (signingOut.has(`${target}\u0000${write.provider}`)) continue;
+          const session = sessions.get(target) ?? (await options.openSession(target));
+          if (!session) continue;
+          if (signingOut.has(`${target}\u0000${write.provider}`)) continue;
+          if (knownCookieState.get(knownStateKey(target, idKey)) === write.stateValue) {
+            continue;
+          }
+          const timestamp = now();
+          if (!consumeSyncBudget(target, write.provider, idKey, timestamp)) {
+            continue;
+          }
+          const key = writeKey(target, write.cookie, write.removed);
+          const nameKey = removalNameKey(target, write.provider, write.cookie.name);
+          recordOwnWrite(key, timestamp);
+          if (write.removed) {
+            ownRemovalsByName.set(nameKey, timestamp + OWN_WRITE_TTL_MS);
+          } else {
+            ownRemovalsByName.delete(nameKey);
+          }
+          setKnownCookieState(target, idKey, write.stateValue);
+          try {
+            if (write.removed) {
+              await session.cookies.remove(cookieUrl(write.cookie), write.cookie.name);
+              ownRemovalsByName.set(nameKey, now() + OWN_REMOVAL_SETTLE_TTL_MS);
+            } else {
+              await session.cookies.set(cookieSetDetails(write.cookie));
+            }
+          } catch (cause) {
+            releaseOwnWrite(key);
+            if (write.removed) ownRemovalsByName.delete(nameKey);
+            knownCookieState.delete(knownStateKey(target, idKey));
+            throw cause;
+          }
+        } catch (cause) {
+          options.onFailure("sync linked account", cause);
+        }
+      }
+    } finally {
+      drainingTargets.delete(target);
+      const remaining = pendingWritesByTarget.get(target);
+      if (remaining && remaining.size > 0) {
+        scheduleDrain(target);
+      }
+    }
+  };
+
+  const scheduleDrain = (target: string) => {
+    if (drainingTargets.has(target) || scheduledTargets.has(target)) return;
+    scheduledTargets.add(target);
+    queueMicrotask(() => {
+      scheduledTargets.delete(target);
+      void drainTarget(target);
+    });
+  };
+
+  const cancelPendingWrites = (provider: PreviewAccountProvider, directory: string) => {
+    const pending = pendingWritesByTarget.get(directory);
+    if (!pending) return;
+    for (const [idKey, write] of pending) {
+      if (write.provider === provider) pending.delete(idKey);
+    }
+    if (pending.size === 0) pendingWritesByTarget.delete(directory);
+  };
 
   const applyToLinkedProfiles = (
     directory: string,
@@ -260,19 +561,30 @@ export function makeBrowserAccountTracker(
     cookie: Cookie,
     removed: boolean,
   ) => {
-    for (const link of options.linksOf()) {
-      if (link.provider !== provider || !link.profiles.includes(directory)) continue;
-      const other = link.profiles[0] === directory ? link.profiles[1] : link.profiles[0];
-      void (async () => {
-        const session = sessions.get(other) ?? (await options.openSession(other));
-        if (!session) return;
-        ownWrites.add(writeKey(other, cookie, removed));
-        if (removed) {
-          await session.cookies.remove(cookieUrl(cookie), cookie.name);
-        } else {
-          await session.cookies.set(cookieSetDetails(cookie));
-        }
-      })().catch((cause: unknown) => options.onFailure("sync linked account", cause));
+    const targets = linkedProfilesFor(options.linksOf(), provider, directory);
+    if (targets.length === 0) return;
+    const idKey = cookieIdKey(cookie);
+    const stateValue = cookieStateValue(cookie, removed);
+    const staleTargets = targets.filter(
+      (target) =>
+        !signingOut.has(`${target}\u0000${provider}`) &&
+        knownCookieState.get(knownStateKey(target, idKey)) !== stateValue,
+    );
+    if (staleTargets.length === 0) return;
+
+    for (const other of staleTargets) {
+      let pending = pendingWritesByTarget.get(other);
+      if (!pending) {
+        pending = new Map();
+        pendingWritesByTarget.set(other, pending);
+      }
+      pending.delete(idKey);
+      if (pending.size >= MAX_PENDING_WRITES_PER_TARGET) {
+        const oldest = pending.keys().next().value;
+        if (oldest !== undefined) pending.delete(oldest);
+      }
+      pending.set(idKey, { provider, cookie, removed, idKey, stateValue });
+      scheduleDrain(other);
     }
   };
 
@@ -285,8 +597,13 @@ export function makeBrowserAccountTracker(
       // A rotation removes the old value and writes the new one. Only the write
       // is worth carrying over, and it is not a sign-out.
       if (removed && cause === "overwrite") return;
-      const key = writeKey(directory, cookie, removed);
-      const echoed = ownWrites.delete(key);
+      const timestamp = now();
+      const idKey = cookieIdKey(cookie);
+      if (!removed) {
+        ownRemovalsByName.delete(removalNameKey(directory, provider, cookie.name));
+      }
+      setKnownCookieState(directory, idKey, cookieStateValue(cookie, removed));
+      const echoed = consumeOwnWrite(directory, provider, cookie, removed, timestamp);
       if (!echoed) {
         // An expiry is each profile's own business: the other may have renewed.
         if (!removed || cause === "explicit") {
@@ -380,6 +697,7 @@ export function makeBrowserAccountTracker(
       const session = sessions.get(directory) ?? (await options.openSession(directory));
       if (!session) return;
       options.removeLink(provider, directory);
+      cancelPendingWrites(provider, directory);
       const definition = ACCOUNT_PROVIDERS[provider];
       const key = `${directory}\u0000${provider}`;
       signingOut.add(key);
@@ -393,6 +711,7 @@ export function makeBrowserAccountTracker(
         const cookies = await session.cookies.get({});
         for (const cookie of cookies) {
           if (definition.groups.has(cookieSiteGroup(cookie.domain ?? ""))) {
+            knownCookieState.delete(knownStateKey(directory, cookieIdKey(cookie)));
             await session.cookies.remove(cookieUrl(cookie), cookie.name);
           }
         }
@@ -403,6 +722,7 @@ export function makeBrowserAccountTracker(
       await refresh(directory);
     },
     link: async (provider, fromDirectory, toDirectory) => {
+      if (fromDirectory === toDirectory) return;
       const from = sessions.get(fromDirectory) ?? (await options.openSession(fromDirectory));
       const to = sessions.get(toDirectory) ?? (await options.openSession(toDirectory));
       if (!from || !to) throw new Error("A browser profile for this account is not available.");
@@ -411,8 +731,18 @@ export function makeBrowserAccountTracker(
         definition.groups.has(cookieSiteGroup(cookie.domain ?? "")),
       );
       for (const cookie of cookies) {
-        ownWrites.add(writeKey(toDirectory, cookie, false));
-        await to.cookies.set(cookieSetDetails(cookie));
+        const timestamp = now();
+        const key = writeKey(toDirectory, cookie, false);
+        const idKey = cookieIdKey(cookie);
+        recordOwnWrite(key, timestamp);
+        setKnownCookieState(toDirectory, idKey, cookieStateValue(cookie, false));
+        try {
+          await to.cookies.set(cookieSetDetails(cookie));
+        } catch (cause) {
+          releaseOwnWrite(key);
+          knownCookieState.delete(knownStateKey(toDirectory, idKey));
+          throw cause;
+        }
       }
       await to.cookies.flushStore();
       options.addLink({ provider, profiles: [fromDirectory, toDirectory] });

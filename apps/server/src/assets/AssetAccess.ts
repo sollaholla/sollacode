@@ -22,6 +22,9 @@ import {
   workspaceAudioMimeType,
   WORKSPACE_AUDIO_PREVIEW_EXTENSIONS,
   isWorkspaceImagePreviewPath,
+  isWorkspaceModelPreviewPath,
+  workspaceModelMimeType,
+  WORKSPACE_MODEL_PREVIEW_EXTENSIONS,
   isWorkspacePreviewEntryPath,
   isWorkspaceVideoPreviewPath,
   workspaceVideoMimeType,
@@ -75,6 +78,7 @@ const PREVIEW_ASSET_EXTENSIONS = new Set([
   ...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS,
   ...WORKSPACE_VIDEO_PREVIEW_EXTENSIONS,
   ...WORKSPACE_AUDIO_PREVIEW_EXTENSIONS,
+  ...WORKSPACE_MODEL_PREVIEW_EXTENSIONS,
   ".css",
   ".js",
   ".mjs",
@@ -214,6 +218,12 @@ const AssetClaimsSchema = Schema.Union([
   }),
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("thread-dir-tree"),
+    canonicalDir: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("attachment"),
     attachmentId: Schema.String,
     expiresAt: Schema.Number,
@@ -253,14 +263,36 @@ const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
 
 export type ResolvedAsset =
   | {
+      readonly kind: "directory";
+      readonly path: string;
+      readonly rootPath: string;
+      readonly tokenPrefix: string;
+      readonly fileViewer: true;
+    }
+  | {
       readonly kind: "file";
       readonly path: string;
       readonly artifact?: boolean;
       readonly contentType?: string;
       /** Any file a chat names: served under the file viewer's rules, never as a document. */
       readonly fileViewer?: boolean;
+      /**
+       * The link names this exact content (a project favicon's link carries a
+       * hash of the file), so the browser may keep it for the link's lifetime.
+       */
+      readonly revisioned?: boolean;
+      /**
+       * The content never changes under this link (a chat attachment's id
+       * names one stored file), so it may be cached like a revisioned one.
+       */
+      readonly immutable?: boolean;
     }
-  | { readonly kind: "bytes"; readonly bytes: Uint8Array; readonly contentType: string };
+  | {
+      readonly kind: "bytes";
+      readonly bytes: Uint8Array;
+      readonly contentType: string;
+      readonly immutable?: boolean;
+    };
 
 function decodeClaims(encodedPayload: string): AssetClaims | null {
   try {
@@ -492,7 +524,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   readonly resource: AssetResource;
   readonly workspaceRoot?: string;
   readonly allowExternalExactImage?: boolean;
-  /** The caller found the exact path named by an assistant message in the thread. */
+  /** The caller verified the exact path against a message or file tool in the thread. */
   readonly threadNamesFile?: boolean;
 }) {
   if (input.resource._tag === "artifact-revision" || input.resource._tag === "artifact-icon") {
@@ -501,7 +533,12 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
-  let expiresAt = (yield* Clock.currentTimeMillis) + ASSET_TOKEN_TTL_MS;
+  const issuedAt = yield* Clock.currentTimeMillis;
+  // Rounded so that asking again within the hour gives the same link, good for
+  // one to two hours. A link made fresh per request was a new address every
+  // time, and a browser cannot reuse a cached image under a new address: a
+  // phone downloaded the same pictures again on every refresh.
+  let expiresAt = (Math.floor(issuedAt / ASSET_TOKEN_TTL_MS) + 2) * ASSET_TOKEN_TTL_MS;
   let claims: AssetClaims;
   let fileName: string;
 
@@ -597,11 +634,12 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
               }),
           ),
         );
-      // Media players use the same workspace authorization as other previews.
+      // Media and 3D model viewers use the same workspace authorization as other previews.
       if (
         !isWorkspacePreviewEntryPath(resolved.relativePath) &&
         !isWorkspaceVideoPreviewPath(resolved.relativePath) &&
-        !isWorkspaceAudioPreviewPath(resolved.relativePath)
+        !isWorkspaceAudioPreviewPath(resolved.relativePath) &&
+        !isWorkspaceModelPreviewPath(resolved.relativePath)
       ) {
         return yield* new AssetPreviewTypeValidationError({
           resource: input.resource,
@@ -638,21 +676,23 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             }),
         ),
       );
-      claims = isWorkspaceImagePreviewPath(resolved.relativePath)
-        ? {
-            version: 1,
-            kind: "workspace-file-exact",
-            workspaceRoot: canonicalWorkspaceRoot,
-            relativePath: resolved.relativePath,
-            expiresAt,
-          }
-        : {
-            version: 1,
-            kind: "workspace-file",
-            workspaceRoot: canonicalWorkspaceRoot,
-            baseRelativePath: path.dirname(resolved.relativePath),
-            expiresAt,
-          };
+      claims =
+        isWorkspaceImagePreviewPath(resolved.relativePath) ||
+        isWorkspaceModelPreviewPath(resolved.relativePath)
+          ? {
+              version: 1,
+              kind: "workspace-file-exact",
+              workspaceRoot: canonicalWorkspaceRoot,
+              relativePath: resolved.relativePath,
+              expiresAt,
+            }
+          : {
+              version: 1,
+              kind: "workspace-file",
+              workspaceRoot: canonicalWorkspaceRoot,
+              baseRelativePath: path.dirname(resolved.relativePath),
+              expiresAt,
+            };
       fileName = path.basename(resolved.relativePath);
       break;
     }
@@ -698,20 +738,30 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           resource: input.resource,
         });
       }
-      if (info.value.type !== "File") {
+      if (info.value.type !== "File" && info.value.type !== "Directory") {
         return yield* new AssetThreadFileRefusedError({
           resource: input.resource,
           reason: "not-a-file",
         });
       }
-      expiresAt = expiresAt - ASSET_TOKEN_TTL_MS + THREAD_FILE_TOKEN_TTL_MS;
-      claims = {
-        version: 1,
-        kind: "thread-file-exact",
-        canonicalFile: canonicalFile.value,
-        expiresAt,
-      };
-      fileName = path.basename(canonicalFile.value);
+      expiresAt = issuedAt + THREAD_FILE_TOKEN_TTL_MS;
+      if (info.value.type === "Directory") {
+        claims = {
+          version: 1,
+          kind: "thread-dir-tree",
+          canonicalDir: canonicalFile.value,
+          expiresAt,
+        };
+        fileName = path.basename(canonicalFile.value) || "folder";
+      } else {
+        claims = {
+          version: 1,
+          kind: "thread-file-exact",
+          canonicalFile: canonicalFile.value,
+          expiresAt,
+        };
+        fileName = path.basename(canonicalFile.value);
+      }
       break;
     }
     case "attachment": {
@@ -930,10 +980,14 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
         kind: "file",
         path: attachmentPath,
         contentType: "audio/wav",
+        immutable: true,
       } satisfies ResolvedAsset;
     }
+    // An attachment is written once under its id and never rewritten. Sent
+    // `no-store`, a phone downloaded every picture in a chat again each time
+    // it was shown.
     if (extension !== ".heic" && extension !== ".heif") {
-      return { kind: "file", path: attachmentPath } satisfies ResolvedAsset;
+      return { kind: "file", path: attachmentPath, immutable: true } satisfies ResolvedAsset;
     }
 
     const bytes = yield* fileSystem.readFile(attachmentPath).pipe(
@@ -970,6 +1024,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
           kind: "bytes",
           bytes: converted.bytes,
           contentType: converted.mimeType,
+          immutable: true,
         } satisfies ResolvedAsset)
       : null;
   }
@@ -980,7 +1035,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       workspaceRoot: claims.workspaceRoot,
       relativePath: claims.relativePath,
     });
-    return faviconPath ? ({ kind: "file", path: faviconPath } satisfies ResolvedAsset) : null;
+    return faviconPath
+      ? ({ kind: "file", path: faviconPath, revisioned: true } satisfies ResolvedAsset)
+      : null;
   }
 
   const decodedPath = decodeRelativePath(relativePath);
@@ -995,6 +1052,48 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     return info?.type === "File"
       ? ({ kind: "file", path: claims.canonicalFile, fileViewer: true } satisfies ResolvedAsset)
       : null;
+  }
+  if (claims.kind === "thread-dir-tree") {
+    const rootName = path.basename(claims.canonicalDir) || "folder";
+    const trimmedPath = decodedPath.replace(/\/+$/u, "");
+    if (trimmedPath !== rootName && !trimmedPath.startsWith(`${rootName}/`)) {
+      return null;
+    }
+    const subPath = trimmedPath === rootName ? "" : trimmedPath.slice(rootName.length + 1);
+    const segments = subPath.length === 0 ? [] : subPath.split(/[\\/]/u);
+    if (
+      subPath.includes("\0") ||
+      segments.some((segment) => segment === "" || segment === "." || segment === "..")
+    ) {
+      return null;
+    }
+    const candidate =
+      segments.length === 0 ? claims.canonicalDir : path.resolve(claims.canonicalDir, ...segments);
+    const fileSystem = yield* FileSystem.FileSystem;
+    const canonicalTarget = yield* fileSystem
+      .realPath(candidate)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalTarget === null) return null;
+    const rootPrefix = claims.canonicalDir.endsWith(path.sep)
+      ? claims.canonicalDir
+      : `${claims.canonicalDir}${path.sep}`;
+    if (canonicalTarget !== claims.canonicalDir && !canonicalTarget.startsWith(rootPrefix)) {
+      return null;
+    }
+    const info = yield* fileSystem.stat(canonicalTarget).pipe(Effect.orElseSucceed(() => null));
+    if (info?.type === "File") {
+      return { kind: "file", path: canonicalTarget, fileViewer: true } satisfies ResolvedAsset;
+    }
+    if (info?.type === "Directory") {
+      return {
+        kind: "directory",
+        path: canonicalTarget,
+        rootPath: claims.canonicalDir,
+        tokenPrefix: `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(rootName)}`,
+        fileViewer: true,
+      } satisfies ResolvedAsset;
+    }
+    return null;
   }
   if (claims.kind === "external-image-exact") {
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
@@ -1033,13 +1132,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ),
       Effect.orElseSucceed((): WorkspaceRasterValidity => ({ valid: false })),
     );
-    return validity.valid
-      ? ({
-          kind: "file",
-          path: exactWorkspaceFile,
-          ...(validity.contentType ? { contentType: validity.contentType } : {}),
-        } satisfies ResolvedAsset)
-      : null;
+    if (!validity.valid) return null;
+    const exactContentType = validity.contentType ?? workspaceModelMimeType(exactWorkspaceFile);
+    return {
+      kind: "file",
+      path: exactWorkspaceFile,
+      ...(exactContentType ? { contentType: exactContentType } : {}),
+    } satisfies ResolvedAsset;
   }
   const segments = decodedPath.split(/[\\/]/);
   if (
@@ -1061,7 +1160,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   // and a `<video>` given the wrong type refuses to decode a file it could
   // otherwise play.
   const mediaContentType =
-    workspaceVideoMimeType(workspaceFile) ?? workspaceAudioMimeType(workspaceFile);
+    workspaceVideoMimeType(workspaceFile) ??
+    workspaceAudioMimeType(workspaceFile) ??
+    workspaceModelMimeType(workspaceFile);
   return mediaContentType
     ? ({ kind: "file", path: workspaceFile, contentType: mediaContentType } satisfies ResolvedAsset)
     : ({ kind: "file", path: workspaceFile } satisfies ResolvedAsset);

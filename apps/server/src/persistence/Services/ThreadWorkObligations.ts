@@ -58,6 +58,8 @@ export const ACTIVE_TURN_STEER_DELIVERY_UNKNOWN_REASON =
  */
 export const STOPPED_BEFORE_SEND_REASON = "queued message stopped before it was sent";
 
+export const QUEUED_MESSAGE_REMOVED_REASON = "queued message removed";
+
 /**
  * Durable admission marker for synthetic prompts that won the race against a
  * later real user turn. A user-supersede sweep may cancel an executing
@@ -269,10 +271,25 @@ export interface ThreadWorkObligationRepositoryShape {
    * 16:27) was killed again by the next relaunch, and the plain insert's
    * conflict no-op meant it never got a resume at all -- the user had to
    * type "Resume" while three sibling threads recovered on their own.
+   *
+   * `reviveUndeliveredCompleted` also revives a `completed` row (and implies
+   * `reviveCancelled`). Only Send now uses it, for a queued message with no
+   * delivery receipt: before 0.1.872 a turn the provider started on its own
+   * could be bound to that message's slot, and its end retired the delivery
+   * without the message ever being sent.
+   *
+   * `reviveSleeping` wakes a `sleeping` row back to `pending` immediately
+   * (clearing `nextAttemptAt` and updating `providerInstanceId`) while leaving
+   * `claimed` and `executing` rows untouched. Send now uses it so an explicit
+   * user click does not sit behind a retry backoff timer.
    */
   readonly insert: (
     obligation: ThreadWorkObligation,
-    options?: { readonly reviveCancelled?: boolean },
+    options?: {
+      readonly reviveCancelled?: boolean;
+      readonly reviveUndeliveredCompleted?: boolean;
+      readonly reviveSleeping?: boolean;
+    },
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
 
   readonly getById: (

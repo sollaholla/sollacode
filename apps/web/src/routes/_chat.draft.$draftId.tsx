@@ -11,7 +11,6 @@ import { waitForDraftHeroTransition } from "../components/chat/draftHeroTransiti
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useThread, useThreadRefs } from "../state/entities";
 import { LazyChatView } from "../lazyChatView";
-import { PaneLoadingState } from "../components/PaneLoadingState";
 
 function DraftChatThreadRouteView() {
   const navigate = useNavigate();
@@ -73,7 +72,7 @@ function DraftChatThreadRouteView() {
 
   return (
     <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground md:h-dvh">
-      <Suspense fallback={<PaneLoadingState label="Opening…" />}>
+      <Suspense fallback={<div className="flex min-h-0 flex-1 bg-background" />}>
         <LazyChatView
           draftId={draftId}
           environmentId={draftSession.environmentId}

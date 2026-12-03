@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  displayAssetThumbnailUrl,
   resolveAssetUrl,
   resolveDisplayArtifactUrl,
   resolveDisplayAssetUrl,
@@ -105,6 +106,30 @@ describe("resolveAssetUrl", () => {
     expect(withAssetRevision("not a URL", "work-entry-2")).toBe("not a URL");
     expect(withAssetRevision("https://environment.example/preview.png", " ")).toBe(
       "https://environment.example/preview.png",
+    );
+  });
+});
+
+describe("displayAssetThumbnailUrl", () => {
+  it("asks the host for a smaller copy, inside the desktop proxy when there is one", () => {
+    expect(displayAssetThumbnailUrl("https://host.example/api/assets/t/a.png", "bubble")).toBe(
+      "https://host.example/api/assets/t/a.png?thumbnail=640",
+    );
+    const proxied = resolveDisplayAssetUrl(
+      "http://192.0.2.10:3773/",
+      "/api/assets/signed-token/a.png",
+      "sollacode://app/chat/environment/thread",
+    )!;
+    const sized = new URL(displayAssetThumbnailUrl(proxied, "wide"));
+    expect(sized.pathname).toBe("/__solla/remote-asset");
+    expect(sized.searchParams.get("url")).toBe(
+      "http://192.0.2.10:3773/api/assets/signed-token/a.png?thumbnail=1024",
+    );
+  });
+
+  it("leaves a local preview alone", () => {
+    expect(displayAssetThumbnailUrl("blob:http://localhost/1234", "bubble")).toBe(
+      "blob:http://localhost/1234",
     );
   });
 });

@@ -8,6 +8,7 @@ import { useThemeColor } from "../../lib/useThemeColor";
 import { useFontFamily } from "../../lib/useFontFamily";
 
 import { EnvironmentId } from "@t3tools/contracts";
+import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -24,6 +25,7 @@ import { AndroidScreenHeader } from "../../components/AndroidScreenHeader";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { NoSlopModal } from "./NoSlopModal";
 import { ComposerSurface } from "./ThreadComposer";
 
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -101,6 +103,7 @@ export function NewTaskDraftScreen(props: {
   const [isCancellingShareImport, setIsCancellingShareImport] = useState(false);
   const [cancelledIncomingShareId, setCancelledIncomingShareId] = useState<string | null>(null);
   const [isReturningToProjectPicker, setIsReturningToProjectPicker] = useState(false);
+  const [noSlopModalOpen, setNoSlopModalOpen] = useState(false);
   const [shareImportAttempt, setShareImportAttempt] = useState(0);
   const startedShareImportKeyRef = useRef<string | null>(null);
   const cancellingShareImportKeyRef = useRef<string | null>(null);
@@ -787,7 +790,7 @@ export function NewTaskDraftScreen(props: {
     [flow],
   );
 
-  async function handleStart(): Promise<void> {
+  async function handleStart(promptOverride?: string): Promise<void> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
     if (!selectedProject || !draftKey) {
@@ -802,16 +805,28 @@ export function NewTaskDraftScreen(props: {
     const startFromOrigin = draft.workspaceSelection?.startFromOrigin ?? flow.startFromOrigin;
     const runtimeMode = draft.runtimeMode ?? flow.runtimeMode;
     const interactionMode = draft.interactionMode ?? flow.interactionMode;
-    const initialMessageText = draft.text.trim();
+    const overrideText = promptOverride?.trim();
+    const rawInitialMessageText = overrideText || draft.text.trim();
 
     if (
       !modelSelection ||
-      initialMessageText.length === 0 ||
+      rawInitialMessageText.length === 0 ||
       flow.submitting ||
       (workspaceMode === "worktree" && !selectedBranchName)
     ) {
       return;
     }
+
+    const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawInitialMessageText);
+    if (noSlopFields === "") {
+      setNoSlopModalOpen(true);
+      return;
+    }
+    const initialMessageText = overrideText
+      ? overrideText
+      : noSlopFields !== null
+        ? noSlopRequestMessage(noSlopFields)
+        : rawInitialMessageText;
 
     const editingPendingTask = flow.editingPendingTask;
 
@@ -827,7 +842,7 @@ export function NewTaskDraftScreen(props: {
             createdAt: editingPendingTask.createdAt,
           }
         : makeTurnCommandMetadata();
-      const message = flow.buildPendingTaskMessage(metadata);
+      const message = flow.buildPendingTaskMessage(metadata, overrideText);
       if (!message) {
         return;
       }
@@ -1035,12 +1050,23 @@ export function NewTaskDraftScreen(props: {
     />
   );
 
+  const noSlopModal = (
+    <NoSlopModal
+      visible={noSlopModalOpen}
+      onClose={() => setNoSlopModalOpen(false)}
+      onSubmit={(prompt) => {
+        void handleStart(prompt);
+      }}
+    />
+  );
+
   if (isAndroid) {
     // The draft is a thread that doesn't exist yet, so it mirrors the thread
     // page: in-screen header, empty feed canvas above, and the same floating
     // composer chrome as ThreadComposer (collapsed pill → expanded card).
     return (
       <View className="flex-1 bg-screen">
+        {noSlopModal}
         <NativeStackScreenOptions options={{ headerShown: false }} />
         <AndroidScreenHeader title="New Thread" onBack={() => navigation.goBack()} />
 
@@ -1117,6 +1143,7 @@ export function NewTaskDraftScreen(props: {
 
   return (
     <View className="flex-1 bg-sheet">
+      {noSlopModal}
       <NativeStackScreenOptions options={{ title: selectedProject.title }} />
 
       <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">

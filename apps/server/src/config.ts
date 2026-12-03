@@ -59,6 +59,8 @@ export interface ServerDerivedPaths {
    * looking in entirely the wrong place.
    */
   readonly orchestratorWorkspaceDir: string;
+  /** Working directory backing "No project" quick chats. */
+  readonly quickChatWorkspaceDir: string;
 }
 
 export interface DeriveServerPathsOptions {
@@ -148,6 +150,7 @@ export const deriveServerPaths = Effect.fn(function* (
     serverRuntimeStatePath: join(stateDir, "server-runtime.json"),
     secretsDir: join(stateDir, "secrets"),
     orchestratorWorkspaceDir: join(stateDir, "orchestrator"),
+    quickChatWorkspaceDir: join(stateDir, "quick-chat"),
     agentsWorkspaceDir: join(stateDir, "agents"),
   };
 });
@@ -171,6 +174,7 @@ export const ensureServerDirectories = Effect.fn(function* (derivedPaths: Server
       fs.makeDirectory(path.dirname(derivedPaths.anonymousIdPath), { recursive: true }),
       fs.makeDirectory(path.dirname(derivedPaths.serverRuntimeStatePath), { recursive: true }),
       fs.makeDirectory(derivedPaths.orchestratorWorkspaceDir, { recursive: true }),
+      fs.makeDirectory(derivedPaths.quickChatWorkspaceDir, { recursive: true }),
       fs.makeDirectory(derivedPaths.agentsWorkspaceDir, { recursive: true }),
     ],
     { concurrency: "unbounded" },

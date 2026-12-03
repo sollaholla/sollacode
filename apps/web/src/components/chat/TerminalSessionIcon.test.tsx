@@ -14,6 +14,10 @@ describe("TerminalSessionIcon", () => {
     const idle = renderToStaticMarkup(<TerminalSessionIcon working={false} />);
     expect(idle).not.toContain("data-terminal-working");
     expect(idle).not.toContain("bg-sky-500");
+    expect(idle).toContain('stroke-width="1.5"');
+
+    const custom = renderToStaticMarkup(<TerminalSessionIcon working={false} strokeWidth={1.75} />);
+    expect(custom).toContain('stroke-width="1.75"');
   });
 
   it("uses the provider glyph when a CLI is running", () => {

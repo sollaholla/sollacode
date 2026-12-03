@@ -1,3 +1,4 @@
+import { AGENT_MODE_RULES } from "@t3tools/shared/agentMode";
 import * as NodeAssert from "node:assert/strict";
 
 import { it } from "@effect/vitest";
@@ -10,6 +11,10 @@ import * as CodexRpc from "effect-codex-app-server/rpc";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
+import {
+  SYSTEM_PROMPT_MEMORY_POLICY,
+  WORKSPACE_STORAGE_POLICY,
+} from "../workspaceStoragePolicy.ts";
 import {
   buildCodexDeveloperInstructions,
   CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
@@ -212,6 +217,36 @@ describe("buildTurnStartParams", () => {
     NodeAssert.ok(settings?.developer_instructions?.includes(`as ${DEFAULT_MODEL} with high`));
   });
 
+  it.effect("carries the agent context in developer instructions, not the prompt", () =>
+    Effect.gen(function* () {
+      const agentContext = "<solla_vm_agent_context>Scout</solla_vm_agent_context>";
+      const params = yield* buildTurnStartParams({
+        threadId: "provider-thread-1",
+        runtimeMode: "full-access",
+        prompt: "Go",
+        interactionMode: "agent",
+        agentContext,
+      });
+      const instructions = params.collaborationMode?.settings?.developer_instructions ?? "";
+      NodeAssert.ok(instructions.includes(agentContext));
+      NodeAssert.ok(instructions.includes(AGENT_MODE_RULES));
+      NodeAssert.deepStrictEqual(params.input, [{ type: "text", text: "Go" }]);
+    }),
+  );
+
+  it.effect("puts the agent context on the prompt when the turn states no mode", () =>
+    Effect.gen(function* () {
+      const params = yield* buildTurnStartParams({
+        threadId: "provider-thread-1",
+        runtimeMode: "full-access",
+        prompt: "Go",
+        agentContext: "<ctx/>",
+      });
+      NodeAssert.equal(params.collaborationMode, undefined);
+      NodeAssert.deepStrictEqual(params.input, [{ type: "text", text: "<ctx/>\n\nGo" }]);
+    }),
+  );
+
   it.effect("routes approvals to the auto reviewer in auto mode", () =>
     Effect.gen(function* () {
       const params = yield* buildTurnStartParams({
@@ -322,6 +357,8 @@ describe("T3 browser developer instructions", () => {
       NodeAssert.match(instructions, /selection-required/);
       NodeAssert.match(instructions, /preview_close/);
       NodeAssert.ok(instructions.includes(T3_BROWSER_CONTROL_POLICY));
+      NodeAssert.ok(instructions.includes(WORKSPACE_STORAGE_POLICY));
+      NodeAssert.ok(instructions.includes(SYSTEM_PROMPT_MEMORY_POLICY));
     }
   });
 });

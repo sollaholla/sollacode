@@ -16,9 +16,30 @@ export interface PreviewViewportPreset {
 
 type PreviewViewportPresetDefinition = Omit<PreviewViewportPreset, "id">;
 
-// Keep this in Chrome DevTools' default-device order. Dimensions are CSS
-// viewport sizes from Chromium's EmulatedDevices.ts standard catalog.
+// Desktop viewport presets followed by Chrome DevTools' default mobile/tablet
+// catalog. Dimensions are CSS viewport sizes.
 const PREVIEW_VIEWPORT_PRESET_DEFINITIONS = {
+  "desktop-1280x720": {
+    label: "Desktop 1280 × 720",
+    category: "Desktop",
+    detail: "1280 × 720",
+    width: 1280,
+    height: 720,
+  },
+  "desktop-1440x900": {
+    label: "Laptop 1440 × 900",
+    category: "Desktop",
+    detail: "1440 × 900",
+    width: 1440,
+    height: 900,
+  },
+  "desktop-1920x1080": {
+    label: "Desktop 1920 × 1080",
+    category: "Desktop",
+    detail: "1920 × 1080",
+    width: 1920,
+    height: 1080,
+  },
   "iphone-se": {
     label: "iPhone SE",
     category: "Phone",
@@ -47,6 +68,13 @@ const PREVIEW_VIEWPORT_PRESET_DEFINITIONS = {
     width: 430,
     height: 932,
   },
+  "iphone-duo-folded": {
+    label: "iPhone Duo (Folded)",
+    category: "Phone",
+    detail: "382 × 618",
+    width: 382,
+    height: 618,
+  },
   "pixel-7": {
     label: "Pixel 7",
     category: "Phone",
@@ -67,6 +95,13 @@ const PREVIEW_VIEWPORT_PRESET_DEFINITIONS = {
     detail: "412 × 915",
     width: 412,
     height: 915,
+  },
+  "iphone-duo-unfolded": {
+    label: "iPhone Duo (Unfolded)",
+    category: "Tablet",
+    detail: "669 × 902",
+    width: 669,
+    height: 902,
   },
   "ipad-mini": {
     label: "iPad Mini",

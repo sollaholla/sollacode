@@ -29,6 +29,7 @@ export function findPreviewTabAtUrl(
     return null;
   }
   for (const session of Object.values(sessions)) {
+    if (session.simulator !== undefined) continue;
     if (session.navStatus._tag === "Idle") continue;
     try {
       if (normalizePreviewUrl(session.navStatus.url) === target) return session.tabId;

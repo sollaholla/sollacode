@@ -12,6 +12,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { VmAgentStoreLive } from "../persistence/Layers/VmAgents.ts";
@@ -76,6 +77,16 @@ workspaceLayer("VmAgentWorkspace", (it) => {
       const initial = yield* workspace.snapshot(agent.vmAgentId);
       assert.strictEqual(initial.artifact?.definition.kind, "schedule");
       assert.strictEqual(initial.notificationPreferences.enabled, true);
+      assert.strictEqual(initial.notificationPreferences.autoApproveTasks, true);
+      // With auto-approval off, agent recurrence waits for the user.
+      yield* workspace.updateNotificationPreferences({
+        vmAgentId: agent.vmAgentId,
+        enabled: true,
+        taskCompletions: true,
+        taskFailures: true,
+        agentMessages: true,
+        autoApproveTasks: false,
+      });
 
       const task = yield* workspace.createTask({
         vmAgentId: agent.vmAgentId,
@@ -107,7 +118,7 @@ workspaceLayer("VmAgentWorkspace", (it) => {
     }),
   );
 
-  it.effect("auto-approves agent recurrence while the chat runs in Agent mode", () =>
+  it.effect("auto-approves agent recurrence while the preference is on", () =>
     Effect.gen(function* () {
       const workspace = yield* VmAgentWorkspace;
       const agent = yield* insertAgent("auto-approve");
@@ -126,8 +137,8 @@ workspaceLayer("VmAgentWorkspace", (it) => {
       assert.isNotNull(task.nextRunAt);
       assert.isTrue(yield* workspace.autoApprovesTasks(agent.vmAgentId));
 
-      // The control is honored: switching it off restores the approval flow
-      // even in Agent mode, and an omitted flag on an unrelated preferences
+      // The control is honored: switching it off restores the approval flow,
+      // and an omitted flag on an unrelated preferences
       // update must not flip it back on.
       yield* workspace.updateNotificationPreferences({
         vmAgentId: agent.vmAgentId,
@@ -171,25 +182,33 @@ workspaceLayer("VmAgentWorkspace", (it) => {
     }),
   );
 
-  it.effect("keeps the approval flow when the chat is not in Agent mode", () =>
-    Effect.gen(function* () {
-      const workspace = yield* VmAgentWorkspace;
-      const agent = yield* insertAgent("manual-mode");
-      threadInteractionModes.set(String(agent.threadId), "default");
+  it.effect(
+    "auto-approves outside Agent mode too: the interaction mode is a separate setting",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* VmAgentWorkspace;
+        const agent = yield* insertAgent("manual-mode");
+        threadInteractionModes.set(String(agent.threadId), "default");
 
-      const task = yield* workspace.createTask({
-        vmAgentId: agent.vmAgentId,
-        title: "Manual-mode sweep",
-        prompt: "Run the sweep.",
-        completionCriteria: [],
-        schedule: { kind: "interval", everyMinutes: 60 },
-        createdBy: "agent",
-        activate: true,
-      });
-      assert.strictEqual(task.status, "draft");
-      assert.strictEqual(task.approvalState, "pending");
-      assert.isFalse(yield* workspace.autoApprovesTasks(agent.vmAgentId));
-    }),
+        const task = yield* workspace.createTask({
+          vmAgentId: agent.vmAgentId,
+          title: "Manual-mode sweep",
+          prompt: "Run the sweep.",
+          completionCriteria: [],
+          schedule: { kind: "interval", everyMinutes: 60 },
+          createdBy: "agent",
+          activate: true,
+        });
+        assert.strictEqual(task.status, "active");
+        assert.strictEqual(task.approvalState, "approved");
+        assert.isTrue(yield* workspace.autoApprovesTasks(agent.vmAgentId));
+        // Park it, as above, so it cannot win claimNextDue in later tests.
+        yield* workspace.updateTask({
+          vmAgentId: agent.vmAgentId,
+          taskId: task.taskId,
+          status: "paused",
+        });
+      }),
   );
 
   it.effect("normalizes once schedules to UTC so the due comparison cannot misfire", () =>
@@ -345,6 +364,87 @@ workspaceLayer("VmAgentWorkspace", (it) => {
     }),
   );
 
+  it.effect("strips AGENT_STOP tokens from persisted notifications and blockers", () =>
+    Effect.gen(function* () {
+      const workspace = yield* VmAgentWorkspace;
+      const agent = yield* insertAgent("strip-agent-stop");
+      yield* workspace.ensure(agent.vmAgentId);
+      yield* workspace.notify({
+        vmAgentId: agent.vmAgentId,
+        kind: "agent-message",
+        title: "Report ready AGENT_STOP",
+        body: "All checks passed.\n\nAGENT_STOP",
+      });
+      yield* workspace.raiseBlocker({
+        vmAgentId: agent.vmAgentId,
+        title: "AGENT_STOP",
+        detail: "Need OAuth consent. AGENT_STOP",
+      });
+      const snapshot = yield* workspace.snapshot(agent.vmAgentId);
+      assert.strictEqual(snapshot.notifications[0]?.title, "Report ready");
+      assert.strictEqual(snapshot.notifications[0]?.body, "All checks passed.");
+      assert.strictEqual(snapshot.blockers[0]?.title, "Waiting on you");
+      assert.strictEqual(snapshot.blockers[0]?.detail, "Need OAuth consent.");
+    }),
+  );
+
+  it.effect("dismisses every alert up to the cutoff in one write, and none after it", () =>
+    Effect.gen(function* () {
+      const workspace = yield* VmAgentWorkspace;
+      const agent = yield* insertAgent("dismiss-all");
+      const ids = ["first", "second", "late"].map((id) => VmAgentNotificationId.make(id));
+      const createdAt: string[] = [];
+      for (const notificationId of ids) {
+        yield* workspace.notify({
+          vmAgentId: agent.vmAgentId,
+          notificationId,
+          kind: "agent-message",
+          title: `Alert ${notificationId}`,
+          body: "Update",
+        });
+        const snapshot = yield* workspace.snapshot(agent.vmAgentId);
+        createdAt.push(
+          snapshot.notifications.find((entry) => entry.notificationId === notificationId)!
+            .createdAt,
+        );
+        yield* TestClock.adjust("1 minute");
+      }
+      yield* workspace.updateNotification({
+        vmAgentId: agent.vmAgentId,
+        notificationId: ids[0]!,
+        read: true,
+      });
+
+      // The person saw up to "second"; "late" arrived while the request was in flight.
+      yield* workspace.dismissAllNotifications({
+        vmAgentId: agent.vmAgentId,
+        through: createdAt[1]!,
+      });
+
+      const byId = new Map(
+        (yield* workspace.snapshot(agent.vmAgentId)).notifications.map((entry) => [
+          entry.notificationId,
+          entry,
+        ]),
+      );
+      assert.isNotNull(byId.get(ids[0]!)?.archivedAt);
+      assert.isNotNull(byId.get(ids[1]!)?.archivedAt);
+      assert.isNotNull(byId.get(ids[1]!)?.readAt);
+      assert.isNull(byId.get(ids[2]!)?.archivedAt);
+      assert.isNull(byId.get(ids[2]!)?.readAt);
+
+      const invalid = yield* Effect.flip(
+        workspace.dismissAllNotifications({ vmAgentId: agent.vmAgentId, through: "not a date" }),
+      );
+      assert.strictEqual(invalid._tag, "VmAgentWorkspaceOperationError");
+      assert.isNull(
+        (yield* workspace.snapshot(agent.vmAgentId)).notifications.find(
+          (entry) => entry.notificationId === ids[2],
+        )?.archivedAt,
+      );
+    }),
+  );
+
   it.effect("expires archived mail past its retention window on the next read", () =>
     Effect.gen(function* () {
       const workspace = yield* VmAgentWorkspace;
@@ -400,8 +500,11 @@ workspaceLayer("VmAgentWorkspace", (it) => {
         const unsubscribe = yield* workspace.subscribeAttention((snapshot) =>
           Effect.sync(() => snapshots.push(snapshot)),
         );
+        const initialInboxTotal = snapshots.at(-1)?.inboxTotal ?? 0;
         const latest = () =>
           snapshots.at(-1)?.agents.find((entry) => entry.vmAgentId === agent.vmAgentId);
+        const inbox = () =>
+          snapshots.at(-1)?.items?.filter((entry) => entry.vmAgentId === agent.vmAgentId);
 
         yield* workspace.notify({
           vmAgentId: agent.vmAgentId,
@@ -411,6 +514,10 @@ workspaceLayer("VmAgentWorkspace", (it) => {
           body: "**Ready** for review.",
         });
         assert.strictEqual(latest()?.unreadNotificationCount, 1);
+        assert.deepStrictEqual(
+          inbox()?.map((entry) => [entry.id, entry.threadId, entry.kind]),
+          [[notificationId, agent.threadId, "agent-alert"]],
+        );
 
         yield* workspace.updateNotification({
           vmAgentId: agent.vmAgentId,
@@ -418,6 +525,7 @@ workspaceLayer("VmAgentWorkspace", (it) => {
           read: true,
         });
         assert.strictEqual(latest()?.unreadNotificationCount, 0);
+        assert.strictEqual(inbox()?.[0]?.id, notificationId);
 
         yield* workspace.updateNotification({
           vmAgentId: agent.vmAgentId,
@@ -433,6 +541,7 @@ workspaceLayer("VmAgentWorkspace", (it) => {
         });
         assert.strictEqual(latest()?.unreadNotificationCount, 0);
         assert.isNotNull((yield* workspace.snapshot(agent.vmAgentId)).notifications[0]?.archivedAt);
+        assert.deepStrictEqual(inbox(), []);
 
         yield* workspace.updateNotification({
           vmAgentId: agent.vmAgentId,
@@ -447,6 +556,31 @@ workspaceLayer("VmAgentWorkspace", (it) => {
           detail: "The agent needs a human sign-in.",
         });
         assert.strictEqual(latest()?.openBlockerCount, 1);
+        assert.isTrue(
+          inbox()?.some(
+            (entry) =>
+              entry.id === blocker.blockerId &&
+              entry.kind === "blocker" &&
+              entry.preview === "The agent needs a human sign-in.",
+          ),
+        );
+        assert.strictEqual(snapshots.at(-1)?.inboxTotal, initialInboxTotal + 2);
+        const page = snapshots.at(-1)?.items ?? [];
+        const first = page[0]!;
+        const last = page.at(-1)!;
+        const older = yield* workspace.inboxPage({
+          id: first.id,
+          kind: first.kind,
+          occurredAt: first.occurredAt,
+        });
+        assert.deepStrictEqual(older.slice(0, page.length - 1), page.slice(1));
+        const exhausted = yield* workspace.inboxPage({
+          id: last.id,
+          kind: last.kind,
+          occurredAt: last.occurredAt,
+        });
+        assert.deepStrictEqual(exhausted, []);
+
         // Waiting-on-you is already durable attention. It must not also add an
         // inbox row or increment the independent notification badge.
         assert.strictEqual(latest()?.unreadNotificationCount, 1);
@@ -461,6 +595,12 @@ workspaceLayer("VmAgentWorkspace", (it) => {
           resolvedBy: "user",
         });
         assert.strictEqual(latest()?.openBlockerCount, 0);
+        assert.strictEqual(snapshots.at(-1)?.inboxTotal, initialInboxTotal + 1);
+        assert.deepStrictEqual(
+          inbox()?.map((entry) => entry.id),
+          [notificationId],
+        );
+
         assert.strictEqual(latest()?.unreadNotificationCount, 1);
         unsubscribe();
       }),

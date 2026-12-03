@@ -1,0 +1,6 @@
+// Copy to Local.xcconfig and fill in. Local.xcconfig is not committed.
+DEVELOPMENT_TEAM = ABCDE12345
+SPARK_BUNDLE_ID = com.example.spark
+// A paid Apple developer team can send notifications:
+// SPARK_ENTITLEMENTS = Spark/SparkPush.entitlements
+// SPARK_PUSH = YES

@@ -1,0 +1,746 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ScopedThreadRef, VcsStatusResult } from "@t3tools/contracts";
+import {
+  Bug,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  FolderOpen,
+  FolderTree,
+  GitBranch,
+  History,
+  ListTree,
+  RotateCcw,
+  Search,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
+import FileBrowserPanel from "~/components/files/FileBrowserPanel";
+import { Button } from "~/components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { cn } from "~/lib/utils";
+import { useProjectContentSearch } from "~/state/queries";
+
+import type { CodeSidebarView } from "./codeIdeStore";
+import type { CodeDocumentSymbol } from "./codeSymbols";
+
+export interface CodeIdeSidebarProps {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly projectName: string;
+  readonly isExternalRoot?: boolean;
+  readonly threadRef: ScopedThreadRef;
+  readonly theme: "light" | "dark";
+  readonly openTabs: ReadonlyArray<string>;
+  readonly activeTabPath: string | null;
+  readonly dirtyPaths: ReadonlySet<string>;
+  readonly sidebarOpen: boolean;
+  readonly sidebarView: CodeSidebarView;
+  readonly sidebarWidth: number;
+  readonly symbols: ReadonlyArray<CodeDocumentSymbol>;
+  readonly vcsStatus: VcsStatusResult | null;
+  readonly gitHistorySlot?: ReactNode;
+  readonly debugSlot?: ReactNode;
+  readonly breakpointCount?: number;
+  readonly problemCount?: number;
+  readonly onToggleSidebarView: (view: CodeSidebarView) => void;
+  readonly onSidebarWidthChange: (width: number) => void;
+  readonly onOpenFile: (relativePath: string, reveal?: { line?: number; column?: number }) => void;
+  readonly onCloseTab: (relativePath: string) => void;
+  readonly onOpenExternalFolder?: () => void;
+  readonly onResetExternalFolder?: () => void;
+  readonly onBeforeRenamePath?: (relativePath: string) => Promise<boolean>;
+  readonly onAfterCreatePath?: (relativePath: string) => void;
+  readonly onAfterRenamePaths?: (fromRelativePath: string, toRelativePath: string) => void;
+  readonly onAfterDeletePath?: (relativePath: string) => void;
+}
+
+const ACTIVITY_ITEMS: ReadonlyArray<{
+  readonly id: CodeSidebarView;
+  readonly label: string;
+  readonly icon: typeof FolderTree;
+}> = [
+  { id: "explorer", label: "Explorer", icon: FolderTree },
+  { id: "search", label: "Search in Files", icon: Search },
+  { id: "git", label: "Git & Revision History", icon: History },
+  { id: "outline", label: "Outline", icon: ListTree },
+  { id: "debug", label: "Run & Debug", icon: Bug },
+];
+
+function basename(pathValue: string): string {
+  const slash = pathValue.lastIndexOf("/");
+  return slash >= 0 ? pathValue.slice(slash + 1) : pathValue;
+}
+
+export function WorkspaceSearchPane({
+  environmentId,
+  cwd,
+  theme,
+  compactMobile = false,
+  onOpenFile,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly theme: "light" | "dark";
+  readonly compactMobile?: boolean;
+  readonly onOpenFile: (relativePath: string, reveal?: { line?: number; column?: number }) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
+  const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(() => new Set());
+
+  const search = useProjectContentSearch({
+    environmentId,
+    cwd,
+    query,
+    caseSensitive,
+    wholeWord,
+    useRegex,
+  });
+
+  const groupedMatches = useMemo(() => {
+    const groups = new Map<string, Array<(typeof search.matches)[number]>>();
+    for (const match of search.matches) {
+      const list = groups.get(match.path);
+      if (list) list.push(match);
+      else groups.set(match.path, [match]);
+    }
+    return Array.from(groups.entries());
+  }, [search.matches]);
+
+  const toggleGroup = (path: string) => {
+    setCollapsedFiles((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-code-search-pane>
+      <div
+        className={cn(
+          "flex flex-col border-b border-border",
+          compactMobile ? "gap-2 p-3" : "gap-1.5 p-2",
+        )}
+      >
+        <div
+          className={cn(
+            "flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 focus-within:border-primary/60",
+            compactMobile ? "min-h-10 py-1.5" : "py-1",
+          )}
+        >
+          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search across workspace…"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-label="Search workspace contents"
+            className={cn(
+              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
+              compactMobile ? "text-base" : "text-xs",
+            )}
+          />
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCaseSensitive((v) => !v)}
+            className={cn(
+              "rounded font-mono transition-colors",
+              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              caseSensitive
+                ? "bg-[var(--gold-tint)] text-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+            title="Match Case"
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            onClick={() => setWholeWord((v) => !v)}
+            className={cn(
+              "rounded font-mono transition-colors",
+              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              wholeWord
+                ? "bg-[var(--gold-tint)] text-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+            title="Match Whole Word"
+          >
+            \b
+          </button>
+          <button
+            type="button"
+            onClick={() => setUseRegex((v) => !v)}
+            className={cn(
+              "rounded font-mono transition-colors",
+              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              useRegex
+                ? "bg-[var(--gold-tint)] text-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+            title="Use Regular Expression"
+          >
+            .*
+          </button>
+          {search.hasQuery ? (
+            <span className="ml-auto text-[11px] text-muted-foreground">
+              {search.isPending
+                ? "Searching…"
+                : `${search.matches.length}${search.truncated ? "+" : ""} results`}
+            </span>
+          ) : null}
+        </div>
+        {search.invalidRegex ? (
+          <div className="text-[11px] text-amber-500">Invalid regex; showing literal matches.</div>
+        ) : null}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {!search.hasQuery ? (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+            Type to search text across all files in this workspace.
+          </div>
+        ) : search.error ? (
+          <div className="px-3 py-4 text-xs text-destructive">{search.error}</div>
+        ) : !search.isPending && groupedMatches.length === 0 ? (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+            No matches found.
+          </div>
+        ) : (
+          groupedMatches.map(([filePath, fileMatches]) => {
+            const collapsed = collapsedFiles.has(filePath);
+            return (
+              <div key={filePath} className="mb-1">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(filePath)}
+                  className={cn(
+                    "flex w-full items-center gap-1.5 px-2.5 text-left hover:bg-accent/60",
+                    compactMobile ? "min-h-10 py-2 text-sm" : "py-1 text-xs",
+                  )}
+                >
+                  {collapsed ? (
+                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <PierreEntryIcon
+                    pathValue={filePath}
+                    kind="file"
+                    theme={theme}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span className="truncate font-medium text-foreground">{basename(filePath)}</span>
+                  <span className="ml-auto shrink-0 rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground">
+                    {fileMatches.length}
+                  </span>
+                </button>
+                {!collapsed ? (
+                  <div className={compactMobile ? "pl-3" : "pl-4"}>
+                    {fileMatches.map((match) => {
+                      const firstColumn = (match.matchRanges[0]?.start ?? 0) + 1;
+                      return (
+                        <button
+                          key={`${match.path}:${match.lineNumber}:${firstColumn}`}
+                          type="button"
+                          onClick={() =>
+                            onOpenFile(match.path, {
+                              line: match.lineNumber,
+                              column: firstColumn,
+                            })
+                          }
+                          className={cn(
+                            "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                            compactMobile ? "min-h-10 py-2 text-xs" : "py-0.5 text-[11px]",
+                          )}
+                        >
+                          <span className="w-8 shrink-0 text-right text-[10.5px] opacity-60">
+                            {match.lineNumber}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {match.lineContent.trim()}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function OutlinePane({
+  activeTabPath,
+  symbols,
+  compactMobile = false,
+  onJumpToLine,
+}: {
+  readonly activeTabPath: string | null;
+  readonly symbols: ReadonlyArray<CodeDocumentSymbol>;
+  readonly compactMobile?: boolean;
+  readonly onJumpToLine: (line: number) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const filtered = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return symbols;
+    return symbols.filter((sym) => sym.name.toLowerCase().includes(needle));
+  }, [filter, symbols]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-code-outline-pane>
+      <div className={cn("border-b border-border", compactMobile ? "p-3" : "p-2")}>
+        <input
+          type="search"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          placeholder="Filter symbols…"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          className={cn(
+            "w-full rounded-md border border-border bg-card px-2.5 text-foreground outline-none focus:border-primary/60",
+            compactMobile ? "h-10 text-base" : "h-7 text-xs",
+          )}
+        />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+        {!activeTabPath ? (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+            Open a file to browse its symbols.
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+            No symbols detected in {basename(activeTabPath)}.
+          </div>
+        ) : (
+          filtered.map((sym) => (
+            <button
+              key={`${sym.kind}:${sym.name}:${sym.line}`}
+              type="button"
+              onClick={() => onJumpToLine(sym.line)}
+              className={cn(
+                "flex w-full items-center gap-2 px-3 text-left hover:bg-accent/60",
+                compactMobile ? "min-h-11 py-2 text-sm" : "py-1 text-xs",
+              )}
+            >
+              <span className="w-11 shrink-0 rounded bg-muted/80 px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground">
+                {sym.kind.slice(0, 4)}
+              </span>
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate font-mono text-foreground",
+                  compactMobile ? "text-xs" : "text-[11.5px]",
+                )}
+              >
+                {sym.name}
+              </span>
+              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                {sym.line}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function CodeIdeSidebar({
+  environmentId,
+  cwd,
+  projectName,
+  isExternalRoot = false,
+  threadRef,
+  theme,
+  openTabs,
+  activeTabPath,
+  dirtyPaths,
+  sidebarOpen,
+  sidebarView,
+  sidebarWidth,
+  symbols,
+  vcsStatus,
+  gitHistorySlot,
+  debugSlot,
+  breakpointCount = 0,
+  onToggleSidebarView,
+  onSidebarWidthChange,
+  onOpenFile,
+  onCloseTab,
+  onOpenExternalFolder,
+  onResetExternalFolder,
+  onBeforeRenamePath,
+  onAfterCreatePath,
+  onAfterRenamePaths,
+  onAfterDeletePath,
+}: CodeIdeSidebarProps) {
+  const [openEditorsExpanded, setOpenEditorsExpanded] = useState(true);
+  const [changedFilesExpanded, setChangedFilesExpanded] = useState(true);
+  const [revealCounter, setRevealCounter] = useState(0);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  const changedFiles = vcsStatus?.workingTree.files ?? [];
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizeCleanupRef.current?.();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (moveEvent: PointerEvent) => {
+      onSidebarWidthChange(startWidth + (moveEvent.clientX - startX));
+    };
+    const cleanup = () => {
+      document.body.style.removeProperty("cursor");
+      document.body.style.removeProperty("user-select");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+    };
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
+  return (
+    <div className="flex min-h-0 shrink-0" data-code-ide-sidebar>
+      {/* VS Code-style slim Activity Rail */}
+      <div
+        className="flex w-9 shrink-0 flex-col items-center gap-1 border-r border-border bg-card/40 py-1.5"
+        role="tablist"
+        aria-label="Code IDE views"
+      >
+        {ACTIVITY_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = sidebarOpen && sidebarView === item.id;
+          const badge =
+            item.id === "git" && changedFiles.length > 0
+              ? changedFiles.length
+              : item.id === "debug" && breakpointCount > 0
+                ? breakpointCount
+                : null;
+          return (
+            <Tooltip key={item.id}>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-label={item.label}
+                    onClick={() => onToggleSidebarView(item.id)}
+                    className={cn(
+                      "relative flex size-7 items-center justify-center rounded-md transition-colors",
+                      active
+                        ? "bg-[var(--gold-tint)] text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                    )}
+                  >
+                    {active ? (
+                      <span
+                        aria-hidden
+                        className="absolute inset-y-1 -left-1 w-0.5 rounded-r bg-[var(--gold-500)]"
+                      />
+                    ) : null}
+                    <Icon className="size-4" />
+                    {badge !== null ? (
+                      <span className="absolute -right-0.5 -bottom-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 font-mono text-[9px] font-semibold text-primary-foreground">
+                        {badge > 99 ? "99" : badge}
+                      </span>
+                    ) : null}
+                  </button>
+                }
+              />
+              <TooltipPopup side="right">{item.label}</TooltipPopup>
+            </Tooltip>
+          );
+        })}
+      </div>
+
+      {/* Collapsible & resizable sidebar pane */}
+      {sidebarOpen ? (
+        <div
+          className="relative flex min-h-0 shrink-0 flex-col border-r border-border bg-background"
+          style={{ width: `${sidebarWidth}px` }}
+        >
+          <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+            <span className="truncate">
+              {ACTIVITY_ITEMS.find((item) => item.id === sidebarView)?.label}
+            </span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {sidebarView === "explorer" && onOpenExternalFolder ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant={isExternalRoot ? "secondary" : "ghost"}
+                        aria-label="Choose external folder for this thread"
+                        onClick={onOpenExternalFolder}
+                      />
+                    }
+                  >
+                    <FolderOpen className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipPopup>Open external folder for this thread…</TooltipPopup>
+                </Tooltip>
+              ) : null}
+              {sidebarView === "explorer" && activeTabPath ? (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  title="Reveal active file in explorer"
+                  aria-label="Reveal active file in explorer"
+                  onClick={() => setRevealCounter((c) => c + 1)}
+                >
+                  <FileCode2 className="size-3.5" />
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {sidebarView === "explorer" ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {isExternalRoot ? (
+                <div
+                  className="flex shrink-0 items-center gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px]"
+                  title={cwd}
+                  data-code-external-root-banner
+                >
+                  <FolderOpen className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <button
+                    type="button"
+                    onClick={onOpenExternalFolder}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="truncate font-medium text-foreground">{projectName}</div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      {cwd}
+                    </div>
+                  </button>
+                  {onResetExternalFolder ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label="Reset to project folder"
+                            onClick={onResetExternalFolder}
+                          />
+                        }
+                      >
+                        <RotateCcw className="size-3" />
+                      </TooltipTrigger>
+                      <TooltipPopup>Reset to project folder</TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                </div>
+              ) : null}
+              {openTabs.length > 0 ? (
+                <div className="shrink-0 border-b border-border">
+                  <button
+                    type="button"
+                    onClick={() => setOpenEditorsExpanded((v) => !v)}
+                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                  >
+                    {openEditorsExpanded ? (
+                      <ChevronDown className="size-3" />
+                    ) : (
+                      <ChevronRight className="size-3" />
+                    )}
+                    <span>Open Editors</span>
+                    <span className="ml-auto font-mono text-[10px] opacity-70">
+                      {openTabs.length}
+                    </span>
+                  </button>
+                  {openEditorsExpanded ? (
+                    <div className="max-h-32 overflow-y-auto pb-1">
+                      {openTabs.map((tabPath) => {
+                        const isActive = tabPath === activeTabPath;
+                        const isDirty = dirtyPaths.has(tabPath);
+                        return (
+                          <div
+                            key={tabPath}
+                            className={cn(
+                              "group flex items-center gap-1.5 px-2.5 py-0.5 text-xs",
+                              isActive
+                                ? "bg-[var(--gold-tint)] text-foreground"
+                                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onOpenFile(tabPath)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                            >
+                              <PierreEntryIcon
+                                pathValue={tabPath}
+                                kind="file"
+                                theme={theme}
+                                className="size-3.5 shrink-0"
+                              />
+                              <span className="truncate">{basename(tabPath)}</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Close ${basename(tabPath)}`}
+                              onClick={() => onCloseTab(tabPath)}
+                              className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-foreground/10"
+                            >
+                              {isDirty ? (
+                                <>
+                                  <span className="size-1.5 rounded-full bg-amber-500 group-hover:hidden pointer-coarse:hidden" />
+                                  <X className="hidden size-3 group-hover:block pointer-coarse:block" />
+                                </>
+                              ) : (
+                                <X className="size-3 opacity-60 group-hover:opacity-100" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {changedFiles.length > 0 ? (
+                <div className="shrink-0 border-b border-border">
+                  <button
+                    type="button"
+                    onClick={() => setChangedFilesExpanded((v) => !v)}
+                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                  >
+                    {changedFilesExpanded ? (
+                      <ChevronDown className="size-3" />
+                    ) : (
+                      <ChevronRight className="size-3" />
+                    )}
+                    <GitBranch className="size-3" />
+                    <span>Changed</span>
+                    <span className="ml-auto font-mono text-[10px] opacity-70">
+                      {changedFiles.length}
+                    </span>
+                  </button>
+                  {changedFilesExpanded ? (
+                    <div className="max-h-32 overflow-y-auto pb-1">
+                      {changedFiles.slice(0, 50).map((file) => (
+                        <button
+                          key={file.path}
+                          type="button"
+                          onClick={() => onOpenFile(file.path)}
+                          className={cn(
+                            "flex w-full items-center gap-1.5 px-2.5 py-0.5 text-left text-xs hover:bg-accent/50",
+                            file.path === activeTabPath
+                              ? "bg-[var(--gold-tint)] text-foreground"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                          title={file.path}
+                        >
+                          <PierreEntryIcon
+                            pathValue={file.path}
+                            kind="file"
+                            theme={theme}
+                            className="size-3.5 shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 truncate">{basename(file.path)}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-amber-500">
+                            {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <FileBrowserPanel
+                  key={`${scopedThreadKey(threadRef)}:${cwd}`}
+                  environmentId={environmentId}
+                  cwd={cwd}
+                  projectName={projectName}
+                  threadRef={threadRef}
+                  isExternalRoot={isExternalRoot}
+                  selectedPath={activeTabPath}
+                  selectedPathRevealId={revealCounter}
+                  onOpenFile={(path) => onOpenFile(path)}
+                  {...(onBeforeRenamePath ? { onBeforeRenamePath } : {})}
+                  {...(onAfterCreatePath ? { onAfterCreatePath } : {})}
+                  {...(onAfterRenamePaths ? { onAfterRenamePaths } : {})}
+                  {...(onAfterDeletePath ? { onAfterDeletePath } : {})}
+                />
+              </div>
+            </div>
+          ) : sidebarView === "search" ? (
+            <WorkspaceSearchPane
+              environmentId={environmentId}
+              cwd={cwd}
+              theme={theme}
+              onOpenFile={onOpenFile}
+            />
+          ) : sidebarView === "outline" ? (
+            <OutlinePane
+              activeTabPath={activeTabPath}
+              symbols={symbols}
+              onJumpToLine={(line) => {
+                if (activeTabPath) onOpenFile(activeTabPath, { line });
+              }}
+            />
+          ) : sidebarView === "git" ? (
+            (gitHistorySlot ?? (
+              <div className="p-3 text-xs text-muted-foreground">
+                Git author blame & revision history load here.
+              </div>
+            ))
+          ) : (
+            (debugSlot ?? (
+              <div className="p-3 text-xs text-muted-foreground">
+                Run & Debug controls and breakpoints load here.
+              </div>
+            ))
+          )}
+
+          {/* Resize drag handle */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onPointerDown={startResize}
+            className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-primary/20"
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}

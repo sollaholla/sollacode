@@ -9,6 +9,7 @@ import {
   CircleHelpIcon,
   HardDriveIcon,
   LockKeyholeIcon,
+  MessageSquareTextIcon,
   MicIcon,
   MonitorUpIcon,
   MousePointer2Icon,
@@ -58,6 +59,13 @@ const PERMISSION_COPY: Readonly<Record<DesktopPermissionId, PermissionCopy>> = {
       "Lets a remote device send pointer and keyboard input after you approve remote control.",
     recommended: false,
     icon: MousePointer2Icon,
+  },
+  "messages-automation": {
+    title: "Messages",
+    description:
+      "Lets the agents you authorize in Settings › Messages (Mac) send texts for you. macOS lists it under Automation › Solla Code › Messages.",
+    recommended: false,
+    icon: MessageSquareTextIcon,
   },
 };
 
@@ -236,6 +244,12 @@ function PermissionCard({
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               Already enabled in System Settings? Remove the old Solla Code entry, add the current
               app again, then restart. Local rebuilds can otherwise leave a stale grant behind.
+            </p>
+          ) : null}
+          {permission.id === "messages-automation" && permission.status === "denied" ? (
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              Turn on Messages under Solla Code in Automation. A permission prompt nobody answered
+              is saved as denied, too.
             </p>
           ) : null}
           {(permission.id === "screen-recording" || permission.id === "accessibility") &&

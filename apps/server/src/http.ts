@@ -22,6 +22,9 @@ import {
   ORCHESTRATOR_LIVE_DELEGATION_PATH,
   OrchestratorLiveStartInput,
   OrchestratorLiveDelegationInput,
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+  WEB_PAGE_LIFECYCLE_PATH,
+  WebPageLifecycleReport,
   type OrchestratorLiveWorkEvent,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -40,6 +43,7 @@ import {
   HttpBody,
   HttpClient,
   HttpClientResponse,
+  HttpIncomingMessage,
   HttpRouter,
   HttpServerResponse,
   HttpServerRequest,
@@ -50,13 +54,14 @@ import { OtlpTracer } from "effect/unstable/observability";
 
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, resolveAsset, type ResolvedAsset } from "./assets/AssetAccess.ts";
+import { getLinkPreview, getLinkPreviewImage } from "./linkPreview.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import { decodeFileViewPath, FILE_VIEW_ROUTE_PREFIX } from "@t3tools/shared/fileView";
 import {
   FILE_VIEW_PAGE_HEADERS,
-  FILE_VIEW_RESPONSE_HEADERS,
   fileViewContentDisposition,
   fileViewContentType,
+  fileViewResponseHeaders,
   renderFileViewDirectoryPage,
   renderFileViewSignInPage,
   type FileViewDirectoryEntry,
@@ -82,14 +87,21 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as Duration from "effect/Duration";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as ServerSettings from "./serverSettings.ts";
-import { browserApiCorsAllowedHeaders, browserApiCorsAllowedMethods } from "./httpCors.ts";
+import {
+  browserApiCorsAllowedHeaders,
+  browserApiCorsAllowedMethods,
+  browserApiCorsExposedHeaders,
+} from "./httpCors.ts";
+import { isHtmlContentType, withArtifactBaseStyle } from "./artifacts/artifactHtml.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"];
 const GZIP_MIN_BYTES = 1024;
 export const MUTABLE_ASSET_CACHE_CONTROL = "private, no-store, max-age=0";
-export const REVISIONED_ASSET_CACHE_CONTROL = "private, max-age=300, immutable";
+// As long as a link stays the same (see `issuedAt` in AssetAccess). It was five
+// minutes, after which a phone fetched every picture in view again.
+export const REVISIONED_ASSET_CACHE_CONTROL = "private, max-age=3600, immutable";
 export const STATIC_HTML_CACHE_CONTROL = "no-store, max-age=0";
 export const STATIC_BUNDLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const STATIC_FILE_CACHE_CONTROL = "no-cache";
@@ -170,21 +182,70 @@ export function wantsAssetThumbnail(
   url: URL,
   asset: ResolvedAsset,
 ): asset is Extract<ResolvedAsset, { readonly kind: "file" }> {
-  return (
-    asset.kind === "file" && asset.artifact !== true && url.searchParams.get("thumbnail") === "1"
-  );
+  return asset.kind === "file" && asset.artifact !== true && assetThumbnailSize(url) !== null;
+}
+
+/**
+ * The longest side a link's `thumbnail` asks for: `1` is the 320-pixel tile,
+ * and a chat picture may ask for one of the larger sizes by number. Any other
+ * value gets the original, as a server without this list sends it anyway.
+ */
+export function assetThumbnailSize(url: URL): ImageThumbnails.ThumbnailSize | null {
+  const value = url.searchParams.get("thumbnail");
+  if (value === "1") return ImageThumbnails.THUMBNAIL_MAX_PX;
+  return ImageThumbnails.THUMBNAIL_SIZES.find((size) => String(size) === value) ?? null;
+}
+
+/**
+ * The tag the platform puts on a file it serves: weak, from the file's size and
+ * modification time. Kept in step with `Etag.layerWeak` so a caller's
+ * `If-None-Match` can be answered without opening the file.
+ */
+export function assetFileEtag(info: {
+  readonly size: FileSystem.Size;
+  readonly mtime: Option.Option<Date>;
+}): string {
+  const modified = Option.match(info.mtime, {
+    onNone: () => "0",
+    onSome: (mtime) => mtime.getTime().toString(16),
+  });
+  return `W/"${info.size.toString(16)}-${modified}"`;
+}
+
+/** A thumbnail is a different picture from its file, so it carries its own tag. */
+export function assetThumbnailEtag(
+  fileEtag: string,
+  size: ImageThumbnails.ThumbnailSize = ImageThumbnails.THUMBNAIL_MAX_PX,
+): string {
+  return `${fileEtag.slice(0, -1)}-t${size}"`;
+}
+
+/** The tag the caller already holds, if `If-None-Match` names one of these. */
+export function heldAssetEtag(
+  ifNoneMatch: string | undefined,
+  etags: ReadonlyArray<string>,
+): string | null {
+  if (!ifNoneMatch) return null;
+  const strip = (tag: string) => tag.trim().replace(/^W\//u, "");
+  const held = new Set(ifNoneMatch.split(",").map(strip));
+  return etags.find((tag) => held.has("*") || held.has(strip(tag))) ?? null;
 }
 
 export function assetResponseHeaders(input: {
   readonly url: URL;
   readonly path?: string;
   readonly contentType?: string;
+  readonly revisioned?: boolean;
 }): Record<string, string> {
   return {
     // Unversioned workspace paths remain no-store. Remote/client previews
     // attach the message/activity revision, producing an immutable cache key
-    // that changes when a newer result references the same filename.
-    "Cache-Control": assetCacheControlForUrl(input.url),
+    // that changes when a newer result references the same filename. A project
+    // favicon's link already names its content: no-store downloaded it twice
+    // on every app open (100+ KB each for a large icon on a phone link).
+    "Cache-Control": input.revisioned
+      ? REVISIONED_ASSET_CACHE_CONTROL
+      : assetCacheControlForUrl(input.url),
     "X-Content-Type-Options": "nosniff",
     ...(isSvgAsset(input.path, input.contentType)
       ? { "Content-Security-Policy": SVG_CONTENT_SECURITY_POLICY }
@@ -203,6 +264,10 @@ function staticCacheControlForPath(relativePath: string): string {
 }
 
 function acceptsGzip(value: string | undefined): boolean {
+  return acceptsEncoding(value, "gzip");
+}
+
+function acceptsEncoding(value: string | undefined, coding: "gzip" | "br"): boolean {
   if (!value) return false;
 
   const accepted = new Map(
@@ -214,7 +279,7 @@ function acceptsGzip(value: string | undefined): boolean {
       return [coding, quality === undefined ? 1 : Number(quality)] as const;
     }),
   );
-  return (accepted.get("gzip") ?? accepted.get("*") ?? 0) > 0;
+  return (accepted.get(coding) ?? accepted.get("*") ?? 0) > 0;
 }
 
 function varyByAcceptEncoding(value: string | undefined): string {
@@ -304,6 +369,7 @@ export const browserApiCorsLayer = Layer.unwrap(
         : {}),
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
+      exposedHeaders: browserApiCorsExposedHeaders,
       maxAge: 600,
     });
   }),
@@ -414,6 +480,43 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
           HttpServerResponse.text("Trace export failed.", { status: 502 }),
         ),
       );
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+    }),
+  ),
+);
+
+const decodeWebPageLifecycleReport = Schema.decodeUnknownEffect(WebPageLifecycleReport);
+const encodeWebPageLifecycleReport = Schema.encodeSync(
+  Schema.fromJsonString(WebPageLifecycleReport),
+);
+
+export const webPageLifecycleRouteLayer = HttpRouter.add(
+  "POST",
+  WEB_PAGE_LIFECYCLE_PATH,
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (request.headers["content-type"]?.split(";", 1)[0]?.trim() !== "application/json") {
+      return HttpServerResponse.empty({ status: 415 });
+    }
+    const report = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES),
+      ),
+      Effect.flatMap(decodeWebPageLifecycleReport),
+      Effect.option,
+    );
+    if (Option.isNone(report)) return HttpServerResponse.empty({ status: 400 });
+
+    yield* Effect.annotateCurrentSpan({
+      "web.page_lifecycle": encodeWebPageLifecycleReport(report.value),
+    });
+    return HttpServerResponse.empty({ status: 204 });
   }).pipe(
     Effect.catchTags({
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
@@ -887,6 +990,25 @@ export const assetRouteLayer = HttpRouter.add(
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
+    if (asset.kind === "directory" && asset.fileViewer) {
+      const normalizedRoot = asset.rootPath.replaceAll("\\", "/").replace(/\/+$/u, "");
+      const linkForPath = (absolutePath: string): string | null => {
+        const normalized = absolutePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+        if (normalized === normalizedRoot) return asset.tokenPrefix;
+        if (!normalized.startsWith(`${normalizedRoot}/`)) return null;
+        const relative = normalized.slice(normalizedRoot.length + 1);
+        const encoded = relative
+          .split("/")
+          .filter((segment) => segment.length > 0)
+          .map((segment) => encodeURIComponent(segment))
+          .join("/");
+        return encoded.length > 0 ? `${asset.tokenPrefix}/${encoded}` : asset.tokenPrefix;
+      };
+      return yield* fileViewDirectoryResponse({
+        targetPath: asset.path,
+        linkForPath,
+      });
+    }
     if (asset.kind === "file" && asset.fileViewer) {
       const info = yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fileSystem) => fileSystem.stat(asset.path)),
@@ -898,15 +1020,80 @@ export const assetRouteLayer = HttpRouter.add(
             request,
             targetPath: asset.path,
             size: Number(info.size),
+            allowCrossOrigin: true,
           });
     }
-    if (wantsAssetThumbnail(url.value, asset)) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    // A client that already holds this picture asks whether it changed. Saying
+    // "no" is a few hundred bytes; the whole file used to be sent again.
+    const fileEtag =
+      asset.kind === "file" && asset.artifact !== true
+        ? yield* fileSystem.stat(asset.path).pipe(
+            Effect.map(assetFileEtag),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    const thumbnailSize = wantsAssetThumbnail(url.value, asset)
+      ? assetThumbnailSize(url.value)
+      : null;
+    const thumbnailEtag =
+      fileEtag !== null && thumbnailSize !== null
+        ? assetThumbnailEtag(fileEtag, thumbnailSize)
+        : null;
+    // Content that never changes under its link (a chat attachment) is kept by
+    // the browser for the link's lifetime, in every form it is sent.
+    const immutable =
+      asset.kind === "file"
+        ? asset.revisioned === true || asset.immutable === true
+        : asset.immutable === true;
+    if (fileEtag !== null && request.headers.range === undefined) {
+      const held = heldAssetEtag(
+        request.headers["if-none-match"],
+        // A thumbnail link serves the file itself where no thumbnail can be made.
+        thumbnailEtag === null ? [fileEtag] : [thumbnailEtag, fileEtag],
+      );
+      if (held !== null) {
+        return HttpServerResponse.empty({
+          status: 304,
+          headers: {
+            ...assetResponseHeaders({
+              url: url.value,
+              ...(asset.kind === "file" ? { path: asset.path } : {}),
+              ...(immutable ? { revisioned: true } : {}),
+            }),
+            etag: held,
+          },
+        });
+      }
+    }
+    if (asset.kind === "file" && asset.revisioned) {
       const thumbnails = yield* ImageThumbnails.ImageThumbnails;
-      const thumbnail = yield* thumbnails.thumbnail(asset.path);
+      const favicon = yield* thumbnails.favicon(asset.path);
+      if (favicon !== null) {
+        return HttpServerResponse.uint8Array(favicon, {
+          status: 200,
+          headers: {
+            ...assetResponseHeaders({ url: url.value, contentType: "image/png", revisioned: true }),
+            ...(fileEtag === null ? {} : { etag: fileEtag }),
+          },
+          contentType: "image/png",
+        });
+      }
+    }
+    if (thumbnailSize !== null && wantsAssetThumbnail(url.value, asset)) {
+      const thumbnails = yield* ImageThumbnails.ImageThumbnails;
+      const thumbnail = yield* thumbnails.thumbnail(asset.path, thumbnailSize);
       if (thumbnail !== null) {
         return HttpServerResponse.uint8Array(thumbnail, {
           status: 200,
-          headers: assetResponseHeaders({ url: url.value, contentType: "image/jpeg" }),
+          headers: {
+            ...assetResponseHeaders({
+              url: url.value,
+              contentType: "image/jpeg",
+              ...(immutable ? { revisioned: true } : {}),
+            }),
+            ...(thumbnailEtag === null ? {} : { etag: thumbnailEtag }),
+          },
           contentType: "image/jpeg",
         });
       }
@@ -921,6 +1108,7 @@ export const assetRouteLayer = HttpRouter.add(
               ...(asset.kind === "bytes"
                 ? { contentType: asset.contentType }
                 : { path: asset.path }),
+              ...(immutable ? { revisioned: true } : {}),
             }),
     } as const;
     if (asset.kind === "bytes") {
@@ -929,10 +1117,26 @@ export const assetRouteLayer = HttpRouter.add(
         contentType: asset.contentType,
       });
     }
+    // A web artifact's pages get Solla's small base style (see artifactHtml.ts).
+    // Pages are small and never ranged, so they are read and sent whole.
+    if (asset.artifact && isHtmlContentType(asset.contentType)) {
+      const page = yield* fileSystem.readFileString(asset.path).pipe(Effect.option);
+      if (Option.isSome(page)) {
+        const contentType = asset.contentType ?? "text/html; charset=utf-8";
+        return HttpServerResponse.uint8Array(
+          new TextEncoder().encode(withArtifactBaseStyle(page.value)),
+          {
+            ...responseOptions,
+            headers: { ...responseOptions.headers, "content-type": contentType },
+            contentType,
+          },
+        );
+      }
+    }
+
     // Advertise range support on every file asset, then honour the request.
     // A media element checks for `Accept-Ranges` before it will seek at all, so
     // the header has to be present even on the initial 200.
-    const fileSystem = yield* FileSystem.FileSystem;
     const assetSize = yield* fileSystem.stat(asset.path).pipe(
       Effect.map((info) => Number(info.size)),
       Effect.orElseSucceed(() => Number.NaN),
@@ -983,10 +1187,60 @@ const FILE_VIEW_SNIFF_BYTES = 8192;
  * and the sandbox holds if a content type slips. Shared by the cookie-authenticated
  * viewer route and the signed `thread-file` link.
  */
+const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(function* (input: {
+  readonly targetPath: string;
+  readonly linkForPath?: (absolutePath: string) => string | null;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const names = yield* fileSystem
+    .readDirectory(input.targetPath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (names === null) {
+    return HttpServerResponse.text("Forbidden", {
+      status: 403,
+      headers: FILE_VIEW_PAGE_HEADERS,
+    });
+  }
+  const entries = yield* Effect.forEach(
+    names,
+    (name) =>
+      fileSystem.stat(path.join(input.targetPath, name)).pipe(
+        Effect.map(
+          (entryInfo): FileViewDirectoryEntry => ({
+            name,
+            kind:
+              entryInfo.type === "Directory"
+                ? "directory"
+                : entryInfo.type === "File"
+                  ? "file"
+                  : "other",
+            size: entryInfo.type === "File" ? Number(entryInfo.size) : null,
+          }),
+        ),
+        Effect.orElseSucceed((): FileViewDirectoryEntry => ({ name, kind: "other", size: null })),
+      ),
+    { concurrency: 16 },
+  );
+  return HttpServerResponse.text(
+    renderFileViewDirectoryPage({
+      path: input.targetPath,
+      entries,
+      ...(input.linkForPath ? { linkForPath: input.linkForPath } : {}),
+    }),
+    {
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      headers: FILE_VIEW_PAGE_HEADERS,
+    },
+  );
+});
+
 const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly targetPath: string;
   readonly size: number;
+  readonly allowCrossOrigin?: boolean;
 }) {
   const { request, targetPath, size } = input;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -1010,7 +1264,9 @@ const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input:
     looksBinary: head.includes(0),
   });
   const baseHeaders = {
-    ...FILE_VIEW_RESPONSE_HEADERS,
+    ...fileViewResponseHeaders(contentType, {
+      ...(input.allowCrossOrigin ? { allowCrossOrigin: true } : {}),
+    }),
     "Accept-Ranges": "bytes",
     "Content-Disposition": fileViewContentDisposition(fileName),
   };
@@ -1037,6 +1293,75 @@ const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input:
     Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
   );
 });
+
+export const LINK_PREVIEW_ROUTE_PATH = "/api/link-preview";
+export const LINK_PREVIEW_IMAGE_ROUTE_PATH = "/api/link-preview/image";
+
+/**
+ * Authenticated, SSRF-guarded link preview metadata and hero-image endpoints
+ * for Solla Code web/desktop/mobile clients.
+ */
+export const linkPreviewRouteLayer = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    LINK_PREVIEW_ROUTE_PATH,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestUrl = HttpServerRequest.toURL(request);
+      const targetUrl = Option.isSome(requestUrl)
+        ? (requestUrl.value.searchParams.get("url")?.trim() ?? "")
+        : "";
+      if (targetUrl.length === 0) {
+        return HttpServerResponse.text("Missing url parameter", { status: 400 });
+      }
+      const preview = yield* getLinkPreview(targetUrl);
+      return HttpServerResponse.jsonUnsafe(preview, {
+        headers: {
+          "cache-control": "private, max-age=1800",
+        },
+      });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    LINK_PREVIEW_IMAGE_ROUTE_PATH,
+    Effect.gen(function* () {
+      yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestUrl = HttpServerRequest.toURL(request);
+      const targetUrl = Option.isSome(requestUrl)
+        ? (requestUrl.value.searchParams.get("url")?.trim() ?? "")
+        : "";
+      if (targetUrl.length === 0) {
+        return HttpServerResponse.empty({ status: 400 });
+      }
+      const image = yield* getLinkPreviewImage(targetUrl);
+      if (image === null) {
+        return HttpServerResponse.empty({ status: 404 });
+      }
+      return HttpServerResponse.uint8Array(image.bytes, {
+        contentType: image.contentType,
+        headers: {
+          "cache-control": "private, max-age=1800",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }).pipe(
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      }),
+    ),
+  ),
+);
 
 /**
  * Plain-HTTP file viewer: `GET /api/view/<absolute path>`.
@@ -1081,42 +1406,7 @@ export const fileViewRouteLayer = HttpRouter.add(
     }
 
     if (info.type === "Directory") {
-      const names = yield* fileSystem
-        .readDirectory(targetPath)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (names === null) {
-        return HttpServerResponse.text("Forbidden", {
-          status: 403,
-          headers: FILE_VIEW_PAGE_HEADERS,
-        });
-      }
-      const entries = yield* Effect.forEach(
-        names,
-        (name) =>
-          fileSystem.stat(path.join(targetPath, name)).pipe(
-            Effect.map(
-              (entryInfo): FileViewDirectoryEntry => ({
-                name,
-                kind:
-                  entryInfo.type === "Directory"
-                    ? "directory"
-                    : entryInfo.type === "File"
-                      ? "file"
-                      : "other",
-                size: entryInfo.type === "File" ? Number(entryInfo.size) : null,
-              }),
-            ),
-            Effect.orElseSucceed(
-              (): FileViewDirectoryEntry => ({ name, kind: "other", size: null }),
-            ),
-          ),
-        { concurrency: 16 },
-      );
-      return HttpServerResponse.text(renderFileViewDirectoryPage({ path: targetPath, entries }), {
-        status: 200,
-        contentType: "text/html; charset=utf-8",
-        headers: FILE_VIEW_PAGE_HEADERS,
-      });
+      return yield* fileViewDirectoryResponse({ targetPath });
     }
 
     if (info.type !== "File") {
@@ -1282,6 +1572,40 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     }
 
     const contentType = Mime.getType(filePath) ?? "application/octet-stream";
+    // The build writes a Brotli copy beside each hashed asset (see
+    // apps/web/buildPerformance.ts); about 20% smaller than gzip, which
+    // matters most on a phone's cellular link right after a release.
+    if (
+      staticRelativePath.startsWith(`assets${path.sep}`) &&
+      acceptsEncoding(request.headers["accept-encoding"], "br")
+    ) {
+      const brotli = yield* fileSystem
+        .readFile(`${filePath}.br`)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (brotli) {
+        return HttpServerResponse.uint8Array(brotli, {
+          status: 200,
+          contentType,
+          headers: {
+            "Cache-Control": staticCacheControlForPath(staticRelativePath),
+            "content-encoding": "br",
+            vary: "Accept-Encoding",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+    }
+    // Unhashed files (icons, the manifest) are `no-cache`: the browser asks
+    // again on every load, and without a tag to compare it got the whole file
+    // back each time, a 280 KB favicon.ico included.
+    const cacheControl = staticCacheControlForPath(staticRelativePath);
+    const etag = cacheControl === STATIC_FILE_CACHE_CONTROL ? assetFileEtag(fileInfo) : null;
+    if (etag !== null && heldAssetEtag(request.headers["if-none-match"], [etag]) !== null) {
+      return HttpServerResponse.empty({
+        status: 304,
+        headers: { "Cache-Control": cacheControl, etag },
+      });
+    }
     const data = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
     if (!data) {
       return HttpServerResponse.text("Internal Server Error", { status: 500 });
@@ -1291,8 +1615,9 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       status: 200,
       contentType,
       headers: {
-        "Cache-Control": staticCacheControlForPath(staticRelativePath),
+        "Cache-Control": cacheControl,
         "X-Content-Type-Options": "nosniff",
+        ...(etag === null ? {} : { etag }),
       },
     });
   }),

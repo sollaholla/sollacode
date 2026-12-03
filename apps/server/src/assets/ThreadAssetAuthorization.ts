@@ -4,6 +4,9 @@ import {
   normalizeEmbeddedWindowsAbsolutePath,
   normalizeProjectPathForComparison,
 } from "@t3tools/shared/path";
+import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
+import { toolFileReferencePaths } from "@t3tools/shared/toolFileReferences";
+import type { Path } from "effect/Path";
 
 // `savedPath` is where Codex writes an image it GENERATED (item.type
 // "imageGeneration"), as opposed to `path` for one it merely viewed. Both
@@ -64,6 +67,24 @@ function addPathCandidates(candidates: Set<string>, value: unknown, depth = 0): 
 
 function normalizeComparablePath(value: string): string {
   return normalizeProjectPathForComparison(normalizeEmbeddedWindowsAbsolutePath(value));
+}
+
+/** An absolute path in a persisted file tool can open that exact file. */
+export function activityAuthorizesExternalFilePath(
+  activity: OrchestrationThreadActivity,
+  requestedPath: string,
+  path: Pick<Path, "isAbsolute" | "normalize">,
+): boolean {
+  if (!activity.kind.startsWith("tool.")) return false;
+  const requested = path.normalize(normalizeEmbeddedWindowsAbsolutePath(requestedPath));
+  if (!path.isAbsolute(requested)) return false;
+  return toolFileReferencePaths(activity.payload, { includeOutput: false }).some((candidate) => {
+    const absolute = normalizeEmbeddedWindowsAbsolutePath(candidate);
+    return (
+      path.isAbsolute(absolute) &&
+      normalizeComparablePath(path.normalize(absolute)) === normalizeComparablePath(requested)
+    );
+  });
 }
 
 function readInvocationPath(detail: string | null): string | null {
@@ -141,7 +162,11 @@ export function activityAuthorizesExternalImagePath(
     return false;
   }
 
-  const payload = asRecord(activity.payload);
+  // Read the row as the clients do. A provider's raw call (Antigravity's
+  // `read_file` with a `Path` argument) only names its file in a form the
+  // shared reading puts right, and a client asks for the path it was shown.
+  const stored = asRecord(activity.payload);
+  const payload = stored ? asRecord(normalizeToolActivityPayload(stored)) : null;
   if (!payload || !isReadImageActivity(activity, payload)) return false;
 
   const candidates = new Set<string>();
@@ -192,7 +217,7 @@ function normalizeMarkdownImageDestination(value: string): string | null {
 }
 
 /** Links and inline code that hold a path, decoded the way clients read them. */
-function markdownPathReferences(markdown: string): ReadonlyArray<string> {
+export function markdownPathReferences(markdown: string): ReadonlyArray<string> {
   const destinations: string[] = [];
   // One level of balanced parentheses is part of a CommonMark destination, which
   // is how a name like `Screenshot(3).png` is written.

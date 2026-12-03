@@ -14,12 +14,14 @@ export const TerminalSessionIcon = memo(function TerminalSessionIcon({
   driverKind,
   displayName,
   className = "size-3.5",
+  strokeWidth = 1.5,
   workingLabel = "Terminal working",
 }: {
   readonly working: boolean;
   readonly driverKind?: ProviderDriverKind | null;
   readonly displayName?: string | null;
   readonly className?: string;
+  readonly strokeWidth?: number;
   readonly workingLabel?: string;
 }) {
   return (
@@ -35,7 +37,7 @@ export const TerminalSessionIcon = memo(function TerminalSessionIcon({
           iconClassName="size-full"
         />
       ) : (
-        <TerminalSquare className="size-full shrink-0" aria-hidden />
+        <TerminalSquare className="size-full shrink-0" strokeWidth={strokeWidth} aria-hidden />
       )}
       {working ? (
         <span aria-label={workingLabel} className={TERMINAL_WORKING_DOT_CLASS} role="status" />

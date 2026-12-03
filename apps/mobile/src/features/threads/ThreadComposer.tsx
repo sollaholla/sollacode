@@ -1,12 +1,32 @@
+import { searchComposerResources } from "@t3tools/shared/composerReferenceSearch";
+import { threadArtifactEnvironment } from "../../state/threadArtifacts";
+import { previewEnvironment } from "../../state/preview";
+import { useEnvironmentQuery } from "../../state/query";
+import { searchSollaToolMentions } from "@t3tools/shared/sollaToolMentions";
 import { useAtomValue } from "@effect/atom-react";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import {
+  isBuiltInProject,
+  isStorageCleanupProject,
+} from "@t3tools/client-runtime/state/project-statistics";
+import { DEFAULT_SERVER_SETTINGS, isOrchestratorProjectId } from "@t3tools/contracts";
 import {
   modelAccessPoliciesAllow,
   threadModelPolicyChain,
 } from "@t3tools/shared/modelAccessPolicy";
+import {
+  formatEnvironmentPlatformOs,
+  formatEnvironmentReferenceDetail,
+  orderComposerMentionItems,
+  searchComposerReferenceChats,
+  searchComposerReferenceEnvironments,
+  searchComposerReferenceProjects,
+} from "@t3tools/shared/composerReferenceSearch";
 import { serverEnvironment } from "../../state/server";
-import { useThreadShells } from "../../state/entities";
+import { useProjects, useThreadShells } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
+import { parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import { ModelPolicyModal } from "../settings/ModelPolicyModal";
+import { NoSlopModal } from "./NoSlopModal";
 import { isLiquidGlassSupported, LiquidGlassView } from "@callstack/liquid-glass";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import type {
@@ -22,6 +42,7 @@ import {
   detectComposerTrigger,
   replaceTextRange,
   serializeComposerFileLink,
+  serializeComposerReferenceLink,
   type ComposerTrigger,
 } from "@t3tools/shared/composerTrigger";
 import type { ReactNode } from "react";
@@ -118,6 +139,8 @@ export interface ThreadComposerProps {
   readonly hasQueuedSendNow: boolean;
   readonly isPromotingQueuedMessages: boolean;
   readonly activeThreadBusy: boolean;
+  /** When true, tapping Send with an empty composer sends the default Resume prompt. */
+  readonly canResumeOnEmpty?: boolean;
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string | null;
   readonly editorRef?: RefObject<ComposerEditorHandle | null>;
@@ -126,7 +149,10 @@ export interface ThreadComposerProps {
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<void>;
   readonly onRemoveDraftImage: (imageId: string) => void;
   readonly onStopThread: () => void;
-  readonly onSendMessage: () => Promise<MessageId | null>;
+  readonly onSendMessage: (options?: {
+    readonly allowEmptyResume?: boolean;
+    readonly promptOverride?: string;
+  }) => Promise<MessageId | null>;
   readonly onPromoteQueuedMessages: () => void;
   readonly onUpdateModelSelection: (modelSelection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
@@ -297,6 +323,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const [previewImageUri, setPreviewImageUri] = useState<string | null>(null);
   const hasContent = props.draftMessage.trim().length > 0 || props.draftAttachments.length > 0;
   const isExpanded = isFocused;
+  const canResumeOnEmpty = props.canResumeOnEmpty === true;
   const primaryAction = resolveThreadComposerPrimaryAction({
     activeThreadBusy: props.activeThreadBusy,
     connectionConnected: props.connectionState === "connected",
@@ -304,6 +331,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     hasQueuedSendNow: props.hasQueuedSendNow,
     isPromotingQueued: props.isPromotingQueuedMessages,
     queueCount: props.queueCount,
+    canResumeOnEmpty,
   });
   const {
     canPromoteQueued,
@@ -340,10 +368,13 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   }, [onExpandedChange]);
   const currentModelSelection = props.selectedThread.modelSelection;
   const [modelPolicyOpen, setModelPolicyOpen] = useState(false);
+  const [noSlopModalOpen, setNoSlopModalOpen] = useState(false);
   const policySettings =
     useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId)) ??
     DEFAULT_SERVER_SETTINGS;
   const policyThreads = useThreadShells();
+  const referenceProjects = useProjects();
+  const { environments: referenceEnvironments } = useEnvironments();
   const modelPolicyChain = useMemo(
     () =>
       threadModelPolicyChain({
@@ -420,6 +451,23 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     query: composerTrigger?.kind === "path" ? composerTrigger.query : null,
   });
 
+  const mentionThread = composerTrigger?.kind === "path" ? props.selectedThread : null;
+  const artifactList = useEnvironmentQuery(
+    mentionThread
+      ? threadArtifactEnvironment.list({
+          environmentId: props.environmentId,
+          input: { threadId: mentionThread.id, includeArchived: true },
+        })
+      : null,
+  ).data;
+  const tabList = useEnvironmentQuery(
+    mentionThread
+      ? previewEnvironment.list({
+          environmentId: props.environmentId,
+          input: { threadId: mentionThread.id },
+        })
+      : null,
+  ).data;
   const composerMenuItems: ComposerCommandItem[] = useMemo(() => {
     if (!composerTrigger) return [];
 
@@ -446,6 +494,13 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           command: "default",
           label: "/default",
           description: "Switch to default mode",
+        },
+        {
+          id: "cmd:noslop",
+          type: "slash-command" as const,
+          command: "noslop",
+          label: "/noslop",
+          description: "Configure role and target for audit until grade A",
         },
       ];
       const builtIn = allBuiltIn.filter((item) => item.command.includes(q));
@@ -549,7 +604,89 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     }
 
     if (composerTrigger.kind === "path") {
-      return pathSearch.entries.map((entry) => {
+      const projectByKey = new Map(
+        referenceProjects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+      );
+      const referenceEnvironment = (candidateEnvironmentId: EnvironmentId) =>
+        candidateEnvironmentId === props.environmentId ? null : candidateEnvironmentId;
+
+      const chats = searchComposerReferenceChats({
+        chats: policyThreads,
+        query: composerTrigger.query,
+        currentThread: { environmentId: props.environmentId, id: props.selectedThread.id },
+        isHiddenProject: (projectEnvironmentId, projectId) => {
+          const project = projectByKey.get(`${projectEnvironmentId}:${projectId}`);
+          return project
+            ? isOrchestratorProjectId(project.id) || isStorageCleanupProject(project)
+            : false;
+        },
+      }).map(({ candidate: thread, rank }) => ({
+        rank,
+        item: {
+          id: `chat:${thread.environmentId}:${thread.id}`,
+          type: "chat" as const,
+          reference: {
+            kind: "chat" as const,
+            id: thread.id,
+            environmentId: referenceEnvironment(thread.environmentId),
+          },
+          label: thread.title,
+          description: projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.title ?? "",
+        },
+      }));
+
+      const projects = searchComposerReferenceProjects({
+        projects: referenceProjects.filter((project) => !isBuiltInProject(project)),
+        query: composerTrigger.query,
+      }).map(({ candidate: project, rank }) => ({
+        rank,
+        item: {
+          id: `project:${project.environmentId}:${project.id}`,
+          type: "project" as const,
+          reference: {
+            kind: "project" as const,
+            id: project.id,
+            environmentId: referenceEnvironment(project.environmentId),
+          },
+          label: project.title,
+          description: project.workspaceRoot,
+        },
+      }));
+
+      const environments = searchComposerReferenceEnvironments({
+        environments: referenceEnvironments.map((env) => {
+          const os = formatEnvironmentPlatformOs(env.serverConfig?.environment.platform.os);
+          const isCurrent = env.environmentId === props.environmentId;
+          return {
+            id: env.environmentId,
+            label: env.label,
+            aliases: [...(os ? [os] : []), ...(isCurrent ? ["this computer", "local"] : [])],
+            isCurrent,
+            isConnected: env.connection.phase === "connected",
+            env,
+          };
+        }),
+        query: composerTrigger.query,
+      }).map(({ candidate: { env }, rank }) => ({
+        rank,
+        item: {
+          id: `environment:${env.environmentId}`,
+          type: "environment" as const,
+          reference: {
+            kind: "environment" as const,
+            id: env.environmentId,
+            environmentId: null,
+          },
+          label: env.label,
+          description: formatEnvironmentReferenceDetail({
+            isCurrent: env.environmentId === props.environmentId,
+            platformOs: env.serverConfig?.environment.platform.os,
+            phase: env.connection.phase,
+          }),
+        },
+      }));
+
+      const files: ComposerCommandItem[] = pathSearch.entries.map((entry) => {
         const parts = entry.path.split("/");
         return {
           id: `path:${entry.path}`,
@@ -560,10 +697,40 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",
         };
       });
+
+      const tools = searchSollaToolMentions(
+        props.serverConfig?.sollaToolMentions,
+        composerTrigger.query,
+      );
+      const mentions = orderComposerMentionItems<ComposerCommandItem>({
+        ...searchComposerResources({
+          query: composerTrigger.query,
+          artifacts: artifactList?.artifacts ?? [],
+          tabs: tabList?.sessions ?? [],
+        }),
+        query: composerTrigger.query,
+        chats,
+        projects,
+        environments,
+        files,
+      });
+      return composerTrigger.query ? [...tools, ...mentions] : [...mentions, ...tools];
     }
 
     return [];
-  }, [composerTrigger, pathSearch.entries, selectedProviderStatus]);
+  }, [
+    artifactList,
+    tabList,
+    composerTrigger,
+    pathSearch.entries,
+    policyThreads,
+    props.environmentId,
+    props.selectedThread.id,
+    props.serverConfig?.sollaToolMentions,
+    referenceEnvironments,
+    referenceProjects,
+    selectedProviderStatus,
+  ]);
 
   // ── Handle command selection ──────────────────────────────
   const {
@@ -575,34 +742,80 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     onSendMessage,
   } = props;
 
-  const handleSend = useCallback(async () => {
-    if (selectedModelBlocked) return;
-    const submitAction = resolveThreadComposerSubmitAction({ hasContent, hasQueuedSendNow });
-    if (submitAction === "promote-queued") {
-      onPromoteQueuedMessages();
-      return;
-    }
-    if (submitAction === null) return;
-    const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-    if (inFlightThreadIdsRef.current.has(threadKey)) return;
-    inFlightThreadIdsRef.current.add(threadKey);
-    try {
-      await onSendMessage();
-    } finally {
-      inFlightThreadIdsRef.current.delete(threadKey);
-    }
-  }, [
-    selectedModelBlocked,
-    hasContent,
-    hasQueuedSendNow,
-    onPromoteQueuedMessages,
-    onSendMessage,
-    props.environmentId,
-    props.selectedThread.id,
-  ]);
+  const submitWithOptions = useCallback(
+    async (allowEmptyResume: boolean) => {
+      if (selectedModelBlocked) return;
+      const submitAction = resolveThreadComposerSubmitAction({
+        hasContent,
+        hasQueuedSendNow,
+        allowEmptyResume,
+      });
+      if (submitAction === "promote-queued") {
+        onPromoteQueuedMessages();
+        return;
+      }
+      if (submitAction === null) return;
+      if (parseNoSlopSlashCommand(draftMessage.trim()) === "") {
+        setNoSlopModalOpen(true);
+        return;
+      }
+      const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+      if (inFlightThreadIdsRef.current.has(threadKey)) return;
+      inFlightThreadIdsRef.current.add(threadKey);
+      try {
+        await onSendMessage(
+          submitAction === "send-resume" ? { allowEmptyResume: true } : undefined,
+        );
+      } finally {
+        inFlightThreadIdsRef.current.delete(threadKey);
+      }
+    },
+    [
+      selectedModelBlocked,
+      hasContent,
+      hasQueuedSendNow,
+      draftMessage,
+      onPromoteQueuedMessages,
+      onSendMessage,
+      props.environmentId,
+      props.selectedThread.id,
+    ],
+  );
+  const submitNoSlopPrompt = useCallback(
+    async (prompt: string) => {
+      if (selectedModelBlocked) return;
+      const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+      if (inFlightThreadIdsRef.current.has(threadKey)) return;
+      inFlightThreadIdsRef.current.add(threadKey);
+      try {
+        await onSendMessage({ promptOverride: prompt });
+      } finally {
+        inFlightThreadIdsRef.current.delete(threadKey);
+      }
+    },
+    [selectedModelBlocked, onSendMessage, props.environmentId, props.selectedThread.id],
+  );
+  const handleKeyboardSubmit = useCallback(() => submitWithOptions(false), [submitWithOptions]);
+  const handleSendPress = useCallback(
+    () => submitWithOptions(canResumeOnEmpty),
+    [canResumeOnEmpty, submitWithOptions],
+  );
   const handleCommandSelect = useCallback(
     (item: ComposerCommandItem) => {
       if (!composerTrigger) return;
+
+      if (item.type === "slash-command" && item.command === "noslop") {
+        const result = replaceTextRange(
+          draftMessage,
+          composerTrigger.rangeStart,
+          composerTrigger.rangeEnd,
+          "",
+        );
+        setComposerSelection({ start: result.cursor, end: result.cursor });
+        onChangeDraftMessage(result.text);
+        setNoSlopModalOpen(true);
+        return;
+      }
 
       if (
         item.type === "slash-command" &&
@@ -623,6 +836,16 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
       let replacement = "";
       if (item.type === "path") {
         replacement = `${serializeComposerFileLink(item.path)} `;
+      } else if (
+        item.type === "chat" ||
+        item.type === "project" ||
+        item.type === "environment" ||
+        item.type === "artifact" ||
+        item.type === "tab"
+      ) {
+        replacement = `${serializeComposerReferenceLink(item.label, item.reference)} `;
+      } else if (item.type === "solla-tool") {
+        replacement = `${item.label} `;
       } else if (item.type === "skill") {
         replacement = `$${item.skill.name} `;
       } else if (item.type === "slash-command") {
@@ -802,6 +1025,18 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         visible={modelPolicyOpen}
         onClose={() => setModelPolicyOpen(false)}
       />
+      <NoSlopModal
+        visible={noSlopModalOpen}
+        disabledReason={
+          selectedModelBlocked
+            ? "This model is blocked. Choose an allowed model or change Model restrictions."
+            : null
+        }
+        onClose={() => setNoSlopModalOpen(false)}
+        onSubmit={(prompt) => {
+          void submitNoSlopPrompt(prompt);
+        }}
+      />
       <Animated.View
         className="relative w-full self-center"
         layout={COMPOSER_LAYOUT_TRANSITION}
@@ -810,6 +1045,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         {composerTrigger && composerMenuItems.length > 0 ? (
           <View className="absolute inset-x-0 bottom-full z-10 mb-2">
             <ComposerCommandPopover
+              environmentId={props.environmentId}
               items={composerMenuItems}
               triggerKind={composerTrigger.kind}
               isLoading={pathSearch.isPending}
@@ -874,7 +1110,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
               placeholder={props.placeholder}
               onFocus={handleFocus}
               onBlur={handleBlur}
-              onSubmit={handleSend}
+              onSubmit={handleKeyboardSubmit}
               scrollEnabled={isExpanded}
               // Android: collapsed single line centers natively (gravity) in
               // a pill-height box matching the send button; iOS keeps insets.
@@ -937,10 +1173,11 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
                 <ControlPill icon="stop.fill" variant="danger" onPress={props.onStopThread} />
               ) : (
                 <ControlPill
+                  accessibilityLabel={sendLabel}
                   icon="arrow.up"
                   variant="primary"
                   disabled={!canSend || selectedModelBlocked}
-                  onPress={handleSend}
+                  onPress={handleSendPress}
                 />
               )}
             </Animated.View>
@@ -1019,7 +1256,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
                 icon="arrow.up"
                 variant="primary"
                 disabled={!canSend || selectedModelBlocked}
-                onPress={handleSend}
+                onPress={handleSendPress}
                 showChevron={false}
               />
             </ComposerToolbarRow>

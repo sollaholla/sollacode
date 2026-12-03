@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useState, type ComponentType } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+} from "react";
 import {
   ActivityIcon,
   ArchiveIcon,
@@ -14,14 +22,17 @@ import {
   KeyboardIcon,
   KeyRoundIcon,
   Link2Icon,
+  MessageSquareTextIcon,
   MonitorSmartphoneIcon,
   PaletteIcon,
   ShieldCheckIcon,
   Settings2Icon,
   SmartphoneIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 
+import { cn } from "../../lib/utils";
 import {
   SidebarContent,
   SidebarFooter,
@@ -32,7 +43,10 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "../ui/sidebar";
+import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
+import { AccountsAccessConfirmDialog, grantAccountsPageAccess } from "./accountsAccessGate";
 import { useCloseSettings } from "./closeSettings";
+import { useMessagesHostIsMac } from "./messagesHost";
 import { searchSettings, type SettingsSearchResult } from "./settingsSearchIndex";
 import { useSettingsSearchNavigation } from "./useSettingsSearchNavigation";
 
@@ -48,6 +62,8 @@ export type SettingsSectionPath =
   | "/settings/providers"
   | "/settings/orchestrator"
   | "/settings/agents"
+  | "/settings/messages"
+  | "/settings/spark"
   | "/settings/source-control"
   | "/settings/connections"
   | "/settings/storage"
@@ -73,6 +89,13 @@ const PERMISSIONS_NAV_ITEM: SettingsNavItem = {
   to: "/settings/permissions",
   icon: ShieldCheckIcon,
   description: "Microphone, screen and system access",
+};
+
+const MESSAGES_NAV_ITEM: SettingsNavItem = {
+  label: "Messages (Mac)",
+  to: "/settings/messages",
+  icon: MessageSquareTextIcon,
+  description: "Texts with your agents and contacts",
 };
 
 export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
@@ -126,6 +149,12 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         icon: AudioLinesIcon,
         description: "Voice mode and what it can do",
       },
+      {
+        label: "Spark",
+        to: "/settings/spark",
+        icon: ZapIcon,
+        description: "Text and call your agents from your iPhone",
+      },
     ],
   },
   {
@@ -135,7 +164,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         label: "Projects",
         to: "/settings/projects",
         icon: FoldersIcon,
-        description: "Folders, scripts and statistics",
+        description: "Usage, storage, folders and scripts",
       },
       {
         label: "Source Control",
@@ -193,24 +222,34 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-export const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = SETTINGS_NAV_GROUPS.flatMap(
-  (group) => group.items,
-);
+export const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [
+  ...SETTINGS_NAV_GROUPS.flatMap((group) => group.items),
+  MESSAGES_NAV_ITEM,
+];
 
 /**
  * The sections this build actually has, by category.
  *
- * Permissions only exists when the desktop bridge does, so it is added here
- * rather than living in the constant. Read during render by the sidebar and the
- * phone home screen, so it also has to survive a server or static render.
+ * Permissions only exists when the desktop bridge does, and Messages (Mac)
+ * only when this window's host is a Mac (`messagesHost`, from
+ * `useMessagesHostIsMac`), so both are added here rather than living in the
+ * constant. Read during render by the sidebar and the phone home screen, so it
+ * also has to survive a server or static render.
  */
-export function visibleSettingsNavGroups(): ReadonlyArray<SettingsNavGroup> {
-  if (typeof window === "undefined" || window.desktopBridge?.permissions === undefined) {
-    return SETTINGS_NAV_GROUPS;
-  }
-  return SETTINGS_NAV_GROUPS.map((group) =>
-    group.label === "Access" ? { ...group, items: [...group.items, PERMISSIONS_NAV_ITEM] } : group,
-  );
+export function visibleSettingsNavGroups(
+  options: { readonly messagesHost?: boolean } = {},
+): ReadonlyArray<SettingsNavGroup> {
+  const permissions =
+    typeof window !== "undefined" && window.desktopBridge?.permissions !== undefined;
+  return SETTINGS_NAV_GROUPS.map((group) => {
+    if (group.label === "AI" && options.messagesHost) {
+      return { ...group, items: [...group.items, MESSAGES_NAV_ITEM] };
+    }
+    if (group.label === "Access" && permissions) {
+      return { ...group, items: [...group.items, PERMISSIONS_NAV_ITEM] };
+    }
+    return group;
+  });
 }
 
 /** A section stays selected on the pages beneath it, such as one project's details. */
@@ -222,23 +261,66 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const [query, setQuery] = useState("");
+  const [pendingAccountsNav, setPendingAccountsNav] = useState<{
+    readonly hash?: string;
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const messagesHost = useMessagesHostIsMac();
   const results = useMemo(
     () =>
       searchSettings(query, undefined, {
         includeDesktopOnly: window.desktopBridge?.permissions !== undefined,
+        includeMacHostOnly: messagesHost,
       }),
-    [query],
+    [messagesHost, query],
   );
+
+  // Press `/` while browsing Settings to focus search immediately.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key !== "/") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const handleResultClick = useCallback(
     (result: SettingsSearchResult) => {
       setQuery("");
-      if (isMobile) {
-        setOpenMobile(false);
+      if (
+        result.tab === "/settings/credentials" &&
+        !isSettingsSectionActive(pathname, "/settings/credentials")
+      ) {
+        if (isMobile) {
+          setOpenMobile(false);
+        }
+        setPendingAccountsNav({ hash: result.anchorId });
+        return;
       }
       // The layout scrolls to and flashes the row named by the hash.
-      void navigate({ to: result.tab, hash: result.anchorId, replace: true });
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void navigate({ to: result.tab, hash: result.anchorId, replace: true });
+        },
+      });
     },
-    [isMobile, navigate, setOpenMobile],
+    [isMobile, navigate, pathname, setOpenMobile],
   );
   const searchNavigation = useSettingsSearchNavigation({
     query,
@@ -248,28 +330,56 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   });
   const handleSectionClick = useCallback(
     (to: SettingsSectionPath) => {
-      if (isMobile) {
-        setOpenMobile(false);
+      if (
+        to === "/settings/credentials" &&
+        !isSettingsSectionActive(pathname, "/settings/credentials")
+      ) {
+        if (isMobile) {
+          setOpenMobile(false);
+        }
+        setPendingAccountsNav({});
+        return;
       }
-      void navigate({ to, replace: true });
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void navigate({ to, replace: true });
+        },
+      });
     },
-    [isMobile, navigate, setOpenMobile],
+    [isMobile, navigate, pathname, setOpenMobile],
   );
+  const handleConfirmAccountsNav = useCallback(() => {
+    const target = pendingAccountsNav;
+    setPendingAccountsNav(null);
+    if (!target) return;
+    grantAccountsPageAccess();
+    void navigate({
+      to: "/settings/credentials",
+      ...(target.hash ? { hash: target.hash } : {}),
+      replace: true,
+    });
+  }, [navigate, pendingAccountsNav]);
   const closeSettings = useCloseSettings();
   const handleBackClick = useCallback(() => {
-    if (isMobile) {
-      setOpenMobile(false);
-    }
-    closeSettings();
+    navigateAfterMobileSidebarClose({
+      isMobile,
+      closeMobileSidebar: () => setOpenMobile(false),
+      startTransition,
+      navigate: closeSettings,
+    });
   }, [closeSettings, isMobile, setOpenMobile]);
 
   return (
     <>
       <SidebarContent className="overflow-x-hidden">
-        <SidebarGroup className="p-2 pb-0">
-          <label className="flex h-8 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2 text-[13px] text-foreground focus-within:border-[var(--gold-line)]">
+        <SidebarGroup className="px-2.5 pt-2.5 pb-1">
+          <label className="flex h-8 items-center gap-2 rounded-lg border border-[var(--line)] bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <input
+              ref={searchInputRef}
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -277,7 +387,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
               placeholder="Search settings"
               aria-label="Search settings"
               data-testid="settings-search-input"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/70 [&::-webkit-search-cancel-button]:hidden"
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/65 [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 ? (
               <button
@@ -288,12 +398,19 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
               >
                 <XIcon className="size-3" />
               </button>
-            ) : null}
+            ) : (
+              <kbd
+                aria-hidden
+                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground/75 sm:inline-block"
+              >
+                /
+              </kbd>
+            )}
           </label>
         </SidebarGroup>
         {query.trim().length > 0 ? (
           <SidebarGroup
-            className="p-2"
+            className="px-2.5 py-1.5"
             data-testid="settings-search-results"
             id={searchNavigation.listId}
             role="listbox"
@@ -304,7 +421,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 No settings match “{query.trim()}”.
               </p>
             ) : (
-              <SidebarMenu role="presentation">
+              <SidebarMenu role="presentation" className="gap-0.5">
                 {results.map((result, index) => (
                   <SidebarMenuItem key={`${result.tab}#${result.anchorId}`} role="presentation">
                     <SidebarMenuButton
@@ -313,7 +430,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       tabIndex={-1}
                       aria-selected={index === searchNavigation.activeIndex}
                       isActive={index === searchNavigation.activeIndex}
-                      className="h-auto flex-col items-start gap-0 py-1.5"
+                      className="h-auto flex-col items-start gap-0.5 py-1.5"
                       onClick={() => handleResultClick(result)}
                     >
                       <span className="truncate text-[13px] text-foreground">{result.title}</span>
@@ -327,22 +444,31 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             )}
           </SidebarGroup>
         ) : null}
-        {visibleSettingsNavGroups().map((group) => (
+        {visibleSettingsNavGroups({ messagesHost }).map((group) => (
           <SidebarGroup
             key={group.label}
-            className={query.trim().length > 0 ? "hidden" : "px-2 py-1.5"}
+            className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
           >
-            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
-            <SidebarMenu>
+            <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground/65">
+              {group.label}
+            </SidebarGroupLabel>
+            <SidebarMenu className="gap-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
+                const active = isSettingsSectionActive(pathname, item.to);
                 return (
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
-                      isActive={isSettingsSectionActive(pathname, item.to)}
+                      isActive={active}
+                      className={cn("settings-nav-item h-8 text-[13px]", active && "font-medium")}
                       onClick={() => handleSectionClick(item.to)}
                     >
-                      <Icon />
+                      <Icon
+                        className={cn(
+                          "size-4 transition-colors",
+                          active && "!text-gold-600 dark:!text-gold-400 !opacity-100",
+                        )}
+                      />
                       <span className="truncate">{item.label}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -352,11 +478,11 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </SidebarGroup>
         ))}
       </SidebarContent>
-      <SidebarFooter className="p-2">
+      <SidebarFooter className="border-t border-sidebar-border/70 p-2.5">
         <div className="flex items-center gap-1">
           <SidebarMenu className="min-w-0 flex-1">
             <SidebarMenuItem>
-              <SidebarMenuButton onClick={handleBackClick}>
+              <SidebarMenuButton onClick={handleBackClick} className="h-8 text-[13px]">
                 <ArrowLeftIcon />
                 <span>Back</span>
               </SidebarMenuButton>
@@ -364,6 +490,11 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </SidebarMenu>
         </div>
       </SidebarFooter>
+      <AccountsAccessConfirmDialog
+        open={pendingAccountsNav !== null}
+        onConfirm={handleConfirmAccountsNav}
+        onCancel={() => setPendingAccountsNav(null)}
+      />
     </>
   );
 }

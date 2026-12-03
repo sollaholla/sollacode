@@ -23,6 +23,7 @@ import {
   EnvironmentRpcUnavailableError,
   type EnvironmentRpcFailure,
   type EnvironmentRpcSuccess,
+  ensureSession,
   request,
 } from "../rpc/client.ts";
 
@@ -33,6 +34,7 @@ const DeferredThreadCommandEntryDocument = Schema.Struct({
   before: Schema.optional(Schema.Array(ClientOrchestrationCommand)),
   error: Schema.optional(Schema.String),
   accepted: Schema.optional(Schema.Boolean),
+  sent: Schema.optional(Schema.Boolean),
   afterReply: Schema.optional(VmAgentBlockerResolveInput),
 });
 
@@ -97,6 +99,15 @@ export function compactDeferredThreadCommands(
 }
 
 const deliveryLock = PartitionedSemaphore.makeUnsafe<EnvironmentId>({ permits: 1 });
+
+/**
+ * Runs `effect` while no deferred command of this environment is being
+ * delivered, so a change to the outbox never races a send in flight.
+ */
+export const withDeliveryLock =
+  (environmentId: EnvironmentId) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    deliveryLock.withPermit(environmentId)(effect);
 
 type DispatchTag = typeof ORCHESTRATION_WS_METHODS.dispatchCommand;
 
@@ -186,6 +197,14 @@ export const drainDeferredThreadCommands = Effect.fn("DeferredThreadCommands.dra
           const result = yield* Effect.gen(function* () {
             for (const command of entry.before ?? [])
               yield* request(ORCHESTRATION_WS_METHODS.dispatchCommand, command);
+            // From here the message may reach the server even if no answer
+            // comes back, so it is marked before it goes and can no longer be
+            // cancelled. A clear answer below replaces the mark.
+            if (entry.command.type === "thread.turn.start" && !entry.sent) {
+              yield* ensureSession();
+              yield* store.enqueue(environmentId, { ...entry, sent: true });
+              notifyDeferredThreadCommands(environmentId);
+            }
             return yield* request(ORCHESTRATION_WS_METHODS.dispatchCommand, entry.command);
           }).pipe(
             Effect.timeoutOrElse({
@@ -228,7 +247,10 @@ export const drainDeferredThreadCommands = Effect.fn("DeferredThreadCommands.dra
               typeof failure === "object" && failure !== null && "message" in failure
                 ? String(failure.message)
                 : String(failure);
-            yield* store.enqueue(environmentId, { ...entry, error });
+            // Refused outright, so the server holds none of it, whatever an
+            // earlier unanswered attempt left open.
+            const { sent: _sent, ...refused } = entry;
+            yield* store.enqueue(environmentId, { ...refused, error });
             notifyDeferredThreadCommands(environmentId);
             blockedThreads.add(entry.command.threadId);
             return;

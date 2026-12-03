@@ -15,6 +15,7 @@ import {
   type ProjectionSnapshotQueryShape,
 } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { AgentMessages } from "../../../messages/AgentMessages.ts";
 import { AgentCalls, type AgentCallRingOutcome } from "../../../vm/AgentCalls.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { VmAgentWorkspace } from "../../../vm/VmAgentWorkspace.ts";
@@ -27,11 +28,20 @@ import {
   AgentWorkspaceInvalidInputError,
   AgentWorkspaceNoAgentError,
   type AgentWorkspaceInput,
+  type AgentWorkspaceResult,
 } from "./types.ts";
 
 const requireString = (
   input: AgentWorkspaceInput,
-  field: "taskId" | "title" | "prompt" | "notificationBody" | "blockerDetail" | "blockerId",
+  field:
+    | "taskId"
+    | "title"
+    | "prompt"
+    | "notificationBody"
+    | "blockerDetail"
+    | "blockerId"
+    | "textChatId"
+    | "textBody",
 ) => {
   const value = input[field];
   return typeof value === "string" && value.trim().length > 0
@@ -48,6 +58,7 @@ const CALL_USER_STATUS: Record<AgentCallRingOutcome["status"], string> = {
   ringing:
     "ringing — if the user answers, the call's conversation arrives in this chat, the agent's main chat, as messages. End your turn so you can reply to them.",
   disabled: "calls are turned off",
+  "in-chat": "the person is already in this chat",
   "already-ringing": "already ringing",
   busy: "already on a call with the user",
   duplicate: "already ringing",
@@ -135,7 +146,15 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
     case "create_task": {
       const title = yield* requireString(input, "title");
       const prompt = yield* requireString(input, "prompt");
-      const fromAnotherChat = yield* turnStartedByAnotherChat(projection, invocation.threadId);
+      // The agent's task auto-approval switch is the person's standing answer:
+      // while it is on, nothing waits, whoever is talking to the agent. While
+      // it is off, work a turn another chat started also waits for them.
+      const autoApproves = yield* workspace
+        .autoApprovesTasks(vmAgentId)
+        .pipe(Effect.mapError(mapFailure("checking the task approval boundary")));
+      const fromAnotherChat = autoApproves
+        ? false
+        : yield* turnStartedByAnotherChat(projection, invocation.threadId);
       const created = yield* workspace
         .createTask({
           vmAgentId,
@@ -146,8 +165,8 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
           notificationPolicy: input.notificationPolicy ?? "always",
           createdBy: "agent",
           activate: input.action === "create_task" && !fromAnotherChat,
-          // A draft is never scheduled, even while createTask still applies the
-          // main chat's auto-approval; the update below withdraws that approval.
+          // A draft is never scheduled; the update below withdraws any approval
+          // createTask gave it.
           ...(fromAnotherChat ? { status: "draft" as const } : {}),
         })
         .pipe(Effect.mapError(mapFailure("creating a task")));
@@ -173,7 +192,7 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
             : agent.value.status !== "running"
               ? "Task saved, but this agent is stopped. It will not run until the agent is started; do not report it as scheduled to execute."
               : task.schedule?.kind === "interval"
-                ? "Task created and activated (auto-approved: the agent's main chat runs in Agent mode)."
+                ? "Task created and activated (auto-approved: task auto-approval is on for this agent)."
                 : "Task created and queued when due.",
         task,
       };
@@ -194,17 +213,28 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
         input.prompt !== undefined ||
         input.completionCriteria !== undefined ||
         input.schedule !== undefined;
-      const fromAnotherChat =
+      const autoApproves =
         recurring || changesWork
-          ? yield* turnStartedByAnotherChat(projection, invocation.threadId)
-          : false;
-      const needsApproval = recurring || (fromAnotherChat && changesWork);
-      const autoApproved =
-        needsApproval && !fromAnotherChat
           ? yield* workspace
               .autoApprovesTasks(vmAgentId)
               .pipe(Effect.mapError(mapFailure("checking the task approval boundary")))
           : false;
+      // With auto-approval on, an edit never waits, whoever started the turn.
+      const fromAnotherChat =
+        changesWork && !autoApproves
+          ? yield* turnStartedByAnotherChat(projection, invocation.threadId)
+          : false;
+      const needsApproval = recurring || (fromAnotherChat && changesWork);
+      // Auto-approval approves a waiting draft; it never resumes a task the
+      // person paused or finished.
+      const autoApproved = needsApproval && autoApproves;
+      const approvalChange = !needsApproval
+        ? {}
+        : autoApproved
+          ? current?.approvalState === "pending" || current?.status === "draft"
+            ? { status: "active" as const, approvalState: "approved" as const }
+            : { approvalState: "approved" as const }
+          : { status: "draft" as const, approvalState: "pending" as const };
       const task = yield* workspace
         .updateTask({
           vmAgentId,
@@ -218,11 +248,7 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
           ...(input.notificationPolicy !== undefined
             ? { notificationPolicy: input.notificationPolicy }
             : {}),
-          ...(needsApproval
-            ? autoApproved
-              ? { status: "active" as const, approvalState: "approved" as const }
-              : { status: "draft" as const, approvalState: "pending" as const }
-            : {}),
+          ...approvalChange,
         })
         .pipe(Effect.mapError(mapFailure("updating the task")));
       yield* scheduler.wake();
@@ -234,7 +260,9 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
             : !needsApproval
               ? "Task updated."
               : autoApproved
-                ? "Recurring task updated and active (auto-approved: the agent's main chat runs in Agent mode)."
+                ? task.status === "active"
+                  ? "Task updated and active (auto-approved: task auto-approval is on for this agent)."
+                  : `Task updated and approved; it stays ${task.status} (auto-approval never resumes a paused or finished task).`
                 : fromAnotherChat
                   ? `Task update saved and is ${ANOTHER_CHAT_APPROVAL}`
                   : "Recurring task update saved and is waiting for user approval.",
@@ -247,6 +275,33 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
         .updateTask({ vmAgentId, taskId, status: "completed" })
         .pipe(Effect.mapError(mapFailure("completing the task")));
       return { action: input.action, status: "Task marked complete.", task };
+    }
+    case "delete_task": {
+      const taskId = VmAgentTaskId.make(yield* requireString(input, "taskId"));
+      const snapshot = yield* workspace
+        .snapshot(vmAgentId)
+        .pipe(Effect.mapError(mapFailure("finding the task")));
+      const task = snapshot.tasks.find((candidate) => candidate.taskId === taskId);
+      if (task === undefined) {
+        return yield* new AgentWorkspaceFailedError({
+          operation: "deleting the task",
+          detail: "No task with that id in this agent's workspace.",
+        });
+      }
+      // The person's own tasks stay theirs to delete; the agent can pause or
+      // complete one, or ask them.
+      if (task.createdBy !== "agent") {
+        return yield* new AgentWorkspaceFailedError({
+          operation: "deleting the task",
+          detail:
+            "The person made this task, so only they can delete it. Pause or complete it with update_task or complete_task, or ask them to delete it.",
+        });
+      }
+      yield* workspace
+        .deleteTask(vmAgentId, taskId)
+        .pipe(Effect.mapError(mapFailure("deleting the task")));
+      yield* scheduler.wake();
+      return { action: input.action, status: `Task "${task.title}" deleted.` };
     }
     case "notify_user": {
       const title = yield* requireString(input, "title");
@@ -292,6 +347,7 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
       const outcome = yield* calls.ring({
         vmAgentId,
         reason: "request",
+        threadId: invocation.threadId,
         topic: input.callReason?.trim() || null,
         key: `request:${invocation.threadId}:${NodeCrypto.randomUUID()}`,
       });
@@ -301,6 +357,102 @@ export const handleAgentWorkspace = Effect.fn("AgentWorkspace.handle")(function*
           outcome.status === "ringing" && agent.value.threadId !== invocation.threadId
             ? CALL_USER_RINGING_ELSEWHERE
             : CALL_USER_STATUS[outcome.status],
+      };
+    }
+    case "send_text": {
+      const target = yield* requireString(input, "textChatId");
+      const attachments = (input.textAttachments ?? []).filter((path) => path.trim().length > 0);
+      const text =
+        attachments.length > 0
+          ? (input.textBody?.trim() ?? "")
+          : yield* requireString(input, "textBody");
+      const messages = yield* AgentMessages;
+      const sent = yield* messages
+        .sendText({ vmAgentId, agentName: agent.value.name, target, text, attachments })
+        .pipe(Effect.mapError(mapFailure("sending the text")));
+      if (sent.queued) {
+        return { action: input.action, status: "Queued for Messages on the connected Mac." };
+      }
+      const files = sent.filesSent + sent.filesSending;
+      const what =
+        files === 0
+          ? ""
+          : ` with ${files === 1 ? "1 file" : `${files} files`}${
+              sent.filesSending > 0
+                ? ` (${sent.filesSending === files ? "" : `${sent.filesSending} `}still uploading; Messages finishes on its own)`
+                : ""
+            }`;
+      const unknown = sent.unknownParticipants ?? [];
+      const unknownNudge =
+        unknown.length === 0
+          ? ""
+          : ` Note: this group chat includes ${unknown.length === 1 ? "an unknown number" : "unknown numbers"} not in Contacts (${unknown.join(", ")}). If you know who ${unknown.length === 1 ? "they are" : "any of them are"}, call recommend_contact_change to suggest saving them to Contacts.`;
+      const result: typeof AgentWorkspaceResult.Type = {
+        action: input.action,
+        status: `Texted ${sent.to}${what}.${unknownNudge}`,
+        ...(unknown.length > 0 ? { unknownParticipants: unknown } : {}),
+      };
+      return result;
+    }
+    case "read_texts": {
+      const target = yield* requireString(input, "textChatId");
+      const messages = yield* AgentMessages;
+      const texts = yield* messages
+        .readTexts({
+          vmAgentId,
+          agentName: agent.value.name,
+          target,
+          limit: input.textLimit ?? 15,
+        })
+        .pipe(Effect.mapError(mapFailure("reading texts")));
+      return {
+        action: input.action,
+        status:
+          texts.length === 0
+            ? "No texts in that chat yet."
+            : `${texts.length} texts, oldest first.`,
+        texts,
+      };
+    }
+    case "search_texts": {
+      const messages = yield* AgentMessages;
+      const found = yield* messages
+        .searchTexts({
+          vmAgentId,
+          agentName: agent.value.name,
+          query: input.textQuery ?? "",
+          person: input.textChatId?.trim() || null,
+          since: input.textSince ?? null,
+          until: input.textUntil ?? null,
+          limit: input.textLimit ?? 10,
+          context: input.textContext ?? 3,
+        })
+        .pipe(Effect.mapError(mapFailure("searching texts")));
+      const matches = found.excerpts.reduce(
+        (count, excerpt) => count + excerpt.lines.filter((line) => line.match).length,
+        0,
+      );
+      return {
+        action: input.action,
+        status:
+          found.excerpts.length === 0
+            ? `No matches in ${found.scanned} texts.`
+            : `${matches} matching texts in ${found.excerpts.length} excerpts, newest first; lines marked match:true matched, the rest are context.${found.truncated ? " The range held more texts than one search reads: narrow it with textSince/textUntil to reach older ones." : ""}`,
+        excerpts: found.excerpts,
+      };
+    }
+    case "list_chats": {
+      const messages = yield* AgentMessages;
+      const chats = yield* messages
+        .listChats(vmAgentId)
+        .pipe(Effect.mapError(mapFailure("listing chats")));
+      return {
+        action: input.action,
+        status:
+          chats.length === 0
+            ? "No authorized Messages chats yet."
+            : `${chats.length} authorized ${chats.length === 1 ? "chat" : "chats"} (1:1 and group chats with correlated participants).`,
+        chats,
       };
     }
     case "define_artifact":

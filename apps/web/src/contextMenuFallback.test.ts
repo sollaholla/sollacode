@@ -27,10 +27,15 @@ class FakeElement {
   className = "";
   disabled = false;
   type = "";
+  attributes: Record<string, string> = {};
   private textValue = "";
   private readonly listeners = new Map<string, FakeListener[]>();
 
   constructor(readonly tagName: string) {}
+
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = value;
+  }
 
   appendChild(child: FakeElement) {
     child.parent = this;
@@ -234,5 +239,33 @@ describe("showContextMenuFallback", () => {
     childButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
     await expect(selectionPromise).resolves.toBe("rename:project-b");
+  });
+
+  it("renders horizontal separators between grouped items without leading or duplicate dividers", async () => {
+    const selectionPromise = showContextMenuFallback([
+      { id: "settle", label: "Settle thread", separatorBefore: true },
+      { id: "rename", label: "Rename thread", separatorBefore: true },
+      { id: "copy", label: "Copy thread ID" },
+      { id: "delete", label: "Delete", destructive: true, separatorBefore: true },
+    ]);
+
+    const menu = (document as unknown as FakeDocument).body.children[0];
+    const inner = menu?.children[0];
+    expect(inner).toBeTruthy();
+    expect(
+      inner?.children.map((node) =>
+        node.attributes.role === "separator" ? "separator" : node.textContent,
+      ),
+    ).toEqual([
+      "Settle thread",
+      "separator",
+      "Rename thread",
+      "Copy thread ID",
+      "separator",
+      "Delete",
+    ]);
+
+    findButton("Copy thread ID")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await expect(selectionPromise).resolves.toBe("copy");
   });
 });

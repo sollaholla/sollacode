@@ -145,6 +145,33 @@ describe("serverSettings helpers", () => {
     expect(next.providers).toEqual(DEFAULT_SERVER_SETTINGS.providers);
   });
 
+  it("defaults agentModeAutoShip to true and patches it cleanly", () => {
+    expect(DEFAULT_SERVER_SETTINGS.agentModeAutoShip).toBe(true);
+    const disabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      agentModeAutoShip: false,
+    });
+    expect(disabled.agentModeAutoShip).toBe(false);
+    const reenabled = applyServerSettingsPatch(disabled, { agentModeAutoShip: true });
+    expect(reenabled.agentModeAutoShip).toBe(true);
+  });
+
+  it("defaults remoteElevationApproval and passkeyApprovalRequired to false and patches both", () => {
+    expect(DEFAULT_SERVER_SETTINGS.remoteElevationApproval).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.passkeyApprovalRequired).toBe(false);
+    const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      remoteElevationApproval: true,
+      passkeyApprovalRequired: true,
+    });
+    expect(enabled.remoteElevationApproval).toBe(true);
+    expect(enabled.passkeyApprovalRequired).toBe(true);
+    const disabled = applyServerSettingsPatch(enabled, {
+      remoteElevationApproval: false,
+      passkeyApprovalRequired: false,
+    });
+    expect(disabled.remoteElevationApproval).toBe(false);
+    expect(disabled.passkeyApprovalRequired).toBe(false);
+  });
+
   it("replaces text generation selection when provider/model are provided", () => {
     const current = {
       ...DEFAULT_SERVER_SETTINGS,

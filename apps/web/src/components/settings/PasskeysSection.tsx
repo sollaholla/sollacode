@@ -12,7 +12,9 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { confirmInApp } from "../ui/appConfirm";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { SettingsSection } from "./settingsLayout";
+import { Switch } from "../ui/switch";
+import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 /** What this section needs from wherever the passkeys are kept. */
 export type PasskeysSource = DesktopPreviewBridge["passkeys"];
@@ -22,6 +24,8 @@ export type PasskeysSource = DesktopPreviewBridge["passkeys"];
  * Solla holds, and the passkeys it holds for them. Their keys never reach a client.
  */
 export function PasskeysSection({ source }: { readonly source: PasskeysSource }) {
+  const settings = usePrimarySettings();
+  const updateSettings = useUpdatePrimarySettings();
   const [snapshot, setSnapshot] = useState<PreviewPasskeysSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,11 +58,26 @@ export function PasskeysSection({ source }: { readonly source: PasskeysSource })
       title="Passkeys"
       icon={<FingerprintIcon className="size-5" />}
     >
-      <p className="mb-3 max-w-2xl px-3 text-sm text-muted-foreground sm:px-4">
+      <p className="mb-3 max-w-2xl px-1 text-[13px] leading-relaxed text-muted-foreground">
         Turn this on for a site, then add a new passkey in that site's security settings. Solla
         keeps it encrypted here and uses it for you and your agents. Passkeys in iCloud Keychain or
         on your phone can't be reached, and Google can't use this.
       </p>
+      <div className="mb-3">
+        <SettingsRow
+          title="Ask before using Solla passkeys"
+          description="Show an Approve / Deny verification card on your connected devices before a saved passkey signs in."
+          control={
+            <Switch
+              checked={settings.passkeyApprovalRequired}
+              onCheckedChange={(checked) =>
+                updateSettings({ passkeyApprovalRequired: Boolean(checked) })
+              }
+              aria-label="Ask before using Solla passkeys"
+            />
+          }
+        />
+      </div>
       {error ? (
         <Alert variant="error" className="mb-3">
           <LockKeyholeIcon />

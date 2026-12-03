@@ -308,3 +308,116 @@ it.effect("a failed durable delete leaves the tab open and a later sweep retries
     expect(yield* manager.expireIdle(none)).toEqual([tab.tabId]);
   }).pipe(Effect.provide(testLayer)),
 );
+
+describe("explicit tab control and expiry", () => {
+  const controlThread = ThreadId.make("control-thread");
+
+  it.effect("a live agent gets its tab back 30s after the person's last input", () =>
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+      yield* Layer.build(expiryLayer);
+      const events = yield* manager.subscribeEvents;
+      expect(
+        yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true }),
+      ).toEqual({ refused: false });
+      yield* manager.reportActivity({
+        threadId: controlThread,
+        tabId: tab.tabId,
+        interacted: true,
+        requestControl: "user",
+      });
+      expect(
+        yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true }),
+      ).toMatchObject({ refused: true });
+      yield* TestClock.adjust("20 seconds");
+      yield* manager.reportActivity({
+        threadId: controlThread,
+        tabId: tab.tabId,
+        interacted: true,
+        pageInput: true,
+      });
+      yield* TestClock.adjust("29 seconds");
+      expect((yield* manager.list({ threadId: controlThread })).sessions[0]?.controller).toBe(
+        "user",
+      );
+      yield* TestClock.adjust("1 second");
+      const controllers = (yield* PubSub.takeUpTo(events, 10)).flatMap((event) =>
+        event.type === "navigated" ? [event.snapshot.controller] : [],
+      );
+      // agent claim, takeover, hand-back; the hold's extension published nothing.
+      expect(controllers).toEqual(["agent", "user", "agent"]);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("an abandoned agent tab stays the person's and closes at expiry", () =>
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+      yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true });
+      yield* TestClock.adjust("25 minutes");
+      yield* manager.reportActivity({
+        threadId: controlThread,
+        tabId: tab.tabId,
+        interacted: true,
+        requestControl: "user",
+      });
+      yield* TestClock.adjust("5 minutes");
+      yield* manager.reportActivity({
+        threadId: controlThread,
+        tabId: tab.tabId,
+        interacted: true,
+        pageInput: true,
+      });
+      yield* TestClock.adjust("30 seconds");
+      // The agent last acted 30.5 minutes ago: no hand-back, no cover.
+      expect(yield* manager.lapseUserControl()).toEqual([tab.tabId]);
+      const [lapsed] = (yield* manager.list({ threadId: controlThread })).sessions;
+      expect(lapsed?.controller).toBe("user");
+      expect(lapsed?.userControlUntil).toBeUndefined();
+      expect(yield* manager.lapseUserControl()).toEqual([]);
+      // Expiry counts from the person's last input, 30 minutes on.
+      yield* TestClock.adjust("29 minutes");
+      expect(yield* manager.expireIdle(none)).toEqual([]);
+      yield* TestClock.adjust("30 seconds");
+      expect(yield* manager.expireIdle(none)).toEqual([tab.tabId]);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("an agent tab nobody touches closes on the ordinary schedule", () =>
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+      yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true });
+      // Status-style observation and the control tick do not keep it alive.
+      for (let minute = 0; minute < 29; minute++) {
+        yield* TestClock.adjust("1 minute");
+        yield* manager.lapseUserControl();
+      }
+      expect(yield* manager.expireIdle(none)).toEqual([]);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* manager.expireIdle(none)).toEqual([tab.tabId]);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("control is live state: a restart never restores a cover or a hold", () =>
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+      yield* TestClock.adjust("20 seconds");
+      yield* manager.noteAgentActivity({ threadId: controlThread, tabId: tab.tabId, take: true });
+      yield* manager.reportActivity({
+        threadId: controlThread,
+        tabId: tab.tabId,
+        interacted: true,
+        requestControl: "user",
+        attentionRequired: true,
+      });
+      const restarted = yield* Manager.make;
+      const [restored] = (yield* restarted.list({ threadId: controlThread })).sessions;
+      expect(restored?.controller).toBeUndefined();
+      expect(restored?.userControlUntil).toBeUndefined();
+      expect(restored?.lastAgentActivityAt).toBeDefined();
+    }).pipe(Effect.provide(testLayer)),
+  );
+});

@@ -59,8 +59,21 @@ function windowDurationMs(windowLabel: string): number | null {
   const lower = windowLabel.toLowerCase();
   if (/\bweek/.test(lower)) return 7 * DAY_MS;
   if (/\b(daily|one[_\s-]?day|1[_\s-]?day)\b/.test(lower)) return DAY_MS;
-  if (/\b5[_\s-]?hour/.test(lower)) return 5 * HOUR_MS;
+  if (/\b(5|five)[_\s-]?hour/.test(lower)) return 5 * HOUR_MS;
   return null;
+}
+
+/** "Five Hour Limit Remaining" → "Five Hour": the window's own name. */
+function limitName(limitLabel: string): string {
+  return limitLabel.replace(/\s*(?:limit|quota)\s+remaining\s*$/i, "").trim();
+}
+
+/** What a window is called after its family: "Weekly", "5-hour", or the CLI's own name. */
+function periodLabel(durationMs: number | null, limitLabel: string): string {
+  if (durationMs === 7 * DAY_MS) return "Weekly";
+  if (durationMs === DAY_MS) return "Daily";
+  if (durationMs === 5 * HOUR_MS) return "5-hour";
+  return limitName(limitLabel) || "Limit";
 }
 
 function isoTimestamp(value: string): string | null {
@@ -68,6 +81,12 @@ function isoTimestamp(value: string): string | null {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
 }
 
+/**
+ * Every quota row `/usage` prints. Each model family has several windows (a
+ * weekly and a five-hour limit), so a window is one family and one limit. The
+ * weekly window keeps the bare family key that clients have always read; the
+ * others are keyed `<family>:<limit>`, e.g. `gemini:five-hour`.
+ */
 export function parseAntigravityAccountUsage(stdout: string): AntigravityAccountUsage | null {
   const windows: AntigravityUsageWindow[] = [];
   const seen = new Set<string>();
@@ -76,16 +95,22 @@ export function parseAntigravityAccountUsage(stdout: string): AntigravityAccount
     if (!match) continue;
     const remainingPercent = clampPercent(Number(match[3]));
     const family = usageFamilyFromLabel(match[1] ?? "");
-    if (seen.has(family.key)) continue;
-    seen.add(family.key);
+    const limitLabel = match[2] ?? "";
+    const duration = windowDurationMs(limitLabel);
+    const key =
+      duration === 7 * DAY_MS
+        ? family.key
+        : `${family.key}:${slugFamilyLabel(limitName(limitLabel))}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     windows.push({
-      key: family.key,
+      key,
       family: family.family,
-      label: family.label,
+      label: `${family.label} · ${periodLabel(duration, limitLabel)}`,
       remainingPercent,
       usedPercent: clampPercent(100 - remainingPercent),
       resetsAt: isoTimestamp(match[4] ?? ""),
-      windowDurationMs: windowDurationMs(match[2] ?? ""),
+      windowDurationMs: duration,
     });
   }
   return windows.length > 0 ? { windows } : null;

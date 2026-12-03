@@ -96,7 +96,8 @@ export function useAgentPowerToggle(environmentId: EnvironmentId) {
 /**
  * The header switch: a pill reading "● Running · Stop" or "○ Stopped · Start".
  * The stopped state carries a gold outline so the way back on is the thing
- * that stands out.
+ * that stands out. On a phone it folds to a square power icon, green while
+ * running, so the agent card's header fits one row.
  */
 export function AgentPowerToggle(props: {
   readonly agent: VmAgent;
@@ -122,6 +123,7 @@ export function AgentPowerToggle(props: {
       disabled={busy || !switchable || !connected}
       onClick={() => void toggle(agent)}
       className={cn(
+        "max-md:w-7 max-md:px-0",
         running
           ? "border-[var(--line)] bg-transparent text-foreground hover:border-foreground/40"
           : "border-[var(--gold-line)] bg-transparent text-foreground hover:border-gold-500",
@@ -131,26 +133,33 @@ export function AgentPowerToggle(props: {
       <span
         aria-hidden
         className={cn(
-          "size-1.5 shrink-0 rounded-full",
+          "size-1.5 shrink-0 rounded-full max-md:hidden",
           presence.online ? "bg-ok" : "bg-muted-foreground/50",
         )}
       />
-      <span>{connected ? agentStatusLabel(agent.status) : "Offline"}</span>
+      <span className="max-md:sr-only">
+        {connected ? agentStatusLabel(agent.status) : "Offline"}
+      </span>
       {switchable ? (
         <>
-          <span aria-hidden className="text-muted-foreground/70">
+          <span aria-hidden className="text-muted-foreground/70 max-md:hidden">
             ·
           </span>
           <span className="inline-flex items-center gap-1">
             {busy ? (
-              <LoaderCircleIcon className="size-3 animate-spin" aria-hidden />
+              <LoaderCircleIcon className="size-3 animate-spin max-md:size-3.5" aria-hidden />
             ) : (
-              <PowerIcon className="size-3" aria-hidden />
+              <PowerIcon
+                className={cn("size-3 max-md:size-3.5", presence.online && "max-md:text-ok")}
+                aria-hidden
+              />
             )}
-            {agentPowerActionLabel(agent.status)}
+            <span className="max-md:sr-only">{agentPowerActionLabel(agent.status)}</span>
           </span>
         </>
-      ) : null}
+      ) : (
+        <PowerIcon className="hidden size-3.5 text-muted-foreground max-md:block" aria-hidden />
+      )}
     </ToolbarControl>
   );
 }

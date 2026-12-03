@@ -19,6 +19,9 @@ vi.mock("@tanstack/react-router", () => ({
     navigate: () => Promise.resolve(),
   }),
 }));
+vi.mock("../NotificationBell", () => ({
+  NotificationBell: () => <button type="button">Notifications</button>,
+}));
 vi.mock("../chat/HostVitalsChip", () => ({
   HostVitalsChip: ({ environmentId }: { environmentId: string }) => (
     <span data-host-vitals-chip={environmentId} />
@@ -29,7 +32,9 @@ vi.mock("../../composerDraftStore", () => ({
   useComposerDraftStore: () => null,
 }));
 vi.mock("../ui/sidebar", () => ({
-  SidebarTrigger: (props: Record<string, unknown>) => <button type="button" {...props} />,
+  SidebarTrigger: ({ closedIcon, ...props }: Record<string, unknown>) => (
+    <button type="button" data-closed-icon={closedIcon ? "custom" : "default"} {...props} />
+  ),
 }));
 vi.mock("../settings/SettingsMobileTabs", () => ({
   useSettingsMobileTabs: () => portraitSettingsLayout,
@@ -46,6 +51,14 @@ describe("MobileTopBar", () => {
 
   it("stays a phone-only row", () => {
     expect(renderToStaticMarkup(<MobileTopBar />)).toContain("md:hidden");
+  });
+
+  it("places notifications after the Solla mark", () => {
+    const markup = renderToStaticMarkup(<MobileTopBar />);
+    expect(markup.indexOf("Notifications")).toBeGreaterThan(markup.indexOf("solla-code-mark"));
+    expect(markup.indexOf("Notifications")).toBeLessThan(
+      markup.indexOf("data-mobile-top-bar-trailing"),
+    );
   });
 
   it("keeps a slot at the right edge for a screen's folded-away header", () => {
@@ -89,26 +102,38 @@ describe("MobileTopBar", () => {
     expect(markup).not.toContain('aria-label="Close settings"');
   });
 
-  it("goes back through settings on a phone: a section to the list, the list closed", () => {
-    // Settings has its own home screen on this layout, so the drawer trigger
-    // would open a sheet the person has no reason to open.
+  it("shows a back button and one-tap close in a portrait settings section, and Back on settings home", () => {
     portraitSettingsLayout = true;
     pathname = "/settings/general";
     const onSection = renderToStaticMarkup(<MobileTopBar />);
-    expect(onSection).toContain('aria-label="Back to settings"');
+    expect(onSection).toContain('aria-label="Back to Settings"');
+    expect(onSection).toContain("General");
+    expect(onSection).toContain('aria-label="Close settings"');
     expect(onSection).not.toContain('aria-label="Open navigation"');
 
+    // Nested detail routes step back to their parent section instead of Settings home.
+    pathname = "/settings/projects/env-1/proj-1";
+    const onProjectDetail = renderToStaticMarkup(<MobileTopBar />);
+    expect(onProjectDetail).toContain('aria-label="Back to Projects"');
+    expect(onProjectDetail).toContain('aria-label="Close settings"');
+
     pathname = "/settings";
-    expect(renderToStaticMarkup(<MobileTopBar />)).toContain('aria-label="Close settings"');
+    const onMenu = renderToStaticMarkup(<MobileTopBar />);
+    expect(onMenu).toContain('aria-label="Close settings"');
+    expect(onMenu).toContain("lucide-arrow-left");
+    expect(onMenu).toContain("Settings");
+    expect(onMenu).not.toContain("lucide-menu");
   });
 
-  it("keeps the drawer on settings when the phone home is not in use", () => {
-    // Landscape and wider still list sections in the drawer, so taking its
-    // trigger away there would strand section navigation entirely.
+  it("keeps the drawer and adds a direct close button on landscape/narrow settings", () => {
+    // Landscape and wider still list sections in the drawer, and a direct close
+    // button lets users exit settings without opening the drawer first.
     pathname = "/settings/general";
     portraitSettingsLayout = false;
     const markup = renderToStaticMarkup(<MobileTopBar />);
     expect(markup).toContain('aria-label="Open navigation"');
-    expect(markup).not.toContain('aria-label="Close settings"');
+    expect(markup).toContain('data-closed-icon="custom"');
+    expect(markup).toContain("General");
+    expect(markup).toContain('aria-label="Close settings"');
   });
 });

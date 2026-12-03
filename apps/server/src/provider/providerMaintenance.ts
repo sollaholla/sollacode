@@ -48,7 +48,53 @@ export interface ProviderMaintenanceCapabilities {
    * natively still install through their package manager or vendor script.
    */
   readonly install: ProviderMaintenanceCommandAction | null;
+  /**
+   * How the CLI found on this host would be removed, or null when none was
+   * found. Unlike `update` this never falls back to a default channel:
+   * removing through the wrong package manager does nothing, and removing
+   * files Solla only guesses at is not something to do to someone's machine.
+   */
+  readonly uninstall: ProviderUninstallPlan | null;
+  /**
+   * Works the same answer out again from the host as it is now. A provider
+   * instance resolves its capabilities once, when it is created, and its CLI
+   * can be installed, moved or removed long after that: anything that acts on
+   * where the CLI *is* reads through this rather than the value it was given.
+   * Absent for capabilities that do not depend on a binary on the host.
+   */
+  readonly refresh?: Effect.Effect<ProviderMaintenanceCapabilities>;
 }
+
+/** One thing a vendor's own installer put on disk. */
+export interface ProviderInstalledEntry {
+  readonly path: string;
+  /** A directory is removed with what it holds; it must hold nothing but the install. */
+  readonly type: "file" | "directory";
+}
+
+export type ProviderUninstallPlan =
+  /** The package manager that owns the install removes it. */
+  | { readonly kind: "command"; readonly action: ProviderMaintenanceCommandAction }
+  /** The vendor's installer put these there; they are removed, and nothing else. */
+  | {
+      readonly kind: "files";
+      readonly lockKey: string;
+      readonly entries: ReadonlyArray<ProviderInstalledEntry>;
+    }
+  /** Found, but not in a way Solla can remove without guessing. */
+  | { readonly kind: "manual"; readonly path: string };
+
+/**
+ * Reads what a vendor's own installer left, from where the CLI is. Returns
+ * null unless the paths match that installer's layout exactly. Each driver
+ * that supplies one has had its vendor's install script read for it.
+ */
+export type ProviderStandaloneInstall = (paths: {
+  /** The CLI as found on PATH: often a link. */
+  readonly commandPath: string;
+  /** The file that link leads to. */
+  readonly realPath: string;
+}) => ReadonlyArray<ProviderInstalledEntry> | null;
 
 export interface ProviderMaintenanceCommandAction {
   readonly command: string;
@@ -62,6 +108,14 @@ export interface ProviderMaintenanceCapabilityResolutionOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly resolvedCommandPath?: string | null;
   readonly realCommandPath?: string | null;
+  /** False when `resolvedCommandPath` is a configured path with nothing at it. */
+  readonly resolvedCommandExists?: boolean;
+  /**
+   * Casks installed under the Homebrew prefix that holds the CLI, when it
+   * sits in one. A cask's binary is a plain file in the prefix's `bin`, so
+   * its path alone cannot say Homebrew owns it.
+   */
+  readonly homebrewCasks?: ReadonlyArray<string>;
 }
 
 export interface ProviderMaintenanceCapabilitiesResolver {
@@ -97,6 +151,8 @@ export interface PackageManagedProviderMaintenanceDefinition {
   readonly homebrewFormula: string | null;
   /** Vendor install script, for CLIs whose native build is not on npm. */
   readonly installScript?: ProviderInstallScriptDefinition | null;
+  /** What the vendor's own installer leaves on disk, for removing it. */
+  readonly standaloneInstall?: ProviderStandaloneInstall | null;
   readonly nativeUpdate: {
     readonly executable: string;
     readonly args: ReadonlyArray<string>;
@@ -131,6 +187,7 @@ export function makeProviderMaintenanceCapabilities(input: {
   readonly updateArgs: ReadonlyArray<string>;
   readonly updateLockKey: string | null;
   readonly install?: ProviderMaintenanceCommandAction | null;
+  readonly uninstall?: ProviderUninstallPlan | null;
 }): ProviderMaintenanceCapabilities {
   const update =
     input.updateExecutable === null || input.updateLockKey === null
@@ -146,6 +203,7 @@ export function makeProviderMaintenanceCapabilities(input: {
     packageName: input.packageName,
     update,
     install: input.install ?? null,
+    uninstall: input.uninstall ?? null,
   };
 }
 
@@ -347,7 +405,130 @@ function isHomebrewCommandPath(commandPath: string): boolean {
   );
 }
 
+/** More casks than anyone installs; a bound on what one directory read keeps. */
+const MAX_HOMEBREW_CASKS_READ = 2_000;
+
+const HOMEBREW_PREFIXES = ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"];
+
+/** The Homebrew prefix whose `bin` holds this command, if it is in one. */
+export function homebrewPrefixOfCommand(commandPath: string): string | null {
+  const path = commandPath.replaceAll("\\", "/");
+  return HOMEBREW_PREFIXES.find((prefix) => path.startsWith(`${prefix}/bin/`)) ?? null;
+}
+
+/**
+ * The npm prefix a global package lives under, read from the CLI's real
+ * path: `<prefix>/lib/node_modules/<package>/…`, or `<prefix>/node_modules/…`
+ * for npm's own folder on Windows. Null for any other layout, including a
+ * project's `node_modules`, which a global uninstall would not touch.
+ */
+function npmGlobalPrefix(realPath: string, packageName: string): string | null {
+  const path = realPath.replaceAll("\\", "/");
+  const at = path.toLowerCase().indexOf(`/node_modules/${packageName.toLowerCase()}/`);
+  if (at < 0) return null;
+  const holder = path.slice(0, at);
+  if (holder.toLowerCase().endsWith("/lib")) return holder.slice(0, -"/lib".length) || null;
+  return /\/npm$/i.test(holder) ? holder : null;
+}
+
+/**
+ * How the CLI at these paths would be removed. Every branch needs positive
+ * evidence in the real path (or Homebrew's own record, for a cask): a
+ * launcher merely sitting in `/opt/homebrew/bin` proves nothing, since npm,
+ * casks and vendor scripts all put files there.
+ */
+export function resolveProviderUninstallPlan(
+  definition: {
+    readonly packageName: string | null;
+    readonly homebrewFormula?: string | null;
+    readonly homebrewCask?: string | null;
+    readonly standaloneInstall?: ProviderStandaloneInstall | null;
+  },
+  options?: ProviderMaintenanceCapabilityResolutionOptions,
+): ProviderUninstallPlan | null {
+  const commandPath = nonEmptyString(options?.resolvedCommandPath);
+  if (!commandPath || options?.resolvedCommandExists === false) return null;
+  const realPath = nonEmptyString(options?.realCommandPath) ?? commandPath;
+  const real = normalizeCommandPath(realPath);
+
+  const entries = definition.standaloneInstall?.({ commandPath, realPath });
+  if (entries && entries.length > 0) {
+    return { kind: "files", lockKey: `standalone:${realPath}`, entries };
+  }
+
+  const packageName = definition.packageName;
+  if (packageName) {
+    const inPackage = `/node_modules/${packageName.toLowerCase()}/`;
+    const npmPrefix = npmGlobalPrefix(realPath, packageName);
+    if (npmPrefix) {
+      return {
+        kind: "command",
+        action: makeCommandAction(
+          "npm",
+          ["uninstall", "-g", "--prefix", npmPrefix, packageName],
+          "npm-global",
+        ),
+      };
+    }
+    if (real.includes("/.bun/install/global/") && real.includes(inPackage)) {
+      return {
+        kind: "command",
+        action: makeCommandAction("bun", ["remove", "-g", packageName], "bun-global"),
+      };
+    }
+    if (isPnpmGlobalCommandPath(realPath) && real.includes(inPackage)) {
+      return {
+        kind: "command",
+        action: makeCommandAction("pnpm", ["remove", "-g", packageName], "pnpm-global"),
+      };
+    }
+  }
+
+  const formula = definition.homebrewFormula ?? null;
+  // A tapped formula is installed under its short name.
+  const formulaName = formula?.split("/").at(-1)?.toLowerCase();
+  if (formula && formulaName && real.includes(`/cellar/${formulaName}/`)) {
+    return {
+      kind: "command",
+      action: makeCommandAction("brew", ["uninstall", formula], "homebrew"),
+    };
+  }
+  const cask = definition.homebrewCask ?? null;
+  if (cask && homebrewPrefixOfCommand(commandPath) && options?.homebrewCasks?.includes(cask)) {
+    return {
+      kind: "command",
+      action: makeCommandAction("brew", ["uninstall", "--cask", cask], "homebrew"),
+    };
+  }
+
+  return { kind: "manual", path: realPath };
+}
+
+/** `capabilities` with the uninstall plan for the CLI these options found. */
+function withUninstallPlan(
+  capabilities: ProviderMaintenanceCapabilities,
+  definition: Parameters<typeof resolveProviderUninstallPlan>[0],
+  options: ProviderMaintenanceCapabilityResolutionOptions | undefined,
+): ProviderMaintenanceCapabilities {
+  return { ...capabilities, uninstall: resolveProviderUninstallPlan(definition, options) };
+}
+
 export function resolvePackageManagedProviderMaintenance(
+  definition: PackageManagedProviderMaintenanceDefinition,
+  options?: ProviderMaintenanceCapabilityResolutionOptions,
+): ProviderMaintenanceCapabilities {
+  return withUninstallPlan(
+    resolvePackageManagedProviderUpdateChannel(definition, options),
+    {
+      packageName: definition.npmPackageName,
+      homebrewFormula: definition.homebrewFormula,
+      standaloneInstall: definition.standaloneInstall ?? null,
+    },
+    options,
+  );
+}
+
+function resolvePackageManagedProviderUpdateChannel(
   definition: PackageManagedProviderMaintenanceDefinition,
   options?: ProviderMaintenanceCapabilityResolutionOptions,
 ): ProviderMaintenanceCapabilities {
@@ -423,17 +604,29 @@ export function makeScriptInstalledProviderMaintenanceResolver(definition: {
     readonly args: ReadonlyArray<string>;
     readonly lockKey: string;
   };
+  /** The Homebrew cask that also ships this CLI, when there is one. */
+  readonly homebrewCask?: string;
+  /** What the vendor's script leaves on disk, for removing it. */
+  readonly standaloneInstall?: ProviderStandaloneInstall;
 }): ProviderMaintenanceCapabilitiesResolver {
   return {
     resolve: (options) =>
-      makeProviderMaintenanceCapabilities({
-        provider: definition.provider,
-        packageName: null,
-        updateExecutable: definition.update ? definition.update.executable(options) : null,
-        updateArgs: definition.update?.args ?? [],
-        updateLockKey: definition.update?.lockKey ?? null,
-        install: resolveProviderInstallScript(definition.installScript),
-      }),
+      withUninstallPlan(
+        makeProviderMaintenanceCapabilities({
+          provider: definition.provider,
+          packageName: null,
+          updateExecutable: definition.update ? definition.update.executable(options) : null,
+          updateArgs: definition.update?.args ?? [],
+          updateLockKey: definition.update?.lockKey ?? null,
+          install: resolveProviderInstallScript(definition.installScript),
+        }),
+        {
+          packageName: null,
+          homebrewCask: definition.homebrewCask ?? null,
+          standaloneInstall: definition.standaloneInstall ?? null,
+        },
+        options,
+      ),
   };
 }
 
@@ -454,8 +647,32 @@ function makeManualProviderMaintenanceCapabilities(
   });
 }
 
+/**
+ * A provider's capabilities for the CLI on this host, with a `refresh` that
+ * works them out again later. It captures the services it needs now, so the
+ * refresh can be run from anywhere.
+ */
 export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
   "resolveProviderMaintenanceCapabilitiesEffect",
+)(function* (
+  resolver: ProviderMaintenanceCapabilitiesResolver,
+  options?: Omit<ProviderMaintenanceCapabilityResolutionOptions, "realCommandPath">,
+) {
+  const context =
+    yield* Effect.context<
+      Effect.Services<ReturnType<typeof resolveProviderMaintenanceCapabilitiesOnce>>
+    >();
+  const resolveNow = resolveProviderMaintenanceCapabilitiesOnce(resolver, options).pipe(
+    Effect.provideContext(context),
+  );
+  const refresh: Effect.Effect<ProviderMaintenanceCapabilities> = Effect.suspend(() =>
+    Effect.map(resolveNow, (capabilities) => ({ ...capabilities, refresh })),
+  );
+  return yield* refresh;
+});
+
+const resolveProviderMaintenanceCapabilitiesOnce = Effect.fn(
+  "resolveProviderMaintenanceCapabilitiesOnce",
 )(function* (
   resolver: ProviderMaintenanceCapabilitiesResolver,
   options?: Omit<ProviderMaintenanceCapabilityResolutionOptions, "realCommandPath">,
@@ -478,11 +695,27 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
   const realCommandPath = yield* fileSystem
     .realPath(resolvedCommandPath)
     .pipe(Effect.orElseSucceed(() => resolvedCommandPath));
+  // A configured path is taken as given above; whether anything is there
+  // decides if there is something to uninstall.
+  const resolvedCommandExists = yield* fileSystem
+    .exists(resolvedCommandPath)
+    .pipe(Effect.orElseSucceed(() => false));
+  // Homebrew's own record of its casks, for a CLI sitting in its `bin`.
+  const homebrewPrefix = homebrewPrefixOfCommand(resolvedCommandPath);
+  const homebrewCasks =
+    homebrewPrefix === null
+      ? []
+      : yield* fileSystem.readDirectory(`${homebrewPrefix}/Caskroom`).pipe(
+          Effect.map((names) => names.slice(0, MAX_HOMEBREW_CASKS_READ)),
+          Effect.orElseSucceed((): Array<string> => []),
+        );
   return resolver.resolve({
     ...options,
     env,
     resolvedCommandPath,
     realCommandPath,
+    resolvedCommandExists,
+    homebrewCasks,
   });
 });
 
@@ -503,6 +736,21 @@ function deriveVersionAdvisory(input: {
     };
   }
   return { status: "current", message: null };
+}
+
+/** The plan as clients are shown it. */
+export function describeProviderUninstallPlan(
+  plan: ProviderUninstallPlan | null,
+): ServerProviderVersionAdvisory["uninstall"] {
+  if (plan === null) return null;
+  switch (plan.kind) {
+    case "command":
+      return { kind: "command", command: plan.action.command, paths: [] };
+    case "files":
+      return { kind: "files", command: null, paths: plan.entries.map((entry) => entry.path) };
+    case "manual":
+      return { kind: "manual", command: null, paths: [plan.path] };
+  }
 }
 
 export function createProviderVersionAdvisory(input: {
@@ -528,6 +776,7 @@ export function createProviderVersionAdvisory(input: {
     canUpdate: capabilities.update !== null,
     installCommand: capabilities.install?.command ?? null,
     canInstall: capabilities.install !== null,
+    uninstall: describeProviderUninstallPlan(capabilities.uninstall),
     checkedAt: input.checkedAt ?? null,
     message: advisory.message,
   };

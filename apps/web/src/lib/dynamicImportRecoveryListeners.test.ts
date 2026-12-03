@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   dynamicImportErrorFromEvent,
+  extractModuleEntryScriptSrc,
   installDynamicImportRecoveryListeners,
   isRecoverableDynamicImportEvent,
+  probeServerBuildChanged,
 } from "./dynamicImportRecoveryListeners";
 
 function eventWith(props: Record<string, unknown>): Event {
@@ -153,5 +155,121 @@ describe("installDynamicImportRecoveryListeners", () => {
     h.dispose();
     h.target.dispatch("unhandledrejection", eventWith({ reason: new Error(SAFARI) }));
     expect(h.results).toEqual([]);
+  });
+
+  it("ignores dynamic-import rejections while offline or hidden", () => {
+    const target = new FakeTarget();
+    const results: string[] = [];
+    const replaced: string[] = [];
+    const dispose = installDynamicImportRecoveryListeners({
+      appVersion: "0.1.951",
+      target: target as unknown as Window,
+      getStorage: () =>
+        ({
+          getItem: () => null,
+          setItem: () => undefined,
+        }) as unknown as Storage,
+      location: {
+        href: "https://solla.local/env/thread",
+        pathname: "/env/thread",
+        reload: () => undefined,
+        replace: (url) => void replaced.push(url),
+      },
+      now: () => 1_000_000,
+      desktopBridgeAvailable: () => false,
+      isVisible: () => true,
+      isOnline: () => false,
+      onRecovery: (r) => void results.push(r),
+    });
+    target.dispatch("unhandledrejection", eventWith({ reason: new Error(SAFARI) }));
+    expect(results).toEqual(["ignored"]);
+    expect(replaced).toEqual([]);
+    dispose();
+  });
+
+  it("only reloads when verifyStaleBuild confirms the server replaced the build", async () => {
+    const target = new FakeTarget();
+    const results: string[] = [];
+    const replaced: string[] = [];
+    let serverChanged = false;
+    const dispose = installDynamicImportRecoveryListeners({
+      appVersion: "0.1.951",
+      target: target as unknown as Window,
+      getStorage: () =>
+        ({
+          getItem: () => null,
+          setItem: () => undefined,
+        }) as unknown as Storage,
+      location: {
+        href: "https://solla.local/env/thread",
+        pathname: "/env/thread",
+        reload: () => undefined,
+        replace: (url) => void replaced.push(url),
+      },
+      now: () => 1_000_000,
+      desktopBridgeAvailable: () => false,
+      verifyStaleBuild: async () => serverChanged,
+      onRecovery: (r) => void results.push(r),
+    });
+    target.dispatch("unhandledrejection", eventWith({ reason: new Error(SAFARI) }));
+    await Promise.resolve();
+    expect(results).toEqual(["ignored"]);
+    expect(replaced).toEqual([]);
+
+    serverChanged = true;
+    target.dispatch("unhandledrejection", eventWith({ reason: new Error(SAFARI) }));
+    await Promise.resolve();
+    expect(results).toEqual(["ignored", "reloading"]);
+    expect(replaced).toHaveLength(1);
+    dispose();
+  });
+});
+
+describe("probeServerBuildChanged", () => {
+  it("extracts module entry script src regardless of attribute order", () => {
+    expect(
+      extractModuleEntryScriptSrc(
+        '<html><head><script type="module" crossorigin src="/assets/index-AAA.js"></script></head></html>',
+      ),
+    ).toBe("/assets/index-AAA.js");
+    expect(
+      extractModuleEntryScriptSrc(
+        '<html><head><script src="/assets/index-BBB.js" type="module"></script></head></html>',
+      ),
+    ).toBe("/assets/index-BBB.js");
+  });
+
+  it("returns false for matching build or network errors, and true when the entry hash changed", async () => {
+    const htmlResponse = (src: string) =>
+      new Response(`<script type="module" src="${src}"></script>`, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    expect(
+      await probeServerBuildChanged({
+        currentEntrySrc: "/assets/index-AAA.js",
+        fetchImpl: (async () => htmlResponse("/assets/index-AAA.js")) as typeof fetch,
+      }),
+    ).toBe(false);
+    expect(
+      await probeServerBuildChanged({
+        currentEntrySrc: "/assets/index-AAA.js",
+        fetchImpl: (async () => htmlResponse("/assets/index-BBB.js")) as typeof fetch,
+      }),
+    ).toBe(true);
+    expect(
+      await probeServerBuildChanged({
+        currentEntrySrc: "/assets/index-AAA.js",
+        fetchImpl: (async () => {
+          throw new TypeError("Load failed");
+        }) as typeof fetch,
+      }),
+    ).toBe(false);
+    expect(
+      await probeServerBuildChanged({
+        currentEntrySrc: "/assets/index-AAA.js",
+        fetchImpl: (async () => new Response("bad gateway", { status: 502 })) as typeof fetch,
+      }),
+    ).toBe(false);
   });
 });

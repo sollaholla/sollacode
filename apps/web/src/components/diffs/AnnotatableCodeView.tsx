@@ -83,7 +83,13 @@ interface AnnotatableCodeViewProps {
   options: NonNullable<CodeViewProps<DiffCommentAnnotationGroup>["options"]>;
   viewerRef?: Ref<AnnotatableCodeViewHandle>;
   className?: string;
+  highlightedLine?: { readonly id: string; readonly range: SelectedLineRange } | null;
   renderHeaderPrefix: (
+    fileDiff: FileDiffMetadata,
+    fileKey: string,
+    collapsed: boolean,
+  ) => ReactNode;
+  renderHeaderMetadata?: (
     fileDiff: FileDiffMetadata,
     fileKey: string,
     collapsed: boolean,
@@ -102,7 +108,9 @@ export function AnnotatableCodeView({
   options,
   viewerRef,
   className,
+  highlightedLine = null,
   renderHeaderPrefix,
+  renderHeaderMetadata,
 }: AnnotatableCodeViewProps) {
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
@@ -235,7 +243,7 @@ export function AnnotatableCodeView({
       {...(viewerRef ? { ref: viewerRef } : {})}
       {...(className ? { className } : {})}
       items={items}
-      selectedLines={selectedLines}
+      selectedLines={selectedLines ?? highlightedLine}
       onSelectedLinesChange={setSelectedLines}
       options={{
         ...options,
@@ -248,6 +256,14 @@ export function AnnotatableCodeView({
           ? renderHeaderPrefix(item.fileDiff, item.id, item.collapsed === true)
           : null
       }
+      {...(renderHeaderMetadata
+        ? {
+            renderHeaderMetadata: (item) =>
+              item.type === "diff"
+                ? renderHeaderMetadata(item.fileDiff, item.id, item.collapsed === true)
+                : null,
+          }
+        : {})}
       renderAnnotation={(annotation) => (
         <div className="py-1">
           {annotation.metadata.entries.map((entry) => (

@@ -1,7 +1,10 @@
+import { useAtomSet } from "@effect/atom-react";
+import type { ThreadNotification } from "@t3tools/client-runtime/state/thread-notifications";
+import { mobileNotificationHighlightAtom } from "../../state/threadNotifications";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import { useNavigation } from "@react-navigation/native";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { NativeHeaderToolbar, NativeStackScreenOptions } from "../../native/StackHeader";
 import { useListedProjects, useThreadShells } from "../../state/entities";
@@ -13,7 +16,7 @@ import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { WorkspaceSidebarToolbar } from "../layout/workspace-sidebar-toolbar";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
-import { HomeHeader } from "./HomeHeader";
+import { HomeHeader, HomeNotificationHeader } from "./HomeHeader";
 import { useHomeListOptions } from "./home-list-options";
 import { buildHomeProjectScopes } from "./homeThreadList";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
@@ -29,6 +32,34 @@ export function HomeRouteScreen() {
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
+  const highlightNotification = useAtomSet(mobileNotificationHighlightAtom);
+  const openNotification = useCallback(
+    (entry: ThreadNotification) => {
+      const thread = threads.find(
+        (candidate) =>
+          candidate.environmentId === entry.environmentId && candidate.id === entry.threadId,
+      );
+      const parentId =
+        thread?.isSideChat === true && thread.sideChatParentThreadId !== thread.id
+          ? thread.sideChatParentThreadId
+          : null;
+      const parent = parentId
+        ? threads.find(
+            (candidate) =>
+              candidate.environmentId === entry.environmentId &&
+              candidate.id === parentId &&
+              !candidate.archivedAt,
+          )
+        : undefined;
+      highlightNotification(entry);
+      navigation.navigate("Thread", {
+        environmentId: entry.environmentId,
+        threadId: parent?.id ?? entry.threadId,
+        ...(parent ? { sideChatId: entry.threadId } : {}),
+      });
+    },
+    [highlightNotification, navigation, threads],
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const { archiveThread, confirmDeleteThread, settleThread, unsettleThread } =
     useThreadListActions();
@@ -92,7 +123,12 @@ export function HomeRouteScreen() {
   if (layout.usesSplitView) {
     return (
       <>
-        <NativeStackScreenOptions options={{ title: "", headerTitle: "" }} />
+        <NativeStackScreenOptions
+          options={{
+            title: "",
+            headerTitle: () => <HomeNotificationHeader onOpenNotification={openNotification} />,
+          }}
+        />
         <WorkspaceSidebarToolbar
           afterSidebarButton={
             <NativeHeaderToolbar.Button
@@ -144,6 +180,7 @@ export function HomeRouteScreen() {
           onEnvironmentChange={setSelectedEnvironmentId}
           onProjectChange={setSelectedProjectKey}
           onOpenSettings={() => navigation.navigate("SettingsSheet", { screen: "Settings" })}
+          onOpenNotification={openNotification}
           onProjectSortOrderChange={setProjectSortOrder}
           onSearchQueryChange={setSearchQuery}
           onStartNewTask={() => navigation.navigate("NewTaskSheet", { screen: "NewTask" })}

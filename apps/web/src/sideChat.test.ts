@@ -52,7 +52,119 @@ describe("side-chat activity", () => {
       count: 2,
       threadIds: ["child-1", "child-2"],
       startedAt: "2026-08-03T11:58:10.000Z",
+      recentRequests: [
+        {
+          id: "child-1",
+          title: "Side chat",
+          latestToolSummary: null,
+          activityAt: "2026-08-03T11:59:00.000Z",
+          providerInstanceId: null,
+          providerName: null,
+        },
+        {
+          id: "child-2",
+          title: "Side chat",
+          latestToolSummary: null,
+          activityAt: "2026-08-03T11:58:00.000Z",
+          providerInstanceId: null,
+          providerName: null,
+        },
+      ],
     });
+  });
+
+  it("carries each working side chat's provider identity from session or model selection", () => {
+    const activity = deriveWorkingSideChatsByParent([
+      {
+        ...child,
+        id: "child-session",
+        modelSelection: { instanceId: "codex" },
+        session: {
+          status: "running",
+          updatedAt: "2026-08-03T11:59:10.000Z",
+          providerInstanceId: "claude-work",
+          providerName: "claudeAgent",
+        },
+      },
+      {
+        ...child,
+        id: "child-model",
+        modelSelection: { instanceId: "codex" },
+        session: {
+          status: "starting",
+          updatedAt: "2026-08-03T11:58:00.000Z",
+        },
+      },
+    ]).get(sideChatParentActivityKey("env-1", "parent-1"));
+
+    expect(
+      activity?.recentRequests.map((entry) => ({
+        id: entry.id,
+        providerInstanceId: entry.providerInstanceId,
+        providerName: entry.providerName,
+      })),
+    ).toEqual([
+      { id: "child-session", providerInstanceId: "claude-work", providerName: "claudeAgent" },
+      { id: "child-model", providerInstanceId: "codex", providerName: null },
+    ]);
+  });
+
+  it("caps recent working side-chat requests to the newest 3 and replaces older ones", () => {
+    const activity = deriveWorkingSideChatsByParent([
+      {
+        ...child,
+        id: "child-1",
+        title: "First request (side chat)",
+        latestToolSummary: "Read a.ts",
+        latestTurn: {
+          requestedAt: "2026-08-03T11:51:00.000Z",
+          startedAt: "2026-08-03T11:51:01.000Z",
+        },
+      },
+      {
+        ...child,
+        id: "child-2",
+        title: "Second request (side chat)",
+        latestToolSummary: "Edit b.ts",
+        latestTurn: {
+          requestedAt: "2026-08-03T11:52:00.000Z",
+          startedAt: "2026-08-03T11:52:01.000Z",
+        },
+      },
+      {
+        ...child,
+        id: "child-3",
+        title: "Third request (side chat)",
+        latestToolSummary: "Run tests",
+        latestTurn: {
+          requestedAt: "2026-08-03T11:53:00.000Z",
+          startedAt: "2026-08-03T11:53:01.000Z",
+        },
+      },
+      {
+        ...child,
+        id: "child-4",
+        title: "Fourth request (side chat)",
+        latestToolSummary: "Search logs",
+        latestTurn: {
+          requestedAt: "2026-08-03T11:54:00.000Z",
+          startedAt: "2026-08-03T11:54:01.000Z",
+        },
+      },
+    ]).get(sideChatParentActivityKey("env-1", "parent-1"));
+
+    expect(activity?.count).toBe(4);
+    expect(activity?.recentRequests.map((entry) => entry.id)).toEqual([
+      "child-4",
+      "child-3",
+      "child-2",
+    ]);
+    expect(activity?.recentRequests.map((entry) => entry.title)).toEqual([
+      "Fourth request",
+      "Third request",
+      "Second request",
+    ]);
+    expect(activity?.recentRequests[0]?.latestToolSummary).toBe("Search logs");
   });
 
   it("drops archived and promoted children instead of retaining a stale parent reference", () => {

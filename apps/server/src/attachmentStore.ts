@@ -68,6 +68,17 @@ export function attachmentRelativePath(attachment: ChatAttachment): string {
   }
 }
 
+/** Images are removed with the chat that owns their persisted attachment ID. */
+export function ownedChatImagePath(
+  ownerSegment: string,
+  attachment: ChatAttachment,
+): string | null {
+  return attachment.type === "image" &&
+    parseThreadSegmentFromAttachmentId(attachment.id) === ownerSegment
+    ? attachmentRelativePath(attachment)
+    : null;
+}
+
 export function resolveAttachmentPath(input: {
   readonly attachmentsDir: string;
   readonly attachment: ChatAttachment;

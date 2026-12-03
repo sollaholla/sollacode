@@ -1,11 +1,19 @@
 import { appendInterruptedTasksNotice } from "@t3tools/shared/interruptedTasksNotice";
+import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
+import {
+  buildSollaToolUpdatePrompt,
+  SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+} from "@t3tools/shared/sollaToolUpdate";
+import { EventId, MessageId, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { deriveTimelineEntries, deriveWorkLogEntries } from "../../session-logic";
 import {
   assistantMessageHasVisibleBody,
   computeStableMessagesTimelineRows,
   computeMessageDurationStart,
   deriveMessagesTimelineRows,
   deriveTimelineMinimapItems,
+  isWorkCardRow,
   normalizeCompactToolLabel,
   resolveAssistantMessageCopyState,
   sameSetContents,
@@ -1101,6 +1109,348 @@ describe("deriveMessagesTimelineRows", () => {
     ]);
   });
 
+  describe("a turn cut short by the person's own message", () => {
+    const work = (id: string, turnId: string, second: number, sourceActivityKind?: string) => ({
+      id: `entry-${id}`,
+      kind: "work" as const,
+      createdAt: `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`,
+      entry: {
+        id,
+        createdAt: `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`,
+        turnId: turnId as never,
+        label: sourceActivityKind ? "Continuing with your follow-up" : "Ran command",
+        ...(sourceActivityKind ? { sourceActivityKind } : {}),
+        tone: "tool" as const,
+      },
+    });
+    const followUp = {
+      id: "entry-user-2",
+      kind: "message" as const,
+      createdAt: "2026-01-01T00:00:08Z",
+      message: {
+        id: "user-2" as never,
+        role: "user" as const,
+        text: "also check the other file",
+        turnId: null,
+        createdAt: "2026-01-01T00:00:08Z",
+        updatedAt: "2026-01-01T00:00:08Z",
+        streaming: false,
+      },
+    };
+    const cutShort = (kind: string) => [
+      work("a1", "turn-1", 5),
+      work("a2", "turn-1", 6),
+      work("a3", "turn-1", 7, kind),
+      followUp,
+    ];
+    const settledFirstTurn = {
+      turnId: "turn-1" as never,
+      state: "completed" as const,
+      startedAt: "2026-01-01T00:00:00Z",
+      completedAt: "2026-01-01T00:00:07Z",
+    };
+    const derive = (
+      input: Pick<
+        Parameters<typeof deriveMessagesTimelineRows>[0],
+        "timelineEntries" | "latestTurn" | "isWorking"
+      > & { runningTurnId?: string },
+    ) =>
+      deriveMessagesTimelineRows({
+        timelineEntries: input.timelineEntries,
+        latestTurn: input.latestTurn ?? null,
+        runningTurnId: (input.runningTurnId ?? null) as never,
+        isWorking: input.isWorking,
+        activeTurnStartedAt: null,
+        turnDiffSummaryByAssistantMessageId: new Map(),
+        revertTurnCountByUserMessageId: new Map(),
+      });
+    const folds = (rows: ReturnType<typeof derive>) =>
+      rows.flatMap((row) => (row.kind === "turn-fold" ? [row.label] : []));
+
+    it.each(["turn.follow-up", "queue.message-send-now"])(
+      "stays open after %s while the next turn has not started yet",
+      (kind) => {
+        // The gap: the old turn is settled and the new one has no id yet.
+        const rows = derive({
+          timelineEntries: cutShort(kind),
+          latestTurn: settledFirstTurn,
+          isWorking: true,
+        });
+        expect(folds(rows)).toEqual([]);
+        expect(rows.some((row) => row.kind === "work")).toBe(true);
+      },
+    );
+
+    it.each(["turn.follow-up", "queue.message-send-now", "queue.message-removed"])(
+      "draws no row for the %s marker itself",
+      (kind) => {
+        // The turn is still running, so nothing is folded away.
+        const rows = derive({
+          timelineEntries: cutShort(kind),
+          latestTurn: { ...settledFirstTurn, state: "running", completedAt: null },
+          runningTurnId: "turn-1",
+          isWorking: true,
+        });
+        const drawn = rows.flatMap((row) =>
+          row.kind === "work" ? row.groupedEntries.map((entry) => entry.id) : [],
+        );
+        expect(drawn.length).toBeGreaterThan(0);
+        expect(drawn).not.toContain("a3");
+      },
+    );
+
+    it("stays open while the turn that replaced it is running", () => {
+      const rows = derive({
+        timelineEntries: [...cutShort("turn.follow-up"), work("b1", "turn-2", 10)],
+        latestTurn: {
+          turnId: "turn-2" as never,
+          state: "running",
+          startedAt: "2026-01-01T00:00:09Z",
+          completedAt: null,
+        },
+        runningTurnId: "turn-2",
+        isWorking: true,
+      });
+      expect(folds(rows)).toEqual([]);
+    });
+
+    it("stays open across several follow-ups in a row", () => {
+      const rows = derive({
+        timelineEntries: [
+          ...cutShort("turn.follow-up"),
+          work("b1", "turn-2", 10),
+          work("b2", "turn-2", 11),
+          work("b3", "turn-2", 12, "turn.follow-up"),
+          work("c1", "turn-3", 14),
+        ],
+        latestTurn: {
+          turnId: "turn-3" as never,
+          state: "running",
+          startedAt: "2026-01-01T00:00:13Z",
+          completedAt: null,
+        },
+        runningTurnId: "turn-3",
+        isWorking: true,
+      });
+      expect(folds(rows)).toEqual([]);
+    });
+
+    it("folds with its own label once the work that replaced it settles", () => {
+      const rows = derive({
+        timelineEntries: [
+          ...cutShort("turn.follow-up"),
+          work("b1", "turn-2", 10),
+          work("b2", "turn-2", 11),
+        ],
+        latestTurn: {
+          turnId: "turn-2" as never,
+          state: "completed",
+          startedAt: "2026-01-01T00:00:09Z",
+          completedAt: "2026-01-01T00:00:12Z",
+        },
+        isWorking: false,
+      });
+      expect(folds(rows)).toEqual(["Continued with your follow-up after 2.0s", "Worked for 3.0s"]);
+      expect(rows.some((row) => row.kind === "work")).toBe(false);
+    });
+
+    it("folds when the replacement never started", () => {
+      const rows = derive({
+        timelineEntries: cutShort("turn.follow-up"),
+        latestTurn: settledFirstTurn,
+        isWorking: false,
+      });
+      expect(folds(rows)).toEqual(["Continued with your follow-up after 7.0s"]);
+    });
+
+    it("shows the queued-message handoff when the prior turn is interrupted", () => {
+      const rows = derive({
+        timelineEntries: cutShort("queue.message-send-now"),
+        latestTurn: { ...settledFirstTurn, state: "interrupted" },
+        isWorking: false,
+      });
+      expect(folds(rows)).toEqual(["Paused for your queued message after 7.0s"]);
+    });
+
+    it("leaves an ordinary settled turn folded under later work", () => {
+      const rows = derive({
+        timelineEntries: [
+          work("a1", "turn-1", 5),
+          work("a2", "turn-1", 6),
+          followUp,
+          work("b1", "turn-2", 10),
+        ],
+        latestTurn: {
+          turnId: "turn-2" as never,
+          state: "running",
+          startedAt: "2026-01-01T00:00:09Z",
+          completedAt: null,
+        },
+        runningTurnId: "turn-2",
+        isWorking: true,
+      });
+      expect(folds(rows)).toEqual(["Worked for 1.0s"]);
+    });
+
+    describe("folded turns with nothing drawn between them", () => {
+      const threeTurns = [
+        work("a1", "turn-1", 1),
+        work("a2", "turn-1", 3),
+        work("b1", "turn-2", 10),
+        work("b2", "turn-2", 14),
+        work("c1", "turn-3", 20),
+        work("c2", "turn-3", 21),
+      ];
+      const lastTurn = {
+        turnId: "turn-3" as never,
+        state: "completed" as const,
+        startedAt: "2026-01-01T00:00:20Z",
+        completedAt: "2026-01-01T00:00:21Z",
+      };
+      const foldRows = (
+        timelineEntries: Parameters<typeof deriveMessagesTimelineRows>[0]["timelineEntries"],
+        expandedTurnIds: ReadonlyArray<string> = [],
+        latestTurn: Parameters<typeof deriveMessagesTimelineRows>[0]["latestTurn"] = lastTurn,
+      ) =>
+        deriveMessagesTimelineRows({
+          timelineEntries,
+          latestTurn,
+          expandedTurnIds: new Set(expandedTurnIds) as never,
+          isWorking: false,
+          activeTurnStartedAt: null,
+          turnDiffSummaryByAssistantMessageId: new Map(),
+          revertTurnCountByUserMessageId: new Map(),
+        }).flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
+
+      it("read as one row that adds their time and opens them all", () => {
+        expect(foldRows(threeTurns)).toMatchObject([
+          {
+            // The first turn's id, so the row is the same row as turns join it.
+            id: "turn-fold:turn-1",
+            turnIds: ["turn-1", "turn-2", "turn-3"],
+            label: "Worked for 7.0s",
+            expanded: false,
+          },
+        ]);
+      });
+
+      it("stay one expanded header when opened together, and keep unexpanded neighbours separate", () => {
+        expect(
+          foldRows(threeTurns, ["turn-1", "turn-2", "turn-3"]).map((row) => [
+            row.turnIds,
+            row.label,
+            row.expanded,
+          ]),
+        ).toEqual([[["turn-1", "turn-2", "turn-3"], "Worked for 7.0s", true]]);
+        // Opening only the first leaves its entries between it and the collapsed rest.
+        expect(foldRows(threeTurns, ["turn-1"]).map((row) => [row.turnIds, row.expanded])).toEqual([
+          [["turn-1"], true],
+          [["turn-2", "turn-3"], false],
+        ]);
+      });
+
+      it("stays merged when expanded across an invisible marker entry, but not across an unrelated expanded turn's entry", () => {
+        const invisibleMarker = {
+          id: "entry-removed-1",
+          kind: "work" as const,
+          createdAt: "2026-01-01T00:00:04Z",
+          entry: {
+            id: "removed-1",
+            createdAt: "2026-01-01T00:00:04Z",
+            label: "Removed queued message",
+            sourceActivityKind: "queue.message-removed",
+            tone: "tool" as const,
+          },
+        };
+        expect(
+          foldRows(
+            [...threeTurns.slice(0, 2), invisibleMarker, ...threeTurns.slice(2)],
+            ["turn-1", "turn-2", "turn-3"],
+          ).map((row) => [row.turnIds, row.expanded]),
+        ).toEqual([[["turn-1", "turn-2", "turn-3"], true]]);
+
+        // An interleaved visible entry belonging to a separate (non-mergeable) expanded turn
+        // must break the active expanded merge chain instead of merging turn-1 and turn-2 across it.
+        const interleaved = [
+          work("x1", "turn-other", 0),
+          work("x-follow", "turn-other", 0, "turn.follow-up"),
+          work("a1", "turn-1", 1),
+          work("a2", "turn-1", 3),
+          work("x2", "turn-other", 5),
+          work("b1", "turn-2", 10),
+          work("b2", "turn-2", 14),
+        ];
+        expect(
+          foldRows(interleaved, ["turn-other", "turn-1", "turn-2"], null).map((row) => [
+            row.turnIds,
+            row.expanded,
+          ]),
+        ).toEqual([
+          [["turn-other"], true],
+          [["turn-1"], true],
+          [["turn-2"], true],
+        ]);
+      });
+
+      it("do not merge across a reply, or with a fold that says how its turn ended", () => {
+        const reply = {
+          id: "entry-reply",
+          kind: "message" as const,
+          createdAt: "2026-01-01T00:00:04Z",
+          message: {
+            id: "assistant-1" as never,
+            role: "assistant" as const,
+            text: "First part done.",
+            turnId: "turn-1" as never,
+            createdAt: "2026-01-01T00:00:04Z",
+            updatedAt: "2026-01-01T00:00:04Z",
+            streaming: false,
+          },
+        };
+        expect(
+          foldRows([...threeTurns.slice(0, 2), reply, ...threeTurns.slice(2)]).map(
+            (row) => row.turnIds,
+          ),
+        ).toEqual([["turn-1"], ["turn-2", "turn-3"]]);
+
+        expect(
+          foldRows(threeTurns, [], { ...lastTurn, state: "interrupted" }).map((row) => [
+            row.turnIds,
+            row.label,
+          ]),
+        ).toEqual([
+          [["turn-1", "turn-2"], "Worked for 6.0s"],
+          [["turn-3"], "You stopped after 1.0s"],
+        ]);
+      });
+    });
+
+    it("does not reach back past a turn that ended on its own", () => {
+      const rows = derive({
+        timelineEntries: [
+          ...cutShort("turn.follow-up"),
+          work("b1", "turn-2", 10),
+          work("b2", "turn-2", 11),
+          {
+            ...followUp,
+            id: "entry-user-3",
+            message: { ...followUp.message, id: "user-3" as never },
+          },
+          work("c1", "turn-3", 20),
+        ],
+        latestTurn: {
+          turnId: "turn-3" as never,
+          state: "running",
+          startedAt: "2026-01-01T00:00:19Z",
+          completedAt: null,
+        },
+        runningTurnId: "turn-3",
+        isWorking: true,
+      });
+      expect(folds(rows)).toHaveLength(2);
+    });
+  });
+
   it("keeps the previous turn folded while a newly sent message awaits its turn", () => {
     // Right after send, isWorking is true but latestTurn still points at the
     // previous, settled turn — it must stay folded through that window.
@@ -1715,6 +2065,33 @@ describe("computeStableMessagesTimelineRows", () => {
     expect(rows.some((row) => row.kind === "work-toggle")).toBe(false);
   });
 
+  it("folds a thought that is the model's own working until it is opened", () => {
+    const thought = {
+      id: "work-folded-thought",
+      createdAt: "2026-09-03T04:00:01.000Z",
+      label: "Thinking",
+      detail: "**Reading the build log**\n\nThe failure is in the linker step.",
+      tone: "thinking" as const,
+      sourceActivityKind: "reasoning.updated" as const,
+      folded: true,
+    };
+    const derive = (expandedThoughtIds?: ReadonlySet<string>) =>
+      deriveMessagesTimelineRows({
+        timelineEntries: [
+          { id: "entry-folded", kind: "work", createdAt: thought.createdAt, entry: thought },
+        ],
+        ...(expandedThoughtIds ? { expandedThoughtIds } : {}),
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaryByAssistantMessageId: new Map(),
+        revertTurnCountByUserMessageId: new Map(),
+      });
+    expect(derive()).toMatchObject([{ kind: "thought", folded: true, expanded: false }]);
+    expect(derive(new Set(["entry-folded"]))).toMatchObject([
+      { kind: "thought", folded: true, expanded: true },
+    ]);
+  });
+
   it("leaves a titled placeholder reasoning row in the work group", () => {
     // The host defaults an untitled reasoning row's summary to "Thinking", so
     // a row that carries "Thinking" as its literal title over a placeholder
@@ -1885,6 +2262,21 @@ describe("deriveTimelineMinimapItems", () => {
     expect(first[0]?.assistantText).toBe("Work");
     expect(second[0]?.assistantText).toBe("Working on it");
   });
+
+  it("previews an edited follow-up message cleanly without raw prompt tags", () => {
+    const editId = makeEditedMessageId("u1", "e1");
+    const editRow = message(
+      editId,
+      "user",
+      formatEditedMessagePrompt({
+        originalText: "Make the button blue",
+        editedText: "Make the button emerald",
+      }),
+    );
+    expect(deriveTimelineMinimapItems([editRow])).toEqual([
+      { id: editId, rowIndex: 0, userText: "Edited: Make the button emerald", assistantText: null },
+    ]);
+  });
 });
 
 describe("row context collection comparisons", () => {
@@ -1913,5 +2305,118 @@ describe("row context collection comparisons", () => {
     expect(
       sameTurnFileReferences(a, new Map([["t1", [reference("x"), reference("y", "m2")]]])),
     ).toBe(false);
+  });
+});
+
+describe("Solla tool update timeline rows", () => {
+  it("projects solla.tools.updated activities as standalone collapsed chip rows outside turn folds and work cards", () => {
+    const turnId = TurnId.make("turn-tools-1");
+    const prompt = buildSollaToolUpdatePrompt({
+      tools: [{ name: "present_ship_it", summary: "Show a Ship it launch button." }],
+      hasShellBridge: true,
+    });
+    const workEntries = deriveWorkLogEntries([
+      {
+        id: EventId.make("act-tools-1"),
+        tone: "info",
+        kind: SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+        summary: "New Solla tool: present_ship_it",
+        payload: {
+          toolNames: ["present_ship_it"],
+          prompt,
+        },
+        turnId,
+        createdAt: "2026-04-01T00:00:00.000Z",
+      },
+      {
+        id: EventId.make("act-tool-1"),
+        tone: "tool",
+        kind: "tool.completed",
+        summary: "Read file",
+        payload: { itemType: "command_execution", detail: "cat README.md" },
+        turnId,
+        createdAt: "2026-04-01T00:00:01.000Z",
+      },
+      {
+        id: EventId.make("act-tool-2"),
+        tone: "tool",
+        kind: "tool.completed",
+        summary: "Edit file",
+        payload: { itemType: "file_change", detail: "src/app.ts" },
+        turnId,
+        createdAt: "2026-04-01T00:00:02.000Z",
+      },
+    ]);
+    const timelineEntries = deriveTimelineEntries(
+      [
+        {
+          id: MessageId.make("msg-user-1"),
+          role: "user",
+          text: "Ship the release",
+          turnId: null,
+          createdAt: "2026-04-01T00:00:00.000Z",
+          updatedAt: "2026-04-01T00:00:00.000Z",
+          streaming: false,
+        },
+        {
+          id: MessageId.make("msg-assistant-1"),
+          role: "assistant",
+          text: "Ready to ship.",
+          turnId,
+          createdAt: "2026-04-01T00:00:05.000Z",
+          updatedAt: "2026-04-01T00:00:05.000Z",
+          streaming: false,
+        },
+      ],
+      [],
+      workEntries,
+    );
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestTurn: {
+        turnId,
+        state: "completed",
+        startedAt: "2026-04-01T00:00:00.000Z",
+        completedAt: "2026-04-01T00:00:05.000Z",
+      },
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaryByAssistantMessageId: new Map(),
+      revertTurnCountByUserMessageId: new Map(),
+    });
+
+    const toolUpdateRow = rows.find((row) => row.kind === "solla-tool-update");
+    expect(toolUpdateRow).toEqual({
+      kind: "solla-tool-update",
+      id: "act-tools-1",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      label: "New Solla tool: present_ship_it",
+      toolNames: ["present_ship_it"],
+      prompt,
+    });
+    expect(toolUpdateRow && isWorkCardRow(toolUpdateRow)).toBe(false);
+    // Appears right after the user message and ahead of the folded assistant turn.
+    expect(rows.map((row) => row.kind)).toEqual([
+      "message",
+      "solla-tool-update",
+      "turn-fold",
+      "message",
+    ]);
+  });
+
+  it("drops malformed empty solla.tools.updated activities instead of leaking them into work cards", () => {
+    const workEntries = deriveWorkLogEntries([
+      {
+        id: EventId.make("act-tools-empty"),
+        tone: "info",
+        kind: SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
+        summary: "",
+        payload: { prompt: "<solla_tool_update></solla_tool_update>" },
+        turnId: TurnId.make("turn-tools-empty"),
+        createdAt: "2026-04-01T00:00:00.000Z",
+      },
+    ]);
+    expect(workEntries).toEqual([]);
   });
 });

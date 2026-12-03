@@ -47,11 +47,19 @@ function DiffWorkerThemeSync({ themeName }: { themeName: DiffThemeName }) {
 
 export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }) {
   const { diffThemeName } = useTheme();
+  const isCoarsePointer = useMemo(
+    () =>
+      typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
+    [],
+  );
   const workerPoolSize = useMemo(() => {
+    if (isCoarsePointer) {
+      return 1;
+    }
     const cores =
       typeof navigator === "undefined" ? 4 : Math.max(1, navigator.hardwareConcurrency || 4);
     return Math.max(2, Math.min(6, Math.floor(cores / 2)));
-  }, []);
+  }, [isCoarsePointer]);
 
   return (
     <WorkerPoolContextProvider
@@ -68,7 +76,7 @@ export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }) {
           }
         },
         poolSize: workerPoolSize,
-        totalASTLRUCacheSize: 240,
+        totalASTLRUCacheSize: isCoarsePointer ? 64 : 240,
       }}
       highlighterOptions={{
         theme: diffThemeName,

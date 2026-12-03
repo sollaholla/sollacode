@@ -3,7 +3,7 @@ import { PROVIDER_SETUP_VERSION, WELCOME_TOUR_VERSION } from "@t3tools/contracts
 import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LinkIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { GettingStarted } from "../components/GettingStarted";
 import { FirstRunSurface } from "../components/onboarding/FirstRunSurface";
@@ -23,6 +23,7 @@ import {
 import { useEnvironments } from "../state/environments";
 import { primaryServerConfigAtom } from "../state/server";
 import { useProviderSignInRequestStore } from "../providerSignInRequestStore";
+import { markStartupChatMounted } from "../startupSplash";
 import { APP_DISPLAY_NAME } from "~/branding";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
@@ -92,13 +93,16 @@ function IndexDraftLanding() {
         }}
       />
     ) : (
-      <RouteLoadingState label="Opening…" />
+      <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground md:h-dvh" />
     );
   }
   return <NoProjectsHero />;
 }
 
 function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
+  useLayoutEffect(() => {
+    markStartupChatMounted();
+  }, []);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground">
       <Empty className="flex-1">
@@ -126,6 +130,9 @@ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
  * never lands here.
  */
 function NoProjectsHero() {
+  useLayoutEffect(() => {
+    markStartupChatMounted();
+  }, []);
   const config = useAtomValue(primaryServerConfigAtom);
   const pendingSignIn = useProviderSignInRequestStore((state) => state.pending);
   const [setupOverride, setSetupOverride] = useState<"open" | "closed" | null>(null);
@@ -177,6 +184,9 @@ export const Route = createFileRoute("/_chat/")({
 });
 
 function HostedStaticOnboardingState() {
+  useLayoutEffect(() => {
+    markStartupChatMounted();
+  }, []);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">

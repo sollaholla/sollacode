@@ -16,6 +16,12 @@ export interface EnvironmentConnectionPresentation {
   readonly phase: EnvironmentConnectionPhase;
   readonly error: string | null;
   readonly traceId: string | null;
+  /**
+   * When a `connecting`/`reconnecting` environment last left `connected`
+   * (epoch ms); absent before it has ever connected. Display-only status uses
+   * it to ride out a brief reconnect without flashing "unreachable".
+   */
+  readonly lostConnectionAt?: number;
 }
 
 export interface EnvironmentPresentation {

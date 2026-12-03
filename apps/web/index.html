@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#050505" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#050505" />
-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
@@ -208,7 +208,13 @@
     <div id="root"></div>
     <div id="boot-shell" role="status" aria-label="Solla Code is starting">
       <div id="boot-shell-card">
-        <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Solla Code" />
+        <img
+          id="boot-shell-logo"
+          src="data:image/webp;base64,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"
+          width="64"
+          height="64"
+          alt="Solla Code"
+        />
         <div id="boot-shell-progress" aria-hidden="true">
           <div id="boot-shell-progress-fill"></div>
         </div>
@@ -218,7 +224,11 @@
     <script type="module" src="/src/main.tsx"></script>
     <script>
       (() => {
-        // Before the app's code runs, a stuck load gets one automatic reload.
+        // Before the app's code runs, a load with no download finishing for
+        // this long gets one automatic reload. It counts from the last finished
+        // download, not from the start: on a phone's 3G link the scripts alone
+        // take longer than this, and a fixed deadline reloaded a load that was
+        // still arriving, then gave up with "did not finish loading".
         const BOOT_TIMEOUT_MS = 8000;
         // Startup under this long is just the logo; past it, the step shows.
         const SLOW_AFTER_MS = 1500;
@@ -306,6 +316,21 @@
           bootShellCard.append(retry);
         };
 
+        // A load that failed twice is usually the computer restarting for an
+        // update, or a dead spot on the phone's signal: both pass on their
+        // own. Keep trying, slowly while the page is on screen and at once
+        // when the connection or the page comes back, rather than waiting for
+        // a tap on Retry.
+        const AUTO_RETRY_INTERVAL_MS = 15000;
+        const keepRetrying = () => {
+          const retryIfVisible = () => {
+            if (!finished && document.visibilityState === "visible") retryWithFreshShell();
+          };
+          window.setInterval(retryIfVisible, AUTO_RETRY_INTERVAL_MS);
+          window.addEventListener("online", retryIfVisible);
+          document.addEventListener("visibilitychange", retryIfVisible);
+        };
+
         const done = () => {
           if (finished) return;
           finished = true;
@@ -323,11 +348,70 @@
         };
 
         window.__sollaSplash = { setStage, done };
+        let lastProgressAt = Date.now();
+        try {
+          new window.PerformanceObserver(() => {
+            lastProgressAt = Date.now();
+          }).observe({ type: "resource" });
+        } catch {
+          // Without the observer, the deadline counts from the start.
+        }
+        // Runs `handler` once nothing has finished downloading for `ms`.
+        const afterStall = (ms, handler) => {
+          const check = () => {
+            const idle = Date.now() - lastProgressAt;
+            if (idle >= ms) handler();
+            else window.setTimeout(check, ms - idle);
+          };
+          window.setTimeout(check, ms);
+        };
         render();
         window.setTimeout(() => bootShell.classList.add("boot-shell-slow"), SLOW_AFTER_MS);
-        window.setTimeout(() => showRetry(null), STUCK_AFTER_MS);
-
         window.setTimeout(() => {
+          // Still downloading the app's code: that is progress, not a stuck step.
+          if (stage === "loading") afterStall(BOOT_TIMEOUT_MS, () => showRetry(null));
+          else showRetry(null);
+        }, STUCK_AFTER_MS);
+
+        // The app's code can arrive while its stylesheet does not: the
+        // computer restarting for an update mid-load, or a dead spot on the
+        // phone's signal. The page then runs as raw unstyled controls until it
+        // is reloaded by hand. A stylesheet that failed has no `sheet`; reload
+        // at once, and if that also fails, keep reloading slowly while the
+        // page is on screen and at once when the connection or page returns.
+        const STYLE_RETRY_KEY = "solla:style-recovery:v1";
+        const STYLE_RETRY_COOLDOWN_MS = 60000;
+        const stylesMissing = () => {
+          if (typeof document.querySelectorAll !== "function") return false;
+          for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+            if (!link.sheet) return true;
+          }
+          return false;
+        };
+        const reloadForStyles = () => {
+          if (document.visibilityState === "visible" && stylesMissing()) window.location.reload();
+        };
+        const checkStyles = () => {
+          if (!stylesMissing()) return;
+          let lastAttempt = 0;
+          try {
+            lastAttempt = Number(window.sessionStorage.getItem(STYLE_RETRY_KEY)) || 0;
+            window.sessionStorage.setItem(STYLE_RETRY_KEY, String(Date.now()));
+          } catch {
+            // Without storage, the slow retry below is the only guard needed.
+          }
+          if (Date.now() - lastAttempt >= STYLE_RETRY_COOLDOWN_MS) {
+            window.location.reload();
+            return;
+          }
+          window.setInterval(reloadForStyles, AUTO_RETRY_INTERVAL_MS);
+          window.addEventListener("online", reloadForStyles);
+          document.addEventListener("visibilitychange", reloadForStyles);
+        };
+        if (document.readyState === "complete") checkStyles();
+        else window.addEventListener("load", checkStyles);
+
+        afterStall(BOOT_TIMEOUT_MS, () => {
           // Once the app's code runs it retries its own requests; reloading
           // then only throws away downloads that are still arriving.
           if (finished || stage !== "loading") return;
@@ -339,10 +423,11 @@
           }
           if (alreadyRetried) {
             showRetry("Solla Code did not finish loading.");
+            keepRetrying();
             return;
           }
           retryWithFreshShell();
-        }, BOOT_TIMEOUT_MS);
+        });
       })();
     </script>
   </body>

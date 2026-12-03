@@ -194,4 +194,37 @@ describe("installMobileComposerTouchBoundary swipe-down", () => {
     uninstall();
     root.remove();
   });
+
+  it("keeps swipes that start on a long suggestion working in both directions", () => {
+    const root = document.createElement("div");
+    const viewport = document.createElement("div");
+    const suggestion = document.createElement("div");
+    viewport.dataset.chatComposerScrollContainer = "true";
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 180 },
+      scrollHeight: { value: 400 },
+    });
+    viewport.append(suggestion);
+    root.append(viewport);
+    document.body.append(root);
+    const dismiss = vi.fn();
+    const uninstall = installMobileComposerTouchBoundary(root, { onSwipeDownDismiss: dismiss });
+    try {
+      viewport.scrollTop = 0;
+      suggestion.dispatchEvent(touchEvent("touchstart", 1, 100, suggestion));
+      const scrollDown = touchEvent("touchmove", 1, 70, suggestion);
+      suggestion.dispatchEvent(scrollDown);
+      expect(scrollDown.defaultPrevented).toBe(false);
+      viewport.scrollTop = 220;
+      const scrollUp = touchEvent("touchmove", 1, 140, suggestion);
+      suggestion.dispatchEvent(scrollUp);
+      expect(scrollUp.defaultPrevented).toBe(false);
+      viewport.scrollTop = 0;
+      suggestion.dispatchEvent(touchEvent("touchmove", 1, 190, suggestion));
+      expect(dismiss).not.toHaveBeenCalled();
+    } finally {
+      uninstall();
+      root.remove();
+    }
+  });
 });

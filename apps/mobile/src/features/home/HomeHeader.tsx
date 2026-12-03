@@ -1,3 +1,5 @@
+import type { ThreadNotification } from "@t3tools/client-runtime/state/thread-notifications";
+import { NotificationCenter } from "./NotificationCenter";
 import type { EnvironmentId, SidebarThreadSortOrder } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 import { NativeHeaderToolbar, NativeStackScreenOptions } from "../../native/StackHeader";
@@ -42,6 +44,7 @@ export function HomeHeader(props: {
   readonly onProjectSortOrderChange: (sortOrder: HomeProjectSortOrder) => void;
   readonly onThreadSortOrderChange: (sortOrder: SidebarThreadSortOrder) => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenNotification: (entry: ThreadNotification) => void;
   readonly onStartNewTask: () => void;
 }) {
   if (Platform.OS === "android") {
@@ -199,8 +202,9 @@ function AndroidHomeHeader(props: HomeHeaderProps) {
       >
         <View className="w-full max-w-[720px] self-center gap-3">
           <View className="flex-row items-center gap-2.5">
-            <View className="flex-1">
+            <View className="flex-1 flex-row items-center gap-1">
               <BrandMark compact />
+              <NotificationCenter onOpenNotification={props.onOpenNotification} />
             </View>
 
             <ControlPillMenu
@@ -298,6 +302,9 @@ function IosHomeHeader(props: HomeHeaderProps) {
           // Static header config (glass, title, fonts) lives in Stack.tsx
           // (GLASS_HEADER_OPTIONS). Only dynamic values are set here.
           headerTintColor: iconColor,
+          headerTitle: () => (
+            <HomeNotificationHeader onOpenNotification={props.onOpenNotification} />
+          ),
           unstable_headerRightItems:
             Platform.OS === "ios"
               ? () => [
@@ -450,5 +457,16 @@ function IosHomeHeader(props: HomeHeaderProps) {
         </NativeHeaderToolbar>
       )}
     </>
+  );
+}
+
+export function HomeNotificationHeader(props: {
+  readonly onOpenNotification: (entry: ThreadNotification) => void;
+}) {
+  return (
+    <View className="flex-row items-center gap-1">
+      <BrandMark compact />
+      <NotificationCenter onOpenNotification={props.onOpenNotification} />
+    </View>
   );
 }

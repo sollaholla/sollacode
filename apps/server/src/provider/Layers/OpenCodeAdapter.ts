@@ -1258,7 +1258,8 @@ export function makeOpenCodeAdapter(
       context.childSessionTaskIds.delete(childSessionId);
       const title = context.childTaskTitleById.get(childSessionId);
       context.childTaskTitleById.delete(childSessionId);
-      const summary = subagentSummary(detailFromToolPart(part));
+      const rawDetail = trimText(detailFromToolPart(part));
+      const summary = subagentSummary(rawDetail);
       // OpenCode reports our own abort of the parent as "Task cancelled" on
       // the tool part: that is a stop, not a subagent failure.
       const stopped = part.state.status === "error" && /cancel|abort/i.test(part.state.error ?? "");
@@ -1276,6 +1277,9 @@ export function makeOpenCodeAdapter(
           status: part.state.status === "completed" ? "completed" : stopped ? "stopped" : "failed",
           ...(title ? { title } : {}),
           ...(summary ? { summary } : {}),
+          ...(rawDetail && rawDetail !== summary
+            ? { output: rawDetail, outputFormat: "markdown" as const }
+            : {}),
         },
       });
     });
@@ -1981,6 +1985,7 @@ export function makeOpenCodeAdapter(
                 binaryPath,
                 serverUrl,
                 ...(options?.environment ? { environment: options.environment } : {}),
+                sollaThreadId: input.threadId,
               });
               const client = openCodeRuntime.createOpenCodeSdkClient({
                 baseUrl: server.url,

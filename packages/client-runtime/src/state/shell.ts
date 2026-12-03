@@ -163,6 +163,55 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       ),
     );
 
+  type ShellDeltaItem = Exclude<
+    OrchestrationShellStreamItem,
+    { readonly kind: "snapshot" | "synchronized" | "resync-required" }
+  >;
+
+  const applyDeltas = Effect.fn("EnvironmentShellState.applyDeltas")(function* (
+    items: ReadonlyArray<ShellDeltaItem>,
+  ) {
+    if (items.length === 0) {
+      return;
+    }
+
+    const current = yield* SubscriptionRef.get(state);
+    if (Option.isNone(current.snapshot)) {
+      return;
+    }
+
+    let nextSnapshot = current.snapshot.value;
+    for (const item of items) {
+      // Pending-work items carry no sequence and must not be gated on one:
+      // they report scheduler transitions the event log never recorded, so
+      // there is no position for them to be "behind".
+      if (item.kind === "thread-pending-work") {
+        nextSnapshot = applyShellPendingWorkItem(nextSnapshot, item);
+      } else if (item.sequence > nextSnapshot.snapshotSequence) {
+        nextSnapshot = applyShellStreamEvent(nextSnapshot, item);
+      }
+    }
+
+    const waiting = yield* Ref.get(awaitingCompletion);
+    const nextStatus: EnvironmentShellStatus = waiting ? "synchronizing" : "live";
+    if (!waiting) {
+      yield* markCurrentGenerationSynchronized;
+    }
+    if (
+      nextSnapshot === current.snapshot.value &&
+      current.status === nextStatus &&
+      Option.isNone(current.error)
+    ) {
+      return;
+    }
+    yield* SubscriptionRef.set(state, {
+      snapshot: Option.some(nextSnapshot),
+      status: nextStatus,
+      error: Option.none(),
+    });
+    yield* Queue.offer(persistence, nextSnapshot);
+  });
+
   const applyItem = Effect.fn("EnvironmentShellState.applyItem")(function* (
     item: OrchestrationShellStreamItem,
   ) {
@@ -185,39 +234,55 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       return;
     }
 
-    const current = yield* SubscriptionRef.get(state);
     if (item.kind === "snapshot") {
       yield* Ref.set(forceSnapshot, false);
-    }
-    const nextSnapshot =
-      item.kind === "snapshot"
-        ? item.snapshot
-        : Option.match(current.snapshot, {
-            onNone: () => null,
-            onSome: (snapshot) =>
-              // Pending-work items carry no sequence and must not be gated on
-              // one: they report scheduler transitions the event log never
-              // recorded, so there is no position for them to be "behind".
-              item.kind === "thread-pending-work"
-                ? applyShellPendingWorkItem(snapshot, item)
-                : item.sequence > snapshot.snapshotSequence
-                  ? applyShellStreamEvent(snapshot, item)
-                  : snapshot,
-          });
-    if (nextSnapshot === null) {
+      const waiting = yield* Ref.get(awaitingCompletion);
+      if (!waiting) {
+        yield* markCurrentGenerationSynchronized;
+      }
+      yield* SubscriptionRef.set(state, {
+        snapshot: Option.some(item.snapshot),
+        status: waiting ? "synchronizing" : "live",
+        error: Option.none(),
+      });
+      yield* Queue.offer(persistence, item.snapshot);
       return;
     }
 
-    const waiting = yield* Ref.get(awaitingCompletion);
-    if (!waiting) {
-      yield* markCurrentGenerationSynchronized;
+    yield* applyDeltas([item]);
+  });
+
+  // Control items (snapshot / synchronized / resync-required) must stay
+  // ordered relative to the delta items around them, so a chunk flushes
+  // pending deltas before each control item and once more at the end.
+  const applyChunk = Effect.fn("EnvironmentShellState.applyChunk")(function* (
+    items: ReadonlyArray<OrchestrationShellStreamItem>,
+  ) {
+    let pending: Array<ShellDeltaItem> = [];
+    for (const item of items) {
+      if (
+        item.kind !== "snapshot" &&
+        item.kind !== "synchronized" &&
+        item.kind !== "resync-required"
+      ) {
+        pending.push(item);
+        continue;
+      }
+      yield* applyDeltas(pending);
+      pending = [];
+      yield* applyItem(item);
     }
-    yield* SubscriptionRef.set(state, {
-      snapshot: Option.some(nextSnapshot),
-      status: waiting ? "synchronizing" : "live",
-      error: Option.none(),
-    });
-    yield* Queue.offer(persistence, nextSnapshot);
+    yield* applyDeltas(pending);
+  });
+  const applyNaturalChunk = Effect.fn("EnvironmentShellState.applyNaturalChunk")(function* (
+    items: ReadonlyArray<OrchestrationShellStreamItem>,
+  ) {
+    for (let offset = 0; offset < items.length; offset += 100) {
+      yield* applyChunk(items.slice(offset, offset + 100));
+      if (offset + 100 < items.length) {
+        yield* Effect.yieldNow;
+      }
+    }
   });
 
   // See threads.ts: foreground wakeups repair a dropped or zombie live
@@ -299,7 +364,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           foregroundResubscriptions,
         ),
       },
-    ).pipe(Stream.runForEach(applyItem)),
+    ).pipe(
+      // Fold multi-item catch-up frames into a single state update per bounded
+      // slice so startup and reconnect bursts do not trigger a React render per
+      // shell event, while live single events still apply immediately.
+      Stream.chunks,
+      Stream.runForEach(applyNaturalChunk),
+    ),
   );
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach(() =>

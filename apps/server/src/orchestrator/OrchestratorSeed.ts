@@ -8,6 +8,8 @@ import {
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
   ProviderInstanceId,
+  QUICK_CHAT_PROJECT_ID,
+  QUICK_CHAT_PROJECT_NAME,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -47,8 +49,12 @@ export const seedOrchestratorThread = Effect.gen(function* () {
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const orchestrationEngine = yield* OrchestrationEngine.OrchestrationEngineService;
 
-  const existing = yield* projectionSnapshotQuery.getThreadShellById(ORCHESTRATOR_THREAD_ID);
-  if (Option.isSome(existing)) {
+  const existingOrchestrator =
+    yield* projectionSnapshotQuery.getThreadShellById(ORCHESTRATOR_THREAD_ID);
+  const existingQuickChatProject = yield* projectionSnapshotQuery.getActiveProjectByWorkspaceRoot(
+    serverConfig.quickChatWorkspaceDir,
+  );
+  if (Option.isSome(existingOrchestrator) && Option.isSome(existingQuickChatProject)) {
     return { created: false } as const;
   }
 
@@ -76,6 +82,24 @@ export const seedOrchestratorThread = Effect.gen(function* () {
           }),
       ),
     );
+
+  if (Option.isNone(existingQuickChatProject)) {
+    yield* ignoreAlreadyExists(
+      orchestrationEngine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make(yield* randomUUID),
+        projectId: QUICK_CHAT_PROJECT_ID,
+        title: QUICK_CHAT_PROJECT_NAME,
+        workspaceRoot: serverConfig.quickChatWorkspaceDir,
+        defaultModelSelection: modelSelection,
+        createdAt,
+      }),
+    );
+  }
+
+  if (Option.isSome(existingOrchestrator)) {
+    return { created: false } as const;
+  }
 
   yield* ignoreAlreadyExists(
     orchestrationEngine.dispatch({

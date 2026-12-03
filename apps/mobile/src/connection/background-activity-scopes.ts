@@ -63,25 +63,29 @@ export function observeMobileBackgroundActivitySubscription(
   const scope = scopeForSubscription(observation);
   if (scope === null) return Effect.succeed(Effect.void);
   return Effect.sync(() => {
-    const environmentId = observation.environmentId as EnvironmentId;
-    const key = stableScopeKey(environmentId, scope);
-    const current = retainedScopes.get(key);
-    if (current) {
-      current.refCount += 1;
-    } else {
-      retainedScopes.set(key, { environmentId, scope, refCount: 1 });
+    const release = retainMobileBackgroundScope(observation.environmentId as EnvironmentId, scope);
+    return Effect.sync(release);
+  });
+}
+
+export function retainMobileBackgroundScope(environmentId: EnvironmentId, scope: BackgroundScope) {
+  const key = stableScopeKey(environmentId, scope);
+  const current = retainedScopes.get(key);
+  if (current) {
+    current.refCount += 1;
+  } else {
+    retainedScopes.set(key, { environmentId, scope, refCount: 1 });
+    notify();
+  }
+  return () => {
+    const retained = retainedScopes.get(key);
+    if (!retained) return;
+    retained.refCount -= 1;
+    if (retained.refCount <= 0) {
+      retainedScopes.delete(key);
       notify();
     }
-    return Effect.sync(() => {
-      const retained = retainedScopes.get(key);
-      if (!retained) return;
-      retained.refCount -= 1;
-      if (retained.refCount <= 0) {
-        retainedScopes.delete(key);
-        notify();
-      }
-    });
-  });
+  };
 }
 
 export function onRetainedMobileBackgroundScopesChange(listener: () => void): () => void {

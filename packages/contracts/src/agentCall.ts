@@ -1,8 +1,8 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ApprovalRequestId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { OrchestratorLiveHistoryEntry } from "./orchestratorLive.ts";
-import { VmAgentId } from "./vm.ts";
+import { VmAgentBlockerId, VmAgentId } from "./vm.ts";
 
 /**
  * Agent calls: a voice call between a person and one custom agent, on GPT-Live
@@ -72,11 +72,12 @@ export const AGENT_CALL_LEASE_SECONDS = 50;
  * person carries `transfer:<vmAgentId>` in `detail` (see
  * `@t3tools/shared/agentCallBridge`): the screen then follows the page's next
  * call instead of closing.
+ * `open-request` asks the phone to open the durable card linked to the call.
  */
 export const AGENT_CALL_NATIVE_MESSAGE_TYPE = "solla-agent-call";
 export type AgentCallNativeMessage = {
   readonly type: typeof AGENT_CALL_NATIVE_MESSAGE_TYPE;
-  readonly event: "held" | "connected" | "released" | "failed";
+  readonly event: "held" | "connected" | "released" | "failed" | "open-request";
   readonly callId: string;
   readonly detail?: string;
 };
@@ -142,6 +143,38 @@ export const AgentCallParticipant = Schema.Struct({
 });
 export type AgentCallParticipant = typeof AgentCallParticipant.Type;
 
+/** Longest full reason a call carries beside its topic. */
+export const AGENT_CALL_CONTEXT_MAX_CHARS = 4_000;
+/** Longest written reply to a call. */
+export const AGENT_CALL_REPLY_MAX_CHARS = 2_000;
+
+/** The usual reasons not to pick up, one tap each. */
+export const AGENT_CALL_QUICK_REPLIES = [
+  "Can't talk right now. Write it in the chat and I'll read it.",
+  "Go ahead, use your best judgement.",
+  "Hold off for now. I'll get back to you.",
+  "I'll call you back shortly.",
+] as const;
+
+/** A written call reply saved as a draft for one question in a multi-question request. */
+export const AGENT_CALL_REPLY_DRAFT_ACTIVITY_KIND = "user-input.call-reply";
+
+/** The durable card that caused an incoming call. */
+export const AgentCallRequestTarget = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("blocker"),
+    threadId: ThreadId,
+    blockerId: VmAgentBlockerId,
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("input"),
+    threadId: ThreadId,
+    requestId: ApprovalRequestId,
+  }),
+]);
+export type AgentCallRequestTarget = typeof AgentCallRequestTarget.Type;
+
 export const AgentCall = Schema.Struct({
   callId: AgentCallId,
   vmAgentId: VmAgentId,
@@ -149,6 +182,17 @@ export const AgentCall = Schema.Struct({
   reason: AgentCallReason,
   /** What the agent wants to talk about; it opens an incoming call with this. */
   topic: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+  /**
+   * The whole reason when the topic is cut short: a blocker's full detail, a
+   * question's full text. The ringing screen shows it so the person can judge
+   * the call without answering. Absent from older hosts.
+   */
+  context: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(AGENT_CALL_CONTEXT_MAX_CHARS))),
+  ),
+  requestTarget: Schema.optionalKey(AgentCallRequestTarget),
+  /** A direct call offered quietly in this thread's composer. */
+  composerThreadId: Schema.optionalKey(ThreadId),
   status: AgentCallStatus,
   /** Label of the device that answered or placed the call. */
   answeredBy: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
@@ -180,6 +224,16 @@ export type AgentCallPlaceInput = typeof AgentCallPlaceInput.Type;
 
 export const AgentCallRef = Schema.Struct({ callId: AgentCallId });
 export type AgentCallRef = typeof AgentCallRef.Type;
+
+/**
+ * A written answer to a recent call, ringing or ended. A reply to a linked
+ * question may answer or prefill the request in the originating chat.
+ */
+export const AgentCallReplyInput = Schema.Struct({
+  callId: AgentCallId,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(AGENT_CALL_REPLY_MAX_CHARS)),
+});
+export type AgentCallReplyInput = typeof AgentCallReplyInput.Type;
 
 /**
  * Ends a call. With `ifRinging`, the host ends it only while it still rings,
@@ -219,11 +273,20 @@ export const AgentCallRoster = Schema.Struct({
 });
 export type AgentCallRoster = typeof AgentCallRoster.Type;
 
+/**
+ * A device's one attempt at starting a call's voice, sent with every try of
+ * that start. A phone's link can drop the host's answer after the host
+ * already claimed the call; the same device retrying with the same attempt
+ * gets a fresh session instead of "Answered on <this phone>".
+ */
+export const AgentCallStartAttemptId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
 /** Body of `AGENT_CALL_SESSION_PATH`. The result is an `OrchestratorLiveStartResult`. */
 export const AgentCallSessionStartInput = Schema.Struct({
   callId: AgentCallId,
   sdp: TrimmedNonEmptyString.check(Schema.isMaxLength(65_536)),
   history: Schema.Array(OrchestratorLiveHistoryEntry).check(Schema.isMaxLength(24)),
+  attemptId: Schema.optionalKey(AgentCallStartAttemptId),
 });
 export type AgentCallSessionStartInput = typeof AgentCallSessionStartInput.Type;
 
@@ -238,6 +301,7 @@ export type AgentCallLookupInput = typeof AgentCallLookupInput.Type;
 export const AgentCallGrokSessionStartInput = Schema.Struct({
   callId: AgentCallId,
   history: Schema.Array(OrchestratorLiveHistoryEntry).check(Schema.isMaxLength(24)),
+  attemptId: Schema.optionalKey(AgentCallStartAttemptId),
 });
 export type AgentCallGrokSessionStartInput = typeof AgentCallGrokSessionStartInput.Type;
 

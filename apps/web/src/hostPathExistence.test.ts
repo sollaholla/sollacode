@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createHostPathExistenceStore,
+  HOST_PATH_MISSING_TTL_MS,
   HOST_PATH_TTL_MS,
   type HostPathsExistRunner,
 } from "./hostPathExistence";
@@ -135,5 +136,39 @@ describe("hostPathExistenceStore", () => {
     store.request(env, ["/shared.txt"], runner);
     await store.flush();
     expect(store.read(EnvironmentId.make("env-2"), ["/shared.txt"]).size).toBe(0);
+  });
+
+  it("expires missing paths quickly and does not persist missing entries across reloads", async () => {
+    let clock = 1_000_000;
+    const storage = memoryStorage();
+    let exists = false;
+    const runner: HostPathsExistRunner = async ({ input }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) => ({ path, kind: exists ? "file" : "missing" })),
+      });
+    const first = createHostPathExistenceStore({
+      now: () => clock,
+      schedule: (flush) => flush(),
+      storage,
+    });
+    first.request(env, ["/captures/above.png"], runner);
+    await first.flush();
+    expect(first.read(env, ["/captures/above.png"]).get("/captures/above.png")).toBe("missing");
+
+    // Missing answers are not persisted to storage across reloads.
+    const reloaded = createHostPathExistenceStore({
+      now: () => clock,
+      schedule: (flush) => flush(),
+      storage,
+    });
+    expect(reloaded.read(env, ["/captures/above.png"]).size).toBe(0);
+
+    // And in memory, missing answers expire after HOST_PATH_MISSING_TTL_MS so newly created files appear.
+    clock += HOST_PATH_MISSING_TTL_MS + 1;
+    exists = true;
+    expect(first.read(env, ["/captures/above.png"]).size).toBe(0);
+    first.request(env, ["/captures/above.png"], runner);
+    await first.flush();
+    expect(first.read(env, ["/captures/above.png"]).get("/captures/above.png")).toBe("file");
   });
 });

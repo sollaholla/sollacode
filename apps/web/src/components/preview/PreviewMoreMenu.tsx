@@ -59,10 +59,19 @@ interface Props {
   deviceToolbarVisible: boolean;
   /** Switches between fill-panel mode and a fixed responsive viewport. */
   onToggleDeviceToolbar: () => void;
+  /** Whether DevTools is currently open for this tab. */
+  devToolsOpen?: boolean | undefined;
+  /** Toggles DevTools open/closed when supported by the desktop bridge. */
+  onToggleDevTools?: (() => void) | undefined;
   /** Whether the separate native always-on-top preview window is open. */
   nativePictureInPicture: boolean;
   /** Toggles the optional native always-on-top preview window. */
   onNativePictureInPicture: () => void;
+  /**
+   * Runs before an item that changes the page (hard reload, appearance), so
+   * using one on an agent's tab takes it over first.
+   */
+  onPageAction?: () => void;
 }
 
 /**
@@ -78,8 +87,11 @@ export function PreviewMoreMenu({
   colorScheme,
   deviceToolbarVisible,
   onToggleDeviceToolbar,
+  devToolsOpen,
+  onToggleDevTools,
   nativePictureInPicture,
   onNativePictureInPicture,
+  onPageAction,
 }: Props) {
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [passkeySites, setPasskeySites] = useState<readonly string[]>([]);
@@ -144,11 +156,20 @@ export function PreviewMoreMenu({
           <TooltipPopup>More</TooltipPopup>
         </Tooltip>
         <MenuPopup align="end" sideOffset={6} className="min-w-56">
-          <MenuItem onClick={callTab(bridge.hardReload)} disabled={tabDisabled}>
+          <MenuItem
+            onClick={() => {
+              onPageAction?.();
+              callTab(bridge.hardReload)();
+            }}
+            disabled={tabDisabled}
+          >
             Hard reload
           </MenuItem>
-          <MenuItem onClick={callTab(bridge.openDevTools)} disabled={tabDisabled}>
-            Open DevTools
+          <MenuItem
+            onClick={onToggleDevTools ?? callTab(bridge.openDevTools)}
+            disabled={tabDisabled}
+          >
+            {devToolsOpen ? "Close DevTools" : "Open DevTools"}
           </MenuItem>
           <MenuItem onClick={onNativePictureInPicture} disabled={tabDisabled}>
             {nativePictureInPicture
@@ -165,6 +186,7 @@ export function PreviewMoreMenu({
                 value={colorScheme}
                 onValueChange={(value) => {
                   if (!tabId) return;
+                  onPageAction?.();
                   void bridge
                     .setColorScheme(tabId, value as DesktopPreviewColorScheme)
                     .catch(() => undefined);

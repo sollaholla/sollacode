@@ -8,7 +8,7 @@ This applies to the web client, including mobile Safari, and the Electron client
 
 On a computer, the back arrow, the drawer's **Back**, and Escape all close Settings and return to the screen you opened it from, however many Settings pages you visited in between. When Settings was the first page loaded, closing it opens the workspace.
 
-On a phone held upright, Settings opens on a list of sections by category. The back arrow in a section returns to that list, and the back arrow on the list closes Settings.
+On a phone held upright, Settings opens on a list of sections by category. The hamburger button in a section opens that list, and the back arrow on the list closes Settings. With the phone turned sideways, the hamburger button opens the Settings menu in a drawer.
 
 ## Where things are
 

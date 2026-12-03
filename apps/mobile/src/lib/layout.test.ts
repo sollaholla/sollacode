@@ -17,6 +17,8 @@ describe("resizable pane constraints", () => {
     expect(constrainPrimarySidebarWidth(430, 1_366)).toBe(430);
     expect(constrainPrimarySidebarWidth(430, 744)).toBe(384);
     expect(constrainPrimarySidebarWidth(100, 1_366)).toBe(280);
+    expect(constrainPrimarySidebarWidth(320, 669)).toBe(248);
+    expect(constrainPrimarySidebarWidth(180, 626)).toBe(220);
   });
 
   it("preserves a useful main pane while constraining a trailing pane", () => {
@@ -62,10 +64,13 @@ describe("deriveLayout", () => {
   it.each([
     { name: "small iPhone portrait", width: 375, height: 667 },
     { name: "large iPhone portrait", width: 430, height: 932 },
+    { name: "iPhone Duo folded portrait", width: 466, height: 678 },
+    { name: "iPhone Duo folded landscape", width: 678, height: 466 },
+    { name: "iPhone Duo split-view half window", width: 385, height: 890 },
     { name: "small iPhone landscape", width: 667, height: 375 },
     { name: "large iPhone landscape", width: 932, height: 430 },
-    { name: "short wide window", width: 1_024, height: 599 },
-    { name: "narrow tall window", width: 719, height: 1_024 },
+    { name: "short wide window", width: 1_024, height: 579 },
+    { name: "narrow tall window", width: 599, height: 1_024 },
   ])("keeps a $name in the compact shell", ({ width, height }) => {
     expect(deriveLayout({ width, height })).toEqual({
       variant: "compact",
@@ -76,6 +81,10 @@ describe("deriveLayout", () => {
   });
 
   it.each([
+    { name: "iPhone Duo unfolded portrait (native)", width: 626, height: 890 },
+    { name: "iPhone Duo unfolded portrait (large)", width: 669, height: 951 },
+    { name: "iPhone Duo unfolded landscape", width: 890, height: 626 },
+    { name: "iPhone Duo unfolded landscape (large)", width: 951, height: 669 },
     { name: "small tablet portrait", width: 744, height: 1_133 },
     { name: "tablet landscape", width: 1_024, height: 768 },
     { name: "large resizable window", width: 1_366, height: 1_024 },
@@ -100,6 +109,8 @@ describe("deriveLayout", () => {
   });
 
   it("keeps the sidebar within usable native-column bounds", () => {
+    expect(deriveLayout({ width: 626, height: 890 }).listPaneWidth).toBe(225);
+    expect(deriveLayout({ width: 669, height: 951 }).listPaneWidth).toBe(241);
     expect(deriveLayout({ width: 720, height: 1_000 }).listPaneWidth).toBe(280);
     expect(deriveLayout({ width: 1_024, height: 768 }).listPaneWidth).toBe(328);
     expect(deriveLayout({ width: 1_600, height: 1_000 }).listPaneWidth).toBe(380);
@@ -124,6 +135,26 @@ describe("deriveWorkspacePaneLayout", () => {
       supportsAuxiliaryPane: false,
       auxiliaryPaneVisible: false,
       auxiliaryPaneWidth: null,
+    });
+  });
+
+  it("offers an auxiliary pane when maximizing an unfolded iPhone Duo landscape window", () => {
+    const layout = deriveLayout({ width: 951, height: 669 });
+
+    expect(
+      deriveWorkspacePaneLayout({
+        layout,
+        viewportWidth: 951,
+        primarySidebarPreferredVisible: false,
+        auxiliaryPanePreferredVisible: true,
+      }),
+    ).toEqual({
+      primarySidebarVisible: false,
+      primarySidebarSuppressedByAuxiliary: false,
+      contentPaneWidth: 951,
+      supportsAuxiliaryPane: true,
+      auxiliaryPaneVisible: true,
+      auxiliaryPaneWidth: 266,
     });
   });
 

@@ -53,6 +53,8 @@ export const ThreadArtifactToolResult = Schema.Struct({
   deepLink: Schema.optional(Schema.String),
   resourceUri: Schema.optional(Schema.String),
   expiresAt: Schema.optional(Schema.Number),
+  /** Problems a publish found but did not refuse, such as a clip phones cannot play. */
+  warnings: Schema.optional(Schema.Array(Schema.String)),
 });
 
 export const ThreadArtifactToolError = ThreadArtifactError;

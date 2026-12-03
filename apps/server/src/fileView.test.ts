@@ -4,6 +4,7 @@ import {
   fileViewContentDisposition,
   fileViewContentType,
   fileViewParentPath,
+  fileViewResponseHeaders,
   renderFileViewDirectoryPage,
   sortFileViewEntries,
 } from "./fileView.ts";
@@ -90,6 +91,45 @@ describe("renderFileViewDirectoryPage", () => {
     const html = renderFileViewDirectoryPage({ path: "/", entries: [] });
     expect(html).toContain("This folder is empty.");
     expect(html).not.toContain('<span class="name">..</span>');
+  });
+
+  it("supports scoped capability links and omits unreachable ancestors", () => {
+    const html = renderFileViewDirectoryPage({
+      path: "/tmp/exports/sub",
+      entries: [{ name: "clip.mp4", kind: "file", size: 1024 }],
+      linkForPath: (target) => {
+        if (target === "/tmp/exports") return "/api/assets/tok/exports";
+        if (target === "/tmp/exports/sub") return "/api/assets/tok/exports/sub";
+        if (target === "/tmp/exports/sub/clip.mp4") return "/api/assets/tok/exports/sub/clip.mp4";
+        return null;
+      },
+    });
+    expect(html).toContain('<a href="/api/assets/tok/exports">exports</a>');
+    expect(html).toContain('<a href="/api/assets/tok/exports"><span class="name">..</span>');
+    expect(html).toContain('href="/api/assets/tok/exports/sub/clip.mp4"');
+    expect(html).not.toContain('href="/api/view/');
+  });
+});
+
+describe("fileViewResponseHeaders", () => {
+  it("allows browser media playback for video and audio while blocking scripts", () => {
+    const videoHeaders = fileViewResponseHeaders("video/mp4", { allowCrossOrigin: true });
+    expect(videoHeaders["Content-Security-Policy"]).toContain("media-src");
+    expect(videoHeaders["Content-Security-Policy"]).toContain("default-src 'none'");
+    expect(videoHeaders["Access-Control-Allow-Origin"]).toBe("*");
+
+    const audioHeaders = fileViewResponseHeaders("audio/mpeg");
+    expect(audioHeaders["Content-Security-Policy"]).toContain("media-src");
+    expect(audioHeaders["Access-Control-Allow-Origin"]).toBeUndefined();
+  });
+
+  it("keeps text and binary files strictly locked to default-src none with sandbox", () => {
+    expect(fileViewResponseHeaders("text/plain; charset=utf-8")["Content-Security-Policy"]).toBe(
+      "default-src 'none'; sandbox",
+    );
+    expect(fileViewResponseHeaders("application/octet-stream")["Content-Security-Policy"]).toBe(
+      "default-src 'none'; sandbox",
+    );
   });
 });
 

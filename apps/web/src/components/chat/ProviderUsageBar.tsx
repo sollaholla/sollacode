@@ -1,5 +1,13 @@
-import { deepCodeUsageWindows } from "@t3tools/shared/deepcodeUsage";
-import { kimiUsageWindows } from "@t3tools/shared/kimiUsage";
+import {
+  accountUsageWindowsForDriver,
+  asRecord,
+  claudeReportListsAccountWindows,
+  epochMilliseconds,
+  finiteNumber,
+  isRetiredCodexFiveHourWindow,
+  MINUTE_MS,
+  museUsageWindows,
+} from "@t3tools/shared/providerUsageWindows";
 import { openCodeUsageWindows } from "@t3tools/client-runtime/state/opencode-usage";
 import type {
   EnvironmentId,
@@ -11,7 +19,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import { antigravityUsageModelFamily } from "@t3tools/shared/model";
-import { ExternalLinkIcon, RefreshCwIcon, UserRoundIcon } from "lucide-react";
+import { ChevronLeftIcon, ExternalLinkIcon, RefreshCwIcon, UserRoundIcon } from "lucide-react";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -27,7 +35,6 @@ import {
   type PersistedProviderUsageResetCredits,
   type PersistedProviderUsageWindow,
   useProviderUsageStore,
-  isSyntheticCodexUsageWindow,
 } from "../../providerUsageStore";
 import { isProviderUsageRefreshEligible } from "../settings/providerUsageRefresh";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -36,6 +43,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 export type ProviderUsageWindow = PersistedProviderUsageWindow;
+
+export { museUsageWindows };
 
 export type ProviderUsagePlacement = "draft-pane-top" | "active-footer";
 
@@ -196,157 +205,6 @@ export function isSessionScopedUsageDriver(driver: string): boolean {
   return SESSION_SCOPED_USAGE_DRIVERS.has(driver);
 }
 
-/**
- * Muse's usage, as Muse can report it: what the session has spent.
- *
- * Muse exposes no balance, credit or quota anywhere the CLI or MSP can reach;
- * its own TUI shows session cost from catalog prices, and so does this. One
- * window, with no percentage: there is no allowance for it to be a fraction
- * of. A "+" marks a figure that could not price every completion.
- */
-export function museUsageWindows(raw: unknown): ProviderUsageWindow[] {
-  const envelope = asRecord(raw);
-  if (!envelope || envelope.source !== "muse-spend") return [];
-  const spend = typeof envelope.sessionSpend === "string" ? Number(envelope.sessionSpend) : NaN;
-  if (!Number.isFinite(spend) || spend < 0) return [];
-  const unpriced = finiteNumber(envelope.unpricedCompletions) ?? 0;
-  const currency = typeof envelope.currency === "string" ? envelope.currency : "USD";
-  const symbol = currency === "USD" ? "$" : `${currency} `;
-  const amount = spend < 0.01 && spend > 0 ? "<0.01" : spend.toFixed(2);
-  return [
-    {
-      key: "session-spend",
-      label: "Session spend",
-      usedPercent: null,
-      resetAt: null,
-      detail: `${symbol}${amount}${unpriced > 0 ? "+" : ""}`,
-      description:
-        unpriced > 0
-          ? `Priced from Muse's catalog; ${unpriced} completion${unpriced === 1 ? "" : "s"} had no listed price.`
-          : "Priced from Muse's catalog. The billed amount is in Meta Account Center.",
-    },
-  ];
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function clampPercentage(value: number): number {
-  return Math.max(0, Math.min(100, value));
-}
-
-function epochMilliseconds(value: unknown): number | null {
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  const numeric = finiteNumber(value);
-  if (numeric === null || numeric <= 0) return null;
-  return numeric < 1_000_000_000_000 ? numeric * 1_000 : numeric;
-}
-
-function durationLabel(durationMinutes: number | null, fallback: string): string {
-  if (durationMinutes === null) return fallback;
-  if (durationMinutes >= 9_000 && durationMinutes <= 11_000) return "Weekly";
-  if (durationMinutes >= 270 && durationMinutes <= 330) return "5 hour";
-  if (durationMinutes % 1_440 === 0) return `${durationMinutes / 1_440} day`;
-  if (durationMinutes % 60 === 0) return `${durationMinutes / 60} hour`;
-  return `${durationMinutes} min`;
-}
-
-function isRetiredCodexFiveHourWindow(window: ProviderUsageWindow): boolean {
-  return window.label.trim().toLowerCase() === "5 hour";
-}
-
-function codexWindows(raw: unknown, reportedAtMs: number): ProviderUsageWindow[] {
-  const envelope = asRecord(raw);
-  const snapshot = asRecord(envelope?.rateLimits) ?? envelope;
-  if (!snapshot) return [];
-
-  // Notifications for model-specific limits share the same primary/secondary
-  // shape as the account-wide Codex quota. They are separate buckets, though,
-  // and must not replace the account's Weekly row. In particular, an unused
-  // model bucket commonly reports 0% with a rolling `now + duration` reset.
-  // The account-wide snapshot is identified by `codex`; payloads without an id
-  // remain supported for older app-server versions.
-  if (typeof snapshot.limitId === "string" && snapshot.limitId !== "codex") return [];
-
-  const windows: ProviderUsageWindow[] = [];
-  for (const [key, fallback] of [
-    ["primary", "Primary"],
-    ["secondary", "Secondary"],
-  ] as const) {
-    const value = asRecord(snapshot[key]);
-    const usedPercent = finiteNumber(value?.usedPercent);
-    if (!value || usedPercent === null) continue;
-    const durationMinutes = finiteNumber(value.windowDurationMins);
-    // Codex retired its five-hour limit. Older cached/provider payloads can still
-    // contain the former primary window, but presenting it would be misleading.
-    if (durationMinutes !== null && durationMinutes >= 270 && durationMinutes <= 330) continue;
-    // A cold app-server's unfilled stand-in: 0% used, reset one window from
-    // the report. Not a reading; see `isSyntheticCodexUsageWindow`.
-    if (
-      isSyntheticCodexUsageWindow(
-        {
-          usedPercent,
-          resetAt: epochMilliseconds(value.resetsAt),
-          windowDurationMs: durationMinutes === null ? null : durationMinutes * MINUTE_MS,
-        },
-        reportedAtMs,
-      )
-    ) {
-      continue;
-    }
-    windows.push({
-      // Codex has moved the weekly quota between `primary` and `secondary`
-      // across app-server versions. Use the semantic window as the identity so
-      // the same quota cannot duplicate or appear to reset during an upgrade.
-      key:
-        durationMinutes !== null && durationMinutes >= 9_000 && durationMinutes <= 11_000
-          ? "weekly"
-          : key,
-      label: durationLabel(durationMinutes, fallback),
-      usedPercent: clampPercentage(usedPercent),
-      resetAt: epochMilliseconds(value.resetsAt),
-      windowDurationMs: durationMinutes === null ? null : durationMinutes * MINUTE_MS,
-    });
-  }
-
-  const individualLimit = asRecord(snapshot.individualLimit);
-  const remainingPercent = finiteNumber(individualLimit?.remainingPercent);
-  if (individualLimit && remainingPercent !== null) {
-    const limit = typeof individualLimit.limit === "string" ? individualLimit.limit : null;
-    const used = typeof individualLimit.used === "string" ? individualLimit.used : null;
-    windows.push({
-      key: "individual-limit",
-      label: "Spend limit",
-      usedPercent: clampPercentage(100 - remainingPercent),
-      resetAt: epochMilliseconds(individualLimit.resetsAt),
-      ...(limit && used ? { detail: `${used} of ${limit}` } : {}),
-    });
-  }
-
-  const credits = asRecord(snapshot.credits);
-  const creditBalance = typeof credits?.balance === "string" ? credits.balance.trim() : "";
-  if (credits && (credits.unlimited === true || creditBalance)) {
-    windows.push({
-      key: "credits",
-      label: "Credits",
-      usedPercent: null,
-      resetAt: null,
-      detail: credits.unlimited === true ? "Unlimited" : creditBalance,
-    });
-  }
-  return windows;
-}
-
 function usageResetCredits(raw: unknown): ProviderUsageResetCredits | null {
   const envelope = asRecord(raw);
   const summary = asRecord(envelope?.rateLimitResetCredits);
@@ -389,31 +247,6 @@ function usageResetCredits(raw: unknown): ProviderUsageResetCredits | null {
     credits,
   };
 }
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-/**
- * Quota windows are fixed-length, but providers only report when one *resets* —
- * so a window's start is recovered as `resetAt - duration`. Codex sends its
- * length outright; Claude never does, and instead the window key implies it.
- *
- * A key absent from this map has no known length, and the elapsed overlay is
- * omitted rather than guessed — a bar drawn from a wrong start would misreport
- * pace, which is the one thing it exists to show.
- */
-const CLAUDE_WINDOW_DURATIONS_MS: Record<string, number> = {
-  current_session: 5 * HOUR_MS,
-  one_day: DAY_MS,
-  daily: DAY_MS,
-  seven_day: 7 * DAY_MS,
-  seven_day_oauth_apps: 7 * DAY_MS,
-  seven_day_opus: 7 * DAY_MS,
-  seven_day_sonnet: 7 * DAY_MS,
-  // Every Fable alias normalizes to this key, and all of them are weekly.
-  fable: 7 * DAY_MS,
-};
 
 /**
  * How far through its window a quota is, by wall clock rather than consumption.
@@ -586,289 +419,13 @@ function UsageWindowProgressLine({
   );
 }
 
-const CLAUDE_WINDOW_LABELS: Record<string, string> = {
-  one_day: "Day",
-  daily: "Day",
-  current_session: "Current session",
-  seven_day: "Weekly",
-  seven_day_oauth_apps: "OAuth apps weekly",
-  seven_day_opus: "Opus weekly",
-  seven_day_sonnet: "Sonnet weekly",
-  seven_day_fable: "Fable",
-  model_scoped: "Fable",
-  fable: "Fable",
-  fable_usage: "Fable",
-  overage: "Overage",
-};
-
-function normalizeClaudeWindowKey(key: string): string {
-  const normalized = key
-    .trim()
-    .replace(/([a-z\d])([A-Z])/g, "$1_$2")
-    .replaceAll(/[\s-]+/g, "_")
-    .toLowerCase();
-  // Claude has used both names for the same short account-usage window. The
-  // interactive /usage UI calls it "Current session", so use that user-facing
-  // terminology while retaining compatibility with older typed events.
-  if (normalized === "five_hour") return "current_session";
-  if (
-    normalized === "seven_day_fable" ||
-    normalized === "model_scoped" ||
-    normalized === "fable" ||
-    normalized === "fable_usage"
-  ) {
-    return "fable";
-  }
-  return normalized;
-}
-
-function claudeWindowLabel(key: string): string {
-  if (CLAUDE_WINDOW_LABELS[key]) return CLAUDE_WINDOW_LABELS[key];
-  if (key.toLowerCase().includes("fable")) return "Fable";
-  return key.replaceAll("_", " ");
-}
-
-/** Live events list every account-wide window Claude has right now. */
-function claudeUnifiedWindows(info: Record<string, unknown> | null): ProviderUsageWindow[] {
-  const unified = asRecord(info?.unifiedWindows);
-  if (!unified) return [];
-  return Object.entries(unified).flatMap(([rawKey, rawWindow]) => {
-    const window = asRecord(rawWindow);
-    const utilization = finiteNumber(window?.utilization);
-    if (!window || utilization === null) return [];
-    const key = normalizeClaudeWindowKey(rawKey);
-    return [
-      {
-        key,
-        label: claudeWindowLabel(key),
-        usedPercent: clampPercentage(utilization <= 1 ? utilization * 100 : utilization),
-        resetAt: epochMilliseconds(window.resetsAt ?? window.resets_at),
-        windowDurationMs: CLAUDE_WINDOW_DURATIONS_MS[key] ?? null,
-      },
-    ];
-  });
-}
-
-/**
- * Whether this report is Claude's full list of account-wide windows, so anything
- * it leaves out is gone. A refused request (`rate_limits: { error }`) lists nothing
- * and proves nothing.
- */
-function claudeReportListsAccountWindows(raw: unknown, windows: ReadonlyArray<unknown>): boolean {
-  if (windows.length === 0) return false;
-  const envelope = asRecord(raw);
-  return (
-    asRecord(envelope?.rate_limits) !== null ||
-    asRecord(asRecord(envelope?.rate_limit_info)?.unifiedWindows) !== null
-  );
-}
-
-function claudeWindows(raw: unknown): ProviderUsageWindow[] {
-  const envelope = asRecord(raw);
-  const structuredRateLimits = asRecord(envelope?.rate_limits);
-  if (structuredRateLimits) {
-    const windows: ProviderUsageWindow[] = [];
-    for (const [rawKey, rawWindow] of Object.entries(structuredRateLimits)) {
-      const window = asRecord(rawWindow);
-      if (!window) continue;
-      const key = normalizeClaudeWindowKey(rawKey);
-      const utilization = finiteNumber(window.utilization);
-      const rejected = window.status === "rejected";
-      if (utilization === null && !rejected) continue;
-      windows.push({
-        key,
-        label: claudeWindowLabel(key),
-        usedPercent: utilization === null ? 100 : clampPercentage(utilization),
-        resetAt: epochMilliseconds(window.resets_at),
-        windowDurationMs: CLAUDE_WINDOW_DURATIONS_MS[key] ?? null,
-      });
-    }
-    const hasFableWindow = () => windows.some((window) => window.key === "fable");
-    const modelScoped = structuredRateLimits.model_scoped;
-    if (Array.isArray(modelScoped)) {
-      for (const rawWindow of modelScoped) {
-        const window = asRecord(rawWindow);
-        const displayName =
-          typeof window?.display_name === "string" ? window.display_name.trim() : "";
-        if (!window || !/fable/i.test(displayName) || hasFableWindow()) continue;
-        const utilization = finiteNumber(window.utilization);
-        if (utilization === null) continue;
-        windows.push({
-          key: "fable",
-          label: "Fable",
-          usedPercent: clampPercentage(utilization),
-          resetAt: epochMilliseconds(window.resets_at),
-          windowDurationMs: CLAUDE_WINDOW_DURATIONS_MS.fable ?? null,
-        });
-      }
-    }
-    // Claude Code 2.1.220 also reports model-scoped limits through a generic
-    // `limits` array. Keep this as a fallback because the experimental usage
-    // response can expose one representation before the other.
-    const limits = structuredRateLimits.limits;
-    if (Array.isArray(limits) && !hasFableWindow()) {
-      for (const rawLimit of limits) {
-        const limit = asRecord(rawLimit);
-        const scope = asRecord(limit?.scope);
-        const model = asRecord(scope?.model);
-        const displayName =
-          typeof model?.display_name === "string" ? model.display_name.trim() : "";
-        if (!limit || !/fable/i.test(displayName)) continue;
-        const percent = finiteNumber(limit.percent);
-        if (percent === null) continue;
-        windows.push({
-          key: "fable",
-          label: "Fable",
-          usedPercent: clampPercentage(percent),
-          resetAt: epochMilliseconds(limit.resets_at),
-          windowDurationMs: CLAUDE_WINDOW_DURATIONS_MS.fable ?? null,
-        });
-        break;
-      }
-    }
-    return windows;
-  }
-  const info = asRecord(envelope?.rate_limit_info);
-  const unified = claudeUnifiedWindows(info);
-  if (unified.length > 0) return unified;
-  const key =
-    typeof info?.rateLimitType === "string" ? normalizeClaudeWindowKey(info.rateLimitType) : null;
-  const utilization = finiteNumber(info?.utilization);
-  const rejected = info?.status === "rejected";
-  if (!key || (utilization === null && !rejected)) return [];
-  const normalizedUtilization =
-    utilization === null ? 100 : utilization <= 1 ? utilization * 100 : utilization;
-  return [
-    {
-      key,
-      label: claudeWindowLabel(key),
-      usedPercent: clampPercentage(normalizedUtilization),
-      resetAt: epochMilliseconds(info?.resetsAt ?? info?.overageResetsAt),
-      windowDurationMs: CLAUDE_WINDOW_DURATIONS_MS[key] ?? null,
-    },
-  ];
-}
-
-function grokMoneyValue(value: unknown): number | null {
-  const record = asRecord(value);
-  return finiteNumber(record?.val) ?? finiteNumber(value);
-}
-
-function grokBillingConfig(raw: unknown): Record<string, unknown> | null {
-  const envelope = asRecord(raw);
-  if (!envelope) return null;
-  return asRecord(envelope.config) ?? envelope;
-}
-
-function grokPeriodDurationMs(period: Record<string, unknown> | null): number | null {
-  if (!period) return null;
-  const start = epochMilliseconds(period.start);
-  const end = epochMilliseconds(period.end);
-  if (start === null || end === null || end <= start) return null;
-  return end - start;
-}
-
-function grokPeriodLabel(period: Record<string, unknown> | null): string {
-  const type = typeof period?.type === "string" ? period.type.toLowerCase() : "";
-  if (type.includes("month")) return "Monthly";
-  return "Weekly";
-}
-
-function grokWindows(raw: unknown): ProviderUsageWindow[] {
-  const config = grokBillingConfig(raw);
-  if (!config) return [];
-
-  const windows: ProviderUsageWindow[] = [];
-  const period = asRecord(config.currentPeriod);
-  // Grok omits protobuf scalar defaults from JSON, so a real 0% arrives as a
-  // missing field — but so does an account that has run out: on 2026-09-18 the
-  // same CLI build reported 47, 48, 49 then 52 all afternoon and stopped
-  // sending the field entirely from the moment every prompt began failing with
-  // "Grok Build usage balance exhausted". Reading the omission as 0% put a
-  // confident, wrong "0%" on the bar for a provider refusing every turn.
-  // Unknown is its own state, and the window is still published so a finished
-  // billing period cannot stay stuck in persisted UI state.
-  const usedPercent = finiteNumber(config.creditUsagePercent) ?? null;
-  const resetAt =
-    epochMilliseconds(period?.end) ??
-    epochMilliseconds(config.billingPeriodEnd) ??
-    epochMilliseconds(config.billingPeriodStart);
-  if (usedPercent !== null || period !== null) {
-    windows.push({
-      key: "weekly",
-      label: grokPeriodLabel(period),
-      usedPercent: usedPercent === null ? null : clampPercentage(usedPercent),
-      ...(usedPercent === null ? { detail: "Not reported" } : {}),
-      resetAt,
-      windowDurationMs: grokPeriodDurationMs(period) ?? 7 * DAY_MS,
-    });
-  }
-
-  const prepaid = grokMoneyValue(config.prepaidBalance);
-  if (prepaid !== null && prepaid > 0) {
-    windows.push({
-      key: "credits",
-      label: "Credits",
-      usedPercent: null,
-      resetAt: null,
-      detail: `$${prepaid}`,
-    });
-  }
-
-  const onDemandUsed = grokMoneyValue(config.onDemandUsed);
-  const onDemandCap = grokMoneyValue(config.onDemandCap);
-  if (onDemandUsed !== null && onDemandCap !== null && onDemandCap > 0) {
-    windows.push({
-      key: "on-demand",
-      label: "Pay as you go",
-      usedPercent: clampPercentage((onDemandUsed / onDemandCap) * 100),
-      resetAt: null,
-      detail: `$${onDemandUsed} of $${onDemandCap}`,
-    });
-  }
-
-  return windows;
-}
-
-function antigravityWindows(raw: unknown): ProviderUsageWindow[] {
-  const envelope = asRecord(raw);
-  const rows = Array.isArray(envelope?.windows) ? envelope.windows : [];
-  const windows: ProviderUsageWindow[] = [];
-  for (const row of rows) {
-    const window = asRecord(row);
-    const key = typeof window?.key === "string" ? window.key.trim() : "";
-    const label = typeof window?.label === "string" ? window.label.trim() : "";
-    if (!window || !key || !label) continue;
-    const remainingPercent = finiteNumber(window.remainingPercent);
-    const usedPercent =
-      finiteNumber(window.usedPercent) ??
-      (remainingPercent === null ? null : clampPercentage(100 - remainingPercent));
-    if (usedPercent === null) continue;
-    windows.push({
-      key,
-      label,
-      usedPercent: clampPercentage(usedPercent),
-      resetAt: epochMilliseconds(window.resetsAt),
-      windowDurationMs: finiteNumber(window.windowDurationMs),
-    });
-  }
-  return windows;
-}
-
 function usageWindowsForDriver(
   driver: ProviderDriverKind,
   raw: unknown,
   reportedAt: string,
 ): ProviderUsageWindow[] {
-  if (driver === "deepcode") return deepCodeUsageWindows(raw);
-  if (driver === "codex") return codexWindows(raw, Date.parse(reportedAt));
-  if (driver === "claudeAgent") return claudeWindows(raw);
-  if (driver === "grok") return grokWindows(raw);
-  if (driver === "antigravity") return antigravityWindows(raw);
-  if (driver === "muse") return museUsageWindows(raw);
   if (driver === "opencode") return openCodeUsageWindows(raw);
-  if (driver === "kimi") return kimiUsageWindows(raw);
-  return [];
+  return accountUsageWindowsForDriver(driver, raw, reportedAt);
 }
 
 export function deriveProviderUsageSummaries(
@@ -1170,13 +727,18 @@ export function compactProviderUsageMetric(
       (selectedModelSelection?.instanceId === summary.provider.instanceId
         ? antigravityUsageModelFamily(selectedModelSelection.model)
         : null) ?? "gemini";
-    const pool = summary.windows.filter((window) => window.key === family);
+    // A family has a weekly window (keyed by the family alone) and others keyed
+    // `<family>:<limit>`, such as `gemini:five-hour`. The chip shows whichever
+    // is closest to running out, named by the family.
+    const pool = summary.windows.filter(
+      (window) => window.key === family || window.key.startsWith(`${family}:`),
+    );
     const highestReportedWindow = pool.reduce<ProviderUsageWindow | null>(
       (highest, candidate) => maxReportedUsageWindow(highest, candidate),
       null,
     );
     return {
-      label: highestReportedWindow?.label ?? (family === "gemini" ? "Gemini" : "Claude and GPT"),
+      label: family === "gemini" ? "Gemini" : "Claude and GPT",
       window: highestReportedWindow,
     };
   }
@@ -1223,7 +785,12 @@ export function compactProviderUsageMetric(
 
 /** Exported so the voice orchestrator names a provider the same way this does. */
 export function providerUsageName(provider: ServerProvider): string {
-  if (provider.driver === "claudeAgent") return "Claude";
+  // A second login is named after itself ("Claude 2"); the main one stays "Claude".
+  if (provider.driver === "claudeAgent") {
+    return provider.instanceId === "claudeAgent"
+      ? "Claude"
+      : provider.displayName?.trim() || "Claude";
+  }
   if (provider.driver === "antigravity") {
     return provider.badgeLabel?.trim() || "AGY";
   }
@@ -1627,6 +1194,9 @@ export function ProviderUsageDetails({
   );
 }
 
+/** Renders a provider's account list; `close` shuts the popup it sits in. */
+export type RenderProviderAccounts = (provider: ServerProvider, close: () => void) => ReactNode;
+
 export function ProviderUsageBadgeDetails(props: {
   readonly summary: ProviderUsageSummary;
   readonly onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
@@ -1637,8 +1207,16 @@ export function ProviderUsageBadgeDetails(props: {
     idempotencyKey: string,
   ) => Promise<ProviderUsageResetOutcome>;
   readonly onDismissResetCredit?: (credit: ProviderUsageResetCredit) => void;
+  /**
+   * Claude's account list. Given, Switch account shows it in place of the
+   * usage, so a Claude login is picked the same way as from the composer.
+   */
+  readonly renderAccounts?: RenderProviderAccounts;
+  /** Closes the popup this card sits in. */
+  readonly onClose?: () => void;
 }) {
   const { summary, onRefreshProvider, onSwitchUser, onUseReset, onDismissResetCredit } = props;
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const { provider } = summary;
   const name = providerUsageName(provider);
   const windows =
@@ -1687,6 +1265,26 @@ export function ProviderUsageBadgeDetails(props: {
     }
   };
 
+  const renderAccounts = provider.driver === "claudeAgent" ? props.renderAccounts : undefined;
+  if (renderAccounts && accountsOpen) {
+    return (
+      <div
+        data-provider-usage-accounts
+        className="flex max-h-[min(36rem,calc(100vh-2rem))] w-[min(21rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto"
+      >
+        <button
+          type="button"
+          onClick={() => setAccountsOpen(false)}
+          className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <ChevronLeftIcon className="size-3.5" aria-hidden />
+          Usage
+        </button>
+        {renderAccounts(provider, props.onClose ?? (() => setAccountsOpen(false)))}
+      </div>
+    );
+  }
+
   return (
     <div
       data-provider-usage-card-count="1"
@@ -1702,12 +1300,18 @@ export function ProviderUsageBadgeDetails(props: {
           {...(summary.message ? { message: summary.message } : {})}
           resetCredits={summary.resetCredits ?? null}
           account={providerUsageAccount(provider)}
-          switchAccountLabel={provider.driver === "deepcode" ? "Switch account" : "Switch user"}
+          switchAccountLabel={
+            provider.driver === "deepcode" || renderAccounts ? "Switch account" : "Switch user"
+          }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}
           refreshError={refreshError}
           {...(canRefresh ? { onRefresh: () => void refreshUsage() } : {})}
-          {...(onSwitchUser ? { onSwitchUser: () => onSwitchUser(provider.instanceId) } : {})}
+          {...(renderAccounts
+            ? { onSwitchUser: () => setAccountsOpen(true) }
+            : onSwitchUser
+              ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
+              : {})}
           {...(onUseReset
             ? {
                 onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
@@ -1740,9 +1344,11 @@ function ProviderUsageBadge({
   onSwitchUser,
   onUseReset,
   onDismissResetCredit,
+  renderAccounts,
 }: {
   summary: ProviderUsageSummary;
   compactMetric: CompactProviderUsageMetric;
+  renderAccounts?: RenderProviderAccounts;
   detailsSide: "top" | "bottom";
   onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
   onSwitchUser?: (instanceId: ProviderInstanceId) => void;
@@ -1848,7 +1454,7 @@ function ProviderUsageBadge({
         side={detailsSide}
         sideOffset={8}
         aria-label={usageDetailsLabel}
-        className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_rgba(217,169,58,0.06)]"
+        className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
       >
         <ProviderUsageBadgeDetails
           summary={summary}
@@ -1866,10 +1472,114 @@ function ProviderUsageBadge({
             : {})}
           {...(onUseReset ? { onUseReset } : {})}
           {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
+          {...(renderAccounts ? { renderAccounts } : {})}
+          onClose={() => setOpen(false)}
         />
       </PopoverPopup>
     </Popover>
   );
+}
+
+/**
+ * One account's limits as small labelled meters, for a list of accounts where
+ * each needs its own reading at a glance. Only limits the provider reported
+ * get a meter; an account with none says so in one quiet line.
+ */
+/** The limits an account's meters draw: those with a reading. */
+export function accountMeterWindows(
+  summary: ProviderUsageSummary,
+): Array<ProviderUsageWindow & { readonly usedPercent: number }> {
+  return (
+    summary.provider.driver === "claudeAgent"
+      ? claudePopupWindows(summary.windows)
+      : summary.windows
+  ).filter(
+    (window): window is ProviderUsageWindow & { readonly usedPercent: number } =>
+      window.usedPercent !== null,
+  );
+}
+
+export function ProviderUsageAccountMeters({
+  summary,
+}: {
+  readonly summary: ProviderUsageSummary;
+}) {
+  const nowMs = useMinuteTick();
+  const name = providerUsageName(summary.provider);
+  const windows = accountMeterWindows(summary);
+  if (windows.length === 0) {
+    return (
+      <span
+        className="text-[11px] text-muted-foreground/70"
+        data-provider-usage-account-meters="none"
+      >
+        {summary.state === "unsupported" ? "Usage not reported" : "Usage not read yet"}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="grid w-full grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-x-3 gap-y-1"
+      data-provider-usage-account-meters={windows.length}
+    >
+      {windows.map((window) => {
+        const remaining = formatRemaining(window.resetAt, nowMs);
+        const elapsedPercent = resolveUsageWindowElapsedPercent({
+          resetAt: window.resetAt,
+          windowDurationMs: window.windowDurationMs ?? null,
+          nowMs,
+        });
+        return (
+          <span key={window.key} className="flex min-w-0 flex-col gap-1">
+            <span className="flex items-baseline justify-between gap-2 text-[11px] leading-none">
+              <span className="truncate text-muted-foreground">{window.label}</span>
+              <span className={`font-medium tabular-nums ${usageValueClass(window.usedPercent)}`}>
+                {Math.round(window.usedPercent)}%
+              </span>
+            </span>
+            <span
+              role="progressbar"
+              aria-label={`${name} ${window.label} used`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(window.usedPercent)}
+              {...(remaining === null
+                ? {}
+                : { "aria-valuetext": `${Math.round(window.usedPercent)}% used, ${remaining}` })}
+              className="relative block h-1 overflow-hidden rounded-full bg-foreground/8"
+            >
+              <span
+                className={`block h-full rounded-full ${usageProgressClass(window.usedPercent)}`}
+                style={{ width: `${window.usedPercent}%` }}
+              />
+              {elapsedPercent === null ? null : (
+                <UsageWindowElapsedOverlay elapsedPercent={elapsedPercent} />
+              )}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/**
+ * Several Claude logins share one strip slot: the chat's own account. The
+ * others' readings live in the account switcher, where they can be compared.
+ */
+export function providersForUsageStrip(
+  providers: ReadonlyArray<ServerProvider>,
+  selectedModelSelection: ModelSelection | null,
+): ReadonlyArray<ServerProvider> {
+  const claude = providers.filter(
+    (provider) => provider.enabled && provider.driver === "claudeAgent",
+  );
+  if (claude.length <= 1) return providers;
+  const kept =
+    claude.find((provider) => provider.instanceId === selectedModelSelection?.instanceId) ??
+    claude.find((provider) => provider.instanceId === "claudeAgent") ??
+    claude[0];
+  return providers.filter((provider) => provider.driver !== "claudeAgent" || provider === kept);
 }
 
 export function ProviderUsageBar(props: {
@@ -1885,6 +1595,7 @@ export function ProviderUsageBar(props: {
     creditId: string | undefined,
     idempotencyKey: string,
   ) => Promise<ProviderUsageResetOutcome>;
+  renderAccounts?: RenderProviderAccounts;
 }) {
   const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
   const recordUsage = useProviderUsageStore((state) => state.record);
@@ -1900,7 +1611,7 @@ export function ProviderUsageBar(props: {
     }
   }, [recordUsage, reports]);
   const summaries = deriveProviderUsageSummaries(
-    props.providers,
+    providersForUsageStrip(props.providers, props.selectedModelSelection ?? null),
     props.activities,
     persistedByAccountKey,
     Date.now(),
@@ -1932,6 +1643,7 @@ export function ProviderUsageBar(props: {
           {...(props.onRefreshProvider ? { onRefreshProvider: props.onRefreshProvider } : {})}
           {...(props.onSwitchUser ? { onSwitchUser: props.onSwitchUser } : {})}
           {...(props.onUseReset ? { onUseReset: props.onUseReset } : {})}
+          {...(props.renderAccounts ? { renderAccounts: props.renderAccounts } : {})}
           {...(summary.accountKey
             ? {
                 onDismissResetCredit: (credit: ProviderUsageResetCredit) => {

@@ -1,12 +1,19 @@
+import type { DesktopPreviewColorScheme } from "@t3tools/contracts";
 import {
   ArrowLeft,
   ArrowRight,
   Camera,
   ExternalLink,
+  MonitorSmartphone,
+  Moon,
   MousePointerClick,
   PictureInPicture2,
   RotateCw,
-  Share2Icon,
+  Sun,
+  SunMoon,
+  Terminal,
+  Video,
+  Wrench,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -22,6 +29,16 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/in
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { isPublicWebPreviewUrl } from "@t3tools/shared/preview";
+
+const COLOR_SCHEME_LABELS: Record<DesktopPreviewColorScheme, string> = {
+  system: "System",
+  light: "Light",
+  dark: "Dark",
+};
+
+function withShortcutHint(label: string, shortcut?: string | null): string {
+  return shortcut ? `${label} (${shortcut})` : label;
+}
 
 interface Props {
   url: string;
@@ -41,6 +58,7 @@ interface Props {
   /** When provided, renders an "Open in browser" affordance to the right. */
   onOpenInBrowser?: (() => void) | undefined;
   onCapture?: ((record: boolean) => void) | undefined;
+  onRecord?: (() => void) | undefined;
   captureDisabled?: boolean | undefined;
   recording?: boolean | undefined;
   onPictureInPicture?: (() => void) | undefined;
@@ -56,6 +74,27 @@ interface Props {
   pickDisabled?: boolean | undefined;
   /** Optional reason string surfaced in the disabled tooltip. */
   pickDisabledReason?: string | undefined;
+  pickShortcutLabel?: string | null | undefined;
+  /** Promoted responsive viewport / device toolbar toggle. */
+  onToggleDeviceToolbar?: (() => void) | undefined;
+  deviceToolbarActive?: boolean | undefined;
+  deviceToolbarDisabled?: boolean | undefined;
+  deviceToolbarShortcutLabel?: string | null | undefined;
+  /** Promoted guest `prefers-color-scheme` cycle control. */
+  colorScheme?: DesktopPreviewColorScheme | undefined;
+  onCycleColorScheme?: (() => void) | undefined;
+  colorSchemeDisabled?: boolean | undefined;
+  /** Promoted in-app console & network diagnostics drawer toggle. */
+  onToggleDiagnostics?: (() => void) | undefined;
+  diagnosticsOpen?: boolean | undefined;
+  diagnosticsErrorCount?: number | undefined;
+  diagnosticsDisabled?: boolean | undefined;
+  diagnosticsShortcutLabel?: string | null | undefined;
+  /** Promoted DevTools toggle button. */
+  onToggleDevTools?: (() => void) | undefined;
+  devToolsOpen?: boolean | undefined;
+  devToolsDisabled?: boolean | undefined;
+  devToolsShortcutLabel?: string | null | undefined;
   /**
    * Trailing slot rendered after the URL input. Used by the preview view
    * to mount the three-dot menu (hard reload, devtools, zoom, clear data).
@@ -81,6 +120,7 @@ export function PreviewChromeRow({
   onSubmit,
   onOpenInBrowser,
   onCapture,
+  onRecord,
   captureDisabled,
   recording,
   onPictureInPicture,
@@ -90,6 +130,23 @@ export function PreviewChromeRow({
   pickActive,
   pickDisabled,
   pickDisabledReason,
+  pickShortcutLabel,
+  onToggleDeviceToolbar,
+  deviceToolbarActive,
+  deviceToolbarDisabled,
+  deviceToolbarShortcutLabel,
+  colorScheme = "system",
+  onCycleColorScheme,
+  colorSchemeDisabled,
+  onToggleDiagnostics,
+  diagnosticsOpen,
+  diagnosticsErrorCount = 0,
+  diagnosticsDisabled,
+  diagnosticsShortcutLabel,
+  onToggleDevTools,
+  devToolsOpen,
+  devToolsDisabled,
+  devToolsShortcutLabel,
   trailingActions,
 }: Props) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -113,7 +170,7 @@ export function PreviewChromeRow({
   };
 
   return (
-    <div className="relative">
+    <div className="relative @container/preview-chrome">
       <form onSubmit={submit} className="surface-subheader gap-1 px-2" data-surface-subheader>
         <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Navigation">
           <Tooltip>
@@ -169,7 +226,7 @@ export function PreviewChromeRow({
           </Tooltip>
         </div>
 
-        <InputGroup variant="ghost" className="group/address h-7 min-w-0 flex-1 rounded-md">
+        <InputGroup variant="ghost" className="group/address h-7 min-w-24 flex-1 rounded-md">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -226,82 +283,254 @@ export function PreviewChromeRow({
           ) : null}
         </InputGroup>
 
-        {onPickElement ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant={pickActive ? "secondary" : "ghost"}
-                  size="icon-xs"
-                  onClick={onPickElement}
-                  disabled={pickDisabled}
-                  aria-label={pickActive ? "Cancel annotation" : "Annotate preview"}
-                  aria-pressed={pickActive ? "true" : "false"}
-                  type="button"
-                />
-              }
-            >
-              <MousePointerClick className={cn(pickActive && "text-primary")} />
-            </TooltipTrigger>
-            <TooltipPopup>
-              {pickDisabled && pickDisabledReason
-                ? pickDisabledReason
-                : pickActive
-                  ? "Cancel annotation (Esc)"
-                  : "Annotate elements, regions, and drawings"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        {onCapture ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant={recording ? "secondary" : "ghost"}
-                  size="icon-xs"
-                  onClick={(event) => onCapture(event.shiftKey)}
-                  aria-label={recording ? "Stop recording" : "Capture screenshot"}
-                  type="button"
-                  className="relative"
-                  disabled={captureDisabled}
-                />
-              }
-            >
-              <Camera className={cn(recording && "text-destructive")} />
-              {recording ? (
-                <span className="absolute right-0.5 top-0.5 size-1.5 animate-status-pulse rounded-full bg-destructive" />
-              ) : null}
-            </TooltipTrigger>
-            <TooltipPopup>
-              {recording ? "Stop recording" : "Screenshot · Shift-click to record"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        {onPictureInPicture ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant={pictureInPicture ? "secondary" : "ghost"}
-                  size="icon-xs"
-                  onClick={onPictureInPicture}
-                  aria-label={
-                    pictureInPicture ? "Close floating preview" : "Float preview over chat"
-                  }
-                  aria-pressed={pictureInPicture ? "true" : "false"}
-                  type="button"
-                  disabled={pictureInPictureDisabled}
-                />
-              }
-            >
-              <PictureInPicture2 className={cn(pictureInPicture && "text-primary")} />
-            </TooltipTrigger>
-            <TooltipPopup>
-              {pictureInPicture ? "Close floating preview" : "Float preview over chat"}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        {trailingActions}
+        <div
+          className="flex shrink-0 items-center gap-0.5"
+          role="group"
+          aria-label="Developer tools"
+        >
+          {onPickElement ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={pickActive ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onPickElement}
+                    disabled={pickDisabled}
+                    aria-label={pickActive ? "Cancel annotation" : "Annotate preview"}
+                    aria-pressed={pickActive ? "true" : "false"}
+                    type="button"
+                  />
+                }
+              >
+                <MousePointerClick className={cn(pickActive && "text-primary")} />
+              </TooltipTrigger>
+              <TooltipPopup>
+                {pickDisabled && pickDisabledReason
+                  ? pickDisabledReason
+                  : pickActive
+                    ? "Cancel annotation (Esc)"
+                    : withShortcutHint(
+                        "Inspect & annotate elements, regions, and drawings",
+                        pickShortcutLabel,
+                      )}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onToggleDeviceToolbar ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={deviceToolbarActive ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onToggleDeviceToolbar}
+                    disabled={deviceToolbarDisabled}
+                    aria-label={deviceToolbarActive ? "Hide device toolbar" : "Show device toolbar"}
+                    aria-pressed={deviceToolbarActive ? "true" : "false"}
+                    type="button"
+                    className="hidden @[430px]/preview-chrome:inline-flex"
+                  />
+                }
+              >
+                <MonitorSmartphone className={cn(deviceToolbarActive && "text-primary")} />
+              </TooltipTrigger>
+              <TooltipPopup>
+                {withShortcutHint(
+                  deviceToolbarActive
+                    ? "Hide responsive viewport bar"
+                    : "Responsive viewport & device presets",
+                  deviceToolbarShortcutLabel,
+                )}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onCycleColorScheme ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={colorScheme !== "system" ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onCycleColorScheme}
+                    disabled={colorSchemeDisabled}
+                    aria-label={`Color scheme: ${COLOR_SCHEME_LABELS[colorScheme]}`}
+                    type="button"
+                    className="hidden @[500px]/preview-chrome:inline-flex"
+                  />
+                }
+              >
+                {colorScheme === "light" ? (
+                  <Sun className="text-amber-500" />
+                ) : colorScheme === "dark" ? (
+                  <Moon className="text-primary" />
+                ) : (
+                  <SunMoon />
+                )}
+              </TooltipTrigger>
+              <TooltipPopup>
+                Appearance: {COLOR_SCHEME_LABELS[colorScheme]} (click to cycle)
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onToggleDiagnostics ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={diagnosticsOpen ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onToggleDiagnostics}
+                    disabled={diagnosticsDisabled}
+                    aria-label={
+                      diagnosticsErrorCount > 0
+                        ? `${diagnosticsOpen ? "Hide" : "Show"} console and network (${diagnosticsErrorCount} ${diagnosticsErrorCount === 1 ? "error" : "errors"})`
+                        : diagnosticsOpen
+                          ? "Hide console and network"
+                          : "Show console and network"
+                    }
+                    aria-pressed={diagnosticsOpen ? "true" : "false"}
+                    type="button"
+                    className="relative"
+                  />
+                }
+              >
+                <Terminal className={cn(diagnosticsOpen && "text-primary")} />
+                {diagnosticsErrorCount > 0 ? (
+                  // A small dot, like the recording one: the count is in the
+                  // tooltip and the label. A numbered badge covered the icon.
+                  <span
+                    data-preview-diagnostics-badge
+                    className="pointer-events-none absolute right-0.5 top-0.5 size-1.5 rounded-full bg-destructive"
+                  />
+                ) : null}
+              </TooltipTrigger>
+              <TooltipPopup>
+                {withShortcutHint(
+                  `${diagnosticsOpen ? "Hide console & network drawer" : "Console & network drawer"}${
+                    diagnosticsErrorCount > 0
+                      ? ` · ${diagnosticsErrorCount > 99 ? "99+" : diagnosticsErrorCount} ${diagnosticsErrorCount === 1 ? "error" : "errors"}`
+                      : ""
+                  }`,
+                  diagnosticsShortcutLabel,
+                )}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onToggleDevTools ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={devToolsOpen ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onToggleDevTools}
+                    disabled={devToolsDisabled}
+                    aria-label={devToolsOpen ? "Close DevTools" : "Open DevTools"}
+                    aria-pressed={devToolsOpen ? "true" : "false"}
+                    type="button"
+                    className="hidden @[500px]/preview-chrome:inline-flex"
+                  />
+                }
+              >
+                <Wrench className={cn(devToolsOpen && "text-primary")} />
+              </TooltipTrigger>
+              <TooltipPopup>
+                {withShortcutHint(
+                  devToolsOpen ? "Close DevTools" : "Open DevTools",
+                  devToolsShortcutLabel,
+                )}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onCapture ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={!onRecord && recording ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={(event) => onCapture(onRecord ? false : event.shiftKey)}
+                    aria-label={!onRecord && recording ? "Stop recording" : "Capture screenshot"}
+                    type="button"
+                    className="relative hidden @[360px]/preview-chrome:inline-flex"
+                    disabled={captureDisabled}
+                  />
+                }
+              >
+                <Camera className={cn(!onRecord && recording && "text-destructive")} />
+                {!onRecord && recording ? (
+                  <span className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-destructive" />
+                ) : null}
+              </TooltipTrigger>
+              <TooltipPopup>
+                {onRecord
+                  ? "Capture screenshot"
+                  : recording
+                    ? "Stop recording"
+                    : "Screenshot · Shift-click to record"}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onRecord ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={recording ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onRecord}
+                    aria-label={recording ? "Stop recording" : "Record preview"}
+                    aria-pressed={recording ? "true" : "false"}
+                    type="button"
+                    className={cn(
+                      "relative",
+                      !recording && "hidden @[360px]/preview-chrome:inline-flex",
+                    )}
+                    disabled={captureDisabled}
+                  />
+                }
+              >
+                <Video className={cn(recording && "text-destructive")} />
+                {recording ? (
+                  <span
+                    data-preview-recording-dot
+                    className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-destructive"
+                  />
+                ) : null}
+              </TooltipTrigger>
+              <TooltipPopup>{recording ? "Stop recording" : "Record video"}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {onPictureInPicture ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={pictureInPicture ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    onClick={onPictureInPicture}
+                    aria-label={
+                      pictureInPicture ? "Close floating preview" : "Float preview over chat"
+                    }
+                    aria-pressed={pictureInPicture ? "true" : "false"}
+                    type="button"
+                    className={cn(
+                      !pictureInPicture && "hidden @[430px]/preview-chrome:inline-flex",
+                    )}
+                    disabled={pictureInPictureDisabled}
+                  />
+                }
+              >
+                <PictureInPicture2 className={cn(pictureInPicture && "text-primary")} />
+              </TooltipTrigger>
+              <TooltipPopup>
+                {pictureInPicture ? "Close floating preview" : "Float preview over chat"}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {trailingActions}
+        </div>
       </form>
       {loadProgress > 0 ? (
         <div

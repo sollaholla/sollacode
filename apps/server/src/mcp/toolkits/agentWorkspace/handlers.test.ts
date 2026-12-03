@@ -35,6 +35,7 @@ import {
   type AgentCallRingOutcome,
   type AgentCallsShape,
 } from "../../../vm/AgentCalls.ts";
+import { AgentMessages, type AgentMessagesShape } from "../../../messages/AgentMessages.ts";
 import { handleAgentWorkspace } from "./handlers.ts";
 
 const threadId = ThreadId.make("thread-agent-workspace");
@@ -117,10 +118,12 @@ const makeHarness = (
   trigger: ProjectionTurnTrigger | null | "unreadable" = null,
 ) => {
   const rings: Array<Parameters<AgentCallsShape["ring"]>[0]> = [];
+  const texts: Array<Parameters<AgentMessagesShape["sendText"]>[0]> = [];
   const created: CreateWorkspaceTaskInput[] = [];
   const updated: UpdateWorkspaceTaskInput[] = [];
   const raised: Array<{ readonly title: string; readonly detail: string }> = [];
   const resolvedIds: string[] = [];
+  const deletedIds: string[] = [];
   let wakeCount = 0;
   const storeLayer = Layer.mock(VmAgentStore)({
     getByThreadId: (id) =>
@@ -218,6 +221,7 @@ const makeHarness = (
             })
           : Option.none();
       }),
+    deleteTask: (_agentId, taskId) => Effect.sync(() => void deletedIds.push(taskId)),
     updateTask: (input) =>
       Effect.sync(() => {
         updated.push(input);
@@ -252,7 +256,22 @@ const makeHarness = (
         return { status: ringOutcome } as AgentCallRingOutcome;
       }),
   });
+  const messagesLayer = Layer.mock(AgentMessages)({
+    sendText: (input) =>
+      Effect.sync(() => {
+        texts.push(input);
+        return {
+          to: "the user",
+          filesSent: input.attachments?.length ?? 0,
+          filesSending: 0,
+        };
+      }),
+    readTexts: () =>
+      Effect.succeed([{ from: "the user", sentAt: "2026-11-16T00:00:00.000Z", text: "hi" }]),
+  });
   return {
+    texts,
+    deletedIds,
     created,
     updated,
     raised,
@@ -267,6 +286,7 @@ const makeHarness = (
       schedulerLayer,
       managerLayer,
       callsLayer,
+      messagesLayer,
     ),
   };
 };
@@ -277,7 +297,8 @@ type Services =
   | VmAgentWorkspace
   | VmAgentTaskScheduler
   | VmManager
-  | AgentCalls;
+  | AgentCalls
+  | AgentMessages;
 const run = <A, E>(
   effect: Effect.Effect<A, E, McpInvocationContext.McpInvocationContext | Services>,
   layer: Layer.Layer<Services>,
@@ -329,10 +350,9 @@ it.effect("acts as the owning agent from one of the agent's side chats", () =>
   }),
 );
 
-it.effect("a delegated worker's create_task is a draft even when the main chat auto-approves", () =>
+it.effect("a delegated worker's create_task waits for the person while auto-approval is off", () =>
   Effect.gen(function* () {
-    // The agent's main chat runs in Agent mode, so createTask alone would approve.
-    const harness = makeHarness(agent, true, "disabled", delegatedTurn);
+    const harness = makeHarness(agent, false, "disabled", delegatedTurn);
     const result = yield* run(
       handleAgentWorkspace({
         action: "create_task",
@@ -346,19 +366,37 @@ it.effect("a delegated worker's create_task is a draft even when the main chat a
     );
     assert.strictEqual(harness.created[0]?.vmAgentId, vmAgentId);
     assert.strictEqual(harness.created[0]?.activate, false);
-    // Never schedulable, not even between the two writes.
+    // Never schedulable, not even between writes.
     assert.strictEqual(harness.created[0]?.status, "draft");
-    assert.deepStrictEqual(harness.updated, [
-      {
-        vmAgentId,
-        taskId: VmAgentTaskId.make("created-task"),
-        status: "draft",
-        approvalState: "pending",
-      },
-    ]);
+    assert.deepStrictEqual(harness.updated, []);
     assert.strictEqual(result.task?.approvalState, "pending");
     assert.strictEqual(result.task?.status, "draft");
     assert.include(result.status, "another chat started this turn");
+  }),
+);
+
+it.effect("auto-approval activates work whoever started the turn", () =>
+  Effect.gen(function* () {
+    for (const trigger of [delegatedTurn, otherChatTurn, "unreadable" as const]) {
+      const harness = makeHarness(agent, true, "disabled", trigger);
+      const result = yield* run(
+        handleAgentWorkspace({
+          action: "create_task",
+          title: "Send it",
+          prompt: "Send the email to X.",
+          schedule: { kind: "interval", everyMinutes: 60 },
+        }),
+        harness.layer,
+        undefined,
+        trigger === delegatedTurn ? workerThreadId : undefined,
+      );
+      assert.strictEqual(harness.created[0]?.activate, true);
+      assert.strictEqual(harness.created[0]?.status, undefined);
+      assert.deepStrictEqual(harness.updated, []);
+      assert.strictEqual(result.task?.approvalState, "approved");
+      assert.strictEqual(result.task?.status, "active");
+      assert.include(result.status, "auto-approved");
+    }
   }),
 );
 
@@ -405,53 +443,83 @@ it.effect("person and orchestrator turns still activate one-off work", () =>
   }),
 );
 
-it.effect("update_task from another chat's turn sends changed work back for approval", () =>
-  Effect.gen(function* () {
-    const changed = makeHarness(agent, true, "disabled", delegatedTurn);
-    const result = yield* run(
-      handleAgentWorkspace({
-        action: "update_task",
-        taskId: onceTask.taskId,
-        prompt: "Send the email to X with Y.",
-      }),
-      changed.layer,
-      undefined,
-      workerThreadId,
-    );
-    assert.strictEqual(changed.updated[0]?.status, "draft");
-    assert.strictEqual(changed.updated[0]?.approvalState, "pending");
-    assert.include(result.status, "another chat started this turn");
+it.effect(
+  "update_task from another chat's turn sends changed work back for approval while auto-approval is off",
+  () =>
+    Effect.gen(function* () {
+      const changed = makeHarness(agent, false, "disabled", delegatedTurn);
+      const result = yield* run(
+        handleAgentWorkspace({
+          action: "update_task",
+          taskId: onceTask.taskId,
+          prompt: "Send the email to X with Y.",
+        }),
+        changed.layer,
+        undefined,
+        workerThreadId,
+      );
+      assert.strictEqual(changed.updated[0]?.status, "draft");
+      assert.strictEqual(changed.updated[0]?.approvalState, "pending");
+      assert.include(result.status, "another chat started this turn");
 
-    // Recurring work never borrows the main chat's auto-approval either.
-    const recurring = makeHarness(agent, true, "disabled", otherChatTurn);
-    yield* run(
-      handleAgentWorkspace({ action: "update_task", taskId: recurringTask.taskId }),
-      recurring.layer,
-    );
-    assert.strictEqual(recurring.updated[0]?.approvalState, "pending");
+      const recurring = makeHarness(agent, false, "disabled", otherChatTurn);
+      yield* run(
+        handleAgentWorkspace({ action: "update_task", taskId: recurringTask.taskId }),
+        recurring.layer,
+      );
+      assert.strictEqual(recurring.updated[0]?.approvalState, "pending");
 
-    // Settings that do not change the work keep the approval it has.
-    const quiet = makeHarness(agent, false, "disabled", otherChatTurn);
-    const quietResult = yield* run(
-      handleAgentWorkspace({
-        action: "update_task",
-        taskId: onceTask.taskId,
-        notificationPolicy: "failure",
-      }),
-      quiet.layer,
-    );
-    assert.strictEqual(quiet.updated[0]?.approvalState, undefined);
-    assert.strictEqual(quiet.updated[0]?.status, undefined);
-    assert.strictEqual(quietResult.status, "Task updated.");
+      // Settings that do not change the work keep the approval it has.
+      const quiet = makeHarness(agent, false, "disabled", otherChatTurn);
+      const quietResult = yield* run(
+        handleAgentWorkspace({
+          action: "update_task",
+          taskId: onceTask.taskId,
+          notificationPolicy: "failure",
+        }),
+        quiet.layer,
+      );
+      assert.strictEqual(quiet.updated[0]?.approvalState, undefined);
+      assert.strictEqual(quiet.updated[0]?.status, undefined);
+      assert.strictEqual(quietResult.status, "Task updated.");
 
-    // The person's own turn keeps editing approved one-off work in place.
-    const own = makeHarness(agent, false, "disabled", null);
-    yield* run(
-      handleAgentWorkspace({ action: "update_task", taskId: onceTask.taskId, prompt: "Again." }),
-      own.layer,
-    );
-    assert.strictEqual(own.updated[0]?.approvalState, undefined);
-  }),
+      // The person's own turn keeps editing approved one-off work in place.
+      const own = makeHarness(agent, false, "disabled", null);
+      yield* run(
+        handleAgentWorkspace({ action: "update_task", taskId: onceTask.taskId, prompt: "Again." }),
+        own.layer,
+      );
+      assert.strictEqual(own.updated[0]?.approvalState, undefined);
+    }),
+);
+
+it.effect(
+  "update_task from another chat's turn keeps approved work running while auto-approval is on",
+  () =>
+    Effect.gen(function* () {
+      const changed = makeHarness(agent, true, "disabled", delegatedTurn);
+      const result = yield* run(
+        handleAgentWorkspace({
+          action: "update_task",
+          taskId: onceTask.taskId,
+          prompt: "Send the email to X with Y.",
+        }),
+        changed.layer,
+        undefined,
+        workerThreadId,
+      );
+      assert.strictEqual(changed.updated[0]?.status, undefined);
+      assert.strictEqual(changed.updated[0]?.approvalState, undefined);
+      assert.strictEqual(result.status, "Task updated.");
+
+      const recurring = makeHarness(agent, true, "disabled", otherChatTurn);
+      yield* run(
+        handleAgentWorkspace({ action: "update_task", taskId: recurringTask.taskId }),
+        recurring.layer,
+      );
+      assert.strictEqual(recurring.updated[0]?.approvalState, "approved");
+      assert.strictEqual(recurring.updated[0]?.status, undefined);
+    }),
 );
 
 it.effect("report_blocker records a standing request and echoes the blocker", () =>
@@ -571,7 +639,7 @@ it.effect("requires approval when an agent changes an existing recurring task", 
   }),
 );
 
-it.effect("update_task keeps recurring work active when auto-approval applies", () =>
+it.effect("update_task approves recurring work without resuming what the person paused", () =>
   Effect.gen(function* () {
     const harness = makeHarness(agent, true);
     const result = yield* run(
@@ -582,9 +650,34 @@ it.effect("update_task keeps recurring work active when auto-approval applies", 
       }),
       harness.layer,
     );
-    assert.strictEqual(harness.updated[0]?.status, "active");
+    // Already active and approved: the approval is kept, the status untouched.
+    assert.strictEqual(harness.updated[0]?.status, undefined);
     assert.strictEqual(harness.updated[0]?.approvalState, "approved");
-    assert.include(result.status, "auto-approved: the agent's main chat runs in Agent mode");
+    assert.include(result.status, "auto-approved: task auto-approval is on for this agent");
+  }),
+);
+
+it.effect("delete_task removes a task the agent made and leaves the person's alone", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    const result = yield* run(
+      handleAgentWorkspace({ action: "delete_task", taskId: onceTask.taskId }),
+      harness.layer,
+    );
+    assert.deepStrictEqual(harness.deletedIds, [onceTask.taskId]);
+    assert.include(result.status, "deleted");
+    const refused = yield* Effect.flip(
+      run(
+        handleAgentWorkspace({ action: "delete_task", taskId: recurringTask.taskId }),
+        harness.layer,
+      ),
+    );
+    assert.include(String((refused as { detail?: unknown }).detail), "only they can delete it");
+    const missing = yield* Effect.flip(
+      run(handleAgentWorkspace({ action: "delete_task", taskId: "nope" }), harness.layer),
+    );
+    assert.include(String((missing as { detail?: unknown }).detail), "No task");
+    assert.deepStrictEqual(harness.deletedIds, [onceTask.taskId]);
   }),
 );
 
@@ -660,4 +753,94 @@ it.effect("call_user rings as an explicit request and reports each gate in words
       assert.strictEqual(harness.rings[0]?.topic, null);
     }
   }),
+);
+
+it.effect("send_text texts as the owning agent and read_texts returns the chat", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness();
+    const sent = yield* run(
+      handleAgentWorkspace({ action: "send_text", textChatId: "self", textBody: " On my way " }),
+      harness.layer,
+      undefined,
+      sideChatThreadId,
+    );
+    assert.strictEqual(sent.status, "Texted the user.");
+    assert.deepStrictEqual(harness.texts, [
+      { vmAgentId, agentName: agent.name, target: "self", text: "On my way", attachments: [] },
+    ]);
+    // A screenshot alone, without words.
+    const shot = yield* run(
+      handleAgentWorkspace({
+        action: "send_text",
+        textChatId: "self",
+        textAttachments: ["/tmp/shot.png"],
+      }),
+      harness.layer,
+    );
+    assert.strictEqual(shot.status, "Texted the user with 1 file.");
+    assert.deepStrictEqual(harness.texts.at(-1), {
+      vmAgentId,
+      agentName: agent.name,
+      target: "self",
+      text: "",
+      attachments: ["/tmp/shot.png"],
+    });
+    const read = yield* run(
+      handleAgentWorkspace({ action: "read_texts", textChatId: "self" }),
+      harness.layer,
+    );
+    assert.strictEqual(read.texts?.[0]?.text, "hi");
+    const missing = yield* Effect.flip(
+      run(handleAgentWorkspace({ action: "send_text", textChatId: "self" }), harness.layer),
+    );
+    assert.strictEqual(missing._tag, "AgentWorkspaceInvalidInputError");
+  }),
+);
+
+it.effect(
+  "send_text nudges recommend_contact_change when replying to a group chat with unknown numbers",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      const groupMessagesLayer = Layer.mock(AgentMessages)({
+        sendText: () =>
+          Effect.succeed({
+            to: "Weekend Trip",
+            filesSent: 0,
+            filesSending: 0,
+            unknownParticipants: ["+15555550188"],
+          }),
+      });
+      const sent = yield* run(
+        handleAgentWorkspace({
+          action: "send_text",
+          textChatId: "any;+;chat-trip",
+          textBody: "See you Friday!",
+        }),
+        Layer.merge(harness.layer, groupMessagesLayer),
+      );
+      assert.include(sent.status, "Texted Weekend Trip.");
+      assert.include(sent.status, "+15555550188");
+      assert.include(sent.status, "recommend_contact_change");
+      assert.deepStrictEqual(sent.unknownParticipants, ["+15555550188"]);
+
+      const knownGroupLayer = Layer.mock(AgentMessages)({
+        sendText: () =>
+          Effect.succeed({
+            to: "Known Group",
+            filesSent: 0,
+            filesSending: 0,
+          }),
+      });
+      const knownSent = yield* run(
+        handleAgentWorkspace({
+          action: "send_text",
+          textChatId: "any;+;chat-known",
+          textBody: "On my way!",
+        }),
+        Layer.merge(harness.layer, knownGroupLayer),
+      );
+      assert.strictEqual(knownSent.status, "Texted Known Group.");
+      assert.isUndefined(knownSent.unknownParticipants);
+    }),
 );

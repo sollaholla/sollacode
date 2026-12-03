@@ -1,5 +1,6 @@
 import { Tool, Toolkit } from "effect/unstable/ai";
 
+import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ActionApprovalBroker from "./ActionApprovalBroker.ts";
@@ -8,13 +9,14 @@ import { ActionApprovalError, ActionApprovalInput, ActionApprovalResult } from "
 
 export const ActionApprovalTool = Tool.make("request_action_approval", {
   description:
-    "Ask the user to approve a consequential external action before performing it, such as sending an email or message, publishing content, making a purchase, or changing an account. Supply the exact destination and content in preview. A human-gated request returns status pending immediately so it cannot block the T3 MCP connection: do not retry it, create a duplicate blocker or notification, or continue that action branch. End the turn; in Agent mode emit AGENT_STOP. Solla will start a fresh turn carrying the user's approval or corrections. Agent-mode work the user started (including side chats their chat opened) returns approved automatically, but work another chat or agent started or messaged into (delegated work, workspace_consult messages) waits on an approval card, which the person answers or Agent mode approves while the chat is open. This tool approves only the proposal -- the caller must perform the external action afterward.",
+    "Ask the user to approve a consequential external action before performing it, such as sending an email or message, publishing content, making a purchase, or changing an account. Supply the exact destination and content in preview. A human-gated request returns status pending immediately so it cannot block the T3 MCP connection: do not retry it, create a duplicate blocker or notification, or continue that action branch. End the turn; in Agent mode emit AGENT_STOP. Solla will start a fresh turn carrying the user's approval or corrections. A chat in Full access returns approved automatically, whoever started the work; so does a chat in Agent mode when the person lets Agent mode answer for them in Settings. Otherwise every request waits on an approval card the person answers. This tool approves only the proposal -- the caller must perform the external action afterward.",
   parameters: ActionApprovalInput,
   success: ActionApprovalResult,
   failure: ActionApprovalError,
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ProjectionSnapshotQuery,
+    ServerSettingsService,
     ActionApprovalPrompt.ActionApprovalPrompt,
     ActionApprovalBroker.ActionApprovalBroker,
   ],

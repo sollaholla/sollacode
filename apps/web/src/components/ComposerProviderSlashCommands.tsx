@@ -155,7 +155,6 @@ export function useNativeComposerSlashCommandOverlay(input: {
   readonly commands: ReadonlyArray<ServerProviderSlashCommand>;
 }) {
   const leading = findLeadingProviderSlashCommand(input.text, input.commands);
-  const overlayRef = useRef<HTMLDivElement>(null);
   const commandRef = useRef<HTMLSpanElement>(null);
   const [infoTarget, setInfoTarget] = useState<SlashCommandInfoTarget | null>(null);
 
@@ -168,7 +167,6 @@ export function useNativeComposerSlashCommandOverlay(input: {
     overlay: (className: string | undefined) =>
       leading === null ? null : (
         <div
-          ref={overlayRef}
           aria-hidden="true"
           data-native-composer-slash-command-overlay="true"
           className={[
@@ -185,10 +183,6 @@ export function useNativeComposerSlashCommandOverlay(input: {
           {"​"}
         </div>
       ),
-    /** Mirror the textarea's scroll so the drawn text stays under it. */
-    onScroll: (element: HTMLTextAreaElement) => {
-      if (overlayRef.current) overlayRef.current.scrollTop = element.scrollTop;
-    },
     /** A tap that lands on the command shows what it does. */
     onClick: (event: { clientX: number; clientY: number }) => {
       const commandElement = commandRef.current;

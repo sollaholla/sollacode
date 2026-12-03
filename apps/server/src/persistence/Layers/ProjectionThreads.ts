@@ -19,6 +19,7 @@ import { ModelSelection } from "@t3tools/contracts";
 
 const ProjectionThreadDbRow = ProjectionThread.mapFields(
   Struct.assign({
+    previousTitles: Schema.fromJsonString(Schema.Array(Schema.String)),
     isSideChat: Schema.Number,
     modelSelection: Schema.fromJsonString(ModelSelection),
   }),
@@ -43,6 +44,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           thread_id,
           project_id,
           title,
+          previous_titles_json,
           created_by_thread_id,
           browser_profile_thread_id,
           is_side_chat,
@@ -70,6 +72,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           ${row.threadId},
           ${row.projectId},
           ${row.title},
+          ${JSON.stringify(row.previousTitles ?? [])},
           ${row.createdByThreadId ?? null},
           ${row.browserProfileThreadId ?? null},
           ${row.isSideChat === true ? 1 : 0},
@@ -97,6 +100,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
         DO UPDATE SET
           project_id = excluded.project_id,
           title = excluded.title,
+          previous_titles_json = excluded.previous_titles_json,
           created_by_thread_id = excluded.created_by_thread_id,
           browser_profile_thread_id = excluded.browser_profile_thread_id,
           is_side_chat = excluded.is_side_chat,
@@ -131,6 +135,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           thread_id AS "threadId",
           project_id AS "projectId",
           title,
+          previous_titles_json AS "previousTitles",
           created_by_thread_id AS "createdByThreadId",
           browser_profile_thread_id AS "browserProfileThreadId",
           is_side_chat AS "isSideChat",
@@ -167,6 +172,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           thread_id AS "threadId",
           project_id AS "projectId",
           title,
+          previous_titles_json AS "previousTitles",
           created_by_thread_id AS "createdByThreadId",
           browser_profile_thread_id AS "browserProfileThreadId",
           is_side_chat AS "isSideChat",

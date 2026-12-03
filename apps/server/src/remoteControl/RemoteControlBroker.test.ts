@@ -1207,3 +1207,66 @@ it.effect("relays pointer state reported for a media-channel session as edges", 
     }),
   ),
 );
+
+it.effect("carries a copy's text back on its receipt, and needs keyboard access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const { hostEvents, connectionId, sessionId } = yield* approvedSession(broker, [
+        "screen",
+        "keyboard",
+      ]);
+      const receipts: Array<{ sequence: number; applied: boolean; clipboardText?: string }> = [];
+      yield* Stream.runForEach(yield* broker.watch({ sessionId }, controllerSessionId), (event) =>
+        Effect.sync(() => {
+          if (event.type !== "input-acknowledged") return;
+          receipts.push({
+            sequence: event.sequence,
+            applied: event.applied,
+            ...(event.clipboardText === undefined ? {} : { clipboardText: event.clipboardText }),
+          });
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* settle;
+
+      yield* broker.sendInput(
+        { sessionId, sequence: 0, acknowledge: true, input: { type: "copy-selection" } },
+        controllerSessionId,
+      );
+      yield* settle;
+      const delivered = hostEvents.find((event) => event.type === "input");
+      expect(delivered).toMatchObject({ input: { type: "copy-selection" }, acknowledge: true });
+      yield* broker.acknowledgeInput(
+        {
+          clientId: interactiveHost.clientId,
+          connectionId,
+          sessionId,
+          sequence: 0,
+          applied: true,
+          clipboardText: "copied on the host",
+        },
+        hostSessionId,
+      );
+      yield* settle;
+      expect(receipts).toEqual([
+        { sequence: 0, applied: true, clipboardText: "copied on the host" },
+      ]);
+    }),
+  ),
+);
+
+it.effect("refuses a copy to a session without keyboard access", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const { sessionId } = yield* approvedSession(broker, ["screen", "pointer"]);
+      const denied = yield* broker
+        .sendInput(
+          { sessionId, sequence: 0, acknowledge: true, input: { type: "copy-selection" } },
+          controllerSessionId,
+        )
+        .pipe(Effect.flip);
+      expect(denied).toBeInstanceOf(RemoteControlCapabilityDeniedError);
+    }),
+  ),
+);

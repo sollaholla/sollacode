@@ -4,18 +4,18 @@
     "width": 1314,
     "height": 912
   },
-  "duration": 10.565635919570923,
+  "duration": 10.562309980392456,
   "actions": [
     {
-      "at": 3.5226359367370605,
+      "at": 3.50531005859375,
       "x": 1256,
-      "y": 22,
+      "y": 26,
       "name": "Expand the dashboard artifact"
     },
     {
-      "at": 6.553636074066162,
+      "at": 6.555310010910034,
       "x": 1256,
-      "y": 22,
+      "y": 26,
       "name": "Restore the conversation beside the artifact"
     }
   ],

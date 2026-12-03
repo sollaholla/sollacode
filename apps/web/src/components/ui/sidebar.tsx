@@ -29,7 +29,7 @@ import * as Schema from "effect/Schema";
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
 const SIDEBAR_WIDTH = "16rem";
-const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing(3)))";
+const SIDEBAR_WIDTH_MOBILE = "min(calc(100vw - var(--spacing(3))), 26rem)";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
 
@@ -39,6 +39,7 @@ type SidebarContextProps = {
   setOpen: (open: boolean) => void;
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
+  onMobileSheetOpenChange?: (open: boolean) => void;
   isMobile: boolean;
   toggleSidebar: () => void;
 };
@@ -152,14 +153,16 @@ function SidebarProvider({
   React.useEffect(() => {
     if (openMobile) mobileOpenedAtRef.current = Date.now();
   }, [openMobile]);
+  // Programmatic closes (e.g. picking a chat from the sidebar) must always
+  // take effect right away, even within 250ms of opening the drawer.
   const setOpenMobile = React.useCallback((value: boolean | ((current: boolean) => boolean)) => {
+    setOpenMobileState(value);
+  }, []);
+  // Base UI's Sheet onOpenChange carries outside-press dismissals; guard only
+  // that path so a trailing touch event from the opening trigger does not
+  // bounce the drawer shut before the user sees it.
+  const onMobileSheetOpenChange = React.useCallback((next: boolean) => {
     setOpenMobileState((current) => {
-      const next = typeof value === "function" ? value(current) : value;
-      // The trigger is not a SheetTrigger, so Base UI counts a press on it as
-      // an outside press and dismisses. On touch the opening tap's trailing
-      // event lands after the dialog mounts and closes it on the spot, which
-      // reads as the sidebar animating and then not opening until a second
-      // tap.
       if (
         current &&
         !next &&
@@ -201,7 +204,7 @@ function SidebarProvider({
   // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
     return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open);
-  }, [isMobile, setOpen]);
+  }, [isMobile, setOpen, setOpenMobile]);
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.
@@ -212,12 +215,22 @@ function SidebarProvider({
       isMobile,
       open,
       openMobile,
+      onMobileSheetOpenChange,
       setOpen,
       setOpenMobile,
       state,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, toggleSidebar],
+    [
+      state,
+      open,
+      setOpen,
+      isMobile,
+      openMobile,
+      onMobileSheetOpenChange,
+      setOpenMobile,
+      toggleSidebar,
+    ],
   );
 
   return (
@@ -256,7 +269,7 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none";
   resizable?: boolean | SidebarResizableOptions;
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const { isMobile, state, openMobile, onMobileSheetOpenChange, setOpenMobile } = useSidebar();
   const resolvedResizable = React.useMemo<SidebarResolvedResizableOptions | null>(() => {
     if (isMobile || collapsible === "none" || !resizable) {
       return null;
@@ -296,10 +309,11 @@ function Sidebar({
   if (isMobile) {
     return (
       <SidebarInstanceContext value={instanceContextValue}>
-        <Sheet onOpenChange={setOpenMobile} open={openMobile} {...props}>
+        <Sheet onOpenChange={onMobileSheetOpenChange ?? setOpenMobile} open={openMobile} {...props}>
           <SheetPopup
+            backdropClassName="duration-300 ease-out"
             className={cn(
-              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
+              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground will-change-[translate] transition-[translate] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-starting-style:opacity-100 data-ending-style:opacity-100",
               className,
             )}
             data-mobile="true"
@@ -381,7 +395,15 @@ function Sidebar({
   );
 }
 
-function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
+function SidebarTrigger({
+  className,
+  closedIcon,
+  onClick,
+  ...props
+}: React.ComponentProps<typeof Button> & {
+  /** Replaces the panel icon while the sidebar is closed. */
+  readonly closedIcon?: React.ReactNode;
+}) {
   const { toggleSidebar } = useSidebar();
   const isOpen = useSidebarVisibility();
 
@@ -402,7 +424,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       variant="ghost"
       {...props}
     >
-      {isOpen ? <PanelLeftCloseIcon /> : <PanelLeftIcon />}
+      {isOpen ? <PanelLeftCloseIcon /> : (closedIcon ?? <PanelLeftIcon />)}
       <span className="sr-only">Toggle Sidebar</span>
     </Button>
   );
@@ -760,24 +782,39 @@ function SidebarSeparator({ className, ...props }: React.ComponentProps<typeof S
 function SidebarContent({
   className,
   fixedHeader,
+  scrollable = true,
   ...props
 }: React.ComponentProps<"div"> & {
   fixedHeader?: React.ReactNode;
+  /** When false, children manage their own localized scroll regions inside a flex column. */
+  scrollable?: boolean;
 }) {
   return (
     <>
       {fixedHeader ? <div className="w-full shrink-0">{fixedHeader}</div> : null}
-      <ScrollArea hideScrollbars scrollFade className="h-auto min-h-0 flex-1">
+      {scrollable ? (
+        <ScrollArea hideScrollbars scrollFade className="h-auto min-h-0 flex-1">
+          <div
+            className={cn(
+              "flex w-full min-w-0 flex-col gap-2 group-data-[collapsible=icon]:overflow-hidden",
+              className,
+            )}
+            data-sidebar="content"
+            data-slot="sidebar-content"
+            {...props}
+          />
+        </ScrollArea>
+      ) : (
         <div
           className={cn(
-            "flex w-full min-w-0 flex-col gap-2 group-data-[collapsible=icon]:overflow-hidden",
+            "flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden group-data-[collapsible=icon]:overflow-hidden",
             className,
           )}
           data-sidebar="content"
           data-slot="sidebar-content"
           {...props}
         />
-      </ScrollArea>
+      )}
     </>
   );
 }

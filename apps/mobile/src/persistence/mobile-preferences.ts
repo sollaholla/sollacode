@@ -30,6 +30,9 @@ export interface Preferences {
    * see `resolveThreadListV2Enabled`.
    */
   readonly threadListV2Enabled?: boolean;
+  /** Dismissed "Ship it" CTA ids so dismissed CTAs stay hidden across restarts. */
+  readonly dismissedShipItCtaIds?: readonly string[];
+  readonly dismissedNotificationKeys?: readonly string[];
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedErrorClass<MobilePreferencesLoadError>()(
@@ -80,6 +83,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     collapsedAgentEnvironments?: readonly string[];
     projectGroupingEnabled?: boolean;
     threadListV2Enabled?: boolean;
+    dismissedShipItCtaIds?: readonly string[];
+    dismissedNotificationKeys?: readonly string[];
   } = {};
 
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
@@ -108,6 +113,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.threadListV2Enabled === "boolean") {
     preferences.threadListV2Enabled = parsed.threadListV2Enabled;
+  }
+  if (Array.isArray(parsed.dismissedShipItCtaIds)) {
+    preferences.dismissedShipItCtaIds = parsed.dismissedShipItCtaIds
+      .filter((key): key is string => typeof key === "string")
+      .slice(-100);
+  }
+  if (Array.isArray(parsed.dismissedNotificationKeys)) {
+    preferences.dismissedNotificationKeys = parsed.dismissedNotificationKeys
+      .filter((key): key is string => typeof key === "string" && key.length <= 512)
+      .slice(-2_048);
   }
   return preferences;
 }

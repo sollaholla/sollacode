@@ -1267,6 +1267,11 @@ export const makeMcpBridgeAdapter = Effect.fn("makeMcpBridgeAdapter")(function* 
   return {
     provider: MCP_BRIDGE_DRIVER_KIND,
     capabilities: {
+      get liveSteering() {
+        return input.connection.descriptor?.capabilities.turnSteering === true
+          ? "native"
+          : "unsupported";
+      },
       get sessionModelSwitch() {
         return input.connection.descriptor?.capabilities.modelSwitchRequiresNewThread === false
           ? "in-session"

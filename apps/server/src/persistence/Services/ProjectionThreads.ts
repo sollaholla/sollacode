@@ -27,6 +27,7 @@ export const ProjectionThread = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
+  previousTitles: Schema.optionalKey(Schema.Array(Schema.String)),
   createdByThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   browserProfileThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   isSideChat: Schema.optionalKey(Schema.Boolean),

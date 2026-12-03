@@ -10,6 +10,7 @@ import {
   WebPushEndpointInput,
   WebPushError,
 } from "./webPush.ts";
+import { SparkDeviceRemoveInput, SparkError, SparkStatus } from "./spark.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/unstable/rpc/Rpc";
 import * as RpcGroup from "effect/unstable/rpc/RpcGroup";
@@ -35,6 +36,7 @@ import {
 } from "./filesystem.ts";
 import { AssetAccessError, AssetCreateUrlInput, AssetCreateUrlResult } from "./assets.ts";
 import {
+  ThreadArtifactCancelRequestResult,
   ThreadArtifactDeleteResult,
   ThreadArtifactDetail,
   ThreadArtifactError,
@@ -42,6 +44,8 @@ import {
   ThreadArtifactArchiveInput,
   ThreadArtifactListInput,
   ThreadArtifactListResult,
+  ThreadArtifactRequestInput,
+  ThreadArtifactRequestRevisionInput,
   ThreadArtifactStreamItem,
 } from "./artifacts.ts";
 import {
@@ -53,6 +57,7 @@ import {
   VcsCreateRefResult,
   VcsCreateWorktreeInput,
   VcsCreateWorktreeResult,
+  VcsDiscardFileInput,
   VcsInitInput,
   VcsListRefsInput,
   VcsListRefsResult,
@@ -96,12 +101,21 @@ import {
 } from "./orchestration.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  ProjectCreateDirectoryError,
+  ProjectCreateDirectoryInput,
+  ProjectCreateDirectoryResult,
+  ProjectDeleteEntryError,
+  ProjectDeleteEntryInput,
+  ProjectDeleteEntryResult,
   ProjectListEntriesError,
   ProjectListEntriesInput,
   ProjectListEntriesResult,
   ProjectReadFileError,
   ProjectReadFileInput,
   ProjectReadFileResult,
+  ProjectRenameEntryError,
+  ProjectRenameEntryInput,
+  ProjectRenameEntryResult,
   ProjectSearchContentsError,
   ProjectSearchContentsInput,
   ProjectSearchContentsResult,
@@ -144,6 +158,8 @@ import {
 import {
   VmAgent,
   VmAgentAttentionStreamItem,
+  VmAgentAttentionItem,
+  VmAgentInboxCursor,
   VmAgentBlockerResolveInput,
   VmAgentCollaborationError,
   VmAgentCollaborationReceipt,
@@ -158,6 +174,7 @@ import {
   VmAgentNotificationPreferencesInput,
   VmAgentNotificationRef,
   VmAgentNotificationUpdateInput,
+  VmAgentNotificationDismissAllInput,
   VmAgentRef,
   VmAgentRules,
   VmAgentVoiceSetInput,
@@ -175,6 +192,9 @@ import {
 } from "./vm.ts";
 import {
   DiscoveredLocalServerList,
+  PreviewStopLocalServerError,
+  PreviewStopLocalServerInput,
+  PreviewStopLocalServerResult,
   PreviewCloseInput,
   PreviewCloseResult,
   PreviewError,
@@ -240,7 +260,29 @@ import {
   RemoteControlHostReportPointerInput,
   RemoteControlMediaTicketInput,
 } from "./remoteControl.ts";
+import {
+  HostApprovalCancelInput,
+  HostApprovalError,
+  HostApprovalRequestInput,
+  HostApprovalResolution,
+  HostApprovalRespondInput,
+  HostApprovalSnapshot,
+} from "./hostApproval.ts";
 import { MediaChannelTicket } from "./mediaChannel.ts";
+import {
+  MessagesConnectInput,
+  MessagesConversationsInput,
+  MessagesConversationsResult,
+  MessagesContactsApprovalModeSetInput,
+  MessagesInboxSetInput,
+  MessagesSendTestInput,
+  MessagesOpenPrivacySettingsInput,
+  MessagesOverview,
+  MessagesRulesSetInput,
+  MessagesRemoteAgentSetInput,
+  VmAgentMessagesError,
+  VmAgentMessagesSetInput,
+} from "./agentMessages.ts";
 import {
   AgentCall,
   AgentCallError,
@@ -248,13 +290,25 @@ import {
   AgentCallEndInput,
   AgentCallParticipantInput,
   AgentCallRef,
+  AgentCallReplyInput,
   AgentCallRoster,
   AgentCallsSnapshot,
 } from "./agentCall.ts";
 import {
+  AgentModeAutoAnswerHoldInput,
+  AgentModeAutoAnswersSnapshot,
+} from "./agentModeAutoAnswer.ts";
+import {
   DatabaseStorageError,
   DatabaseStorageStatus,
+  ChatHistoryCleanupError,
+  ChatHistoryCleanupInput,
+  ChatHistoryCleanupPreview,
+  ChatHistoryCleanupPreviewInput,
+  ChatHistoryCleanupResult,
   StorageCleanupStartError,
+  StorageCleanupAskChatsInput,
+  StorageCleanupAskChatsResult,
   StorageCleanupStartInput,
   StorageCleanupStartResult,
   HostRepairStartError,
@@ -286,6 +340,7 @@ import {
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 import { HostVitals } from "./hostVitals.ts";
+import { AppUpdateCommandInput, AppUpdateStatus } from "./appUpdate.ts";
 import {
   DeviceCatalog,
   DeviceCreateInput,
@@ -304,6 +359,7 @@ import {
   ResourceTelemetrySnapshot,
 } from "./resourceTelemetry.ts";
 import { VoiceTranscriptCorrectionInput, VoiceTranscriptCorrectionResult } from "./voice.ts";
+import { FollowUpSuggestionInput, FollowUpSuggestionResult } from "./composer.ts";
 import { ServerSettings, ServerSettingsError, ServerSettingsPatch } from "./settings.ts";
 import {
   SourceControlCloneRepositoryInput,
@@ -316,6 +372,34 @@ import {
   SourceControlRepositoryLookupInput,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
+import {
+  CodeDebugControlInput,
+  CodeDebugDetectConfigsInput,
+  CodeDebugDetectConfigsResult,
+  CodeDebugEvaluateInput,
+  CodeDebugEvaluateResult,
+  CodeDebugGetStateInput,
+  CodeDebugSessionSnapshot,
+  CodeDebugSetBreakpointsInput,
+  CodeDebugStartInput,
+  CodeGitBlameInput,
+  CodeGitBlameResult,
+  CodeGitFileHistoryInput,
+  CodeGitFileHistoryResult,
+  CodeGitRevisionDiffInput,
+  CodeGitRevisionDiffResult,
+  CodeGitWorkingDiffMarkersInput,
+  CodeGitWorkingDiffMarkersResult,
+  CodeIdeError,
+  CodeLspCompletionsResult,
+  CodeLspDefinitionResult,
+  CodeLspDiagnosticsResult,
+  CodeLspHoverResult,
+  CodeLspPositionInput,
+  CodeLspStatusInput,
+  CodeLspStatusResult,
+  CodeLspSyncDocumentInput,
+} from "./code.ts";
 
 export const WS_METHODS = {
   // Project registry methods
@@ -330,6 +414,9 @@ export const WS_METHODS = {
   projectsSearchContents: "projects.searchContents",
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
+  projectsCreateDirectory: "projects.createDirectory",
+  projectsRenameEntry: "projects.renameEntry",
+  projectsDeleteEntry: "projects.deleteEntry",
 
   // Shell methods
   shellOpenInEditor: "shell.openInEditor",
@@ -340,6 +427,9 @@ export const WS_METHODS = {
   assetsCreateUrl: "assets.createUrl",
   threadArtifactsList: "threadArtifacts.list",
   threadArtifactsGet: "threadArtifacts.get",
+  threadArtifactsRequest: "threadArtifacts.request",
+  threadArtifactsRequestRevision: "threadArtifacts.requestRevision",
+  threadArtifactsCancelRequest: "threadArtifacts.cancelRequest",
   threadArtifactsArchive: "threadArtifacts.archive",
   threadArtifactsRestore: "threadArtifacts.restore",
   threadArtifactsDelete: "threadArtifacts.delete",
@@ -353,6 +443,7 @@ export const WS_METHODS = {
   vcsRemoveWorktree: "vcs.removeWorktree",
   vcsCreateRef: "vcs.createRef",
   vcsSwitchRef: "vcs.switchRef",
+  vcsDiscardFile: "vcs.discardFile",
   vcsInit: "vcs.init",
 
   // Git workflow methods
@@ -362,6 +453,23 @@ export const WS_METHODS = {
 
   // Review methods
   reviewGetDiffPreview: "review.getDiffPreview",
+
+  // Code IDE methods
+  codeGitBlame: "code.gitBlame",
+  codeGitFileHistory: "code.gitFileHistory",
+  codeGitRevisionDiff: "code.gitRevisionDiff",
+  codeGitWorkingDiffMarkers: "code.gitWorkingDiffMarkers",
+  codeLspStatus: "code.lspStatus",
+  codeLspSyncDocument: "code.lspSyncDocument",
+  codeLspComplete: "code.lspComplete",
+  codeLspHover: "code.lspHover",
+  codeLspDefinition: "code.lspDefinition",
+  codeDebugDetectConfigs: "code.debugDetectConfigs",
+  codeDebugStart: "code.debugStart",
+  codeDebugControl: "code.debugControl",
+  codeDebugSetBreakpoints: "code.debugSetBreakpoints",
+  codeDebugEvaluate: "code.debugEvaluate",
+  codeDebugGetState: "code.debugGetState",
 
   // Terminal methods
   terminalOpen: "terminal.open",
@@ -383,6 +491,7 @@ export const WS_METHODS = {
   previewRefresh: "preview.refresh",
   previewClose: "preview.close",
   previewList: "preview.list",
+  previewStopLocalServer: "preview.stopLocalServer",
   previewRemoteSnapshot: "preview.remoteSnapshot",
   previewRemoteInput: "preview.remoteInput",
   previewMediaWatch: "preview.mediaWatch",
@@ -428,6 +537,10 @@ export const WS_METHODS = {
   remoteControlMediaTicket: "remoteControl.mediaTicket",
   remoteControlHostMediaTicket: "remoteControl.hostMediaTicket",
   remoteControlHostReportPointer: "remoteControl.hostReportPointer",
+  hostApprovalSubscribe: "hostApproval.subscribe",
+  hostApprovalRequest: "hostApproval.request",
+  hostApprovalRespond: "hostApproval.respond",
+  hostApprovalCancel: "hostApproval.cancel",
 
   // Agent Stack (named VM agents)
   vmAgentCreate: "vmAgent.create",
@@ -436,12 +549,25 @@ export const WS_METHODS = {
   vmAgentStart: "vmAgent.start",
   vmAgentStop: "vmAgent.stop",
   vmAgentVoiceSet: "vmAgent.voice.set",
+  messagesGet: "messages.get",
+  messagesConnect: "messages.connect",
+  messagesRulesSet: "messages.rules.set",
+  messagesAgentSet: "messages.agent.set",
+  messagesRemoteAgentSet: "messages.remoteAgent.set",
+  messagesOpenPrivacySettings: "messages.openPrivacySettings",
+  messagesConversations: "messages.conversations",
+  messagesSendTest: "messages.sendTest",
+  messagesInboxSet: "messages.inbox.set",
+  messagesContactsApprovalModeSet: "messages.contactsApprovalMode.set",
   vmAgentRename: "vmAgent.rename",
   vmAgentSubscribe: "vmAgent.subscribe",
   vmAgentWorkspaceSubscribe: "vmAgent.workspace.subscribe",
   vmAgentRulesGet: "vmAgent.rules.get",
   vmAgentRulesUpdate: "vmAgent.rules.update",
   vmAgentAttentionSubscribe: "vmAgent.attention.subscribe",
+  vmAgentInboxPage: "vmAgent.inbox.page",
+  agentModeAutoAnswersSubscribe: "agentMode.autoAnswers.subscribe",
+  agentModeAutoAnswerHold: "agentMode.autoAnswer.hold",
   vmAgentTaskCreate: "vmAgent.task.create",
   vmAgentTaskUpdate: "vmAgent.task.update",
   vmAgentTaskDelete: "vmAgent.task.delete",
@@ -449,10 +575,12 @@ export const WS_METHODS = {
   vmAgentTaskGeneratePrompt: "vmAgent.task.generatePrompt",
   vmAgentNotificationMarkRead: "vmAgent.notification.markRead",
   vmAgentNotificationUpdate: "vmAgent.notification.update",
+  vmAgentNotificationDismissAll: "vmAgent.notification.dismissAll",
   vmAgentBlockerResolve: "vmAgent.blocker.resolve",
   vmAgentCallsSubscribe: "vmAgent.calls.subscribe",
   vmAgentCallPlace: "vmAgent.call.place",
   vmAgentCallDecline: "vmAgent.call.decline",
+  vmAgentCallReply: "vmAgent.call.reply",
   vmAgentCallEnd: "vmAgent.call.end",
   vmAgentCallRoster: "vmAgent.call.roster",
   vmAgentCallAddParticipant: "vmAgent.call.addParticipant",
@@ -480,6 +608,7 @@ export const WS_METHODS = {
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   voiceTranscriptCorrect: "voice.transcript.correct",
+  composerFollowUpSuggestion: "composer.followUpSuggestion",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
@@ -487,13 +616,18 @@ export const WS_METHODS = {
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverStartStorageCleanup: "server.startStorageCleanup",
+  serverAskChatsToCleanStorage: "server.askChatsToCleanStorage",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
+  serverPreviewChatHistoryCleanup: "server.previewChatHistoryCleanup",
+  serverDeleteChatHistory: "server.deleteChatHistory",
   serverScheduleDatabaseCompaction: "server.scheduleDatabaseCompaction",
   serverCancelDatabaseCompaction: "server.cancelDatabaseCompaction",
   webPushStatus: "webPush.status",
   webPushSubscribe: "webPush.subscribe",
   webPushUnsubscribe: "webPush.unsubscribe",
   webPushTest: "webPush.test",
+  sparkStatus: "spark.status",
+  sparkDeviceRemove: "spark.device.remove",
   serverStartHostRepair: "server.startHostRepair",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -518,6 +652,8 @@ export const WS_METHODS = {
   subscribeBackgroundPolicy: "subscribeBackgroundPolicy",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
   subscribeHostVitals: "subscribeHostVitals",
+  subscribeAppUpdate: "subscribeAppUpdate",
+  appUpdateCommand: "appUpdate.command",
   subscribeRelayedEnvironments: "subscribeRelayedEnvironments",
 } as const;
 
@@ -656,6 +792,12 @@ export const WsVoiceTranscriptCorrectRpc = Rpc.make(WS_METHODS.voiceTranscriptCo
   error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
 });
 
+export const WsComposerFollowUpSuggestionRpc = Rpc.make(WS_METHODS.composerFollowUpSuggestion, {
+  payload: FollowUpSuggestionInput,
+  success: FollowUpSuggestionResult,
+  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
+});
+
 export const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourceControl, {
   payload: Schema.Struct({}),
   success: SourceControlDiscoveryResult,
@@ -704,6 +846,96 @@ export const WsWebPushStatusRpc = Rpc.make(WS_METHODS.webPushStatus, {
   error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
 });
 
+export const WsCodeGitBlameRpc = Rpc.make(WS_METHODS.codeGitBlame, {
+  payload: CodeGitBlameInput,
+  success: CodeGitBlameResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeGitFileHistoryRpc = Rpc.make(WS_METHODS.codeGitFileHistory, {
+  payload: CodeGitFileHistoryInput,
+  success: CodeGitFileHistoryResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeGitRevisionDiffRpc = Rpc.make(WS_METHODS.codeGitRevisionDiff, {
+  payload: CodeGitRevisionDiffInput,
+  success: CodeGitRevisionDiffResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeGitWorkingDiffMarkersRpc = Rpc.make(WS_METHODS.codeGitWorkingDiffMarkers, {
+  payload: CodeGitWorkingDiffMarkersInput,
+  success: CodeGitWorkingDiffMarkersResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeLspStatusRpc = Rpc.make(WS_METHODS.codeLspStatus, {
+  payload: CodeLspStatusInput,
+  success: CodeLspStatusResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeLspSyncDocumentRpc = Rpc.make(WS_METHODS.codeLspSyncDocument, {
+  payload: CodeLspSyncDocumentInput,
+  success: CodeLspDiagnosticsResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeLspCompleteRpc = Rpc.make(WS_METHODS.codeLspComplete, {
+  payload: CodeLspPositionInput,
+  success: CodeLspCompletionsResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeLspHoverRpc = Rpc.make(WS_METHODS.codeLspHover, {
+  payload: CodeLspPositionInput,
+  success: CodeLspHoverResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeLspDefinitionRpc = Rpc.make(WS_METHODS.codeLspDefinition, {
+  payload: CodeLspPositionInput,
+  success: CodeLspDefinitionResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugDetectConfigsRpc = Rpc.make(WS_METHODS.codeDebugDetectConfigs, {
+  payload: CodeDebugDetectConfigsInput,
+  success: CodeDebugDetectConfigsResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugStartRpc = Rpc.make(WS_METHODS.codeDebugStart, {
+  payload: CodeDebugStartInput,
+  success: CodeDebugSessionSnapshot,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugControlRpc = Rpc.make(WS_METHODS.codeDebugControl, {
+  payload: CodeDebugControlInput,
+  success: CodeDebugSessionSnapshot,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugSetBreakpointsRpc = Rpc.make(WS_METHODS.codeDebugSetBreakpoints, {
+  payload: CodeDebugSetBreakpointsInput,
+  success: Schema.Struct({ ok: Schema.Literal(true) }),
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugEvaluateRpc = Rpc.make(WS_METHODS.codeDebugEvaluate, {
+  payload: CodeDebugEvaluateInput,
+  success: CodeDebugEvaluateResult,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
+export const WsCodeDebugGetStateRpc = Rpc.make(WS_METHODS.codeDebugGetState, {
+  payload: CodeDebugGetStateInput,
+  success: CodeDebugSessionSnapshot,
+  error: Schema.Union([CodeIdeError, EnvironmentAuthorizationError]),
+});
+
 export const WsWebPushSubscribeRpc = Rpc.make(WS_METHODS.webPushSubscribe, {
   payload: WebPushSubscribeInput,
   success: Schema.Void,
@@ -722,9 +954,27 @@ export const WsWebPushTestRpc = Rpc.make(WS_METHODS.webPushTest, {
   error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
 });
 
+export const WsSparkStatusRpc = Rpc.make(WS_METHODS.sparkStatus, {
+  payload: Schema.Struct({}),
+  success: SparkStatus,
+  error: Schema.Union([SparkError, EnvironmentAuthorizationError]),
+});
+
+export const WsSparkDeviceRemoveRpc = Rpc.make(WS_METHODS.sparkDeviceRemove, {
+  payload: SparkDeviceRemoveInput,
+  success: SparkStatus,
+  error: Schema.Union([SparkError, EnvironmentAuthorizationError]),
+});
+
 export const WsServerStartStorageCleanupRpc = Rpc.make(WS_METHODS.serverStartStorageCleanup, {
   payload: StorageCleanupStartInput,
   success: StorageCleanupStartResult,
+  error: Schema.Union([StorageCleanupStartError, EnvironmentAuthorizationError]),
+});
+
+export const WsServerAskChatsToCleanStorageRpc = Rpc.make(WS_METHODS.serverAskChatsToCleanStorage, {
+  payload: StorageCleanupAskChatsInput,
+  success: StorageCleanupAskChatsResult,
   error: Schema.Union([StorageCleanupStartError, EnvironmentAuthorizationError]),
 });
 
@@ -732,6 +982,21 @@ export const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDataba
   payload: Schema.Struct({}),
   success: DatabaseStorageStatus,
   error: Schema.Union([DatabaseStorageError, EnvironmentAuthorizationError]),
+});
+
+export const WsServerPreviewChatHistoryCleanupRpc = Rpc.make(
+  WS_METHODS.serverPreviewChatHistoryCleanup,
+  {
+    payload: ChatHistoryCleanupPreviewInput,
+    success: ChatHistoryCleanupPreview,
+    error: Schema.Union([ChatHistoryCleanupError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsServerDeleteChatHistoryRpc = Rpc.make(WS_METHODS.serverDeleteChatHistory, {
+  payload: ChatHistoryCleanupInput,
+  success: ChatHistoryCleanupResult,
+  error: Schema.Union([ChatHistoryCleanupError, EnvironmentAuthorizationError]),
 });
 
 /** Compacts the database at the server's next start; returns the updated status. */
@@ -853,6 +1118,24 @@ export const WsProjectsWriteFileRpc = Rpc.make(WS_METHODS.projectsWriteFile, {
   error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
 });
 
+export const WsProjectsCreateDirectoryRpc = Rpc.make(WS_METHODS.projectsCreateDirectory, {
+  payload: ProjectCreateDirectoryInput,
+  success: ProjectCreateDirectoryResult,
+  error: Schema.Union([ProjectCreateDirectoryError, EnvironmentAuthorizationError]),
+});
+
+export const WsProjectsRenameEntryRpc = Rpc.make(WS_METHODS.projectsRenameEntry, {
+  payload: ProjectRenameEntryInput,
+  success: ProjectRenameEntryResult,
+  error: Schema.Union([ProjectRenameEntryError, EnvironmentAuthorizationError]),
+});
+
+export const WsProjectsDeleteEntryRpc = Rpc.make(WS_METHODS.projectsDeleteEntry, {
+  payload: ProjectDeleteEntryInput,
+  success: ProjectDeleteEntryResult,
+  error: Schema.Union([ProjectDeleteEntryError, EnvironmentAuthorizationError]),
+});
+
 export const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: LaunchEditorInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
@@ -885,6 +1168,27 @@ export const WsThreadArtifactsListRpc = Rpc.make(WS_METHODS.threadArtifactsList,
 export const WsThreadArtifactsGetRpc = Rpc.make(WS_METHODS.threadArtifactsGet, {
   payload: ThreadArtifactGetInput,
   success: ThreadArtifactDetail,
+  error: Schema.Union([ThreadArtifactError, EnvironmentAuthorizationError]),
+});
+
+export const WsThreadArtifactsRequestRpc = Rpc.make(WS_METHODS.threadArtifactsRequest, {
+  payload: ThreadArtifactRequestInput,
+  success: ThreadArtifactDetail,
+  error: Schema.Union([ThreadArtifactError, EnvironmentAuthorizationError]),
+});
+
+export const WsThreadArtifactsRequestRevisionRpc = Rpc.make(
+  WS_METHODS.threadArtifactsRequestRevision,
+  {
+    payload: ThreadArtifactRequestRevisionInput,
+    success: ThreadArtifactDetail,
+    error: Schema.Union([ThreadArtifactError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsThreadArtifactsCancelRequestRpc = Rpc.make(WS_METHODS.threadArtifactsCancelRequest, {
+  payload: ThreadArtifactGetInput,
+  success: ThreadArtifactCancelRequestResult,
   error: Schema.Union([ThreadArtifactError, EnvironmentAuthorizationError]),
 });
 
@@ -977,6 +1281,11 @@ export const WsVcsCreateRefRpc = Rpc.make(WS_METHODS.vcsCreateRef, {
 export const WsVcsSwitchRefRpc = Rpc.make(WS_METHODS.vcsSwitchRef, {
   payload: VcsSwitchRefInput,
   success: VcsSwitchRefResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+export const WsVcsDiscardFileRpc = Rpc.make(WS_METHODS.vcsDiscardFile, {
+  payload: VcsDiscardFileInput,
   error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
 });
 
@@ -1077,6 +1386,12 @@ export const WsPreviewCloseRpc = Rpc.make(WS_METHODS.previewClose, {
   // in both rolling-upgrade directions.
   success: Schema.UndefinedOr(PreviewCloseResult),
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
+});
+
+export const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, {
+  payload: PreviewStopLocalServerInput,
+  success: PreviewStopLocalServerResult,
+  error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
 });
 
 export const WsPreviewListRpc = Rpc.make(WS_METHODS.previewList, {
@@ -1351,6 +1666,84 @@ export const WsVmAgentVoiceSetRpc = Rpc.make(WS_METHODS.vmAgentVoiceSet, {
   error: Schema.Union([VmAgentError, EnvironmentAuthorizationError]),
 });
 
+const MessagesRpcError = Schema.Union([
+  VmAgentError,
+  VmAgentMessagesError,
+  EnvironmentAuthorizationError,
+]);
+
+/** Messages (Mac): the host's access, the connect switch, rules, and each agent's contacts. */
+export const WsMessagesGetRpc = Rpc.make(WS_METHODS.messagesGet, {
+  payload: Schema.Struct({}),
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+/** Connects Messages (checking access, which may show macOS's prompt) or disconnects it. */
+export const WsMessagesConnectRpc = Rpc.make(WS_METHODS.messagesConnect, {
+  payload: MessagesConnectInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+/** The rules every agent follows when it reads and sends texts. */
+export const WsMessagesRulesSetRpc = Rpc.make(WS_METHODS.messagesRulesSet, {
+  payload: MessagesRulesSetInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+/** Opens System Settings › Privacy & Security on the Mac that runs Messages. */
+export const WsMessagesOpenPrivacySettingsRpc = Rpc.make(WS_METHODS.messagesOpenPrivacySettings, {
+  payload: MessagesOpenPrivacySettingsInput,
+  success: Schema.Struct({}),
+  error: MessagesRpcError,
+});
+
+/** Recent one-to-one conversations on the Mac, named from Contacts, for picking people. */
+export const WsMessagesConversationsRpc = Rpc.make(WS_METHODS.messagesConversations, {
+  payload: MessagesConversationsInput,
+  success: MessagesConversationsResult,
+  error: MessagesRpcError,
+});
+
+/** Texts the note-to-self chat from an agent, so the user can see the loop work. */
+export const WsMessagesSendTestRpc = Rpc.make(WS_METHODS.messagesSendTest, {
+  payload: MessagesSendTestInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+/** Sets the address the user texts to reach their agents. */
+export const WsMessagesInboxSetRpc = Rpc.make(WS_METHODS.messagesInboxSet, {
+  payload: MessagesInboxSetInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+/** Sets how agent contact add/update recommendations are approved on this Mac. */
+export const WsMessagesContactsApprovalModeSetRpc = Rpc.make(
+  WS_METHODS.messagesContactsApprovalModeSet,
+  {
+    payload: MessagesContactsApprovalModeSetInput,
+    success: MessagesOverview,
+    error: MessagesRpcError,
+  },
+);
+
+/** Authorizes an agent for Messages and sets the people it hears and texts. */
+export const WsMessagesAgentSetRpc = Rpc.make(WS_METHODS.messagesAgentSet, {
+  payload: VmAgentMessagesSetInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
+export const WsMessagesRemoteAgentSetRpc = Rpc.make(WS_METHODS.messagesRemoteAgentSet, {
+  payload: MessagesRemoteAgentSetInput,
+  success: MessagesOverview,
+  error: MessagesRpcError,
+});
+
 export const WsVmAgentSubscribeRpc = Rpc.make(WS_METHODS.vmAgentSubscribe, {
   payload: Schema.Struct({}),
   success: VmAgentStreamItem,
@@ -1416,6 +1809,14 @@ export const WsVmAgentNotificationUpdateRpc = Rpc.make(WS_METHODS.vmAgentNotific
   error: Schema.Union([VmAgentWorkspaceError, EnvironmentAuthorizationError]),
 });
 
+export const WsVmAgentNotificationDismissAllRpc = Rpc.make(
+  WS_METHODS.vmAgentNotificationDismissAll,
+  {
+    payload: VmAgentNotificationDismissAllInput,
+    error: Schema.Union([VmAgentWorkspaceError, EnvironmentAuthorizationError]),
+  },
+);
+
 export const WsVmAgentAttentionSubscribeRpc = Rpc.make(WS_METHODS.vmAgentAttentionSubscribe, {
   payload: Schema.Struct({}),
   success: VmAgentAttentionStreamItem,
@@ -1423,9 +1824,32 @@ export const WsVmAgentAttentionSubscribeRpc = Rpc.make(WS_METHODS.vmAgentAttenti
   stream: true,
 });
 
+export const WsVmAgentInboxPageRpc = Rpc.make(WS_METHODS.vmAgentInboxPage, {
+  payload: VmAgentInboxCursor,
+  success: Schema.Array(VmAgentAttentionItem),
+  error: Schema.Union([VmAgentWorkspaceError, EnvironmentAuthorizationError]),
+});
+
+/** Agent mode's countdowns on open questions; a full snapshot on every change. */
+export const WsAgentModeAutoAnswersSubscribeRpc = Rpc.make(
+  WS_METHODS.agentModeAutoAnswersSubscribe,
+  {
+    payload: Schema.Struct({}),
+    success: AgentModeAutoAnswersSnapshot,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  },
+);
+
+/** Holds or releases one question's countdown while the person is on its card. */
+export const WsAgentModeAutoAnswerHoldRpc = Rpc.make(WS_METHODS.agentModeAutoAnswerHold, {
+  payload: AgentModeAutoAnswerHoldInput,
+  error: EnvironmentAuthorizationError,
+});
+
 /** Open and recently ended agent calls; a full snapshot on every change. */
 export const WsVmAgentCallsSubscribeRpc = Rpc.make(WS_METHODS.vmAgentCallsSubscribe, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ presentComposerCalls: Schema.optionalKey(Schema.Boolean) }),
   success: AgentCallsSnapshot,
   error: Schema.Union([AgentCallError, EnvironmentAuthorizationError]),
   stream: true,
@@ -1440,6 +1864,12 @@ export const WsVmAgentCallPlaceRpc = Rpc.make(WS_METHODS.vmAgentCallPlace, {
 
 export const WsVmAgentCallDeclineRpc = Rpc.make(WS_METHODS.vmAgentCallDecline, {
   payload: AgentCallRef,
+  error: Schema.Union([AgentCallError, EnvironmentAuthorizationError]),
+});
+
+/** Answers a call in writing: the text goes to the caller's chat. Idempotent per call. */
+export const WsVmAgentCallReplyRpc = Rpc.make(WS_METHODS.vmAgentCallReply, {
+  payload: AgentCallReplyInput,
   error: Schema.Union([AgentCallError, EnvironmentAuthorizationError]),
 });
 
@@ -1595,6 +2025,29 @@ export const WsRemoteControlCancelRpc = Rpc.make(WS_METHODS.remoteControlCancel,
   payload: RemoteControlCancelInput,
   success: RemoteControlSession,
   error: Schema.Union([RemoteControlError, EnvironmentAuthorizationError]),
+});
+
+export const WsHostApprovalSubscribeRpc = Rpc.make(WS_METHODS.hostApprovalSubscribe, {
+  payload: Schema.Struct({}),
+  success: HostApprovalSnapshot,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+export const WsHostApprovalRequestRpc = Rpc.make(WS_METHODS.hostApprovalRequest, {
+  payload: HostApprovalRequestInput,
+  success: HostApprovalResolution,
+  error: Schema.Union([HostApprovalError, EnvironmentAuthorizationError]),
+});
+
+export const WsHostApprovalRespondRpc = Rpc.make(WS_METHODS.hostApprovalRespond, {
+  payload: HostApprovalRespondInput,
+  error: Schema.Union([HostApprovalError, EnvironmentAuthorizationError]),
+});
+
+export const WsHostApprovalCancelRpc = Rpc.make(WS_METHODS.hostApprovalCancel, {
+  payload: HostApprovalCancelInput,
+  error: Schema.Union([HostApprovalError, EnvironmentAuthorizationError]),
 });
 
 export const WsSubscribePreviewEventsRpc = Rpc.make(WS_METHODS.subscribePreviewEvents, {
@@ -1802,7 +2255,22 @@ export const WsSubscribeHostVitalsRpc = Rpc.make(WS_METHODS.subscribeHostVitals,
   stream: true,
 });
 
+export const WsSubscribeAppUpdateRpc = Rpc.make(WS_METHODS.subscribeAppUpdate, {
+  payload: Schema.Struct({}),
+  success: AppUpdateStatus,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+export const WsAppUpdateCommandRpc = Rpc.make(WS_METHODS.appUpdateCommand, {
+  payload: AppUpdateCommandInput,
+  success: AppUpdateStatus,
+  error: EnvironmentAuthorizationError,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsSparkStatusRpc,
+  WsSparkDeviceRemoveRpc,
   WsWebPushStatusRpc,
   WsWebPushSubscribeRpc,
   WsWebPushUnsubscribeRpc,
@@ -1823,6 +2291,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerUpdateSettingsRpc,
   WsVoiceTranscriptCorrectRpc,
+  WsComposerFollowUpSuggestionRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
@@ -1830,7 +2299,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
   WsServerStartStorageCleanupRpc,
+  WsServerAskChatsToCleanStorageRpc,
   WsServerGetDatabaseStorageRpc,
+  WsServerPreviewChatHistoryCleanupRpc,
+  WsServerDeleteChatHistoryRpc,
   WsServerScheduleDatabaseCompactionRpc,
   WsServerCancelDatabaseCompactionRpc,
   WsServerStartHostRepairRpc,
@@ -1849,12 +2321,18 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsSearchContentsRpc,
   WsProjectsSearchEntriesRpc,
   WsProjectsWriteFileRpc,
+  WsProjectsCreateDirectoryRpc,
+  WsProjectsRenameEntryRpc,
+  WsProjectsDeleteEntryRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsFilesystemPathsExistRpc,
   WsAssetsCreateUrlRpc,
   WsThreadArtifactsListRpc,
   WsThreadArtifactsGetRpc,
+  WsThreadArtifactsRequestRpc,
+  WsThreadArtifactsRequestRevisionRpc,
+  WsThreadArtifactsCancelRequestRpc,
   WsThreadArtifactsArchiveRpc,
   WsThreadArtifactsRestoreRpc,
   WsThreadArtifactsDeleteRpc,
@@ -1870,6 +2348,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsRemoveWorktreeRpc,
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
+  WsVcsDiscardFileRpc,
   WsVcsInitRpc,
   WsReviewGetDiffPreviewRpc,
   WsTerminalOpenRpc,
@@ -1938,21 +2417,39 @@ export const WsRpcGroup = RpcGroup.make(
   WsRemoteControlMediaTicketRpc,
   WsRemoteControlHostMediaTicketRpc,
   WsRemoteControlHostReportPointerRpc,
+  WsHostApprovalSubscribeRpc,
+  WsHostApprovalRequestRpc,
+  WsHostApprovalRespondRpc,
+  WsHostApprovalCancelRpc,
   WsVmAgentCreateRpc,
   WsVmAgentBuilderOpenRpc,
   WsVmAgentDeleteRpc,
   WsVmAgentStartRpc,
   WsVmAgentStopRpc,
   WsVmAgentVoiceSetRpc,
+  WsMessagesGetRpc,
+  WsMessagesConnectRpc,
+  WsMessagesRulesSetRpc,
+  WsMessagesAgentSetRpc,
+  WsMessagesRemoteAgentSetRpc,
+  WsMessagesOpenPrivacySettingsRpc,
+  WsMessagesConversationsRpc,
+  WsMessagesSendTestRpc,
+  WsMessagesInboxSetRpc,
+  WsMessagesContactsApprovalModeSetRpc,
   WsVmAgentRenameRpc,
   WsVmAgentSubscribeRpc,
   WsVmAgentWorkspaceSubscribeRpc,
   WsVmAgentRulesGetRpc,
   WsVmAgentRulesUpdateRpc,
   WsVmAgentAttentionSubscribeRpc,
+  WsVmAgentInboxPageRpc,
+  WsAgentModeAutoAnswersSubscribeRpc,
+  WsAgentModeAutoAnswerHoldRpc,
   WsVmAgentCallsSubscribeRpc,
   WsVmAgentCallPlaceRpc,
   WsVmAgentCallDeclineRpc,
+  WsVmAgentCallReplyRpc,
   WsVmAgentCallEndRpc,
   WsVmAgentCallRosterRpc,
   WsVmAgentCallAddParticipantRpc,
@@ -1964,6 +2461,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVmAgentTaskGeneratePromptRpc,
   WsVmAgentNotificationMarkReadRpc,
   WsVmAgentNotificationUpdateRpc,
+  WsVmAgentNotificationDismissAllRpc,
   WsVmAgentBlockerResolveRpc,
   WsVmAgentNotificationPreferencesUpdateRpc,
   WsVmAgentCollaborationSubscribeRpc,
@@ -1972,12 +2470,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsVmAgentCollaborationCancelRpc,
   WsSubscribePreviewEventsRpc,
   WsSubscribeDiscoveredLocalServersRpc,
+  WsPreviewStopLocalServerRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeBackgroundPolicyRpc,
   WsSubscribeResourceTelemetryRpc,
   WsSubscribeHostVitalsRpc,
+  WsSubscribeAppUpdateRpc,
+  WsAppUpdateCommandRpc,
   WsOrchestrationDispatchCommandRpc,
   WsOrchestrationGetTurnDiffRpc,
   WsOrchestrationGetFullThreadDiffRpc,
@@ -1991,4 +2492,19 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationStopResumingThreadsRpc,
   WsOrchestrationSubscribeShellRpc,
   WsOrchestrationSubscribeThreadRpc,
+  WsCodeGitBlameRpc,
+  WsCodeGitFileHistoryRpc,
+  WsCodeGitRevisionDiffRpc,
+  WsCodeGitWorkingDiffMarkersRpc,
+  WsCodeLspStatusRpc,
+  WsCodeLspSyncDocumentRpc,
+  WsCodeLspCompleteRpc,
+  WsCodeLspHoverRpc,
+  WsCodeLspDefinitionRpc,
+  WsCodeDebugDetectConfigsRpc,
+  WsCodeDebugStartRpc,
+  WsCodeDebugControlRpc,
+  WsCodeDebugSetBreakpointsRpc,
+  WsCodeDebugEvaluateRpc,
+  WsCodeDebugGetStateRpc,
 );

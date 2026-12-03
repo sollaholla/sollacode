@@ -25,6 +25,10 @@ const { fromPartition, sessions, testUserData } = vi.hoisted(() => ({
       readonly setPermissionRequestHandler: ReturnType<typeof vi.fn>;
       readonly setPermissionCheckHandler: ReturnType<typeof vi.fn>;
       readonly setUserAgent: ReturnType<typeof vi.fn>;
+      readonly webRequest: {
+        readonly onCompleted: ReturnType<typeof vi.fn>;
+        readonly onErrorOccurred: ReturnType<typeof vi.fn>;
+      };
     }
   >(),
 }));
@@ -134,6 +138,10 @@ describe("BrowserSession", () => {
         setPermissionRequestHandler: vi.fn(),
         setPermissionCheckHandler: vi.fn(),
         setUserAgent: vi.fn(),
+        webRequest: {
+          onCompleted: vi.fn(),
+          onErrorOccurred: vi.fn(),
+        },
       };
       sessions.set(partition, browserSession);
       return browserSession;
@@ -627,6 +635,98 @@ describe("BrowserSession", () => {
         assert.strictEqual(browserSession.clearCache.mock.calls.length, 1);
       }
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "publishes live webRequest failures, array cf-mitigated headers, and interactive requests while skipping aborted or static 200s",
+    () =>
+      Effect.gen(function* () {
+        const browserSessions = yield* BrowserSession.BrowserSession;
+        const captured: Array<BrowserSession.BrowserSessionNetworkEvent> = [];
+        browserSessions.onNetworkEvent?.((event) => {
+          captured.push(event);
+        });
+
+        const partition = yield* browserSessions.getPartition("scope-net");
+        yield* browserSessions.getSession("scope-net");
+        const mockSession = sessions.get(partition)!;
+        const onCompleted = mockSession.webRequest.onCompleted.mock.calls[0]?.[0] as (
+          details: Record<string, unknown>,
+        ) => void;
+        const onErrorOccurred = mockSession.webRequest.onErrorOccurred.mock.calls[0]?.[0] as (
+          details: Record<string, unknown>,
+        ) => void;
+
+        onCompleted({
+          webContentsId: 42,
+          url: "https://example.com/logo.png",
+          method: "GET",
+          statusCode: 200,
+          resourceType: "image",
+          responseHeaders: {},
+          timestamp: 1_700_000_000_000,
+        });
+        onCompleted({
+          webContentsId: 42,
+          url: "https://example.com/api/items",
+          method: "GET",
+          statusCode: 200,
+          resourceType: "xhr",
+          responseHeaders: {},
+          timestamp: 1_700_000_001_000,
+        });
+        onCompleted({
+          webContentsId: 42,
+          url: "https://example.com/challenge",
+          method: "GET",
+          statusCode: 200,
+          resourceType: "mainFrame",
+          responseHeaders: { "cf-mitigated": ["challenge"] },
+          timestamp: 1_700_000_002_000,
+        });
+        onCompleted({
+          webContentsId: 42,
+          url: "https://example.com/broken.js",
+          method: "GET",
+          statusCode: 500,
+          resourceType: "script",
+          responseHeaders: {},
+          timestamp: 1_700_000_003_000,
+        });
+        onErrorOccurred({
+          webContentsId: 42,
+          url: "https://example.com/cancelled",
+          method: "GET",
+          error: "net::ERR_ABORTED",
+          timestamp: 1_700_000_004_000,
+        });
+        onErrorOccurred({
+          webContentsId: 42,
+          url: "https://example.com/offline",
+          method: "POST",
+          error: "net::ERR_CONNECTION_REFUSED",
+          timestamp: 1_700_000_005_000,
+        });
+
+        assert.strictEqual(captured.length, 4);
+        assert.deepStrictEqual(captured[0], {
+          webContentsId: 42,
+          entry: {
+            url: "https://example.com/api/items",
+            method: "GET",
+            status: 200,
+            failed: false,
+            timestamp: "2023-11-14T22:13:21.000Z",
+          },
+        });
+        assert.strictEqual(captured[1]?.entry.cfMitigated, true);
+        assert.strictEqual(captured[1]?.entry.failed, false);
+        assert.strictEqual(captured[2]?.entry.status, 500);
+        assert.strictEqual(captured[2]?.entry.failed, true);
+        assert.strictEqual(captured[3]?.entry.status, null);
+        assert.strictEqual(captured[3]?.entry.failed, true);
+        assert.strictEqual(captured[3]?.entry.errorText, "net::ERR_CONNECTION_REFUSED");
+      }).pipe(Effect.provide(layer)),
   );
 });
 

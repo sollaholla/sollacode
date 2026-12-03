@@ -39,5 +39,5 @@ export function mergeRemoteSnapshot(
     return held;
   }
   const { unchanged: _unchanged, ...current } = incoming;
-  return { ...held, ...current };
+  return { ...held, ...current, savedLogins: current.savedLogins };
 }

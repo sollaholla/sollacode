@@ -37,35 +37,38 @@ screen.style.width = `${assets.width}px`;
 screen.style.height = `${assets.height}px`;
 video.src = assets.source;
 const ease = (value: number) => 1 - (1 - Math.max(0, Math.min(1, value))) ** 3;
+const seekTo = (target: number) =>
+  new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Client recording seek timed out")), 5000);
+    video.addEventListener(
+      "seeked",
+      () => {
+        clearTimeout(timeout);
+        resolve();
+      },
+      { once: true },
+    );
+    video.currentTime = target;
+  });
+const loaded = () =>
+  video.readyState >= 2
+    ? Promise.resolve()
+    : new Promise<void>((resolve, reject) => {
+        video.addEventListener("loadeddata", () => resolve(), { once: true });
+        video.addEventListener("error", () => reject(new Error("Cannot load client recording")), {
+          once: true,
+        });
+      });
 window.clip = {
-  ready: () =>
-    video.readyState >= 2
-      ? Promise.resolve()
-      : new Promise((resolve, reject) => {
-          video.addEventListener("loadeddata", () => resolve(), { once: true });
-          video.addEventListener("error", () => reject(new Error("Cannot load client recording")), {
-            once: true,
-          });
-        }),
+  // A paused video that has never been seeked can composite as black, which
+  // made every GIF open on an empty frame. Seeking once paints frame zero.
+  ready: async () => {
+    await loaded();
+    await seekTo(0);
+  },
   async frame(time) {
     const target = Math.min(time, video.duration - 0.1);
-    if (Math.abs(video.currentTime - target) > 0.001) {
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(
-          () => reject(new Error("Client recording seek timed out")),
-          5000,
-        );
-        video.addEventListener(
-          "seeked",
-          () => {
-            clearTimeout(timeout);
-            resolve();
-          },
-          { once: true },
-        );
-        video.currentTime = target;
-      });
-    }
+    if (Math.abs(video.currentTime - target) > 0.001) await seekTo(target);
     const action = assets.actions.find((entry) => entry.at >= time - 0.7);
     cursor.style.display = action ? "block" : "none";
     ring.style.display = "none";

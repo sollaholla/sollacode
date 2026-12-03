@@ -1,4 +1,8 @@
 import {
+  BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX,
+  VM_AGENT_TASK_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/automaticMessages";
+import {
   CommandId,
   MessageId,
   TurnId,
@@ -14,7 +18,12 @@ import {
   shouldAgentContinueAfterReply,
 } from "@t3tools/shared/agentMode";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
+import { isProjectCheckMessageId } from "@t3tools/shared/projectCheck";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
+import {
+  extractResponseApprovalPrompt,
+  isResponseRequestNudgeMessageId,
+} from "@t3tools/shared/responseApprovalPrompt";
 import { SETTINGS_UPDATE_MESSAGE_PREFIX } from "@t3tools/shared/settingsPrompt";
 import type { ThreadWorkKind } from "../persistence/Services/ThreadWorkObligations.ts";
 
@@ -64,7 +73,10 @@ export function shouldAutoContinueCompletedAgentTurn(
   // settling and the continuation being claimed. Only "error" stays terminal
   // so a failing provider is never hammered (62099dc3b).
   if (thread.session?.status === "error") return false;
-  return shouldAgentContinueAfterReply(input.assistantText);
+  return (
+    shouldAgentContinueAfterReply(input.assistantText) &&
+    extractResponseApprovalPrompt(input.assistantText) === null
+  );
 }
 
 /**
@@ -122,6 +134,8 @@ function taskActivityFields(activity: Pick<OrchestrationThreadActivity, "payload
 
 export interface OutstandingBackgroundTask {
   readonly taskId: string;
+  /** Provider task kind (`local_monitor`, `local_bash`, `local_agent`, …) when announced. */
+  readonly taskType: string | null;
   /** When the task was announced, used to bound how long the gate may wait. */
   readonly startedAt: string;
   /** Newest `task.started`/`task.progress` timestamp seen for this task. */
@@ -145,6 +159,7 @@ export function outstandingBackgroundTasks(
         if (fields.taskType === PLAN_TASK_TYPE) break;
         running.set(fields.taskId, {
           taskId: fields.taskId,
+          taskType: fields.taskType,
           startedAt: activity.createdAt,
           lastActivityAt: activity.createdAt,
         });
@@ -253,9 +268,14 @@ const CONTROL_ACTIVITY_KINDS = new Set(["provider.handoff.completed", "thread.se
  * control-only turns carried none — so the presence of work is the signal.
  */
 export function isControlOnlyAgentTurn(input: {
-  readonly activities: ReadonlyArray<Pick<OrchestrationThreadActivity, "kind" | "turnId">>;
+  readonly activities: ReadonlyArray<
+    Pick<OrchestrationThreadActivity, "kind" | "turnId"> &
+      Partial<Pick<OrchestrationThreadActivity, "payload">>
+  >;
   readonly sourceTurnId: string;
   readonly sourceUserMessageText?: string | undefined;
+  readonly sourceUserMessageId?: string | undefined;
+  readonly messages?: ReadonlyArray<Parameters<typeof isSyntheticAgentLoopUserMessage>[0]>;
 }): boolean {
   let carriesControlMarker =
     input.sourceUserMessageText?.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) === true;
@@ -264,6 +284,22 @@ export function isControlOnlyAgentTurn(input: {
     // Any real work rules the turn out immediately, whatever else it carries.
     if (WORK_ACTIVITY_KIND_PREFIXES.some((prefix) => activity.kind.startsWith(prefix))) {
       return false;
+    }
+    if (activity.kind === "message.delivered" && input.messages !== undefined) {
+      const messageId = (activity.payload as { messageId?: unknown } | null)?.messageId;
+      if (
+        typeof messageId === "string" &&
+        messageId !== input.sourceUserMessageId &&
+        input.messages.some(
+          (message) =>
+            (message.id ?? message.messageId) === messageId &&
+            message.role === "user" &&
+            message.text?.startsWith(SETTINGS_UPDATE_MESSAGE_PREFIX) !== true &&
+            !isSyntheticAgentLoopUserMessage(message),
+        )
+      ) {
+        return false;
+      }
     }
     if (CONTROL_ACTIVITY_KINDS.has(activity.kind)) carriesControlMarker = true;
   }
@@ -413,7 +449,6 @@ export function agentContinuationSourceTurnId(input: {
 }
 
 /** Message-id prefix the VM-agent task scheduler mints for its run prompts. */
-export const VM_AGENT_TASK_MESSAGE_ID_PREFIX = "vm-task:";
 
 /**
  * True for scheduled VM-agent task prompts. They arrive tagged
@@ -425,9 +460,6 @@ export const VM_AGENT_TASK_MESSAGE_ID_PREFIX = "vm-task:";
 export function isVmAgentTaskPromptMessageId(messageId: string): boolean {
   return messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX);
 }
-
-/** Message-id prefix for "your standing request was dealt with" notices. */
-export const BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX = "blocker-resolved:";
 
 /**
  * True for the notice an agent gets when a blocker it raised is resolved or
@@ -456,6 +488,8 @@ export function isSyntheticAgentLoopUserMessage(input: {
   return (
     input.inputOrigin === "agent-loop" ||
     isBrowserTabCleanupMessageId(id) ||
+    isProjectCheckMessageId(id) ||
+    isResponseRequestNudgeMessageId(id) ||
     isAgentAutoResumeMessageId(id) ||
     id.startsWith("startup-auto-resume-message:") ||
     (input.text !== undefined && isResumePrompt(input.text))
@@ -568,7 +602,7 @@ export function shouldDispatchStartupResume(
 ): boolean {
   if (
     thread.archivedAt !== null ||
-    thread.settledOverride === "settled" ||
+    (thread.settledOverride === "settled" && thread.isSideChat !== true) ||
     isAwaitingPersonDecision(thread) ||
     input.hasLaterRealUserTurn
   ) {
@@ -669,3 +703,5 @@ export function providerAuthenticationResumeIds(input: {
     messageId: MessageId.make(`provider-auth-auto-resume-message:${key}`),
   };
 }
+
+export { BLOCKER_RESOLUTION_MESSAGE_ID_PREFIX, VM_AGENT_TASK_MESSAGE_ID_PREFIX };
