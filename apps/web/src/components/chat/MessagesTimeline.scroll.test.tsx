@@ -594,8 +594,8 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     ).toEqual([
       ["work", "start"],
       ["message", "middle"],
-      ["work", "middle"],
       ["work-toggle", "middle"],
+      ["work", "middle"],
       ["working", "end"],
     ]);
 

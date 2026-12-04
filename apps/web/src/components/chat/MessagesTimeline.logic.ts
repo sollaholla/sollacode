@@ -1075,19 +1075,8 @@ export function deriveMessagesTimelineRows(input: {
             workLogEntryIsToolLike(entry),
           );
 
-          for (const item of renderedTimelineEntries) {
-            const owner = foldOwnerByEntryId.get(item.id);
-            if (owner) {
-              foldOwnersByRowId.set(item.entry.id, new Set([owner]));
-            }
-            nextRows.push({
-              kind: "work",
-              id: item.entry.id,
-              createdAt: item.entry.createdAt,
-              groupedEntries: [item.entry],
-            });
-          }
-
+          // The earlier calls come first, so the group reads in order: what
+          // was hidden (and the images it viewed), then the newest calls.
           const toggleId = `work-toggle:${timelineEntry.id}`;
           const groupOwners = collectWorkFoldOwners(visibleGroupedTimelineEntries);
           if (groupOwners) {
@@ -1103,6 +1092,19 @@ export function deriveMessagesTimelineRows(input: {
             expanded,
             onlyToolEntries: groupIsAllTools,
           });
+
+          for (const item of renderedTimelineEntries) {
+            const owner = foldOwnerByEntryId.get(item.id);
+            if (owner) {
+              foldOwnersByRowId.set(item.entry.id, new Set([owner]));
+            }
+            nextRows.push({
+              kind: "work",
+              id: item.entry.id,
+              createdAt: item.entry.createdAt,
+              groupedEntries: [item.entry],
+            });
+          }
         }
       }
       index = cursor - 1;
