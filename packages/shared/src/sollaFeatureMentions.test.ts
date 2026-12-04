@@ -13,10 +13,12 @@ describe("Solla feature mentions", () => {
     expect(searchSollaFeatureMentions("").map(({ label }) => label)).toEqual([
       "@sidechat",
       "@action",
+      "@browser",
     ]);
     expect(searchSollaFeatureMentions("SID")).toMatchObject([
       { label: "@sidechat", description: expect.stringContaining("inherits context") },
     ]);
+    expect(searchSollaFeatureMentions("BROW")).toMatchObject([{ label: "@browser" }]);
     expect(searchSollaFeatureMentions("project")).toMatchObject([{ label: "@action" }]);
     expect(searchSollaFeatureMentions("action.ts")).toEqual([]);
   });
@@ -37,6 +39,8 @@ describe("Solla feature mentions", () => {
     const lookalikes = [
       "@actions",
       "@action.ts",
+      "@browser.ts",
+      "@browser/tab",
       "@action/file",
       "@sidechat\\file",
       "@actionName",

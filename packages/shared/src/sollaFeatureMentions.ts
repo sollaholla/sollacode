@@ -15,6 +15,14 @@ const SOLLA_FEATURES = [
     guidance:
       "Use list to inspect the saved actions, add to create one, or update to change one. Saving an action does not run it.",
   },
+  {
+    name: "browser",
+    title: "Solla browser",
+    description:
+      "The browser shared by you and your agent for viewing and interacting with web pages in this chat.",
+    tool: "preview_status",
+    guidance: "Check this chat’s tabs, reuse the relevant tab, or use preview_open to open a page.",
+  },
 ] as const;
 
 type SollaFeature = (typeof SOLLA_FEATURES)[number];

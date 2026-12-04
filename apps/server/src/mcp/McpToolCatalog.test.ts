@@ -23,12 +23,13 @@ describe("McpToolCatalog", () => {
       capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
     });
     const prompt = buildSollaToolMentionContext(
-      "Create an @sidechat to document @action and @t3-preview/open. Mention @SideChat once.",
+      "Create an @sidechat to document @action, @browser and @t3-preview/open. Mention @SideChat once.",
       scope,
     );
     expect(prompt).toContain("Solla feature mentions in the user message:");
     expect(prompt).toContain("use t3-code MCP thread_collaboration. To create one");
     expect(prompt).toContain("action=create_side_chat");
+    expect(prompt).toContain("use t3-code MCP preview_status.");
     expect(prompt).toContain("use t3-code MCP project_actions.");
     expect(prompt).toContain("@t3-preview/open maps to t3-code MCP: preview_open.");
     expect(prompt?.match(/@sidechat:/g)).toHaveLength(1);

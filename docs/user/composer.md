@@ -78,9 +78,9 @@ Selecting an entry inserts an inline chip that resolves to a `solla://` referenc
 
 ## Reference Solla features
 
-Type `@sidechat` or `@action` to find the feature in the composer. The picker describes each
+Type `@sidechat`, `@browser`, or `@action` to find the feature in the composer. The picker describes each
 feature, and on web and desktop you can hover or focus the chip to see its description again.
-Use the reference in a request such as “Create an @sidechat to review the API design” or
+Use the reference in a request such as “Use @browser to check the sign-in page”, “Create a @sidechat to review the API design”, or
 “Create an @action to run the unit tests.” The agent receives the feature description and
 guidance for using it in the current chat.
 
