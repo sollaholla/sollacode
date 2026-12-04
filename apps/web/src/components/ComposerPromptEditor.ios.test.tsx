@@ -9,6 +9,7 @@ import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
 } from "./ComposerPromptEditor";
+import { environmentThreadShells } from "../state/threads";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -226,6 +227,102 @@ describe("ComposerPromptEditor on iOS WebKit", () => {
     expect(document.activeElement).toBe(textarea);
     expect(setHeight).not.toHaveBeenCalled();
     setHeight.mockRestore();
+  });
+
+  it("lets a tap move the caret inside an accepted suggestion", async () => {
+    const onChange = vi.fn();
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    const renderEditor = async (value: string, cursor: number, suggestion: string | null) => {
+      await act(async () => {
+        root.render(
+          <>
+            {suggestion && (
+              <ComposerFollowUpSuggestion suggestion={suggestion} onAccept={() => {}} />
+            )}
+            <ComposerPromptEditor
+              value={value}
+              cursor={cursor}
+              terminalContexts={[]}
+              skills={[]}
+              disabled={false}
+              placeholder="Ask anything"
+              onRemoveTerminalContext={() => {}}
+              onChange={onChange}
+              onPaste={() => {}}
+              editorRef={editorRef}
+            />
+          </>,
+        );
+      });
+    };
+    const suggestion = "Ship it to production";
+    await renderEditor("", 0, suggestion);
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.focus();
+
+    // "Use suggestion": the draft store gets the text, the caret goes to the end.
+    await renderEditor(suggestion, suggestion.length, null);
+    act(() => editorRef.current?.focusAtEnd());
+    expect(textarea.value).toBe(suggestion);
+
+    const caretWrites = vi.spyOn(textarea, "setSelectionRange");
+    // The tap: Safari moves the caret, then React hears about it.
+    act(() => {
+      HTMLTextAreaElement.prototype.setSelectionRange.call(textarea, 5, 5);
+      textarea.dispatchEvent(new Event("select", { bubbles: true }));
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const [value, cursor] = onChange.mock.lastCall ?? [];
+    await renderEditor(value ?? suggestion, cursor ?? suggestion.length, null);
+
+    expect(onChange).toHaveBeenLastCalledWith(suggestion, 5, 5, false, []);
+    expect(caretWrites).not.toHaveBeenCalled();
+    expect(textarea.selectionStart).toBe(5);
+  });
+
+  it("shows a pasted chat id as that chat's mention", async () => {
+    const link = "[Orbit API](solla://chat/thread-1)";
+    const lookup = vi.spyOn(environmentThreadShells, "chatLinkForPastedId").mockReturnValue(link);
+    const editorRef = createRef<ComposerPromptEditorHandle | null>();
+    let draft = { value: "Ask ", cursor: 4 };
+    const renderEditor = () =>
+      act(async () => {
+        root.render(
+          <ComposerPromptEditor
+            environmentId={"env-1" as never}
+            value={draft.value}
+            cursor={draft.cursor}
+            terminalContexts={[]}
+            skills={[]}
+            disabled={false}
+            placeholder="Ask anything"
+            onRemoveTerminalContext={() => {}}
+            onChange={(value, cursor) => {
+              draft = { value, cursor };
+            }}
+            onPaste={() => {}}
+            editorRef={editorRef}
+          />,
+        );
+      });
+    await renderEditor();
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.focus();
+    textarea.setSelectionRange(4, 4);
+
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(paste, {
+      clipboardData: { files: [], getData: () => "thread-1" },
+    });
+    act(() => {
+      textarea.dispatchEvent(paste);
+    });
+    expect(paste.defaultPrevented).toBe(true);
+    expect(draft.value).toBe(`Ask ${link} `);
+    // The parent hands the new draft back; the cancelled paste must now show.
+    await renderEditor();
+    expect(textarea.value).toBe("Ask @Orbit API ");
+    lookup.mockRestore();
   });
 
   it("shows the empty-draft hint alongside the suggestion", async () => {

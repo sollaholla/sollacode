@@ -57,7 +57,10 @@ import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   isActionApprovalResponseMessageId,
 } from "@t3tools/shared/actionApproval";
-import { STOPPED_BEFORE_SEND_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
+import {
+  ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON,
+  STOPPED_BEFORE_SEND_REASON,
+} from "../../persistence/Services/ThreadWorkObligations.ts";
 import { ActivityFullOutputRepository } from "../../persistence/Services/ActivityFullOutputs.ts";
 import { ActivityFullOutputRepositoryLive } from "../../persistence/Layers/ActivityFullOutputs.ts";
 import { extractUnprojectedActivityContent } from "../activityFullOutput.ts";
@@ -784,6 +787,35 @@ function heldMessageQueueStates(
             ? "delivered"
             : "queued",
     );
+  }
+  return states;
+}
+
+/**
+ * {@link heldMessageQueueStates} as clients should see it.
+ *
+ * The reactor needs an executing row to read "queued" so its release loop can
+ * keep driving it. A person cannot act on that row, though: the engine refuses
+ * to cancel or edit an executing message unless it is only waiting behind the
+ * running turn (OrchestrationEngine `thread.queued-message.remove`). A held
+ * message that started the running turn stays executing for the whole turn,
+ * and its delivery receipts age out of the 200-activity snapshot within a
+ * couple of minutes on a busy provider. Reporting it as queued kept it in the
+ * queue panel with Cancel and Edit that could only fail.
+ */
+function clientHeldMessageQueueStates(
+  rows: Parameters<typeof heldMessageQueueStates>[0],
+): Map<string, "queued" | "delivered" | "removed"> {
+  const states = new Map(heldMessageQueueStates(rows));
+  for (const row of rows) {
+    if (
+      row.state !== "executing" ||
+      row.blockedReason === ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON
+    ) {
+      continue;
+    }
+    const messageId = activeTurnMessageIdFromSourceTurnId(row.sourceTurnId);
+    if (messageId !== null) states.set(String(messageId), "delivered");
   }
   return states;
 }
@@ -1874,7 +1906,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     operation: string,
   ) =>
     Effect.gen(function* () {
-      const states = new Map(heldMessageQueueStates(obligationRows));
+      const states = clientHeldMessageQueueStates(obligationRows);
       let since: string | null = null;
       for (const row of messageRows) {
         if (!isHeldMessageId(row.messageId) || states.has(row.messageId)) continue;

@@ -21,6 +21,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX } from "@t3tools/shared/actionApproval";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { ORCHESTRATION_PROJECTOR_NAMES } from "./ProjectionPipeline.ts";
 import {
@@ -3523,6 +3524,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       const prunedDelivered = asMessageId("held-user-message:pruned-delivered");
       const prunedPromoted = asMessageId("held-user-message:pruned-promoted");
       const prunedRemoved = asMessageId("held-user-message:pruned-removed");
+      const startedTurn = asMessageId("held-user-message:started-the-turn");
       const ordinary = asMessageId("message-ordinary");
 
       yield* sql`DELETE FROM projection_thread_activities`;
@@ -3559,6 +3561,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         prunedDelivered,
         prunedPromoted,
         prunedRemoved,
+        startedTurn,
         ordinary,
       ].entries()) {
         yield* sql`
@@ -3575,10 +3578,14 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       // used to resurrect them in the queue panel forever, and hide the
       // delivered one from the timeline. The fourth has no obligation left at
       // all, as happens once terminal rows pass their retention.
-      for (const [messageId, state] of [
-        [stillQueued, "pending"],
-        [delivered, "completed"],
-        [cancelled, "cancelled"],
+      // The last one started the running turn and stays executing until that
+      // turn ends, long after its receipts left the window; the engine refuses
+      // to cancel it.
+      for (const [messageId, state, blockedReason] of [
+        [stillQueued, "pending", null],
+        [delivered, "completed", null],
+        [cancelled, "cancelled", null],
+        [startedTurn, "executing", null],
       ] as const) {
         yield* sql`
           INSERT INTO thread_work_obligations (
@@ -3587,7 +3594,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             created_at, updated_at
           ) VALUES (
             ${`obligation-${messageId}`}, ${threadId}, ${`turn-start:${messageId}`},
-            'active-turn-recovery', ${state}, 'codex', 0, NULL, NULL, NULL, NULL,
+            'active-turn-recovery', ${state}, 'codex', 0, NULL,
+            ${state === "executing" ? "2026-08-02T00:00:00.000Z" : null},
+            ${state === "executing" ? "2026-08-02T00:15:00.000Z" : null}, ${blockedReason},
             '2026-08-02T00:00:00.000Z', '2026-08-02T00:00:00.000Z'
           )
         `;
@@ -3621,6 +3630,8 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.equal(byId.get(prunedDelivered)?.queueState, "delivered");
         assert.equal(byId.get(prunedPromoted)?.queueState, "delivered");
         assert.equal(byId.get(prunedRemoved)?.queueState, "removed");
+        // Clients see exactly what the engine will let them act on.
+        assert.equal(byId.get(startedTurn)?.queueState, "delivered");
         // Nothing known, so nothing claimed: the client keeps its receipt-based
         // fallback rather than being told a guess.
         assert.equal(byId.get(pruned)?.queueState, undefined);
@@ -3631,6 +3642,31 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       assert.isTrue(Option.isSome(snapshot));
       if (Option.isNone(snapshot)) return;
       assertQueueStates(snapshot.value.thread.messages);
+
+      // The reactor's own read keeps the executing row queued: its release
+      // loop is what drives it.
+      const reactorView = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+      assert.equal(
+        reactorView.messages.find((message) => message.id === startedTurn)?.queueState,
+        "queued",
+      );
+
+      // Executing only to wait behind the running turn: still cancellable, so
+      // still queued for clients too.
+      yield* sql`
+        UPDATE thread_work_obligations
+        SET blocked_reason = ${ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON}
+        WHERE obligation_id = ${`obligation-${startedTurn}`}
+      `;
+      const waiting = Option.getOrThrow(yield* snapshotQuery.getThreadDetailSnapshot(threadId));
+      assert.equal(
+        waiting.thread.messages.find((message) => message.id === startedTurn)?.queueState,
+        "queued",
+      );
+      yield* sql`
+        UPDATE thread_work_obligations SET blocked_reason = NULL
+        WHERE obligation_id = ${`obligation-${startedTurn}`}
+      `;
 
       const getThreadHistoryPage = snapshotQuery.getThreadHistoryPage;
       if (getThreadHistoryPage === undefined) {

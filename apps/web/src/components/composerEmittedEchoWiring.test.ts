@@ -37,6 +37,12 @@ describe("composer emitted-echo wiring", () => {
     expect(emitLines.length).toBeGreaterThan(0);
 
     for (const emit of emitLines) {
+      // An emit whose text is not in the editor yet (a cancelled paste the
+      // prop must write back) is the one place remembering would be wrong.
+      const exempt = lines
+        .slice(Math.max(0, emit.index - 3), emit.index)
+        .some((line) => line.includes("echo-exempt:"));
+      if (exempt) continue;
       const preceding = lines.slice(Math.max(0, emit.index - 16), emit.index).join("\n");
       expect(
         preceding,

@@ -1428,9 +1428,14 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
             {placeholder}
           </div>
         ) : null}
+        {/* No `defaultValue`. React rewrites a textarea's default text on
+            every update, and text filled into a box nobody has typed in yet
+            (a used suggestion) arrived that way, so the field stayed "not
+            dirty". iOS WebKit then reset the caret to the start on every
+            render, so a tap could not move it. The layout effect above
+            writes `value`, which marks the field dirty. */}
         <textarea
           ref={textareaRef}
-          defaultValue={nativeProjection.text}
           disabled={disabled}
           aria-label={placeholder}
           aria-describedby={props.ariaDescribedBy}
@@ -1499,11 +1504,8 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
             const inserted = `${precedingChar.length > 0 && !/\s/.test(precedingChar) ? " " : ""}${link} `;
             const nextPrompt = prompt.slice(0, start) + inserted + prompt.slice(end);
             const nextCursor = start + inserted.length;
-            emittedEchoesRef.current = rememberComposerEmittedValue(
-              emittedEchoesRef.current,
-              nextPrompt,
-              performance.now(),
-            );
+            // echo-exempt: the paste was cancelled, so the textarea does not
+            // hold this text yet. The prop coming back must rewrite it.
             onChangeRef.current(
               nextPrompt,
               collapseExpandedComposerCursor(nextPrompt, nextCursor),
