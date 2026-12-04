@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import type { ProviderAccountSwitchState, ServerProvider } from "@t3tools/contracts";
 import {
   CheckCircle2Icon,
@@ -38,6 +39,7 @@ function statusTitle(state: ProviderAccountSwitchState): string {
 
 export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchOverlay(props: {
   readonly embedded?: boolean;
+  readonly environmentLabel?: string | undefined;
   readonly state: ProviderAccountSwitchState;
   readonly provider: ServerProvider | null;
   readonly cancelling: boolean;
@@ -61,6 +63,13 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
     props.onOpenAuthLinkHere !== undefined &&
     props.state.status === "waiting_for_code" &&
     props.state.authUrl !== null;
+  const eligibilityFailure =
+    props.state.driver === "antigravity" &&
+    props.state.status === "failed" &&
+    (Boolean(props.state.verificationUrl) ||
+      props.state.message?.includes("not eligible for Antigravity"));
+  const challenge = props.state.verificationUrl;
+  const hasChallenge = challenge?.startsWith("https://accounts.google.com/v3/signin/continue?");
   const succeeded = props.state.status === "succeeded";
   const providerName =
     props.provider?.displayName?.trim() ||
@@ -118,6 +127,9 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             {/* Several Claude logins share one overlay; name the one signing in. */}
             <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
               {providerName}
+              {props.environmentLabel
+                ? ` · ${notificationDisplayText(props.environmentLabel)}`
+                : ""}
             </p>
             <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
             <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm leading-relaxed text-muted-foreground">
@@ -183,8 +195,12 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
                 autoFocus={!opensHere}
                 disabled={props.submittingCode}
                 placeholder="Paste authentication code"
+                aria-describedby="provider-auth-code-hint"
                 spellCheck={false}
               />
+              <p id="provider-auth-code-hint" className="text-xs text-muted-foreground">
+                Paste the code as text. Screenshots cannot be used here.
+              </p>
               <Button
                 type="submit"
                 className="h-10 w-full text-sm sm:h-9"
@@ -204,7 +220,19 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             >
               Open on the host instead
             </Button>
-          ) : props.state.authUrl ? (
+          ) : eligibilityFailure ? (
+            <a
+              href={hasChallenge ? challenge : "https://antigravity.google/docs/faq"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+            >
+              {hasChallenge
+                ? "Verify your Google account"
+                : "Check Antigravity account eligibility"}
+              <ExternalLinkIcon className="size-3" aria-hidden />
+            </a>
+          ) : active && props.state.authUrl ? (
             <Button
               type="button"
               variant="link"

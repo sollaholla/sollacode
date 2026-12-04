@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { useEnvironment } from "../state/environments";
 import { useArtifactLinkOpener } from "../hooks/useArtifactLinkOpener";
 import { isDesktopOwnedConnectionTarget } from "../connection/desktopLocal";
@@ -519,6 +520,28 @@ export function TerminalViewport({
 
     const fitAddon = new FitAddon();
     const terminal = new Terminal({
+      linkHandler: {
+        activate: async (_event, uri) => {
+          const url = URL.canParse(uri) ? new URL(uri) : null;
+          if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
+            return;
+          if (!localApi) {
+            writeSystemMessage(terminal, "Opening links is unavailable in this browser.");
+            return;
+          }
+          if (
+            await localApi.dialogs.confirm(
+              `Open a terminal link to ${notificationDisplayText(url.origin)} in your browser?`,
+            )
+          ) {
+            try {
+              await localApi.shell.openExternal(url.href);
+            } catch {
+              writeSystemMessage(terminal, "The browser could not open this terminal link.");
+            }
+          }
+        },
+      },
       windowsPty: serverWindowsPtyRef.current ?? {},
       cursorBlink: false,
       lineHeight: 1,

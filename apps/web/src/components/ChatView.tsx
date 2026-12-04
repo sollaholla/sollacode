@@ -11630,6 +11630,7 @@ function ChatViewContent(props: ChatViewContentProps) {
             >
               {providerAccountSwitch && !providerAccountSwitchHidden ? (
                 <ProviderAccountSwitchOverlay
+                  environmentLabel={activeEnvironment?.label}
                   state={providerAccountSwitch}
                   provider={
                     providerStatuses.find(

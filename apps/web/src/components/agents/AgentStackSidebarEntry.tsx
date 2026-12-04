@@ -19,6 +19,7 @@ import {
   PencilIcon,
   PlusIcon,
   PowerIcon,
+  PauseIcon,
   ShieldAlertIcon,
   SparklesIcon,
   Trash2Icon,
@@ -755,6 +756,17 @@ function AgentSidebarRow(props: {
             className="flex shrink-0 items-center text-blue-600 dark:text-blue-300"
           >
             <MessageSquareDotIcon className="size-4 shrink-0" aria-label="Waiting for your input" />
+          </span>
+        ) : status === "paused" ? (
+          <span
+            title="Paused for provider usage"
+            className="flex shrink-0 items-center text-amber-700 dark:text-amber-300"
+          >
+            <PauseIcon
+              className="size-4 shrink-0"
+              role="img"
+              aria-label="Paused for provider usage"
+            />
           </span>
         ) : working ? (
           <span

@@ -797,7 +797,7 @@ describe("resolveSidebarV2Status", () => {
     ).toBe("working");
   });
 
-  it("reports failed only while the session status is error", () => {
+  it("distinguishes usage pauses, provider errors, and ready sessions", () => {
     expect(
       resolveSidebarV2Status({
         ...idle,
@@ -814,7 +814,7 @@ describe("resolveSidebarV2Status", () => {
           lastError: "You've hit your weekly limit · out of usage credits",
         },
       }),
-    ).toBe("failed");
+    ).toBe("paused");
     expect(
       resolveSidebarV2Status({
         ...idle,
@@ -824,7 +824,11 @@ describe("resolveSidebarV2Status", () => {
     expect(
       resolveSidebarV2Status({
         ...idle,
-        session: { ...session, status: "ready" as const, lastError: "persisted" },
+        session: {
+          ...session,
+          status: "ready" as const,
+          lastError: "You've hit your weekly limit · out of usage credits",
+        },
       }),
     ).toBe("ready");
   });
@@ -1048,6 +1052,22 @@ describe("resolveThreadStatusPill", () => {
       updatedAt: "2026-03-09T10:00:00.000Z",
     },
   };
+
+  it("shows an amber pause for a stopped session that retains a quota error", () => {
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...baseThread,
+          session: {
+            ...baseThread.session,
+            status: "stopped",
+            activeTurnId: null,
+            lastError: "Third-party quota reached. Resets in 4h8m5s.",
+          },
+        },
+      }),
+    ).toMatchObject({ label: "Paused", pulse: false });
+  });
 
   it("shows working while background tasks outlive the turn", () => {
     expect(

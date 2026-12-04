@@ -102,7 +102,11 @@ export interface ProviderAccountAuthStatus {
 export interface ProviderInteractiveAccountAuthCapability {
   readonly switchAccount: (input: {
     readonly wasAuthenticated: boolean;
-    readonly onProgress: (progress: { authUrl?: string; waitingForCode?: boolean }) => void;
+    readonly onProgress: (progress: {
+      authUrl?: string;
+      verificationUrl?: string;
+      waitingForCode?: boolean;
+    }) => void;
     readonly onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => void;
   }) => Effect.Effect<
     ProviderAccountAuthStatus,

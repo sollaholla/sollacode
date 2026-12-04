@@ -37,19 +37,58 @@ const INELIGIBLE_ACCOUNT =
   /your current account is not eligible for Antigravity|account ineligible/i;
 const INELIGIBLE_ACCOUNT_MESSAGE =
   "Google signed in but reported that this account is not eligible for Antigravity. Verify the account with Google or try a different account.";
+const OAUTH_STARTED = "Starting OAuth authentication flow";
+
+/** Google includes the account-specific challenge in its structured eligibility error. */
+export function readAntigravityVerificationUrl(diagnostics: string): string | null {
+  const start = diagnostics.lastIndexOf(OAUTH_STARTED);
+  if (start < 0) return null;
+  const currentLogin = diagnostics.slice(start);
+  const rejection = currentLogin.search(INELIGIBLE_ACCOUNT);
+  if (rejection < 0) return null;
+  const values = currentLogin
+    .slice(rejection)
+    .matchAll(/"validation_url"\s*:\s*("(?:[^"\\\r\n]|\\.){1,8192}")/g);
+  for (const match of values) {
+    try {
+      const url = new URL(JSON.parse(match[1]!));
+      if (
+        url.origin === "https://accounts.google.com" &&
+        !url.username &&
+        !url.password &&
+        url.pathname === "/v3/signin/continue"
+      )
+        return url.href;
+    } catch {
+      // Ignore malformed or incomplete provider output.
+    }
+  }
+  return null;
+}
+
+function readNativeAccount(diagnostics: string) {
+  const identity = Array.from(
+    diagnostics.matchAll(
+      /(?:OAuth: authenticated successfully as |applyAuthResult:\s+email=)([^\s,<>]+@[^\s,<>]+)/g,
+    ),
+  ).at(-1);
+  return {
+    email: identity?.[1] ?? null,
+    ineligible: INELIGIBLE_ACCOUNT.test(diagnostics.slice(identity?.index ?? 0)),
+  };
+}
 
 /** /usage is a native, non-generating command. A model listing alone is not auth proof. */
 export function parseAntigravityAuthStatus(
   stdout: string,
   diagnostics: string,
 ): ProviderAccountAuthStatus {
-  const loggedIn = parseAntigravityAccountUsage(stdout) !== null;
-  const accountLabel = loggedIn
-    ? (diagnostics.match(/OAuth: authenticated successfully as ([^\s<>]+@[^\s<>]+)/)?.[1] ??
-      diagnostics.match(/applyAuthResult:\s+email=([^\s,<>]+@[^\s,<>]+)/)?.[1] ??
-      null)
-    : null;
-  return { loggedIn, accountLabel };
+  const account = readNativeAccount(diagnostics);
+  const loggedIn =
+    !account.ineligible &&
+    !INELIGIBLE_ACCOUNT.test(stdout) &&
+    parseAntigravityAccountUsage(stdout) !== null;
+  return { loggedIn, accountLabel: loggedIn ? account.email : null };
 }
 
 /**
@@ -111,10 +150,11 @@ export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(
       const accountUsage = parseAntigravityAccountUsage(stdout);
       return {
         ...status,
-        ...(accountUsage !== null ? { accountUsage } : {}),
-        unauthenticated: /authentication required|not signed in/i.test(
-          result.stdout + result.stderr,
-        ),
+        ...(status.loggedIn && accountUsage !== null ? { accountUsage } : {}),
+        unauthenticated:
+          /authentication required|not signed in/i.test(result.stdout + result.stderr) ||
+          INELIGIBLE_ACCOUNT.test(result.stdout + result.stderr) ||
+          readNativeAccount(diagnostics).ineligible,
       };
     }),
   );
@@ -158,6 +198,7 @@ export function antigravityAuthScreen(output: string) {
         text,
       ),
     authenticated: /Authentication successful!/i.test(text),
+    openingBrowser: /Opening browser to authenticate/i.test(text),
     ready: /\? for shortcuts/.test(text),
     oauthChoice: /Select login method\s*:/i.test(text) && /Google OAuth/.test(text) && !url,
     apiKeyMode: /Gemini API Key Mode/.test(text),
@@ -176,216 +217,271 @@ export function makeAntigravityAccountAuth(config: {
   environment: NodeJS.ProcessEnv;
   cwd: string;
 }): ProviderInteractiveAccountAuthCapability {
-  return {
-    switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const pty = yield* PtyAdapter;
-      const home = config.environment.HOME ?? config.environment.USERPROFILE;
-      if (home) {
-        const onboarding = yield* fs
-          .readFileString(path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json"))
-          .pipe(Effect.orElseSucceed(() => "{}"));
-        const state = yield* decodeOnboarding(onboarding).pipe(
-          Effect.mapError(() => authError("Could not read Antigravity CLI setup status.")),
-        );
-        const ready =
-          state.onboardingComplete ||
-          state.consumerOnboardingComplete ||
-          state.enterpriseOnboardingComplete;
-        if (!ready)
-          return yield* Effect.fail(
-            authError(
-              "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then retry Switch user. Your current account has not been signed out.",
-            ),
-          );
-      }
-      // The supported SSH flow prints a URL and accepts a code, including from remote phones.
-      const environment = {
-        ...config.environment,
-        SSH_CONNECTION: config.environment.SSH_CONNECTION || "solla-account-switch",
-        TERM: "xterm-256color",
-      };
-      const cols = 2000;
-      const rows = 50;
-      const command = yield* resolveSpawnCommand(config.binaryPath, [], { env: environment });
-      const authDirectory = yield* fs.makeTempDirectory({ prefix: "solla-agy-auth-" });
-      yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, authDirectory));
-      const child = yield* pty.spawn({
-        shell: command.command,
-        args: [...command.args],
-        cwd: authDirectory,
-        env: environment,
-        cols,
-        rows,
-      });
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          try {
-            child.kill();
-          } catch {
-            /* Already exited. */
-          }
-        }),
+  type SwitchInput = Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0];
+  const attempt = Effect.fn("AntigravityAccountAuth.attempt")(function* (
+    input: SwitchInput,
+    allowLogout: boolean,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const pty = yield* PtyAdapter;
+    const home = config.environment.HOME ?? config.environment.USERPROFILE;
+    if (home) {
+      const onboarding = yield* fs
+        .readFileString(path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json"))
+        .pipe(Effect.orElseSucceed(() => "{}"));
+      const state = yield* decodeOnboarding(onboarding).pipe(
+        Effect.mapError(() => authError("Could not read Antigravity CLI setup status.")),
       );
-      const done = yield* Deferred.make<void, Error>();
-      const authPrompt = yield* Deferred.make<void, Error>();
-      let output = "";
-      let sawAuthUrl = false;
-      let sawCodePrompt = false;
-      let submitted = false;
-      let logoutSent = false;
-      let finished = false;
-      let trustedAuthDirectory = false;
-      let selectedOAuth = false;
-      // The raw PTY has no terminal attached. AGY waits for terminal device
-      // attributes before drawing the sign-in screen.
-      const terminal = new headless.Terminal({ cols, rows, scrollback: 0 });
-      terminal.onData((data) => {
-        if (!finished) child.write(data);
-      });
-      const complete = (error?: Error) => {
-        if (finished) return;
-        finished = true;
-        Deferred.doneUnsafe(authPrompt, error ? Effect.fail(error) : Effect.void);
-        Deferred.doneUnsafe(done, error ? Effect.fail(error) : Effect.void);
-      };
-      const disposeData = child.onData((data) => {
-        terminal.write(data);
-        output = (output + data).slice(-32_000);
-        const screen = antigravityAuthScreen(output);
-        if (finished) return;
-        if (
-          !trustedAuthDirectory &&
-          output.includes("Do you trust the contents of this project?")
-        ) {
-          trustedAuthDirectory = true;
-          // This process sees only the empty, disposable auth directory, never a user workspace.
-          child.write("\r");
-          output = "";
-          return;
+      const ready =
+        state.onboardingComplete ||
+        state.consumerOnboardingComplete ||
+        state.enterpriseOnboardingComplete;
+      if (!ready)
+        return yield* Effect.fail(
+          authError(
+            "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then retry Switch user. Your current account has not been signed out.",
+          ),
+        );
+    }
+    // SSH changes where AGY saves credentials. Match the environment used by agent sessions.
+    const environment = { ...config.environment, TERM: "xterm-256color" };
+    const cols = 2000;
+    const rows = 50;
+    const authDirectory = yield* fs.makeTempDirectory({ prefix: "solla-agy-auth-" });
+    yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, authDirectory));
+    const logPath = path.join(authDirectory, "native.log");
+    const command = yield* resolveSpawnCommand(config.binaryPath, ["--log-file", logPath], {
+      env: environment,
+    });
+    const child = yield* pty.spawn({
+      shell: command.command,
+      args: [...command.args],
+      cwd: authDirectory,
+      env: environment,
+      cols,
+      rows,
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        try {
+          child.kill();
+        } catch {
+          /* Already exited. */
         }
-        if (screen.apiKeyMode) {
-          complete(
-            authError(
-              "AGY is configured for a Gemini API key, which has no account to switch. Remove modelProvider from the CLI settings to use Google account sign-in.",
-            ),
-          );
-          return;
-        }
-        if (screen.needsSetup) {
-          complete(
-            authError("Complete Antigravity CLI setup in a host terminal, then retry Switch user."),
-          );
-          return;
-        }
-        if (screen.oauthChoice && !selectedOAuth) {
-          selectedOAuth = true;
-          output = "";
-          // Google OAuth is the native first authentication choice after /logout.
-          child.write("\r");
-          return;
-        }
-        if (screen.ineligible) {
-          complete(authError(INELIGIBLE_ACCOUNT_MESSAGE));
-          return;
-        }
-        if (screen.failed) {
-          complete(
-            authError("Antigravity rejected sign-in. Retry Switch user to request a fresh code."),
-          );
-          return;
-        }
-        if (screen.ready && !screen.url && !screen.waitingForCode && !sawAuthUrl && !logoutSent) {
-          if (!input.wasAuthenticated) {
-            complete(
-              authError(
-                "Antigravity is already signed in. Refresh provider status before switching users.",
-              ),
-            );
-            return;
-          }
-          // Initial -i prompts bypass AGY's local slash-command dispatcher. Type the native
-          // command only after the actual prompt is ready, with no agent/model turn involved.
-          logoutSent = true;
-          output = "";
-          child.write("/logout\r");
-          return;
-        }
-        if (screen.url && !sawAuthUrl) {
-          sawAuthUrl = true;
-          input.onProgress({ authUrl: screen.url, waitingForCode: screen.waitingForCode });
-          Deferred.doneUnsafe(authPrompt, Effect.void);
-        }
-        if (screen.waitingForCode && !sawCodePrompt) {
-          sawCodePrompt = true;
-          input.onProgress({ waitingForCode: true });
-        }
-        if (sawAuthUrl && (screen.authenticated || (submitted && screen.ready))) complete();
-      });
-      const disposeExit = child.onExit(({ exitCode }) =>
+      }),
+    );
+    const done = yield* Deferred.make<void, Error>();
+    const authPrompt = yield* Deferred.make<void, Error>();
+    let output = "";
+    let sawAuthUrl = false;
+    let sawBrowserPrompt = false;
+    let sawCodePrompt = false;
+    let submitted = false;
+    let logoutSent = false;
+    let screenRejected = false;
+    let finished = false;
+    let trustedAuthDirectory = false;
+    let selectedOAuth = false;
+    // The raw PTY has no terminal attached. AGY waits for terminal device
+    // attributes before drawing the sign-in screen.
+    const terminal = new headless.Terminal({ cols, rows, scrollback: 0 });
+    terminal.onData((data) => {
+      if (!finished) child.write(data);
+    });
+    const complete = (error?: Error) => {
+      if (finished) return;
+      finished = true;
+      Deferred.doneUnsafe(authPrompt, error ? Effect.fail(error) : Effect.void);
+      Deferred.doneUnsafe(done, error ? Effect.fail(error) : Effect.void);
+    };
+    const disposeData = child.onData((data) => {
+      terminal.write(data);
+      output = (output + data).slice(-32_000);
+      const screen = antigravityAuthScreen(output);
+      if (finished) return;
+      if (!trustedAuthDirectory && output.includes("Do you trust the contents of this project?")) {
+        trustedAuthDirectory = true;
+        // This process sees only the empty, disposable auth directory, never a user workspace.
+        child.write("\r");
+        output = "";
+        return;
+      }
+      if (screen.apiKeyMode) {
         complete(
           authError(
-            exitCode === 0
-              ? "Antigravity login closed before authentication was confirmed."
-              : "Antigravity login ended unexpectedly. Retry Switch user.",
+            "AGY is configured for a Gemini API key, which has no account to switch. Remove modelProvider from the CLI settings to use Google account sign-in.",
           ),
-        ),
-      );
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          disposeData();
-          disposeExit();
-          terminal.dispose();
-          output = "";
-        }),
-      );
-      input.onSubmitCode((code) =>
-        Effect.try({
-          try: () => {
-            if (!sawCodePrompt || finished || submitted)
-              throw authError("Antigravity is not waiting for an authentication code.");
-            submitted = true;
-            // Never retain or publish the code or the PTY's echoed output.
-            output = "";
-            child.write(`${code}\r`);
-          },
-          catch: () => authError("Could not send the authentication code to Antigravity."),
-        }),
-      );
-      yield* Deferred.await(authPrompt).pipe(
-        Effect.timeout(AUTH_PROMPT_TIMEOUT),
-        Effect.catchTag("TimeoutError", () =>
-          Effect.fail(
-            authError(
-              "Antigravity did not open its sign-in prompt. Retry Switch user or run /logout inside agy on this computer.",
-            ),
-          ),
-        ),
-      );
-      // Native auth emits a completion receipt. We never infer success from a timer or model listing.
-      yield* Deferred.await(done).pipe(
-        Effect.timeout("10 minutes"),
-        Effect.catchTag("TimeoutError", () =>
-          Effect.fail(
-            authError(
-              "Antigravity sign-in did not complete. Retry Switch user or finish signing in in a host terminal.",
-            ),
-          ),
-        ),
-      );
-      const status = yield* readAntigravityAuthStatus(config).pipe(
-        Effect.mapError(() =>
-          authError(
-            "Could not verify the new Antigravity account. Refresh provider status after checking the CLI sign-in.",
-          ),
-        ),
-      );
-      if (!status.loggedIn)
-        return yield* authError(
-          "Antigravity did not confirm an authenticated account after login.",
         );
-      return status;
+        return;
+      }
+      if (screen.needsSetup) {
+        complete(
+          authError("Complete Antigravity CLI setup in a host terminal, then retry Switch user."),
+        );
+        return;
+      }
+      if (screen.oauthChoice && !selectedOAuth) {
+        selectedOAuth = true;
+        output = "";
+        // Google OAuth is the native first authentication choice after /logout.
+        child.write("\r");
+        return;
+      }
+      if (screen.ineligible) {
+        screenRejected = true;
+        complete();
+        return;
+      }
+      if (screen.failed) {
+        complete(
+          authError("Antigravity rejected sign-in. Retry Switch user to request a fresh code."),
+        );
+        return;
+      }
+      if (
+        screen.ready &&
+        !screen.authenticated &&
+        !screen.url &&
+        !screen.waitingForCode &&
+        !sawAuthUrl &&
+        !sawBrowserPrompt &&
+        !selectedOAuth &&
+        !logoutSent
+      ) {
+        if (!allowLogout) {
+          complete(
+            authError(
+              "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI.",
+            ),
+          );
+          return;
+        }
+        // Initial -i prompts bypass AGY's local slash-command dispatcher. Type the native
+        // command only after the actual prompt is ready, with no agent/model turn involved.
+        logoutSent = true;
+        output = "";
+        child.write("/logout\r");
+        return;
+      }
+      if (screen.url && !sawAuthUrl) {
+        sawAuthUrl = true;
+        input.onProgress({ authUrl: screen.url, waitingForCode: screen.waitingForCode });
+        Deferred.doneUnsafe(authPrompt, Effect.void);
+      }
+      if (screen.openingBrowser && !sawBrowserPrompt) {
+        sawBrowserPrompt = true;
+        if (!sawAuthUrl && !sawCodePrompt) input.onProgress({ waitingForCode: false });
+        Deferred.doneUnsafe(authPrompt, Effect.void);
+      }
+      if (screen.waitingForCode && !sawCodePrompt) {
+        sawCodePrompt = true;
+        input.onProgress({ waitingForCode: true });
+      }
+      if (screen.authenticated || (submitted && screen.ready)) complete();
+    });
+    const disposeExit = child.onExit(({ exitCode }) =>
+      complete(
+        authError(
+          exitCode === 0
+            ? "Antigravity login closed before authentication was confirmed."
+            : "Antigravity login ended unexpectedly. Retry Switch user.",
+        ),
+      ),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        disposeData();
+        disposeExit();
+        terminal.dispose();
+        output = "";
+      }),
+    );
+    input.onSubmitCode((code) =>
+      Effect.try({
+        try: () => {
+          if (!sawCodePrompt || finished || submitted)
+            throw authError("Antigravity is not waiting for an authentication code.");
+          submitted = true;
+          // Never retain or publish the code or the PTY's echoed output.
+          output = "";
+          child.write(`${code}\r`);
+        },
+        catch: () => authError("Could not send the authentication code to Antigravity."),
+      }),
+    );
+    const opened = yield* Deferred.await(authPrompt).pipe(
+      Effect.as(true),
+      Effect.timeout(AUTH_PROMPT_TIMEOUT),
+      Effect.catchTag("TimeoutError", () => Effect.succeed(false)),
+    );
+    if (!opened) {
+      // Some AGY versions clear the keychain but leave the old terminal sitting
+      // at its chat screen. A fresh process presents the signed-out login picker.
+      if (logoutSent && !selectedOAuth && !sawAuthUrl && !sawBrowserPrompt && !sawCodePrompt)
+        return null;
+      return yield* authError("Antigravity did not open its sign-in prompt. Try signing in again.");
+    }
+    // Native auth emits a completion receipt. We never infer success from a timer or model listing.
+    yield* Deferred.await(done).pipe(
+      Effect.timeout("10 minutes"),
+      Effect.catchTag("TimeoutError", () =>
+        Effect.fail(
+          authError(
+            "Antigravity sign-in did not complete. Retry Switch user or finish signing in in a host terminal.",
+          ),
+        ),
+      ),
+    );
+    const readDiagnostics = fs.readFileString(logPath).pipe(Effect.orElseSucceed(() => ""));
+    const rejectIneligible = Effect.gen(function* () {
+      // The quota response containing validation_url can follow the terminal rejection.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (attempt > 0) yield* Effect.sleep("250 millis");
+        const verificationUrl = readAntigravityVerificationUrl(yield* readDiagnostics);
+        if (verificationUrl) {
+          input.onProgress({ verificationUrl });
+          break;
+        }
+      }
+      return yield* authError(INELIGIBLE_ACCOUNT_MESSAGE);
+    });
+    if (screenRejected) return yield* rejectIneligible;
+    const readStatus = readAntigravityAuthStatus(config).pipe(
+      Effect.mapError(() =>
+        authError("Antigravity could not read the account used by new sessions."),
+      ),
+    );
+    let status = yield* readStatus.pipe(Effect.retry({ times: 1 }));
+    const diagnostics = yield* fs.readFileString(logPath).pipe(Effect.orElseSucceed(() => ""));
+    const loginStart = diagnostics.lastIndexOf(OAUTH_STARTED);
+    // Startup can log the account already in the keyring before OAuth begins.
+    const signedIn = readNativeAccount(loginStart < 0 ? "" : diagnostics.slice(loginStart));
+    if (signedIn.ineligible) return yield* rejectIneligible;
+    if (
+      signedIn.email &&
+      (!status.loggedIn || status.accountLabel?.toLowerCase() !== signedIn.email.toLowerCase())
+    ) {
+      // The host credential store can finish committing after the CLI emits its receipt.
+      status = yield* readStatus;
+    }
+    if (!status.loggedIn || !status.accountLabel || !signedIn.email)
+      return yield* authError(
+        "Antigravity could not verify which account its new sessions will use.",
+      );
+    if (signedIn.email.toLowerCase() !== status.accountLabel.toLowerCase())
+      return yield* authError(
+        "Antigravity still uses a different account on the host. Sign in with the intended account in the host browser.",
+      );
+    return status;
+  });
+  return {
+    switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
+      const status = yield* Effect.scoped(attempt(input, true));
+      if (status !== null) return status;
+      const fresh = yield* Effect.scoped(attempt(input, false));
+      if (fresh === null) return yield* authError("Antigravity did not open its sign-in prompt.");
+      return fresh;
     }),
   };
 }

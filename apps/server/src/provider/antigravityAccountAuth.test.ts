@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -9,12 +10,14 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import { TestClock } from "effect/testing";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/unstable/http/HttpClient";
 import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
-import { PtyAdapter, type PtyProcess } from "../terminal/PtyAdapter.ts";
+import { PtyAdapter, type PtyProcess, type PtySpawnInput } from "../terminal/PtyAdapter.ts";
 import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
 import {
+  readAntigravityVerificationUrl,
   makeAntigravityAccountAuth,
   antigravityAuthScreen,
   parseAntigravityAuthStatus,
@@ -24,8 +27,21 @@ import {
 const encodeString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const quota = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-09-11T18:30:48Z\n";
 const authUrl = "https://accounts.google.com/o/oauth2/v2/auth?state=fixture&code_challenge=test";
+const oldIdentity = "OAuth: authenticated successfully as former@example.com\n";
+const newIdentity = "OAuth: authenticated successfully as selected@example.com\n";
+const loginDiagnostics = oldIdentity + "Starting OAuth authentication flow\n" + newIdentity;
+const ineligible = "Account ineligible: Your current account is not eligible for Antigravity.";
 
 describe("Antigravity native account switching", () => {
+  it("accepts only the Google challenge issued for the current login", () => {
+    const link = "https://accounts.google.com/v3/signin/continue?plt=fixture";
+    const diagnostics = loginDiagnostics + ineligible + JSON.stringify({ validation_url: link });
+    expect(readAntigravityVerificationUrl(diagnostics)).toBe(link);
+    expect(readAntigravityVerificationUrl(diagnostics + loginDiagnostics)).toBeNull();
+    expect(
+      readAntigravityVerificationUrl(diagnostics.replace("accounts.google.com", "example.com")),
+    ).toBeNull();
+  });
   it("recognizes native quota authentication even when no quota remains", () => {
     expect(parseAntigravityAuthStatus(quota, "").loggedIn).toBe(true);
     expect(
@@ -47,6 +63,16 @@ describe("Antigravity native account switching", () => {
       accountLabel: "alt@example.com",
     });
     expect(parseAntigravityAuthStatus("Authentication required", identity).accountLabel).toBeNull();
+    expect(
+      parseAntigravityAuthStatus(quota, oldIdentity + ineligible + "\n" + newIdentity),
+    ).toEqual({
+      loggedIn: true,
+      accountLabel: "selected@example.com",
+    });
+    expect(parseAntigravityAuthStatus(quota, newIdentity + ineligible)).toEqual({
+      loggedIn: false,
+      accountLabel: null,
+    });
   });
   it("recognizes ANSI auth screens without treating legal links as an OAuth flow", () => {
     expect(
@@ -105,15 +131,68 @@ describe("Antigravity native account switching", () => {
     expect(antigravityAuthScreen(`${authUrl}\r\n`).url).toBe(authUrl);
   });
 
+  it.effect("opens a fresh login terminal when logout leaves the first terminal idle", () =>
+    Effect.gen(function* () {
+      const registered = yield* Deferred.make<void>();
+      const reopened = yield* Deferred.make<void>();
+      let count = 0;
+      let emit: (data: string) => void = () => {};
+      const kill = vi.fn();
+      const writes: string[] = [];
+      const run = makeAntigravityAccountAuth({ binaryPath: "agy", environment: {}, cwd: "." })
+        .switchAccount({
+          wasAuthenticated: true,
+          onProgress: () => {},
+          onSubmitCode: () => Deferred.doneUnsafe(count === 1 ? registered : reopened, Effect.void),
+        })
+        .pipe(
+          Effect.provideService(PtyAdapter, {
+            spawn: () => {
+              count++;
+              return Effect.succeed({
+                pid: count,
+                kill,
+                resize: () => {},
+                write: (data) => {
+                  writes.push(data);
+                },
+                onData: (callback) => {
+                  emit = callback;
+                  return () => {};
+                },
+                onExit: () => () => {},
+              });
+            },
+          }),
+          Effect.scoped,
+          Effect.forkScoped,
+        );
+      const fiber = yield* run;
+      yield* Deferred.await(registered);
+      emit("? for shortcuts");
+      yield* TestClock.adjust("31 seconds");
+      yield* Deferred.await(reopened);
+      expect(kill).toHaveBeenCalledTimes(1);
+      emit("Select login method:\n> 1. Google OAuth");
+      expect(writes).toContain("\r");
+      expect(writes.filter((data) => data === "/logout\r")).toHaveLength(1);
+      yield* Fiber.interrupt(fiber);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live.each([
     "success",
+    "host-browser",
+    "different-account",
+    "no-login-receipt",
+    "ineligible-in-log",
     "cancel",
     "rejected",
     "ineligible",
     "unverified",
     "setup",
     "api-key",
-    "already-signed-in",
+    "stale-signed-out-status",
   ] as const)("handles %s with a scoped auth-only process", (scenario) =>
     Effect.gen(function* () {
       const dir = yield* Effect.acquireRelease(
@@ -131,10 +210,18 @@ describe("Antigravity native account switching", () => {
         );
       });
       const binaryPath = NodePath.join(dir, "agy");
+      const persistedIdentity =
+        scenario === "different-account" || scenario === "no-login-receipt"
+          ? oldIdentity
+          : newIdentity;
       yield* Effect.promise(() =>
         NodeFSP.writeFile(
           binaryPath,
-          `#!/usr/bin/env node\nprocess.stdout.write(${encodeString(quota)});process.exit(${scenario === "unverified" ? 1 : 0});\n`,
+          `#!/usr/bin/env node
+require("node:fs").writeFileSync(process.argv.at(-1), ${encodeString(persistedIdentity)});
+process.stdout.write(${encodeString(quota)});
+process.exit(${scenario === "unverified" ? 1 : 0});
+`,
           { mode: 0o755 },
         ),
       );
@@ -144,6 +231,8 @@ describe("Antigravity native account switching", () => {
       const progress: Array<{ authUrl?: string; waitingForCode?: boolean }> = [];
       const disposeData = vi.fn();
       const disposeExit = vi.fn();
+      let logPath = "";
+      const hostBrowser = scenario === "host-browser";
       const child: PtyProcess = {
         pid: 123,
         resize: vi.fn(),
@@ -156,17 +245,34 @@ describe("Antigravity native account switching", () => {
         write: vi.fn((data: string) => {
           if (data === "/logout\r")
             emit("Select login method:\n> 1. Google OAuth\n2. Use a Google Cloud project");
-          if (data === "\r")
+          if (data === "\r" && hostBrowser) {
+            emit("Opening browser to authenticate with Google...");
+            NodeFS.writeFileSync(logPath, loginDiagnostics);
+            emit("Authentication successful!\n? for shortcuts");
+          } else if (data === "\r") {
             emit(
               `${authUrl}\nAfter authenticating, copy the code displayed in the browser and paste it below:`,
             );
+          }
           if (data === "private-fixture-code\r") {
             if (scenario === "ineligible") {
-              emit(
-                "Your current account is not eligible for Antigravity. Verify your account to continue.",
+              NodeFS.writeFileSync(
+                logPath,
+                loginDiagnostics +
+                  ineligible +
+                  JSON.stringify({
+                    validation_url: "https://accounts.google.com/v3/signin/continue?plt=fixture",
+                  }),
               );
+              emit(ineligible);
               return;
             }
+            NodeFS.writeFileSync(
+              logPath,
+              scenario === "no-login-receipt"
+                ? oldIdentity
+                : loginDiagnostics + (scenario === "ineligible-in-log" ? ineligible : ""),
+            );
             emit(
               scenario === "rejected"
                 ? "Invalid authorization code"
@@ -175,15 +281,23 @@ describe("Antigravity native account switching", () => {
           }
         }),
       };
-      const spawn = vi.fn(() => Effect.succeed(child));
+      const spawn = vi.fn((input: PtySpawnInput) => {
+        expect(input.args?.[0]).toBe("--log-file");
+        logPath = input.args?.[1] ?? "";
+        return Effect.succeed(child);
+      });
       const capability = makeAntigravityAccountAuth({
         binaryPath,
-        environment: { ...process.env, HOME: dir },
+        environment: {
+          ...process.env,
+          HOME: dir,
+          SSH_CONNECTION: hostBrowser ? undefined : "fixture-ssh",
+        },
         cwd: dir,
       });
       const run = capability
         .switchAccount({
-          wasAuthenticated: scenario !== "already-signed-in",
+          wasAuthenticated: scenario !== "stale-signed-out-status",
           onProgress: (p) => progress.push(p),
           onSubmitCode: (callback) => {
             submit = callback;
@@ -203,12 +317,31 @@ describe("Antigravity native account switching", () => {
       if (scenario === "cancel") {
         yield* Fiber.interrupt(fiber);
       } else {
-        if (scenario !== "api-key" && scenario !== "already-signed-in") {
+        if (hostBrowser) {
+          expect(progress).toContainEqual({ waitingForCode: false });
+        } else if (scenario !== "api-key") {
           expect(progress).toContainEqual({ authUrl, waitingForCode: true });
           yield* submit!("private-fixture-code");
         }
         const result = yield* Fiber.join(fiber);
-        expect(result._tag).toBe(scenario === "success" ? "Success" : "Failure");
+        if (scenario === "success" || scenario === "stale-signed-out-status" || hostBrowser) {
+          expect(result).toMatchObject({
+            _tag: "Success",
+            success: { accountLabel: "selected@example.com" },
+          });
+        } else {
+          expect(result._tag).toBe("Failure");
+          if (scenario === "ineligible")
+            expect(progress).toContainEqual({
+              verificationUrl: "https://accounts.google.com/v3/signin/continue?plt=fixture",
+            });
+          if (result._tag === "Failure" && scenario === "different-account") {
+            expect(result.failure.message).toContain("still uses a different account");
+          }
+          if (result._tag === "Failure" && scenario === "ineligible-in-log") {
+            expect(result.failure.message).toContain("not eligible for Antigravity");
+          }
+        }
       }
       expect(child.kill).toHaveBeenCalledTimes(1);
       expect(disposeData).toHaveBeenCalledTimes(1);
@@ -218,9 +351,13 @@ describe("Antigravity native account switching", () => {
       );
       const call = spawn.mock.calls[0];
       expect(call).toBeDefined();
+      expect(call?.[0].env.SSH_CONNECTION).toBe(hostBrowser ? undefined : "fixture-ssh");
       expect(child.write).not.toHaveBeenCalledWith("-i /logout");
-      if (scenario === "api-key" || scenario === "already-signed-in")
-        expect(child.write).not.toHaveBeenCalled();
+      if (scenario === "stale-signed-out-status")
+        expect(
+          vi.mocked(child.write).mock.calls.filter(([data]) => data === "/logout\r"),
+        ).toHaveLength(1);
+      if (scenario === "api-key") expect(child.write).not.toHaveBeenCalled();
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -250,7 +387,7 @@ it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY_AUTH !== "1")(
       const nativePty = yield* PtyAdapter;
       const fiber = yield* makeAntigravityAccountAuth({
         binaryPath: "/opt/homebrew/bin/agy",
-        environment: { ...process.env, HOME: dir },
+        environment: { ...process.env, HOME: dir, SSH_CONNECTION: "solla-auth-native-test" },
         cwd: dir,
       })
         .switchAccount({

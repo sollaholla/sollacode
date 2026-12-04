@@ -287,6 +287,7 @@ export function ProviderSettingsAuthDialog(props: {
           {flow ? (
             <ProviderAccountSwitchOverlay
               embedded
+              environmentLabel={props.environmentLabel}
               state={flow}
               provider={props.provider}
               cancelling={busy}

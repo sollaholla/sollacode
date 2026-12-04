@@ -945,6 +945,7 @@ export const ProviderAccountSwitchState = Schema.Struct({
   startedAt: IsoDateTime,
   updatedAt: IsoDateTime,
   authUrl: Schema.NullOr(Schema.String),
+  verificationUrl: Schema.optional(Schema.String),
   previousAccountLabel: Schema.NullOr(Schema.String),
   currentAccountLabel: Schema.NullOr(Schema.String),
   message: Schema.NullOr(Schema.String),

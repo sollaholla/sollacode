@@ -13,7 +13,13 @@ export type SidebarThreadViewMode = "simple" | "grouped";
 
 export type SidebarInboxGroup = "working" | "finished" | "idle";
 
-export type SidebarInboxThreadStatus = "approval" | "input" | "working" | "failed" | "ready";
+export type SidebarInboxThreadStatus =
+  | "approval"
+  | "input"
+  | "working"
+  | "paused"
+  | "failed"
+  | "ready";
 
 export const SIDEBAR_INBOX_GROUP_ORDER = ["working", "finished", "idle"] as const;
 

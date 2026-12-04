@@ -74,7 +74,7 @@ const STATUS_LABELS = {
   working: "Working",
   failed: "Failed",
   ready: "Ready",
-  usage: "Usage paused",
+  paused: "Usage paused",
 };
 const STATUS_COLORS = {
   approval: "bg-amber-500",
@@ -82,7 +82,7 @@ const STATUS_COLORS = {
   working: "bg-emerald-500",
   failed: "bg-red-500",
   ready: "bg-muted-foreground/50",
-  usage: "bg-amber-500",
+  paused: "bg-amber-500",
 };
 
 function ExplainerTooltip({ text }: { text: string }) {
@@ -322,9 +322,7 @@ export function ThreadProviderAssignments() {
           effort?.options.find((option) => option.isDefault)?.id ??
           effort?.options[0]?.id ??
           "");
-    const status: keyof typeof STATUS_LABELS = isThreadUsageLocked(row)
-      ? "usage"
-      : resolveSidebarV2Status(row);
+    const status = isThreadUsageLocked(row) ? "paused" : resolveSidebarV2Status(row);
     return {
       current,
       accounts,

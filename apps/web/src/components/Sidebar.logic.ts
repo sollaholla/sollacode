@@ -11,6 +11,7 @@ import {
   type ContextMenuItem,
 } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+import type { SidebarInboxThreadStatus } from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import {
   getThreadSortTimestamp,
   sortThreads,
@@ -161,6 +162,7 @@ export interface ThreadStatusPill {
     | "Completed"
     | "Pending Approval"
     | "Awaiting Input"
+    | "Paused"
     | "Plan Ready";
   colorClass: string;
   dotClass: string;
@@ -172,6 +174,7 @@ const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
   "Awaiting Input": 4,
   Working: 3,
   Connecting: 3,
+  Paused: 3,
   "Plan Ready": 2,
   Completed: 1,
 };
@@ -185,7 +188,7 @@ type ThreadStatusInput = Pick<
   | "latestTurn"
   | "session"
 > &
-  Partial<Pick<SidebarThreadSummary, "backgroundTasks">> & {
+  Partial<Pick<SidebarThreadSummary, "archivedAt" | "backgroundTasks" | "pendingWork">> & {
     lastVisitedAt?: string | undefined;
     /** A browser tab of the chat holds a download for an answer: an approval like any other. */
     hasHeldDownloads?: boolean | undefined;
@@ -489,14 +492,17 @@ export function resolveThreadRowClassName(input: {
 // whether it finished, asked a question, or proposed a plan.
 // Unread completion is tracked separately: it describes whether a ready
 // thread needs attention, not what the thread is currently doing.
-export type SidebarV2Status = "approval" | "input" | "working" | "failed" | "ready";
+export type SidebarV2Status = SidebarInboxThreadStatus;
 
 type SidebarV2StatusInput = Pick<
   SidebarThreadSummary,
   "hasPendingApprovals" | "hasPendingUserInput" | "session"
 > &
   Partial<
-    Pick<SidebarThreadSummary, "latestTurn" | "isSideChat" | "pendingWork" | "backgroundTasks">
+    Pick<
+      SidebarThreadSummary,
+      "archivedAt" | "latestTurn" | "isSideChat" | "pendingWork" | "backgroundTasks"
+    >
   > & {
     /**
      * The host is offline or reconnecting, so this row shows last-known state.
@@ -545,6 +551,7 @@ export function agentRowAvatarMood(input: {
   if (input.status === "approval" || input.status === "input") return "waiting";
   if (input.onCall) return "speaking";
   if (input.status === "working") return "working";
+  if (input.status === "paused") return "waiting";
   if (input.status === "failed" || input.lastTurnFailed) return "blocked";
   return input.done ? "happy" : "idle";
 }
@@ -560,6 +567,9 @@ export function resolveSidebarV2Status(
   if (thread.hasPendingUserInput) {
     return "input";
   }
+  if (isThreadUsageLocked(thread)) {
+    return "paused";
+  }
   // Shared with the mobile list and the server's agent-facing thread
   // summaries. It includes a started turn whose session projection lags it
   // (the resume window, reported 2026-08-15 as a blank row beside a chat
@@ -568,7 +578,7 @@ export function resolveSidebarV2Status(
   if (isThreadWorking(thread, nowMs)) {
     return "working";
   }
-  if (thread.session?.status === "error" || isThreadUsageLocked(thread)) {
+  if (thread.session?.status === "error") {
     return "failed";
   }
   return "ready";
@@ -765,6 +775,15 @@ export function resolveThreadStatusPill(input: {
       label: "Awaiting Input",
       colorClass: "text-blue-600 dark:text-blue-300/90",
       dotClass: "bg-blue-500 dark:bg-blue-300/90",
+      pulse: false,
+    };
+  }
+
+  if (isThreadUsageLocked(thread)) {
+    return {
+      label: "Paused",
+      colorClass: "text-amber-700 dark:text-amber-300",
+      dotClass: "bg-amber-500 dark:bg-amber-300",
       pulse: false,
     };
   }

@@ -668,6 +668,9 @@ interface PendingImageDrop {
   controller: AbortController;
 }
 
+const TEXT_ONLY_REQUEST_NOTICE =
+  "This request accepts text only. Attach the image in chat after answering.";
+
 export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
@@ -3106,10 +3109,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   const addComposerFiles = (files: readonly File[], droppedImageId?: string) => {
     if (files.length === 0) return;
-    if (pendingUserInputs.length > 0) {
+    if (hasPendingComposerCard) {
       toastManager.add({
-        type: "error",
-        title: "Add files after answering plan questions.",
+        type: "warning",
+        title: TEXT_ONLY_REQUEST_NOTICE,
       });
       return;
     }
@@ -3254,6 +3257,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Callbacks: paste / drag
   // ------------------------------------------------------------------
   const onComposerPaste = (event: React.ClipboardEvent<HTMLElement>) => {
+    if (hasPendingComposerCard) return;
     const clipboardText = event.clipboardData.getData("text/plain");
     const clipboardFiles = readClipboardFiles(event.clipboardData);
     const immediateTransfer = readComposerTransferFromClipboard(event.clipboardData);
@@ -3348,8 +3352,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ) {
       event.preventDefault();
       event.stopPropagation();
-      if (pendingUserInputs.length > 0) {
-        toastManager.add({ type: "error", title: "Add files after answering plan questions." });
+      if (hasPendingComposerCard) {
+        toastManager.add({ type: "warning", title: TEXT_ONLY_REQUEST_NOTICE });
         return;
       }
       if (composerImageSlotsUsed() >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
@@ -3754,6 +3758,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       >
         <div
           ref={composerSurfaceRef}
+          onPasteCapture={
+            hasPendingComposerCard
+              ? (event) => {
+                  const data = event.clipboardData;
+                  if (
+                    !data.files.length &&
+                    !Array.from(data.items).some((item) => item.kind === "file")
+                  )
+                    return;
+                  toastManager.add({ type: "warning", title: TEXT_ONLY_REQUEST_NOTICE });
+                  if (!data.getData("text/plain")) event.preventDefault();
+                }
+              : undefined
+          }
           data-chat-composer-surface="true"
           data-chat-composer-pending-surface={hasPendingComposerCard ? "true" : undefined}
           data-chat-composer-mobile-pending-answer={showMobilePendingAnswerActions || undefined}
@@ -3784,6 +3802,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             scheduleComposerCollapseCheck();
           }}
         >
+          {hasPendingComposerCard ? (
+            <p className="px-3 pt-2 text-xs text-muted-foreground">
+              Text-only request. You can attach images in chat after answering.
+            </p>
+          ) : null}
           {!isComposerCollapsedMobile &&
             (activePendingApproval ? (
               <div

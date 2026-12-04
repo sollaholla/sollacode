@@ -9,6 +9,9 @@ import { requestTerminalGeometryActivation } from "../terminalGeometryActivation
 import { terminalClientId } from "../terminalClientIdentity";
 
 const mocks = vi.hoisted(() => ({
+  activateLink: undefined as ((event: MouseEvent, uri: string) => Promise<void>) | undefined,
+  confirm: vi.fn(),
+  openExternal: vi.fn(),
   resize: vi.fn(),
   owner: "other-device",
   cols: 120,
@@ -51,7 +54,12 @@ vi.mock("../state/terminalSessions", () => ({
   }),
   useKnownTerminalSessions: () => [],
 }));
-vi.mock("../localApi", () => ({ readLocalApi: () => null }));
+vi.mock("../localApi", () => ({
+  readLocalApi: () => ({
+    dialogs: { confirm: mocks.confirm },
+    shell: { openExternal: mocks.openExternal },
+  }),
+}));
 vi.mock("./terminal/cursorStability", () => ({
   installConptyCursorStability: () => ({ reset: vi.fn(), dispose: vi.fn() }),
 }));
@@ -72,6 +80,9 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    constructor(options: { linkHandler: { activate: typeof mocks.activateLink } }) {
+      mocks.activateLink = options.linkHandler.activate;
+    }
     cols = 80;
     rows = 24;
     options = {};
@@ -305,4 +316,18 @@ it("transfers same-sized ownership without requiring a fake column resize", asyn
     environmentId: threadRef.environmentId,
     input: expect.objectContaining({ cols: 52, rows: 20, claimGeometry: true }),
   });
+});
+
+it("opens a confirmed OSC link directly with its complete destination", async () => {
+  await render();
+  const url = "https://accounts.google.com/v3/signin/continue?plt=fixture";
+  const event = new MouseEvent("click");
+  mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await mocks.activateLink!(event, url);
+  expect(mocks.openExternal).not.toHaveBeenCalled();
+  await mocks.activateLink!(event, url);
+  expect(mocks.confirm.mock.lastCall?.[0]).not.toContain("plt=");
+  expect(mocks.openExternal).toHaveBeenCalledWith(url);
+  await mocks.activateLink!(event, "javascript:void(0)");
+  expect(mocks.openExternal).toHaveBeenCalledTimes(1);
 });

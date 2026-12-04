@@ -26,6 +26,33 @@ const baseState: ProviderAccountSwitchState = {
 };
 
 describe("ProviderAccountSwitchOverlay", () => {
+  it.each([
+    ["https://accounts.google.com/v3/signin/continue?plt=fixture", "Verify your Google account"],
+    [undefined, "Check Antigravity account eligibility"],
+  ] as const)("offers recovery after an eligibility failure", (verificationUrl, label) => {
+    const markup = renderToStaticMarkup(
+      <ProviderAccountSwitchOverlay
+        state={{
+          ...baseState,
+          driver: ProviderDriverKind.make("antigravity"),
+          status: "failed",
+          ...(verificationUrl ? { verificationUrl } : {}),
+          message: "This account is not eligible for Antigravity.",
+        }}
+        provider={null}
+        cancelling={false}
+        submittingCode={false}
+        onCancel={vi.fn()}
+        onDismiss={vi.fn()}
+        onOpenAuthLink={vi.fn()}
+        onRetry={vi.fn()}
+        onSubmitAuthCode={vi.fn(async () => true)}
+      />,
+    );
+    expect(markup).toContain(label);
+    expect(markup).toContain(verificationUrl ?? "https://antigravity.google/docs/faq");
+    expect(markup).not.toContain("Open sign-in link");
+  });
   it("shows a polling spinner and cancel action while login is active", () => {
     const markup = renderToStaticMarkup(
       <ProviderAccountSwitchOverlay

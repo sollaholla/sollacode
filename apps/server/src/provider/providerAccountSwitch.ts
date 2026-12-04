@@ -370,11 +370,12 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
               return;
             flow.state = {
               ...flow.state,
+              ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
               ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
               status: progress.waitingForCode ? "waiting_for_code" : "waiting_for_authentication",
               message: progress.waitingForCode
                 ? "Open the sign-in link, complete Google sign-in, and paste the authorization code below."
-                : "Complete sign-in in your browser.",
+                : "Complete sign-in in the browser on the host. From your phone, you can use remote control.",
               updatedAt: nowIso(),
             };
           },
@@ -516,18 +517,26 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         wasAuthenticated: snapshot.auth.status === "authenticated",
       }).pipe(
         Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            const current = flows.get(instanceId);
-            if (!current || current.state.id !== switchId || current.state.status === "cancelled") {
-              return;
-            }
-            current.state = {
-              ...current.state,
-              status: "failed",
-              updatedAt: nowIso(),
-              message: publicFlowFailureMessage(cause),
-            };
-          }),
+          providerRegistry.refreshInstance(instanceId).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                const current = flows.get(instanceId);
+                if (
+                  !current ||
+                  current.state.id !== switchId ||
+                  current.state.status === "cancelled"
+                ) {
+                  return;
+                }
+                current.state = {
+                  ...current.state,
+                  status: "failed",
+                  updatedAt: nowIso(),
+                  message: publicFlowFailureMessage(cause),
+                };
+              }),
+            ),
+          ),
         ),
         Effect.ensuring(
           Effect.sync(() => {

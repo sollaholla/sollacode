@@ -16,10 +16,14 @@ code is not saved in account-switch state. You can cancel while authentication i
 If that login has already ended or the host restarted, the stale panel clears without requiring a
 page refresh. **Close** hides the panel while sign-in continues on the host; it does not cancel login.
 
-On a phone or another computer, a login that asks for a code (Claude Code, Antigravity) finishes
+On a phone or another computer, a login that asks for a code (Claude Code, or Antigravity on an SSH
+host) finishes
 on that device: choose **Open sign-in page**, sign in, and paste the code it shows
-into the panel. **Open on the host instead** opens the page in the host's browser. A Codex login
-returns to a page on the host itself, so finish it there or over remote control.
+into the panel. **Open on the host instead** opens the page in the host's browser. Codex and
+Antigravity on a desktop host use the host browser. Finish the login there or over remote control.
+If Google requests account verification, select **Verify your Google account**, complete the check for the account you selected, then retry sign-in. If Google supplies no verification link, the dialog links to its eligibility guide.
+
+Antigravity verifies that a new provider process sees the account before reporting success.
 
 Remote control opens above the login panel, so you can complete browser sign-in on the host from
 your phone when remote control is available and authorized. Closing remote control returns you to
@@ -34,6 +38,10 @@ and subsequent provider work uses the newly authenticated account.
 
 Solla Code does not store provider passwords. **Switch user** replaces the account in the selected
 provider instance's own credential directory.
+
+When a provider reaches its usage or credit limit, an amber pause icon marks the affected
+thread and the agent whose chat is paused. Open the chat to see the reset time when the
+provider reports one, switch models or accounts, or resume.
 
 ### More than one Claude login
 

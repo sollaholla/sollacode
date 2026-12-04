@@ -765,10 +765,10 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               icon: null,
               className: "text-blue-600 dark:text-blue-300",
             }
-          : status === "failed"
+          : status === "paused" || status === "failed"
             ? {
                 label: "Paused",
-                icon: null,
+                icon: status === "paused" ? ("pause" as const) : null,
                 className: "text-amber-700 dark:text-amber-300",
               }
             : isWoke
@@ -1238,6 +1238,14 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               remain visible AND clickable while the row is hovered. Only
               the time/jump label yields to the settle affordance. */}
             {prBadge}
+            {status === "paused" ? (
+              <span
+                className="shrink-0 text-amber-700 dark:text-amber-300"
+                title="Paused for provider usage"
+              >
+                <PauseIcon className="size-3.5" role="img" aria-label="Paused for provider usage" />
+              </span>
+            ) : null}
             <span className="relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end">
               <span className="inline-flex justify-end tabular-nums text-muted-foreground/55 transition-opacity group-hover/v2-row:opacity-0">
                 {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
@@ -1522,11 +1530,18 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                         <CircleCheckIcon aria-hidden className="size-4 shrink-0" />
                       ) : topStatus.icon === "woke" ? (
                         <AlarmClockIcon aria-hidden className="size-4 shrink-0" />
+                      ) : topStatus.icon === "pause" ? (
+                        <PauseIcon aria-hidden className="size-4 shrink-0" />
                       ) : null}
                       {/* The label alone is the live region: a role="status"
                           wrapper around the ticking duration would make
                           screen readers announce every second. */}
-                      <span role="status">{topStatus.label}</span>
+                      <span role="status">
+                        {topStatus.label}
+                        {status === "paused" ? (
+                          <span className="sr-only"> for provider usage</span>
+                        ) : null}
+                      </span>
                       {status === "working" ? (
                         <span aria-hidden>
                           <WorkingDuration startedAt={workingStartedAt} />
@@ -1589,7 +1604,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                           ? "text-foreground/85"
                           : shouldRecede
                             ? "text-muted-foreground/75"
-                            : status === "failed"
+                            : status === "failed" || status === "paused"
                               ? "text-foreground/85"
                               : "text-muted-foreground/85",
                       )}
