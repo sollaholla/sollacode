@@ -14,7 +14,7 @@ const threadRef = scopeThreadRef(EnvironmentId.make("environment-1"), ThreadId.m
 
 beforeEach(() => {
   resetPreviewStateForTests();
-  useRightPanelStore.setState({ byThreadKey: {}, pendingSideChatSpawnsByThreadKey: {} });
+  useRightPanelStore.setState({ byThreadKey: {} });
 });
 
 const surfaceIds = () =>

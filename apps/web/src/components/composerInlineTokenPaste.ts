@@ -98,7 +98,10 @@ export function registerComposerInlineTokenPaste(
           options.createMentionNode({
             path: mention.value,
             source: mention.source,
-            toolMention: mention.type === "mention" ? mention.toolMention : undefined,
+            toolMention:
+              mention.type === "mention" && (mention.toolMention || mention.featureMention)
+                ? true
+                : undefined,
             reference: mention.type === "mention" ? mention.reference : undefined,
             label: mention.type === "mention" ? mention.label : undefined,
           }),

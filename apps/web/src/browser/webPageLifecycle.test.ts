@@ -1,8 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { WEB_PAGE_LIFECYCLE_MAX_EVENTS, WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
+import {
+  WEB_PAGE_LIFECYCLE_MAX_EVENTS,
+  WEB_PAGE_LIFECYCLE_PATH,
+  WebPageLifecycleReport,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { installWebPageLifecycle, recordWebPageLifecycleEvent } from "./webPageLifecycle";
 
+const decodeReport = Schema.decodeUnknownSync(Schema.fromJsonString(WebPageLifecycleReport));
 const fetchReport = vi.fn<typeof fetch>();
 let dispose: (() => void) | undefined;
 
@@ -14,6 +20,7 @@ beforeEach(() => {
   ]);
   fetchReport.mockReset().mockResolvedValue(new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", fetchReport);
+  vi.stubGlobal("navigation", undefined);
   const local = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => local.get(key) ?? null,
@@ -35,10 +42,16 @@ describe("iOS web page lifecycle diagnostics", () => {
     window.dispatchEvent(new ErrorEvent("error", { message: "private text" }));
     recordWebPageLifecycleEvent("reload-update-accepted");
     window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
+    expect(decodeReport(String(fetchReport.mock.calls[1]?.[1]?.body))).toMatchObject({
+      phase: "departure",
+      page: {
+        events: expect.arrayContaining([{ kind: "pagehide", elapsedMs: expect.any(Number) }]),
+      },
+    });
     dispose();
 
     dispose = installWebPageLifecycle(window, "0.1.970");
-    const [path, request] = fetchReport.mock.calls[1]!;
+    const [path, request] = fetchReport.mock.calls[2]!;
     expect(path).toBe(WEB_PAGE_LIFECYCLE_PATH);
     expect(request).toMatchObject({ keepalive: true, referrerPolicy: "no-referrer" });
     const body = String(request?.body);
@@ -79,6 +92,70 @@ describe("iOS web page lifecycle diagnostics", () => {
     });
     expect(body.previous.events).toHaveLength(WEB_PAGE_LIFECYCLE_MAX_EVENTS);
     expect(body.previous.events.at(-1)).toMatchObject({ kind: "hidden" });
+  });
+
+  it("preserves the history trigger and traversal even without a departure event", () => {
+    dispose = installWebPageLifecycle(window, "0.1.986");
+    recordWebPageLifecycleEvent("history-edge-uncancelable");
+    recordWebPageLifecycleEvent("history-back-image");
+    window.dispatchEvent(new PopStateEvent("popstate", { state: { private: "chat address" } }));
+    dispose();
+
+    vi.mocked(window.performance.getEntriesByType).mockReturnValue([
+      { type: "back_forward" } as PerformanceNavigationTiming,
+    ]);
+    dispose = installWebPageLifecycle(window, "0.1.987");
+    const body = String(fetchReport.mock.calls[1]?.[1]?.body);
+    expect(body).not.toContain("chat address");
+    const report = decodeReport(body);
+    expect(report.navigation).toBe("back_forward");
+    expect(report.previous?.events.map((event) => event.kind)).toEqual([
+      "visible",
+      "history-edge-uncancelable",
+      "history-back-image",
+      "history-popstate",
+    ]);
+  });
+
+  it("reports browser and script traversals when the page leaves and returns from cache", () => {
+    const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 4 } });
+    vi.stubGlobal("navigation", navigation);
+    dispose = installWebPageLifecycle(window, "0.1.987");
+
+    const dispatchNavigation = (
+      navigationType: string,
+      userInitiated: boolean,
+      sameDocument: boolean,
+      index: number,
+    ) =>
+      navigation.dispatchEvent(
+        Object.assign(new Event("navigate"), {
+          navigationType,
+          userInitiated,
+          destination: { sameDocument, index, url: "https://example.invalid/private" },
+        }),
+      );
+    dispatchNavigation("push", false, true, 5);
+    dispatchNavigation("traverse", false, true, 5);
+    dispatchNavigation("traverse", true, false, 3);
+    window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: true }));
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+
+    const departureBody = String(fetchReport.mock.calls[1]?.[1]?.body);
+    expect(departureBody).not.toContain("example.invalid");
+    const departure = decodeReport(departureBody);
+    expect(departure.phase).toBe("departure");
+    expect(departure.page.navigationApi).toBe(true);
+    expect(departure.page.events.map(({ elapsedMs: _, ...event }) => event)).toEqual([
+      { kind: "visible" },
+      { kind: "history-traverse", userInitiated: false, sameDocument: true, direction: "forward" },
+      { kind: "history-traverse", userInitiated: true, sameDocument: false, direction: "back" },
+      { kind: "cached" },
+    ]);
+    expect(decodeReport(String(fetchReport.mock.calls[2]?.[1]?.body))).toMatchObject({
+      phase: "cache-restore",
+      page: { startedAt: departure.page.startedAt },
+    });
   });
 
   it("does not send diagnostics from other browsers", () => {

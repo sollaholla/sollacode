@@ -507,10 +507,13 @@ rl.on('line', (line) => {
       return;
     }
 
-    if (mode === 'out-of-credits' || mode === 'quota-reached') {
-      const warning = mode === 'out-of-credits'
-        ? ['\\n⚠ Your AI credits', ' balance is too low to continue.\\n']
-        : ['\\n⚠ Individual quota', ' reached. Please upgrade your subscription to increase your limits.', ' Resets in 64h58m45s.\\n'];
+    const usageWarnings = {
+      'out-of-credits': ['\\n⚠ Your AI credits', ' balance is too low to continue.\\n'],
+      'quota-reached': ['\\n⚠ Individual quota', ' reached. Please upgrade your subscription to increase your limits.', ' Resets in 64h58m45s.\\n'],
+      'third-party-quota': ['\\n⚠ Third-', 'party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.', ' Resets in 4h8m5s.\\n'],
+    };
+    if (Object.hasOwn(usageWarnings, mode)) {
+      const warning = usageWarnings[mode];
       for (const text of ['Work before the warning. ', ...warning]) {
         update(state.sessionId, {
           sessionUpdate: 'agent_message_chunk',
@@ -4708,6 +4711,10 @@ it.live.each([
   [
     "quota-reached",
     "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 64h58m45s.",
+  ],
+  [
+    "third-party-quota",
+    "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h8m5s.",
   ],
 ] as const)("fails the turn when ACP reports %s as assistant text", ([mode, message]) =>
   Effect.gen(function* () {

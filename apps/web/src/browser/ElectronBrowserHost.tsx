@@ -133,6 +133,7 @@ export function ElectronBrowserHost() {
               threadRef,
               profileShell: profileShellByThreadKey.get(threadKey),
               snapshot,
+              tabId: snapshot.tabId,
               runtimeTabId: previewRuntimeTabId(
                 threadRef,
                 previewState.serverEpoch,
@@ -194,6 +195,7 @@ export function ElectronBrowserHost() {
       void openRequestedPreviewTab({
         sourceRuntimeTabId: request.sourceTabId,
         url: request.url,
+        ...(request.background ? { background: true } : {}),
         sessions,
         openPreview,
       });

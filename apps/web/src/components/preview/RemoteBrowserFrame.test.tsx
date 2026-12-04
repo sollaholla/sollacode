@@ -199,6 +199,12 @@ describe("remote browser frame availability", () => {
           tabId={tabId}
           visible={visible}
           agentControl="none"
+          pageOverlay={<span data-test-page-overlay />}
+          unavailableControls={
+            <button type="button" data-test-unavailable-controls>
+              Take over
+            </button>
+          }
         />,
       ),
     );
@@ -206,6 +212,23 @@ describe("remote browser frame availability", () => {
     act(async () => {
       await vi.advanceTimersByTimeAsync(2_500);
     });
+
+  it("moves ownership controls outside the picture while no frame is available", async () => {
+    mocks.mediaSupported = true;
+    mocks.capture.mockResolvedValue({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("No browser picture")),
+    });
+    await render();
+    const viewport = container.querySelector("[data-preview-viewport]")!;
+    const controls = container.querySelector("[data-test-unavailable-controls]");
+    expect(controls).not.toBeNull();
+    expect(viewport.contains(controls)).toBe(false);
+    expect(viewport.querySelector("[data-test-page-overlay]")).toBeNull();
+    await act(async () => mocks.mediaOptions?.onPicture({ width: 1_600, height: 900 }));
+    expect(container.querySelector("[data-test-unavailable-controls]")).toBeNull();
+    expect(viewport.querySelector("[data-test-page-overlay]")).not.toBeNull();
+  });
 
   it("keeps typing on the focused remote preview surface instead of the composer", async () => {
     mocks.mediaSupported = true;

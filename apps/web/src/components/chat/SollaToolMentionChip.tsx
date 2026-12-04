@@ -1,6 +1,10 @@
 import type { SollaToolMentionEntry } from "@t3tools/contracts";
+import {
+  findSollaFeatureMentions,
+  getSollaFeatureMention,
+} from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
-import { WrenchIcon } from "lucide-react";
+import { SparklesIcon, WrenchIcon } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -15,14 +19,24 @@ export function SollaToolMentionChip(props: {
   tools: ReadonlyArray<SollaToolMentionEntry>;
   inComposer?: boolean;
 }) {
-  const mention = findSollaToolMentions(props.source).next().value;
-  if (!mention || mention.source !== props.source) return <>{props.source}</>;
-  const tools = resolveSollaToolMention(props.tools, mention.category, mention.name);
-  if (tools.length === 0) return <>{props.source}</>;
-  const name = mention.name ? tools[0]?.name : mention.category;
-  const description = mention.name
-    ? tools[0]?.summary
-    : `${tools.length} Solla tools. Type @${mention.category}/ to browse them.`;
+  const feature = getSollaFeatureMention(props.source);
+  let name: string;
+  let description: string | undefined;
+  if (feature) {
+    name = feature.title;
+    description = feature.description;
+  } else {
+    const mention = findSollaToolMentions(props.source).next().value;
+    if (!mention || mention.source !== props.source) return <>{props.source}</>;
+    const tools = resolveSollaToolMention(props.tools, mention.category, mention.name);
+    const tool = tools[0];
+    if (!tool) return <>{props.source}</>;
+    name = mention.name ? tool.name : mention.category;
+    description = mention.name
+      ? tool.summary
+      : `${tools.length} Solla tools. Type @${mention.category}/ to browse them.`;
+  }
+  const Icon = feature ? SparklesIcon : WrenchIcon;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -31,7 +45,8 @@ export function SollaToolMentionChip(props: {
             contentEditable={props.inComposer ? false : undefined}
             data-composer-mention-chip={props.inComposer ? "true" : undefined}
             data-markdown-copy={props.inComposer ? undefined : props.source}
-            data-solla-tool-mention={name}
+            data-solla-feature-mention={feature?.name}
+            data-solla-tool-mention={feature ? undefined : name}
             tabIndex={0}
             className={cn(
               CHAT_INLINE_CHIP_CLASS_NAME,
@@ -41,7 +56,7 @@ export function SollaToolMentionChip(props: {
           />
         }
       >
-        <WrenchIcon aria-hidden className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
+        <Icon aria-hidden className={COMPOSER_INLINE_CHIP_ICON_CLASS_NAME} />
         <span className="truncate">{props.source}</span>
       </TooltipTrigger>
       <TooltipPopup align="start" className="max-w-80 whitespace-normal text-pretty">
@@ -61,9 +76,14 @@ export function SollaToolInlineText(props: {
   tools: ReadonlyArray<SollaToolMentionEntry>;
   renderText: (text: string) => ReactNode;
 }) {
+  const mentions = [
+    ...findSollaFeatureMentions(props.text),
+    ...findSollaToolMentions(props.text),
+  ].sort((a, b) => a.start - b.start);
+  if (mentions.length === 0) return <>{props.renderText(props.text)}</>;
   const nodes: ReactNode[] = [];
   let cursor = 0;
-  for (const mention of findSollaToolMentions(props.text)) {
+  for (const mention of mentions) {
     if (mention.start > cursor) {
       nodes.push(
         <Fragment key={cursor}>
@@ -76,7 +96,6 @@ export function SollaToolInlineText(props: {
     );
     cursor = mention.end;
   }
-  if (cursor === 0) return <>{props.renderText(props.text)}</>;
   if (cursor < props.text.length) {
     nodes.push(<Fragment key={cursor}>{props.renderText(props.text.slice(cursor))}</Fragment>);
   }

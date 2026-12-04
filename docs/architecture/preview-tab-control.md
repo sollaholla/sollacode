@@ -41,10 +41,12 @@ The rules are pure functions in
   tab over.
 - **Give back**: `reportActivity({ requestControl: "agent" })`.
 - **Lapse**: a one-second tick in [Expiry.ts](../../apps/server/src/preview/Expiry.ts) calls
-  `lapseUserControl()`, a lock-free scan that only takes the lock when a hold is due. An agent
-  active within the 30-minute idle window gets the tab back; otherwise the hold is cleared and the
-  tab stays the person's, uncovered, for the ordinary idle expiry to close. A tab with
-  `attentionRequired` keeps the person's hold.
+  `lapseIdleControl()`, a lock-free scan that only takes the lock when a transition is due.
+  Agent control expires after 30 minutes from the latest agent activity or explicit hand-back.
+  This removes the cover independently of whether ordinary idle expiry closes the tab.
+  A person's hold returns to an agent active within the 30-minute idle window. Otherwise the
+  hold is cleared and the tab stays the person's. A tab with `attentionRequired` keeps the
+  person's hold.
 - **Release**: [ControlRelease.ts](../../apps/server/src/preview/ControlRelease.ts) checks every
   two seconds, only while some tab has a controller, whether the chat that took the tab is working
   (`isThreadWorking`, the sidebar's rule: a turn in flight, queued or scheduled work, live

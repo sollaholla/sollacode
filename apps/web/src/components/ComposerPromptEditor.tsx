@@ -1079,7 +1079,8 @@ export function ComposerFollowUpSuggestion(props: { suggestion: string; onAccept
         role="region"
         aria-label="Suggested reply"
         tabIndex={0}
-        className="max-h-24 min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain whitespace-pre-wrap wrap-break-word text-[14px] leading-relaxed text-muted-foreground select-text"
+        data-chat-composer-scroll-container="true"
+        className="max-h-24 min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain whitespace-pre-wrap wrap-break-word text-[14px] leading-relaxed text-muted-foreground select-text [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {props.suggestion}
       </div>

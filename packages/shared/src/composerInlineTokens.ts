@@ -1,3 +1,4 @@
+import { findSollaFeatureMentions } from "./sollaFeatureMentions.ts";
 import { findSollaToolMentions, isSollaToolMentionBody } from "./sollaToolMentions.ts";
 import { type ComposerReference, parseComposerReferenceHref } from "./composerReferences.ts";
 
@@ -12,6 +13,7 @@ export type ComposerInlineToken =
       /** Set when the mention names a Solla chat, project, or environment rather than a file. */
       readonly reference?: ComposerReference;
       readonly toolMention?: true;
+      readonly featureMention?: true;
       /** The link text of a chat, project, or environment mention: its title or name. */
       readonly label?: string;
     }
@@ -109,7 +111,8 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
       (quotedPath === undefined &&
         (SCOPED_PACKAGE_REFERENCE_REGEX.test(path) ||
           DECORATOR_CALL_REFERENCE_REGEX.test(path) ||
-          isSollaToolMentionBody(path)))
+          isSollaToolMentionBody(path) ||
+          findSollaFeatureMentions(`@${path}`).next().value !== undefined))
     ) {
       continue;
     }
@@ -132,6 +135,19 @@ export function collectComposerInlineTokens(
   options: CollectComposerInlineTokensOptions = {},
 ): ReadonlyArray<ComposerInlineToken> {
   const matches = collectMentionTokens(text);
+
+  for (const { source, start, end } of findSollaFeatureMentions(text)) {
+    if (!/\s/.test(text[end] ?? "")) continue;
+    if (matches.some((token) => start < token.end && end > token.start)) continue;
+    matches.push({
+      type: "mention",
+      value: source,
+      source,
+      start,
+      end,
+      featureMention: true,
+    });
+  }
 
   if (options.includeSollaToolMentions) {
     for (const { source, start, end } of findSollaToolMentions(text)) {

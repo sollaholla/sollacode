@@ -16,6 +16,7 @@ import {
 } from "./orchestration/projectStatistics.ts";
 import { OrchestrationCommandReceiptRepository } from "./persistence/Services/OrchestrationCommandReceipts.ts";
 import * as Context from "effect/Context";
+import * as Scope from "effect/Scope";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -27,9 +28,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { createExecutableConfirmations } from "./process/executableFile.ts";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import {
   DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
@@ -83,6 +85,7 @@ import {
   ThreadArtifactStorageError,
   RpcClientId,
   EnvironmentAuthorizationError,
+  RunExecutableError,
   ThreadId,
   type TerminalAttachStreamItem,
   type TerminalEventStreamItem,
@@ -760,6 +763,9 @@ const makeWsRpcHandlers = (
     const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
     const keybindings = yield* Keybindings.Keybindings;
     const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
+    const executableConfirmations = createExecutableConfirmations(yield* HostProcessPlatform, () =>
+      performance.now(),
+    );
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const review = yield* ReviewService.ReviewService;
     const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
@@ -2866,6 +2872,19 @@ const makeWsRpcHandlers = (
       [WS_METHODS.shellOpenInEditor]: (input) =>
         observeRpcEffect(WS_METHODS.shellOpenInEditor, externalLauncher.launchEditor(input), {
           "rpc.aggregate": "workspace",
+        }),
+      [WS_METHODS.shellInspectExecutable]: ({ path: targetPath }) =>
+        Effect.promise(() =>
+          executableConfirmations.inspect(expandHostHomePath(targetPath, NodeOS.homedir())),
+        ),
+      [WS_METHODS.shellRunExecutable]: ({ confirmationId, fileName }) =>
+        Effect.tryPromise({
+          try: () => executableConfirmations.run(confirmationId, fileName),
+          catch: (cause) =>
+            new RunExecutableError({
+              message:
+                cause instanceof Error ? cause.message : "The host could not launch the file.",
+            }),
         }),
       [WS_METHODS.codeGitBlame]: (input) =>
         observeRpcEffect(WS_METHODS.codeGitBlame, codeGitService.blameFile(input), {

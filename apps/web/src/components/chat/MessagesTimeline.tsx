@@ -1,5 +1,6 @@
 import {
   parseUserInputResponseMessage,
+  userInputQuestionExcerpt,
   visibleAttachmentMessageText,
 } from "@t3tools/shared/userMessagePresentation";
 import { messageImageId } from "@t3tools/client-runtime/state/thread-images";
@@ -1071,11 +1072,25 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     deferPositionReconcile(false);
     flushDeferredPositionReconcileRef.current();
     setUserScrolling(false);
+    // Prepending while Safari owns touch momentum queues every page's height
+    // into one deferred anchor adjustment. Load one page after the gesture.
+    if (
+      direction === "older" &&
+      scroller &&
+      scroller.scrollTop <= 600 &&
+      hasOlderHistory &&
+      !olderHistoryLoading
+    ) {
+      onLoadOlderHistory?.();
+    }
   }, [
     clearManualFollowSuppression,
     clearNativeScrollFallbackTimer,
     deferPositionReconcile,
+    hasOlderHistory,
+    olderHistoryLoading,
     onIsAtEndChange,
+    onLoadOlderHistory,
     onManualNavigation,
   ]);
   const scheduleNativeScrollEndFallback = useCallback(() => {
@@ -1245,9 +1260,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           isAtEnd,
         });
       }
-      if (hasUserGesture && hasOlderHistory && !olderHistoryLoading && scrollTop <= 600) {
-        onLoadOlderHistory?.();
-      }
       if (minimapItems.length === 0) {
         return;
       }
@@ -1278,9 +1290,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       endGestureWhenMomentumSettles,
       minimapItems,
       minimapStripMap,
-      hasOlderHistory,
-      olderHistoryLoading,
-      onLoadOlderHistory,
       onIsAtEndChange,
       onManualNavigation,
       onScrollStateChange,
@@ -1444,8 +1453,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             className="mx-auto flex min-h-9 items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground text-xs  transition-colors hover:border-border hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             disabled={olderHistoryLoading}
             onClick={onLoadOlderHistory}
-            onFocus={onLoadOlderHistory}
-            onPointerEnter={onLoadOlderHistory}
           >
             {olderHistoryLoading ? (
               <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
@@ -3865,9 +3872,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <div className="space-y-2.5">
             {questionResponse.sections.map((section) => (
               <div key={section.offset} className="space-y-0.5">
-                {section.question ? (
-                  <p className="text-xs leading-snug text-muted-foreground">{section.question}</p>
-                ) : null}
+                {section.question ? <AnsweredQuestionQuote question={section.question} /> : null}
                 <CollapsibleUserMessageBody
                   text={section.answer}
                   terminalContexts={[]}
@@ -4939,6 +4944,27 @@ function shouldCollapseUserMessage(text: string): boolean {
   return (
     text.length > MAX_COLLAPSED_USER_MESSAGE_LENGTH ||
     text.split("\n").length > MAX_COLLAPSED_USER_MESSAGE_LINES
+  );
+}
+
+function AnsweredQuestionQuote({ question }: { readonly question: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const excerpt = userInputQuestionExcerpt(question);
+  return (
+    <blockquote className="border-s-2 border-foreground/20 ps-2 text-xs leading-snug text-muted-foreground break-words">
+      {excerpt !== null ? (
+        <button
+          type="button"
+          className="block w-full whitespace-pre-wrap text-start hover:text-foreground"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded ? question : excerpt}
+        </button>
+      ) : (
+        <span className="whitespace-pre-wrap">{question}</span>
+      )}
+    </blockquote>
   );
 }
 

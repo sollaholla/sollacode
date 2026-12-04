@@ -38,7 +38,9 @@ setStartupStage("signing-in");
 
 const removePagePinchGuard = preventPagePinchZoom(document);
 if (import.meta.hot) import.meta.hot.dispose(removePagePinchGuard);
-const removePageHistorySwipeGuard = preventPageHistorySwipe(document);
+const removePageHistorySwipeGuard = preventPageHistorySwipe(document, (outcome) =>
+  recordWebPageLifecycleEvent(`history-edge-${outcome}`),
+);
 if (import.meta.hot) import.meta.hot.dispose(removePageHistorySwipeGuard);
 
 const OrchestratorBubbleApp = lazy(() =>

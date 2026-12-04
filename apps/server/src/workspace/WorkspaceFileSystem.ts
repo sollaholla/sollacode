@@ -8,6 +8,8 @@
  * @module WorkspaceFileSystem
  */
 import * as NodeFSP from "node:fs/promises";
+import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
+import { isExecutablePreviewFile } from "../process/executableFile.ts";
 
 import type {
   ProjectCreateDirectoryInput,
@@ -31,7 +33,6 @@ import * as Schema from "effect/Schema";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 
-const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 const MTIME_CONFLICT_TOLERANCE_MS = 1;
 
 export class WorkspaceFileSystemOperationError extends Schema.TaggedErrorClass<WorkspaceFileSystemOperationError>()(
@@ -466,7 +467,7 @@ export const make = Effect.gen(function* () {
             });
           }
 
-          const bytesToRead = Math.min(stat.size, PROJECT_READ_FILE_MAX_BYTES);
+          const bytesToRead = Math.min(stat.size, FILE_VIEW_TEXT_MAX_BYTES);
           const buffer = Buffer.alloc(bytesToRead);
           const { bytesRead } = yield* Effect.tryPromise({
             try: () => handle.read(buffer, 0, bytesToRead, 0),
@@ -481,7 +482,10 @@ export const make = Effect.gen(function* () {
               }),
           });
           const fileBytes = buffer.subarray(0, bytesRead);
-          if (fileBytes.includes(0)) {
+          if (
+            fileBytes.includes(0) ||
+            isExecutablePreviewFile(path.basename(realTargetPath), fileBytes, stat.mode)
+          ) {
             return yield* new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,
               relativePath: input.relativePath,
@@ -493,7 +497,7 @@ export const make = Effect.gen(function* () {
             relativePath: target.relativePath,
             contents: new TextDecoder("utf-8").decode(fileBytes),
             byteLength: stat.size,
-            truncated: stat.size > PROJECT_READ_FILE_MAX_BYTES,
+            truncated: stat.size > FILE_VIEW_TEXT_MAX_BYTES,
             mtimeMs: stat.mtimeMs,
           };
         }),

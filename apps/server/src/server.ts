@@ -10,6 +10,7 @@ import { FollowUpSuggestionsLive } from "./composer/FollowUpSuggestions.ts";
 import * as PreviewControlNotices from "./preview/ControlNotices.ts";
 import * as SpawnedChatNotices from "./spawnedChats/SpawnedChatNotices.ts";
 import * as PreviewControlRelease from "./preview/ControlRelease.ts";
+import * as PreviewCredentialRequests from "./preview/CredentialRequests.ts";
 import * as PreviewDownloadAttention from "./preview/DownloadAttention.ts";
 import * as PreviewExpiry from "./preview/Expiry.ts";
 import { OrchestratorLiveLayer } from "./orchestrator/OrchestratorLive.ts";
@@ -547,6 +548,7 @@ const AgentCallRuntimeLive = Layer.mergeAll(
   // A stopped chat lets go of its browser tabs (needs projections and tabs),
   // except a tab whose agent waits to be told the person handed it back.
   PreviewControlRelease.layer.pipe(Layer.provide(PreviewControlNotices.layer)),
+  PreviewCredentialRequests.layer,
   // A download held for an answer rings the chat's agent and pushes to devices.
   PreviewDownloadAttention.layer,
   // A chat started with project_chat reports back to the chat that started it.

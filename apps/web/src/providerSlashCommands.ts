@@ -7,6 +7,7 @@ const APP_SLASH_COMMAND_NAMES: ReadonlySet<string> = new Set([
   "default",
   "refresh-plan",
   "action",
+  "sidechat",
   "noslop",
 ]);
 

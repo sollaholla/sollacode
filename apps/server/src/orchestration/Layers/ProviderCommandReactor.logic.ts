@@ -4,7 +4,10 @@
  * counting, and the feed copy the reactor writes. Kept apart from the reactor
  * layer so they can be unit tested without building the Effect runtime.
  */
-import { USER_INPUT_RESPONSE_PREFIX } from "@t3tools/shared/userMessagePresentation";
+import {
+  formatUserInputResponseQuestion,
+  USER_INPUT_RESPONSE_PREFIX,
+} from "@t3tools/shared/userMessagePresentation";
 import {
   MessageId,
   ModelSelection,
@@ -770,7 +773,8 @@ export function unroutableUserInputMessage(input: {
       if (trimmedQuestion.length === 0) return trimmedValue;
       // A single unlabelled answer reads better as plain speech than as a
       // transcript of a form.
-      return trimmedValue.length === 0 ? trimmedQuestion : `${trimmedQuestion}\n${trimmedValue}`;
+      const quote = formatUserInputResponseQuestion(trimmedQuestion);
+      return trimmedValue.length === 0 ? quote : `${quote}\n\n${trimmedValue}`;
     })
     .filter((entry) => entry.length > 0);
   const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";

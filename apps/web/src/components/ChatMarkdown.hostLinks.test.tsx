@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { filesystemEnvironment } from "../state/filesystem";
+import { shellEnvironment } from "../state/shell";
 import { hostPathExistenceStore } from "../hostPathExistence";
 import ChatMarkdown from "./ChatMarkdown";
 
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   openPreview: vi.fn(),
   createAssetUrl: vi.fn(),
   pathsExistNow: vi.fn(),
+  inspectExecutable: vi.fn(),
+  runExecutable: vi.fn(),
 }));
 vi.mock("../localApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../localApi")>()),
@@ -30,8 +33,13 @@ vi.mock("../state/use-atom-query-runner", () => ({
 }));
 vi.mock("../state/use-atom-command", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/use-atom-command")>()),
-  useAtomCommand: (command: unknown) =>
-    command === filesystemEnvironment.pathsExistNow ? mocks.pathsExistNow : mocks.openPreview,
+  useAtomCommand: (command: unknown) => {
+    if (command === shellEnvironment.inspectExecutable) return mocks.inspectExecutable;
+    if (command === shellEnvironment.runExecutable) return mocks.runExecutable;
+    return command === filesystemEnvironment.pathsExistNow
+      ? mocks.pathsExistNow
+      : mocks.openPreview;
+  },
 }));
 vi.mock("../state/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/session")>()),
@@ -55,12 +63,20 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ relativeUrl: "/asset" }));
   mocks.pathsExistNow.mockReset().mockResolvedValue(AsyncResult.success({ entries: [] }));
+  mocks.inspectExecutable.mockReset().mockResolvedValue(AsyncResult.success({ kind: "ordinary" }));
+  mocks.runExecutable.mockReset().mockResolvedValue(AsyncResult.success(undefined));
 });
 
-it("opens a tool-only file from a connected host in the in-app preview tab with its activity ID", async () => {
+it("requires exact confirmation before launching a chat-linked executable on the owning host", async () => {
   Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
   const threadRef = { environmentId: "host-1", threadId: "thread-1" } as ScopedThreadRef;
-  const sourceActivityId = EventId.make("read-file");
+  mocks.inspectExecutable.mockResolvedValue(
+    AsyncResult.success({
+      kind: "runnable",
+      fileName: "Sample Setup.exe",
+      confirmationId: "confirmed-file",
+    }),
+  );
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -68,40 +84,97 @@ it("opens a tool-only file from a connected host in the in-app preview tab with 
     await act(async () =>
       root.render(
         <ChatMarkdown
-          text="[Sample.cs](<D:/work/Sample.cs>)"
-          cwd="D:/another-workspace"
+          text="[Installer](<D:/downloads/Sample Setup.exe>)"
+          cwd="D:/workspace"
           threadRef={threadRef}
-          sourceActivityId={sourceActivityId}
         />,
       ),
     );
-    const link = container.querySelector("a");
-    expect(link).not.toBeNull();
-    await act(async () => link!.click());
-    expect(mocks.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
+    await act(async () => container.querySelector("a")!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Run on host machine?");
+    expect(dialog.querySelector("p.select-text")?.textContent).toBe("Sample Setup.exe");
+    const button = [...dialog.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "Run on host",
+    )!;
+    const input = dialog.querySelector("input")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = (value: string) =>
+      act(() => {
+        setValue.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    expect(button.disabled).toBe(true);
+    await type("Sample Setup");
+    expect(button.disabled).toBe(true);
+    await type("Sample Setup.exe");
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    expect(mocks.runExecutable).toHaveBeenCalledExactlyOnceWith({
       environmentId: threadRef.environmentId,
-      input: {
-        resource: {
-          _tag: "thread-file",
-          threadId: threadRef.threadId,
-          path: "D:/work/Sample.cs",
-          sourceActivityId,
-        },
-      },
+      input: { confirmationId: "confirmed-file", fileName: "Sample Setup.exe" },
     });
-    expect(mocks.openPreview).toHaveBeenCalledExactlyOnceWith({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        url: "https://host.example/asset",
-      },
-    });
+    expect(mocks.openPreview).not.toHaveBeenCalled();
     expect(mocks.openExternal).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     container.remove();
   }
 });
+
+it.each([false, true])(
+  "opens a tool-only file in the preview with its activity ID (older host: %s)",
+  async (olderHost) => {
+    if (olderHost) {
+      mocks.inspectExecutable.mockResolvedValue(
+        AsyncResult.failure(Cause.die("Unknown request tag: shell.inspectExecutable")),
+      );
+    }
+    Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
+    const threadRef = { environmentId: "host-1", threadId: "thread-1" } as ScopedThreadRef;
+    const sourceActivityId = EventId.make("read-file");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <ChatMarkdown
+            text="[Sample.cs](<D:/work/Sample.cs>)"
+            cwd="D:/another-workspace"
+            threadRef={threadRef}
+            sourceActivityId={sourceActivityId}
+          />,
+        ),
+      );
+      const link = container.querySelector("a");
+      expect(link).not.toBeNull();
+      await act(async () => link!.click());
+      expect(mocks.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
+        environmentId: threadRef.environmentId,
+        input: {
+          resource: {
+            _tag: "thread-file",
+            threadId: threadRef.threadId,
+            path: "D:/work/Sample.cs",
+            sourceActivityId,
+          },
+        },
+      });
+      expect(mocks.openPreview).toHaveBeenCalledExactlyOnceWith({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+          url: "https://host.example/asset",
+        },
+      });
+      expect(mocks.openExternal).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  },
+);
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

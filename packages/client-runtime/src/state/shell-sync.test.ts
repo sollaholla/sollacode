@@ -12,6 +12,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -259,9 +260,15 @@ describe("environment shell synchronization", () => {
     }),
   );
 
-  it.effect("resubscribes from an authoritative snapshot when the live tail overflows", () =>
+  it.effect.each([
+    "live tail overflows",
+    "completed subscription ends",
+    "completion marker goes missing",
+    "completed subscription falls behind a fork",
+  ] as const)("reloads the chat list when the %s", (cause) =>
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<OrchestrationShellStreamItem>();
+      const forkReceipts = yield* Queue.unbounded<number>();
       const subscriptions = yield* Queue.unbounded<{
         readonly afterSequence?: number;
         readonly requestCompletionMarker?: boolean;
@@ -271,10 +278,16 @@ describe("environment shell synchronization", () => {
         [ORCHESTRATION_WS_METHODS.subscribeShell]: (input: {
           readonly afterSequence?: number;
           readonly requestCompletionMarker?: boolean;
-        }) =>
-          Stream.unwrap(
-            Queue.offer(subscriptions, input).pipe(Effect.as(Stream.fromQueue(events))),
-          ),
+        }) => {
+          const stream = Stream.fromQueue(events);
+          const firstSubscriptionEnds =
+            cause === "completed subscription ends" && input.afterSequence === 10;
+          return Stream.unwrap(
+            Queue.offer(subscriptions, input).pipe(
+              Effect.as(firstSubscriptionEnds ? stream.pipe(Stream.take(1)) : stream),
+            ),
+          );
+        },
       } as unknown as WsRpcProtocolClient;
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
         target: TARGET,
@@ -307,20 +320,40 @@ describe("environment shell synchronization", () => {
             ),
           ),
       });
-      const shellState = yield* makeEnvironmentShellState().pipe(
+      const shellState = yield* makeEnvironmentShellState(Stream.fromQueue(forkReceipts)).pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
         Effect.provideService(Persistence.EnvironmentCacheStore, cache),
         Effect.provideService(ShellSnapshotLoader, snapshotLoader),
       );
 
       expect((yield* Queue.take(subscriptions)).afterSequence).toBe(10);
-      yield* Queue.offer(events, { kind: "synchronized" });
-      yield* SubscriptionRef.changes(shellState).pipe(
-        Stream.filter((state) => state.status === "live"),
-        Stream.runHead,
-      );
-
-      yield* Queue.offer(events, { kind: "resync-required" });
+      if (cause !== "completion marker goes missing") {
+        yield* Queue.offer(events, { kind: "synchronized" });
+        if (cause !== "completed subscription ends") {
+          yield* SubscriptionRef.changes(shellState).pipe(
+            Stream.filter((state) => state.status === "live"),
+            Stream.runHead,
+          );
+        }
+      }
+      switch (cause) {
+        case "live tail overflows":
+          yield* Queue.offer(events, { kind: "resync-required" });
+          break;
+        case "completed subscription ends":
+          yield* TestClock.adjust("1 second");
+          break;
+        case "completion marker goes missing":
+          yield* TestClock.adjust("15 seconds");
+          break;
+        case "completed subscription falls behind a fork":
+          yield* Queue.offer(forkReceipts, 10);
+          yield* TestClock.adjust("3 seconds");
+          expect(yield* Ref.get(loaderCalls)).toBe(1);
+          yield* Queue.offer(forkReceipts, 11);
+          yield* TestClock.adjust("3 seconds");
+          break;
+      }
       expect((yield* Queue.take(subscriptions)).afterSequence).toBe(20);
       expect(yield* Ref.get(loaderCalls)).toBe(2);
       expect(

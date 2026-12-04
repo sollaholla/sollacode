@@ -5,6 +5,9 @@ the provider conversation available at the moment the side chat is created, so l
 main thread is not replayed into the side chat. The main thread can keep running while the side chat
 is created and used.
 
+On desktop and web, a newly opened side chat stays selected while its host's chat list catches
+up. Closing or archiving it still removes the tab.
+
 A blank side chat stays ready for your first message while its provider session is prepared.
 Session setup alone does not show **Working** or replace Send with Stop. If Codex cannot copy
 its native history because that history is unavailable or inconsistent, Solla starts an independent

@@ -24,10 +24,12 @@ const mocks = vi.hoisted(() => ({
   chromeRowProps: null as Record<string, unknown> | null,
   pictureInPicture: false,
   showEmptyState: false,
+  loadFailed: false,
   tabController: undefined as "agent" | "user" | undefined,
   surfaceProps: [] as Array<Record<string, unknown>>,
   remoteFrameProps: [] as Array<Record<string, unknown>>,
   environmentTargetTag: "PrimaryConnectionTarget",
+  reportActivity: vi.fn(async () => ({ _tag: "Success" as const })),
   remoteInput: vi.fn(async () => ({
     _tag: "Success" as const,
     value: { deliveredAt: "2026-09-08T00:00:00.000Z" },
@@ -82,11 +84,19 @@ vi.mock("~/previewStateStore", () => ({
           "tab-1": {
             threadId: "thread-1",
             tabId: "tab-1",
-            navStatus: {
-              _tag: "Success",
-              url: "http://example.com/",
-              title: "Example",
-            },
+            navStatus: mocks.loadFailed
+              ? {
+                  _tag: "LoadFailed",
+                  url: "https://example.com/",
+                  code: -105,
+                  description: "ERR_NAME_NOT_RESOLVED",
+                  title: "Example",
+                }
+              : {
+                  _tag: "Success",
+                  url: "http://example.com/",
+                  title: "Example",
+                },
             canGoBack: false,
             canGoForward: false,
             updatedAt: "2026-07-13T00:00:00.000Z",
@@ -115,11 +125,20 @@ vi.mock("~/state/environments", () => ({
 }));
 
 vi.mock("~/state/preview", () => ({
-  previewEnvironment: { open: "open", resize: "resize", remoteInput: "remoteInput" },
+  previewEnvironment: {
+    open: "open",
+    resize: "resize",
+    remoteInput: "remoteInput",
+    reportActivity: "reportActivity",
+  },
 }));
 
 vi.mock("~/state/use-atom-command", () => ({
-  useAtomCommand: (command: string) => (command === "remoteInput" ? mocks.remoteInput : vi.fn()),
+  useAtomCommand: (command: string) => {
+    if (command === "remoteInput") return mocks.remoteInput;
+    if (command === "reportActivity") return mocks.reportActivity;
+    return vi.fn();
+  },
 }));
 
 vi.mock("~/browser/browserRecording", () => ({
@@ -224,7 +243,6 @@ vi.mock("./PreviewMoreMenu", () => ({
     return null;
   },
 }));
-vi.mock("./PreviewUnreachable", () => ({ PreviewUnreachable: () => null }));
 vi.mock("./ZoomIndicator", () => ({ ZoomIndicator: () => null }));
 vi.mock("./AgentBrowserCursor", () => ({ AgentBrowserCursor: () => null }));
 vi.mock("~/browser/BrowserSurfaceSlot", () => ({
@@ -432,6 +450,10 @@ describe("PreviewView tab control", () => {
   beforeEach(() => {
     mocks.environmentTargetTag = "PrimaryConnectionTarget";
     mocks.remoteFrameProps.length = 0;
+    mocks.loadFailed = false;
+    mocks.tabController = undefined;
+    mocks.reportActivity.mockClear();
+    mocks.remoteInput.mockClear();
   });
 
   const render = () =>
@@ -479,6 +501,41 @@ describe("PreviewView tab control", () => {
     );
     expect(overlay).toContain('data-preview-control-chip="user"');
     expect(overlay).toContain("Give back");
+  });
+
+  it.each(["PrimaryConnectionTarget", "BearerConnectionTarget"])(
+    "keeps agent ownership visible without covering recovery controls on %s",
+    (target) => {
+      mocks.environmentTargetTag = target;
+      mocks.loadFailed = true;
+      mocks.tabController = "agent";
+      const markup = render();
+      expect(markup).toContain("Details");
+      expect(markup).toContain("Reload");
+      expect(markup).toContain('data-preview-control-placement="bar"');
+      expect(markup).toContain("border-blue-400");
+      expect(markup).toContain("Take over");
+      expect(markup).not.toContain("data-preview-agent-control-cover");
+      expect(mocks.remoteFrameProps).toHaveLength(0);
+    },
+  );
+
+  it("lets the person reload the failed remote page while the agent holds it", () => {
+    mocks.environmentTargetTag = "BearerConnectionTarget";
+    mocks.loadFailed = true;
+    mocks.tabController = "agent";
+    render();
+    const onRefresh = mocks.chromeRowProps?.onRefresh;
+    if (typeof onRefresh !== "function") throw new Error("Missing remote reload action");
+    onRefresh();
+    expect(mocks.reportActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ requestControl: "user" }) }),
+    );
+    expect(mocks.remoteInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ action: { kind: "history", action: "reload" } }),
+      }),
+    );
   });
 
   it("falls back to openDevTools on older desktop hosts and cycles color scheme from chrome row", async () => {

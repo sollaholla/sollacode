@@ -1,3 +1,4 @@
+import { openUserInputActivityIds } from "../../persistence/OpenUserInputActivities.ts";
 import { MESSAGE_ERASED_ACTIVITY_KIND, erasedMessageId } from "@t3tools/shared/messageErase";
 import { repairMuseActivityChronology } from "./repairMuseActivityChronology.ts";
 import { repairPromotedAgentSideChats } from "./repairPromotedAgentSideChats.ts";
@@ -716,56 +717,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
     const refreshPendingUserInputSummary = Effect.fn("refreshPendingUserInputSummary")(function* (
       threadId: ThreadId,
     ) {
-      // Only the latest request-state row is needed. Never hydrate the full
-      // activity payload history here: tool output can make that history
-      // hundreds of megabytes on a long-running thread.
       yield* sql`
           UPDATE projection_threads
-          SET pending_user_input_count = COALESCE((
-            WITH latest_user_input_states AS (
-              SELECT
-                latest.kind
-              FROM (
-                SELECT
-                  activity.kind,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY json_extract(activity.payload_json, '$.requestId')
-                    ORDER BY activity.created_at DESC, activity.activity_id DESC
-                  ) AS row_number
-                -- One kind list the index can seek on, pinned to that index. As an
-                -- OR across kinds the planner walked every activity in the thread,
-                -- and node:sqlite blocks the server for the whole walk: 24 s on a
-                -- 320k-activity thread (2026-10-14).
-                FROM projection_thread_activities AS activity
-                  INDEXED BY idx_projection_thread_activities_thread_kind_created_id
-                WHERE activity.thread_id = ${threadId}
-                  AND activity.kind IN (
-                    'user-input.requested',
-                    'user-input.resolved',
-                    'provider.user-input.respond.failed'
-                  )
-                  AND json_valid(activity.payload_json)
-                  AND json_extract(activity.payload_json, '$.requestId') IS NOT NULL
-                  AND (
-                    activity.kind <> 'provider.user-input.respond.failed'
-                    OR lower(COALESCE(json_extract(activity.payload_json, '$.detail'), ''))
-                      LIKE '%stale pending user-input request%'
-                    OR lower(COALESCE(json_extract(activity.payload_json, '$.detail'), ''))
-                      LIKE '%unknown pending user-input request%'
-                    OR lower(COALESCE(json_extract(activity.payload_json, '$.detail'), ''))
-                      LIKE '%unknown pending user input request%'
-                    OR lower(COALESCE(json_extract(activity.payload_json, '$.detail'), ''))
-                      LIKE '%unknown pending codex user input request%'
-                    OR lower(COALESCE(json_extract(activity.payload_json, '$.detail'), ''))
-                      LIKE '%no active provider session is bound%'
-                  )
-              ) AS latest
-              WHERE latest.row_number = 1
-            )
-            SELECT COUNT(*)
-            FROM latest_user_input_states
-            WHERE latest_user_input_states.kind = 'user-input.requested'
-          ), 0)
+          SET pending_user_input_count = (
+            SELECT COUNT(*) FROM (${openUserInputActivityIds(sql, threadId)})
+          )
           WHERE thread_id = ${threadId}
         `.pipe(
         Effect.mapError(

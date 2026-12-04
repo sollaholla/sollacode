@@ -1,4 +1,5 @@
 import { isOrchestratorThreadId, type ThreadId } from "@t3tools/contracts";
+import { findSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
 import { Tool } from "effect/unstable/ai";
 
@@ -198,17 +199,29 @@ export function computeAddedMcpTools(
   return currentTools.filter((tool) => !known.has(tool.name));
 }
 
-/** Resolve composer aliases to the tool names this provider session can actually call. */
+/** Explain feature references and resolve tool aliases for this provider session. */
 export function buildSollaToolMentionContext(
   input: string | undefined,
   availableTools: ReadonlyArray<McpToolCatalogEntry>,
 ): string | undefined {
-  if (!input || !input.toLowerCase().includes("@t3-")) return undefined;
+  if (!input?.includes("@")) return undefined;
+  const featureMentions = [...findSollaFeatureMentions(input)];
+  const toolMentions = [...findSollaToolMentions(input)];
+  if (featureMentions.length === 0 && toolMentions.length === 0) return undefined;
+
+  const availableNames = new Set(availableTools.map((tool) => tool.name));
+  const features = new Map<string, string>();
+  for (const { feature } of featureMentions) {
+    if (features.has(feature.name)) continue;
+    const guidance = availableNames.has(feature.tool)
+      ? `When the user requests it, use t3-code MCP ${feature.tool}. ${feature.guidance}`
+      : `The t3-code MCP tool ${feature.tool} is unavailable to this chat.`;
+    features.set(feature.name, `@${feature.name}: ${feature.description} ${guidance}`);
+  }
 
   const references = new Map<string, string>();
-  const availableNames = new Set(availableTools.map((tool) => tool.name));
-  const catalog = listAllCatalogMcpTools();
-  for (const { category, name } of findSollaToolMentions(input)) {
+  const catalog = toolMentions.length ? listAllCatalogMcpTools() : [];
+  for (const { category, name } of toolMentions) {
     const label = `@${category}${name ? `/${name}` : ""}`;
     if (references.has(label)) continue;
 
@@ -225,7 +238,12 @@ export function buildSollaToolMentionContext(
         : `${label} refers to t3-code MCP tools unavailable to this chat.`,
     );
   }
-  return references.size > 0
-    ? ["Solla tool mentions in the user message:", ...references.values()].join("\n")
-    : undefined;
+  const sections = [];
+  if (features.size > 0) {
+    sections.push(["Solla feature mentions in the user message:", ...features.values()].join("\n"));
+  }
+  if (references.size > 0) {
+    sections.push(["Solla tool mentions in the user message:", ...references.values()].join("\n"));
+  }
+  return sections.join("\n\n") || undefined;
 }

@@ -521,7 +521,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         const sourceTabId = "sourceTabId" in request ? request.sourceTabId : undefined;
         const url = "url" in request ? request.url : undefined;
         if (typeof sourceTabId !== "string" || typeof url !== "string") return;
-        listener({ sourceTabId, url } satisfies DesktopPreviewNewTabRequest);
+        listener({
+          sourceTabId,
+          url,
+          ...("background" in request && request.background === true ? { background: true } : {}),
+        } satisfies DesktopPreviewNewTabRequest);
       };
       ipcRenderer.on(IpcChannels.PREVIEW_NEW_TAB_REQUEST_CHANNEL, wrappedListener);
       return () =>

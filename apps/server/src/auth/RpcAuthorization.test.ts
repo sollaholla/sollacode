@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthTerminalOperateScope,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -46,5 +47,12 @@ describe("RPC authorization scopes", () => {
         `RPC method ${method} has no declared authorization scope.`,
       );
     }
+  });
+
+  it("requires interactive terminal scope to launch an executable", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.shellInspectExecutable)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.shellRunExecutable)).toBe(AuthTerminalOperateScope);
   });
 });

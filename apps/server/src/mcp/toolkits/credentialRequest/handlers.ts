@@ -48,8 +48,8 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
     message,
   });
   const { tabId } = input;
-  const target = tabId ? { tabId } : {};
-  const status = yield* invokeTargeted<PreviewAutomationStatus>("status", target);
+  const status = yield* invokeTargeted<PreviewAutomationStatus>("status", tabId ? { tabId } : {});
+  const target = status.tabId ? { tabId: status.tabId } : {};
   const origin = credentialRequestOrigin(status.url);
   if (origin === null) {
     return unavailable(
@@ -95,7 +95,7 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
   }
 
   const broker = yield* ActionApprovalBroker.ActionApprovalBroker;
-  const fingerprint = credentialRequestFingerprint({ origin, mode });
+  const fingerprint = credentialRequestFingerprint({ origin, mode, ...target });
   const open = yield* broker.findOpen({ threadId: invocation.threadId, fingerprint });
   if (open !== null) {
     return {
@@ -113,6 +113,7 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
       origin,
       mode,
       reason: input.reason,
+      ...target,
       ...(input.usernameHint ? { usernameHint: input.usernameHint } : {}),
     },
     {

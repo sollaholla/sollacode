@@ -151,7 +151,10 @@ export function ComposerEditor({
           token.type === "skill"
             ? (skillLabels.get(token.value) ?? token.value)
             : (token.label ?? basename(token.value)),
-        iconUri: token.type === "mention" && !token.reference ? fileIconUri(token.value) : null,
+        iconUri:
+          token.type === "mention" && !token.reference && !token.featureMention
+            ? fileIconUri(token.value)
+            : null,
       })),
     );
   }, [props.value, skillLabels]);

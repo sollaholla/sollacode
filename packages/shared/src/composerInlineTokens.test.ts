@@ -93,6 +93,20 @@ describe("collectComposerInlineTokens", () => {
     expect(collectComposerInlineTokens("Use @t3-preview and @t3-preview/status next")).toEqual([]);
   });
 
+  it("distinguishes feature mentions from explicit file mentions", () => {
+    expect(collectComposerInlineTokens('Use @sidechat and @"action" to review @action')).toEqual([
+      {
+        type: "mention",
+        value: "@sidechat",
+        source: "@sidechat",
+        start: 4,
+        end: 13,
+        featureMention: true,
+      },
+      { type: "mention", value: "action", source: '@"action"', start: 18, end: 27 },
+    ]);
+  });
+
   it("keeps scoped package references plain across incomplete input and IME whitespace", () => {
     expect(collectComposerInlineTokens("Install @expo/ui")).toEqual([]);
     expect(collectComposerInlineTokens("入力 @expo/ui　を追加")).toEqual([]);

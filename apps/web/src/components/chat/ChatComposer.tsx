@@ -7,6 +7,7 @@ import { searchComposerResources } from "@t3tools/shared/composerReferenceSearch
 import { threadArtifactEnvironment } from "~/state/threadArtifacts";
 import { useEnvironmentQuery } from "~/state/query";
 import { useThreadPreviewState } from "~/previewStateStore";
+import { searchSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { searchSollaToolMentions } from "@t3tools/shared/sollaToolMentions";
 import { ThreadModelPolicyDialog, useThreadModelPolicy } from "./ThreadModelPolicyDialog";
 import { NoSlopDialog } from "./NoSlopDialog";
@@ -1655,6 +1656,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         label: basenameOfPath(entry.path),
         description: entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))),
       }));
+      const features = searchSollaFeatureMentions(composerTrigger.query);
       const tools = searchSollaToolMentions(sollaToolCatalog, composerTrigger.query);
       const resources = resourceThreadRef
         ? searchComposerResources({
@@ -1671,7 +1673,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environments: referenceMenuItems.environments,
         files: fileItems,
       });
-      return composerTrigger.query ? [...tools, ...mentions] : [...mentions, ...tools];
+      return composerTrigger.query
+        ? [...features, ...tools, ...mentions]
+        : [...mentions, ...features, ...tools];
     }
     if (composerTrigger.kind === "slash-command") {
       const builtInSlashCommandItems = [
@@ -1712,6 +1716,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             "Ask the agent to set up a project action, e.g. /action start the dev server",
         },
         {
+          id: "slash:sidechat",
+          type: "slash-command",
+          command: "sidechat",
+          label: "/sidechat",
+          description: "Ask the agent to create a side chat for a task",
+        },
+        {
           id: "slash:noslop",
           type: "slash-command",
           command: "noslop",
@@ -1720,16 +1731,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             "Configure reviewer role and target for an autonomous perfectionist audit until grade A",
         },
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
-      const providerSlashCommandItems = (selectedProviderStatus?.slashCommands ?? []).map(
-        (command) => ({
+      const providerSlashCommandItems = (selectedProviderStatus?.slashCommands ?? [])
+        .filter((command) => command.name.toLowerCase() !== "sidechat")
+        .map((command) => ({
           id: `provider-slash-command:${selectedProvider}:${command.name}`,
           type: "provider-slash-command" as const,
           provider: selectedProvider,
           command,
           label: `/${command.name}`,
           description: command.description ?? command.input?.hint ?? "Run provider command",
-        }),
-      );
+        }));
       const query = composerTrigger.query.trim().toLowerCase();
       const slashCommandItems = [...builtInSlashCommandItems, ...providerSlashCommandItems];
       if (!query) {
@@ -2476,12 +2487,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         item.type === "environment" ||
         item.type === "artifact" ||
         item.type === "tab" ||
-        item.type === "solla-tool"
+        item.type === "solla-tool" ||
+        item.type === "solla-feature"
       ) {
         const replacement = `${
           item.type === "path"
             ? serializeComposerFileLink(item.path)
-            : item.type === "solla-tool"
+            : item.type === "solla-tool" || item.type === "solla-feature"
               ? item.label
               : serializeComposerReferenceLink(item.label, item.reference)
         } `;
@@ -2513,11 +2525,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           }
           return;
         }
-        if (item.command === "action") {
-          // Leaves "/action " in the composer for the request; Send expands it.
-          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "/action ", {
-            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
-          });
+        if (item.command === "action" || item.command === "sidechat") {
+          const applied = applyPromptReplacement(
+            trigger.rangeStart,
+            trigger.rangeEnd,
+            `/${item.command} `,
+            { expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd) },
+          );
           if (applied) {
             setComposerHighlightedItemId(null);
           }

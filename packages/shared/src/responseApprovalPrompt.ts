@@ -510,7 +510,7 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
-  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|need(?:s|ed)?|require[ds]?|owe|your\s+turn|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
+  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|need(?:s|ed)?|require[ds]?|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
 const WAITING_ON_YOU_STATUS_RE = new RegExp(
   [
     String.raw`^([ \t]*(?:(?:#{1,6}|[-*+•]|\d+[.)])\s+)?)(?:\*\*|__)?`,
@@ -520,11 +520,12 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     // "What I/we (still) need from you: ..."
     String.raw`what\s+(?:i|we)\s+(?:still\s+)?need\s+from\s+you(?:\s+(?:now|next|here))?(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:is|now|next|before|to)\b)|`,
     // Explicit human-action lead-ins / labels ("Action needed from you:", "One decision for you", "Needs you:", "Your turn:")
+    String.raw`your\s+call(?:\*\*|__)?(?=\s*(?:[:–—-]|$))|`,
     String.raw`(?:(?:the\s+)?(?:(?:one|only|single|next|last|final|remaining)\s+)?(?:step|thing|action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in)\s+(?:(?:still\s+)?(?:needed|required)\s+from\s+you|(?:i|we)\s+(?:still\s+)?need\s+from\s+you|for\s+you\s+to\s+(?:do|take|complete|finish))|(?:needed|required)\s+from\s+you|(?:(?:the\s+)?(?:(?:one|a|only|single|next|last|final|remaining|open)\s+)?(?:quick\s+)?(?:(?:step|thing|action)\s+from\s+you|(?:decision|decisions|question|questions)\s+(?:for|from)\s+you))(?=(?:\*\*|__)?(?:\s*[:–—-]|\s*$))|your\s+(?:action|input|help|decision|approval|confirmation|sign[- ]?in|log[- ]?in|attention)\s+(?:is\s+)?(?:needed|required)|needs\s+(?:you|your\s+(?:help|input|action|decision|approval|confirmation|reply|response|attention|sign[- ]?in|log[- ]?in|sign[- ]?off))(?=(?:\*\*|__)?\s*[:–—-]|(?:\*\*|__)?[.,!?]?(?:\s|$))|(?:this|it|the\s+(?:work|task))\s+(?:still\s+)?needs\s+(?:you\s+to\b|your\s+(?:help|input|action|decision|approval|confirmation|reply|response|attention|sign[- ]?in|log[- ]?in|sign[- ]?off)\b)|(?:your\s+turn|over\s+to\s+you)(?=(?:\*\*|__)?\s*[:–—-]|(?:\*\*|__)?[.,!?]?(?:\s|$)))(?:\*\*|__)?|`,
     // Broadened "waiting on / blocked on / awaiting / standing by" for you or a step from you
-    String.raw`(?:(?:I(?:['’]m| am|['’]ll| will)|We(?:['’]re| are|['’]ll| will)|(?:The\s+)?(?:work|task|job|build|deploy(?:ment)?|release|update|download|upload|install(?:ation)?|process|rest|thread|agent|app|script|setup|migration|fix|pr|check|pipeline)|This|It|Everything)(?:\s+(?:is|remains|['’]s))?\s+)?`,
+    String.raw`(?:(?:I(?:['’]m| am|['’]ll| will)|We(?:['’]re| are|['’]ll| will)|(?:The\s+)?(?:work|task|job|build|deploy(?:ment)?|release|update|download|upload|install(?:ation)?|process|rest|thread|agent|app|script|setup|migration|fix|pr|check|pipeline)|This|It|Everything)(?:\s+(?:is|remains)|['’]s)?\s+)?`,
     String.raw`(?:still\s+|currently\s+|now\s+)?`,
-    String.raw`(?:(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by))\s+(?:you|(?:(?:a|one|this|that|some|the)\s+)?(?:(?:quick|manual|final|single|remaining|last|next)\s+)?(?:step|action|thing|change|sign[- ]?in|log[- ]?in|confirmation|input|reply|response|answer|decision|approval|go[- ]ahead|green light|ok(?:ay)?)\s+from\s+you)|(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by)|awaiting|standing\s+by\s+for)\s+your\s+(?:call|go[- ]ahead|green light|decision|approval|confirmation|input|reply|response|answer|sign[- ]off|sign[- ]in|log[- ]?in|direction|instructions?|help|action|turn|next\s+step))`,
+    String.raw`(?:(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by))\s+(?:you|(?:(?:a|one|this|that|some|the)\s+)?(?:(?:quick|manual|final|single|remaining|last|next)\s+)?(?:step|action|thing|change|sign[- ]?in|log[- ]?in|confirmation|input|reply|response|answer|decision|approval|go[- ]ahead|green light|ok(?:ay)?)\s+from\s+you)|(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by)|awaiting|standing\s+by\s+for)\s+your\s+(?:call|go[- ]ahead|go(?:/|[- ]or[- ])no[- ]go|green light|decision|approval|confirmation|input|reply|response|answer|sign[- ]off|sign[- ]in|log[- ]?in|direction|instructions?|help|action|turn|next\s+step))`,
     String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:to|for|before|on|about|whether|if|so|and)\b)|`,
     // Direct imperative request ("I need you to ...", "I'll need you to ...")
     String.raw`(?:I|We)(?:['’]ll|\s+will|\s+still|\s+just)?\s+need\s+you\s+to\b(?!(?:\*\*|__)?[ \t]+(?:do\s+nothing|ignore)\b)(?:\*\*|__)?|`,
@@ -541,7 +542,9 @@ function findWaitingStatus(block: MarkdownBlock) {
   for (const line of block.raw.split("\n")) {
     if (!WAITING_ON_YOU_WORDS_RE.test(line)) continue;
     const masked = maskEmbeddedQuotes(maskNonQuestionContent(line));
-    for (const boundary of masked.matchAll(/(?:^|[.!?][ \t]+|\((?=(?<aside>[^()]*)\)))/gu)) {
+    for (const boundary of masked.matchAll(
+      /(?:^|[.!?][ \t]+|[,;][ \t]+(?:and[ \t]+)?(?=it(?:['’]s| is)\s)|\((?=(?<aside>[^()]*)\)))/gu,
+    )) {
       const start = boundary.index + boundary[0].length;
       const aside = boundary.groups?.aside;
       const end = aside === undefined ? line.length : start + aside.length;
@@ -623,7 +626,7 @@ export function extractResponseApprovalPrompt(rawText: string): {
     waitingIndex < 0
       ? questionBlockIdx
       : Math.min(waitingIndex, questionBlockIdx < 0 ? waitingIndex : questionBlockIdx);
-  let questionContextEnd = questionBlockIdx;
+  let questionContextEnd = Math.max(questionBlockIdx, waitingIndex);
   while (questionContextEnd >= 0 && questionContextEnd < lastIdx) {
     const next = blocks[questionContextEnd + 1]!;
     if (next.kind !== "list" && next.kind !== "quote") break;

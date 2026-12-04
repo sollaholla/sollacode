@@ -30,7 +30,7 @@ describe("shouldInterceptWindowCloseForQuit", () => {
         platform: "win32",
         quitAllowed: false,
         quitAlreadyRequested: false,
-        windowIsAuxiliary: false,
+        windowIsMain: true,
       }),
     ).toBe(true);
   });
@@ -41,7 +41,7 @@ describe("shouldInterceptWindowCloseForQuit", () => {
         platform: "darwin",
         quitAllowed: false,
         quitAlreadyRequested: false,
-        windowIsAuxiliary: false,
+        windowIsMain: true,
       }),
     ).toBe(false);
     expect(
@@ -49,22 +49,20 @@ describe("shouldInterceptWindowCloseForQuit", () => {
         platform: "linux",
         quitAllowed: true,
         quitAlreadyRequested: true,
-        windowIsAuxiliary: false,
+        windowIsMain: true,
       }),
     ).toBe(false);
   });
 
-  it("does not quit when an auxiliary window is dismissed", () => {
-    // The "Connecting to WSL" splash is taken down with an ordinary close() the
-    // moment the real main window reveals. Reading that as the user closing the
-    // app quit a Windows box about 140ms after its backend started answering -
-    // a backend a phone talks to over the network.
+  it.each(["win32", "linux"] as const)("lets non-main windows close on %s", (platform) => {
+    // Native preview popups need the same protection as the WSL splash, even
+    // when Chromium created them outside the desktop window registry.
     expect(
       shouldInterceptWindowCloseForQuit({
-        platform: "win32",
+        platform,
         quitAllowed: false,
         quitAlreadyRequested: false,
-        windowIsAuxiliary: true,
+        windowIsMain: false,
       }),
     ).toBe(false);
   });

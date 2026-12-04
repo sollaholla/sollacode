@@ -2,6 +2,7 @@ import { searchComposerResources } from "@t3tools/shared/composerReferenceSearch
 import { threadArtifactEnvironment } from "../../state/threadArtifacts";
 import { previewEnvironment } from "../../state/preview";
 import { useEnvironmentQuery } from "../../state/query";
+import { searchSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { searchSollaToolMentions } from "@t3tools/shared/sollaToolMentions";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -496,6 +497,13 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           description: "Switch to default mode",
         },
         {
+          id: "cmd:sidechat",
+          type: "slash-command" as const,
+          command: "sidechat",
+          label: "/sidechat",
+          description: "Ask the agent to create a side chat for a task",
+        },
+        {
           id: "cmd:noslop",
           type: "slash-command" as const,
           command: "noslop",
@@ -507,7 +515,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
 
       const providerCommands: ComposerCommandItem[] = [];
       for (const cmd of selectedProviderStatus?.slashCommands ?? []) {
-        if (!cmd.name.toLowerCase().includes(q)) continue;
+        if (cmd.name.toLowerCase() === "sidechat" || !cmd.name.toLowerCase().includes(q)) continue;
         providerCommands.push({
           id: `pcmd:${cmd.name}`,
           type: "provider-slash-command" as const,
@@ -698,6 +706,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         };
       });
 
+      const features = searchSollaFeatureMentions(composerTrigger.query);
       const tools = searchSollaToolMentions(
         props.serverConfig?.sollaToolMentions,
         composerTrigger.query,
@@ -714,7 +723,9 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         environments,
         files,
       });
-      return composerTrigger.query ? [...tools, ...mentions] : [...mentions, ...tools];
+      return composerTrigger.query
+        ? [...features, ...tools, ...mentions]
+        : [...mentions, ...features, ...tools];
     }
 
     return [];
@@ -844,7 +855,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         item.type === "tab"
       ) {
         replacement = `${serializeComposerReferenceLink(item.label, item.reference)} `;
-      } else if (item.type === "solla-tool") {
+      } else if (item.type === "solla-tool" || item.type === "solla-feature") {
         replacement = `${item.label} `;
       } else if (item.type === "skill") {
         replacement = `$${item.skill.name} `;

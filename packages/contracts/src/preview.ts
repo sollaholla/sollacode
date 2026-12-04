@@ -274,12 +274,19 @@ export const PreviewSessionSnapshot = Schema.Struct({
 });
 export type PreviewSessionSnapshot = typeof PreviewSessionSnapshot.Type;
 
+const PreviewTabOpener = Schema.Struct({
+  tabId: PreviewTabId,
+  foreground: Schema.Boolean,
+});
+
 export const PreviewOpenInput = Schema.Struct({
   threadId: ThreadId,
   /** Omit to create an empty (Idle) tab the user can type into. */
   url: Schema.optional(Url),
   /** Attach simulator metadata when creating a backing session for the Simulator surface. */
   simulator: Schema.optional(PreviewSimulatorMeta),
+  /** A tab requested by a page that is already open in this thread. */
+  opener: Schema.optional(PreviewTabOpener),
 });
 export type PreviewOpenInput = typeof PreviewOpenInput.Type;
 
@@ -819,6 +826,7 @@ const PreviewOpenedEvent = Schema.Struct({
   ...PreviewEventBaseSchema.fields,
   type: Schema.Literal("opened"),
   snapshot: PreviewSessionSnapshot,
+  opener: Schema.optional(PreviewTabOpener),
 });
 
 const PreviewNavigatedEvent = Schema.Struct({

@@ -339,8 +339,10 @@ function preserveSimulatorMeta(
   return { ...incoming, simulator: existing.simulator };
 }
 
-export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEvent): void {
-  if (!acceptsPreviewEvent(ref, event)) return;
+/** Returns whether a new browser tab from this event was applied. */
+export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEvent): boolean {
+  if (!acceptsPreviewEvent(ref, event)) return false;
+  let appliedOpen = false;
   updateThreadPreviewState(ref, (current) => {
     const base = transitionPreviewServerEpoch(current, event.serverEpoch);
     if (base.serverEpoch === event.serverEpoch && event.revision <= base.serverRevision) {
@@ -366,7 +368,12 @@ export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEven
               recentlySeenUrls,
             };
           }
-          const activeTabId = event.type === "opened" ? snapshot.tabId : base.activeTabId;
+          const selectsNewTab =
+            event.type === "opened" &&
+            (event.opener === undefined ||
+              (event.opener.foreground && base.activeTabId === event.opener.tabId));
+          const activeTabId = selectsNewTab ? snapshot.tabId : base.activeTabId;
+          appliedOpen = event.type === "opened";
           const activeSnapshot = sessions[activeTabId ?? snapshot.tabId] ?? snapshot;
           return {
             ...base,
@@ -417,6 +424,7 @@ export function applyPreviewServerEvent(ref: ScopedThreadRef, event: PreviewEven
           serverRevision: event.revision,
         };
   });
+  return appliedOpen;
 }
 
 export function applyPreviewServerSnapshot(

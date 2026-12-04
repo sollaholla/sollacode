@@ -15,6 +15,7 @@ import { AGENT_CONTINUE_PROMPT } from "../../agentMode";
 import { RESUME_PROMPT } from "../../resumePrompt";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
 import { noSlopRequestMessage } from "@t3tools/shared/noSlop";
+import { USER_INPUT_RESPONSE_PREFIX } from "@t3tools/shared/userMessagePresentation";
 
 const assetUrlStateCalls = vi.hoisted(() => [] as Array<unknown>);
 const assetUrlState = vi.hoisted(() => ({
@@ -451,6 +452,25 @@ describe("MessagesTimeline", () => {
       new RegExp(`data-edited-message-original-link="${original.message.id}"[\\s\\S]*?</button>`),
     );
     expect(originalLinkMatch?.[0]).not.toContain("<svg");
+  });
+
+  it("shows a long original question as a collapsed quote above the answer", () => {
+    const base = buildUserTimelineEntry(
+      USER_INPUT_RESPONSE_PREFIX +
+        "May I include the remaining integration files? They are needed to build the app and test that the changes flow through to the connected client. The staging list omitted these files.\nInclude the integration files.",
+    );
+    const id = MessageId.make("user-input-response:question-1");
+    const markup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        timelineEntries={[{ ...base, id, message: { ...base.message, id } }]}
+      />,
+    );
+    expect(markup).toMatch(
+      /<blockquote[^>]*>.*aria-expanded="false"[^>]*>May I include.*…<\/button><\/blockquote>/,
+    );
+    expect(markup).toContain("Include the integration files.");
+    expect(markup).not.toContain("The staging list omitted these files.");
   });
 
   it("shows a Reply button on non-self messages (assistant and other-chat) and not on self messages", () => {

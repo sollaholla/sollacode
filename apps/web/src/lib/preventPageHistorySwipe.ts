@@ -1,7 +1,10 @@
 const EDGE_WIDTH_PX = 20;
 
 /** Keep edge-origin horizontal drags in the app on iOS browsers that honor touch cancellation. */
-export function preventPageHistorySwipe(target: Document) {
+export function preventPageHistorySwipe(
+  target: Document,
+  onEdgeGesture?: (outcome: "blocked" | "uncancelable" | "touchcancel") => void,
+) {
   const view = target.defaultView;
   const navigator = view?.navigator;
   const isIOS =
@@ -58,8 +61,15 @@ export function preventPageHistorySwipe(target: Document) {
         return;
       }
       gesture.blocked = true;
+      if (event.cancelable) event.preventDefault();
+      onEdgeGesture?.(event.defaultPrevented ? "blocked" : "uncancelable");
+      return;
     }
     if (event.cancelable) event.preventDefault();
+  };
+  const cancel = () => {
+    if (gesture && !gesture.blocked) onEdgeGesture?.("touchcancel");
+    reset();
   };
 
   // Register before any touch begins so WebKit can defer its native pan recognizer.
@@ -68,14 +78,14 @@ export function preventPageHistorySwipe(target: Document) {
   target.addEventListener("touchstart", start, options);
   target.addEventListener("touchmove", move, options);
   target.addEventListener("touchend", reset, true);
-  target.addEventListener("touchcancel", reset, true);
+  target.addEventListener("touchcancel", cancel, true);
   view.addEventListener("blur", reset);
   return () => {
     reset();
     target.removeEventListener("touchstart", start, options);
     target.removeEventListener("touchmove", move, options);
     target.removeEventListener("touchend", reset, true);
-    target.removeEventListener("touchcancel", reset, true);
+    target.removeEventListener("touchcancel", cancel, true);
     view.removeEventListener("blur", reset);
   };
 }

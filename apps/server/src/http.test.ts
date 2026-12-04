@@ -3,6 +3,13 @@ import { describe } from "vite-plus/test";
 
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import { HttpServerRequest } from "effect/unstable/http";
+import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 
 import {
   assetCacheControlForUrl,
@@ -11,6 +18,7 @@ import {
   assetThumbnailEtag,
   assetThumbnailSize,
   artifactResponseHeaders,
+  fileViewFileResponse,
   heldAssetEtag,
   isLoopbackHostname,
   MUTABLE_ASSET_CACHE_CONTROL,
@@ -19,6 +27,42 @@ import {
   resolveDevRedirectUrl,
   wantsAssetThumbnail,
 } from "./http.ts";
+
+describe("direct file previews", () => {
+  it.effect("refuses executables and limits text even when the file grew after stat", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const request = HttpServerRequest.fromWeb(new Request("http://example.test/api/view/test"));
+        const exe = path.join(dir, "Sample.EXE");
+        const log = path.join(dir, "large.log");
+        yield* fs.writeFileString(exe, "A filename that must not render as text");
+        yield* fs.writeFile(log, new Uint8Array(FILE_VIEW_TEXT_MAX_BYTES + 1).fill(0x61));
+        expect(
+          (yield* fileViewFileResponse({ request, targetPath: exe, size: 42, mode: 0o644 })).status,
+        ).toBe(415);
+        expect(
+          (yield* fileViewFileResponse({
+            request,
+            targetPath: log,
+            size: FILE_VIEW_TEXT_MAX_BYTES + 1,
+            mode: 0o644,
+          })).status,
+        ).toBe(413);
+        expect(
+          (yield* fileViewFileResponse({ request, targetPath: log, size: 4096, mode: 0o644 }))
+            .status,
+        ).toBe(413);
+        yield* fs.writeFileString(log, "ordinary text");
+        expect(
+          (yield* fileViewFileResponse({ request, targetPath: log, size: 13, mode: 0o644 })).status,
+        ).toBe(200);
+      }),
+    ).pipe(Effect.provide([NodeServices.layer, NodeHttpPlatform.layer])),
+  );
+});
 
 describe("http dev routing", () => {
   it("treats localhost and loopback addresses as local", () => {

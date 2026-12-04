@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { recordWindowsDesktopShutdown } from "../app/DesktopShutdownDiagnostics.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
@@ -140,6 +141,20 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    const fileMenuExit: Electron.MenuItemConstructorOptions =
+      environment.platform === "win32"
+        ? {
+            label: "Exit",
+            click: () => {
+              recordWindowsDesktopShutdown(environment, {
+                event: "quit-requested",
+                source: "file-menu",
+              });
+              runMenuEffect("quit-menu", electronApp.quit);
+            },
+          }
+        : { role: environment.platform === "darwin" ? "close" : "quit" };
+
     template.push(
       {
         label: "File",
@@ -154,7 +169,7 @@ export const make = Effect.gen(function* () {
                 },
                 { type: "separator" as const },
               ]),
-          { role: environment.platform === "darwin" ? "close" : "quit" },
+          fileMenuExit,
         ],
       },
       { role: "editMenu" },

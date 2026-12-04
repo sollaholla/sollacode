@@ -12,6 +12,9 @@ The pause card sits above the composer and says what stopped, in one line. Nothi
 
 Antigravity reports included model quota and paid AI credits separately. Its usage pill shows how much of the included quota has been used. When Antigravity refuses a turn because quota or credits ran out, Solla Code pauses the chat and offers a model switch. **Switch user** signs out of Antigravity on the computer hosting the chat and opens Google sign-in. Antigravity uses one local login shared by its app and CLI. Switching users there replaces that login.
 
+Antigravity's third-party model quota warning also pauses the chat. **Details** shows the
+reset countdown the provider reported.
+
 ## Other chats that stopped too
 
 When other chats stopped on the same model, **Resume** brings them all back, on a computer and on a phone, the same way switching account does. Before 0.1.842 it asked which ones first.

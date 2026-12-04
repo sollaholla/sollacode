@@ -68,12 +68,10 @@ export const makeSweep = Effect.gen(function* () {
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const manager = yield* PreviewManager;
-    // A person's hold on a tab they took over lapses 30s after their last
-    // input on the page (see previewControl.ts). The check is a lock-free scan
-    // that does nothing unless a hold is due, so a one-second tick keeps the
-    // hand-back prompt without a timer per tab.
+    // Agent control and user holds lapse on separate inactivity windows.
+    // A lock-free scan takes the mutation lock only when a transition is due.
     yield* Effect.forkScoped(
-      Effect.forever(Effect.sleep("1 second").pipe(Effect.andThen(manager.lapseUserControl()))),
+      Effect.forever(Effect.sleep("1 second").pipe(Effect.andThen(manager.lapseIdleControl()))),
     );
     const sweep = yield* makeSweep;
     // No model turns, browser frame polling, or client-side countdown renders.

@@ -175,6 +175,8 @@ export function RemoteBrowserFrame(props: {
    * the page stays clear of the control strip below it.
    */
   readonly pageOverlay?: ReactNode;
+  /** In-flow ownership controls while the renderer has no page picture. */
+  readonly unavailableControls?: ReactNode;
   readonly className?: string;
   /** Opens a URL in a new tab of the desktop browser; the page menu's "in new tab" items. */
   readonly onOpenInNewTab?: (url: string) => void;
@@ -448,6 +450,7 @@ export function RemoteBrowserFrame(props: {
 
   const dispatchInput = useCallback(
     async (action: PreviewRemoteInputAction): Promise<PreviewRemoteInputResult | null> => {
+      if (inputBlockedRef.current && action.kind !== "answerDownloadApproval") return null;
       const clickId = action.kind === "click" ? clickFeedback.submit(action.position) : null;
       const coordinated = await coordinatorRef.current.queueInput(() =>
         sendRemoteInput({
@@ -1299,8 +1302,9 @@ export function RemoteBrowserFrame(props: {
             ) : null}
           </div>
         ) : null}
-        {props.pageOverlay}
+        {view === null ? null : props.pageOverlay}
       </div>
+      {view === null ? props.unavailableControls : null}
       {contextMenu ? (
         <RemoteBrowserContextMenu
           target={contextMenu.target}

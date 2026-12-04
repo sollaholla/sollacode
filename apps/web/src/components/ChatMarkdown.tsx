@@ -12,6 +12,8 @@ import {
 import type { EventId, MessageId, ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { fileViewHref } from "~/fileViewHref";
+import { hasExecutableFileName } from "@t3tools/shared/fileView";
+import { isExecutableInspectionUnavailable } from "@t3tools/client-runtime/state/shell";
 import { findBareFilePaths, remarkBareFilePaths, uniqueBareFilePaths } from "~/barePathLinks";
 import { useHostPathExistence } from "~/hostPathExistence";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -127,6 +129,9 @@ import {
   resolveLocalFileFallback,
 } from "./chat/linkedFileBehavior";
 import { revealInFileExplorerLabel } from "./preview/fileExplorerLabel";
+import type { ExecutableInspection } from "@t3tools/contracts";
+import { shellEnvironment } from "../state/shell";
+import { RunExecutableDialog } from "./chat/RunExecutableDialog";
 
 interface ChatMarkdownProps {
   text: string;
@@ -991,6 +996,7 @@ interface MarkdownFileLinkProps {
   threadRef?: ScopedThreadRef | undefined;
   canRevealOnThisDevice: boolean;
   onOpen: (targetPath: string) => Promise<AtomCommandResult<unknown, unknown>>;
+  inspectBeforeOpen: (path: string) => Promise<boolean>;
   onOpenImage?: (() => void) | undefined;
   onOpenInBrowser?:
     | ((panelThreadRef?: ScopedThreadRef) => Promise<AtomCommandResult<unknown, unknown>>)
@@ -1007,7 +1013,7 @@ interface MarkdownFileLinkProps {
   className?: string | undefined;
 }
 
-const MARKDOWN_LINK_HREF_PATTERN = /\[[^\]]*]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+const MARKDOWN_LINK_HREF_PATTERN = /\[[^\]]*]\((<[^>\n]+>|[^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
 const MARKDOWN_FILE_LINK_CLASS_NAME =
   "chat-markdown-file-link cursor-pointer transition-colors hover:bg-accent/70";
 
@@ -1098,7 +1104,7 @@ function extractMarkdownLinkHrefs(text: string): string[] {
 
 function normalizeMarkdownLinkHrefKey(href: string): string {
   const normalizedHref = normalizeMarkdownLinkDestination(href);
-  return rewriteMarkdownFileUriHref(normalizedHref) ?? normalizedHref;
+  return (rewriteMarkdownFileUriHref(normalizedHref) ?? normalizedHref).replaceAll(" ", "%20");
 }
 
 const MARKDOWN_LINK_FAVICON_CLASS_NAME = "block size-full shrink-0 select-none";
@@ -1299,6 +1305,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
   threadRef,
   canRevealOnThisDevice,
   onOpen,
+  inspectBeforeOpen,
   onOpenImage,
   onOpenInBrowser,
   onOpenHostInPreview,
@@ -1593,6 +1600,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       if (!api) return;
 
       try {
+        if (!(await inspectBeforeOpen(iconPath))) return;
         const clicked = await api.contextMenu.show(
           [
             ...(onOpenHostInPreview && workspaceRelativePath === null
@@ -1670,6 +1678,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       handleRevealInFileExplorer,
       canRevealOnThisDevice,
       iconPath,
+      inspectBeforeOpen,
       onOpenFromHost,
       onOpenHostInPreview,
       onOpenInBrowser,
@@ -1686,7 +1695,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
             href={href}
             className={cn(CHAT_FILE_TAG_CHIP_CLASS_NAME, MARKDOWN_FILE_LINK_CLASS_NAME, className)}
             data-markdown-copy={copyMarkdown}
-            onClick={(event) => {
+            onClick={async (event) => {
               event.preventDefault();
               event.stopPropagation();
               const action = resolveLinkedFilePrimaryAction({
@@ -1705,6 +1714,15 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
                 }),
                 canOpenHostLink: onOpenFromHost !== undefined,
               });
+              // Reserve a browser tab while the tap still carries user activation.
+              const viewerTab =
+                action === "viewer" && !hasExecutableFileName(iconPath)
+                  ? window.open("", "_blank")
+                  : null;
+              if (!(await inspectBeforeOpen(iconPath))) {
+                viewerTab?.close();
+                return;
+              }
               switch (action) {
                 case "image":
                   onOpenImage?.();
@@ -1725,7 +1743,10 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
                   handleOpenInDefaultApp();
                   return;
                 case "viewer":
-                  window.open(href, "_blank", "noopener");
+                  if (viewerTab) {
+                    viewerTab.opener = null;
+                    viewerTab.location.href = href;
+                  }
                   return;
                 case "host-link":
                   onOpenFromHost?.(iconPath);
@@ -1770,6 +1791,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.threadRef?.threadId === next.threadRef?.threadId &&
     previous.canRevealOnThisDevice === next.canRevealOnThisDevice &&
     previous.onOpen === next.onOpen &&
+    previous.inspectBeforeOpen === next.inspectBeforeOpen &&
     previous.onOpenImage === next.onOpenImage &&
     previous.onOpenInBrowser === next.onOpenInBrowser &&
     previous.onOpenHostInPreview === next.onOpenHostInPreview &&
@@ -1816,6 +1838,37 @@ function ChatMarkdown({
   const preparedConnection = usePreparedConnection(threadRef?.environmentId ?? null);
   const activeEnvironmentId = useActiveEnvironmentId();
   const environmentId = threadRef?.environmentId ?? activeEnvironmentId;
+  const inspectExecutable = useAtomCommand(shellEnvironment.inspectExecutable, {
+    reportFailure: false,
+  });
+  const [executable, setExecutable] = useState<Exclude<
+    ExecutableInspection,
+    { kind: "ordinary" }
+  > | null>(null);
+  const inspectBeforeOpen = useCallback(
+    async (path: string) => {
+      if (!environmentId) return false;
+      const result = await inspectExecutable({ environmentId, input: { path } });
+      if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) return false;
+        const olderHost = isExecutableInspectionUnavailable(squashAtomCommandFailure(result));
+        if (olderHost && !hasExecutableFileName(path)) return true;
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: olderHost
+              ? "Update the host to open this executable"
+              : "Unable to check file type on the host",
+          }),
+        );
+        return false;
+      }
+      if (result.value.kind === "ordinary") return true;
+      setExecutable(result.value);
+      return false;
+    },
+    [environmentId, inspectExecutable],
+  );
   const { resolveArtifactLink, openArtifactLink } = useArtifactLinkOpener(environmentId);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const threadEnvironment = useEnvironment(threadRef?.environmentId ?? null);
@@ -2233,6 +2286,7 @@ function ChatMarkdown({
           threadRef={threadRef}
           canRevealOnThisDevice={canRevealFileOnThisDevice}
           onOpen={openInPreferredEditor}
+          inspectBeforeOpen={inspectBeforeOpen}
           onOpenImage={onOpenImage}
           onOpenHostInPreview={
             threadRef && isPreviewSupportedInRuntime() ? openMarkdownHostFileInPreview : undefined
@@ -2489,6 +2543,7 @@ function ChatMarkdown({
     expandedImagePreviewController,
     fileLinkParentSuffixByPath,
     inlineCodeFileLinkMetaByText,
+    inspectBeforeOpen,
     isStreaming,
     lowContextWarningAction,
     bareFileLinkHrefs,
@@ -2530,6 +2585,15 @@ function ChatMarkdown({
       >
         {text}
       </ReactMarkdown>
+      {executable && environmentId && (
+        <RunExecutableDialog
+          key={executable.kind === "runnable" ? executable.confirmationId : executable.fileName}
+          executable={executable}
+          environmentId={environmentId}
+          remote={!canRevealFileOnThisDevice}
+          onClose={() => setExecutable(null)}
+        />
+      )}
     </div>
   );
 }

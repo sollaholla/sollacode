@@ -154,11 +154,28 @@ describe("iOS page history swipe guard", () => {
   );
 
   it("respects noncancelable events and removes its listeners on disposal", () => {
-    dispose = preventPageHistorySwipe(document);
+    const onEdgeGesture = vi.fn();
+    dispose = preventPageHistorySwipe(document, onEdgeGesture);
     touch("touchstart", [point(5)]);
     expect(touch("touchmove", [point(10)], false).defaultPrevented).toBe(false);
+    touch("touchmove", [point(15)], false);
+    touch("touchend", []);
+    touch("touchstart", [point(5)]);
+    expect(touch("touchmove", [point(10)]).defaultPrevented).toBe(true);
+    expect(onEdgeGesture.mock.calls).toEqual([["uncancelable"], ["blocked"]]);
     dispose();
     touch("touchstart", [point(5)]);
+    expect(touch("touchmove", [point(10)]).defaultPrevented).toBe(false);
+  });
+
+  it("reports when WebKit cancels an edge touch before sending a direction", () => {
+    const onEdgeGesture = vi.fn();
+    dispose = preventPageHistorySwipe(document, onEdgeGesture);
+    touch("touchstart", [point(100)]);
+    touch("touchcancel", []);
+    touch("touchstart", [point(5)]);
+    touch("touchcancel", []);
+    expect(onEdgeGesture.mock.calls).toEqual([["touchcancel"]]);
     expect(touch("touchmove", [point(10)]).defaultPrevented).toBe(false);
   });
 });

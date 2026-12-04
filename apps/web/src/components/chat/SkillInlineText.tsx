@@ -52,10 +52,10 @@ export function renderSkillInlineMarkdownChildren(
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === "string") {
-      return tools?.length ? (
+      return child.includes("@") ? (
         <SollaToolInlineText
           text={child}
-          tools={tools}
+          tools={tools ?? []}
           renderText={(text) => <SkillInlineText text={text} skills={skills} />}
         />
       ) : (

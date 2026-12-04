@@ -1,0 +1,70 @@
+const SOLLA_FEATURES = [
+  {
+    name: "sidechat",
+    title: "Side chat",
+    description:
+      "A separate conversation that inherits context from this chat and runs alongside it.",
+    tool: "thread_collaboration",
+    guidance: "To create one for a task, use action=create_side_chat and pass the requested task.",
+  },
+  {
+    name: "action",
+    title: "Project action",
+    description: "A reusable project command in the Actions menu, such as running tests.",
+    tool: "project_actions",
+    guidance:
+      "Use list to inspect the saved actions, add to create one, or update to change one. Saving an action does not run it.",
+  },
+] as const;
+
+type SollaFeature = (typeof SOLLA_FEATURES)[number];
+
+export interface SollaFeatureMentionItem {
+  readonly type: "solla-feature";
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+export function searchSollaFeatureMentions(query: string): SollaFeatureMentionItem[] {
+  const normalized = query.toLowerCase();
+  return SOLLA_FEATURES.filter(
+    (feature) =>
+      feature.name.startsWith(normalized) || feature.title.toLowerCase().includes(normalized),
+  ).map((feature) => ({
+    type: "solla-feature",
+    id: `solla-feature:${feature.name}`,
+    label: `@${feature.name}`,
+    description: feature.description,
+  }));
+}
+
+const FEATURE_MENTION =
+  /(?:^|[\s([{>"'`])@([a-z][a-z-]*)(?![\p{ID_Continue}/\\@(-]|\.\p{ID_Continue})/giu;
+
+export function* findSollaFeatureMentions(text: string) {
+  if (!text.includes("@")) return;
+  for (const match of text.matchAll(FEATURE_MENTION)) {
+    const name = match[1]?.toLowerCase();
+    const feature = SOLLA_FEATURES.find((candidate) => candidate.name === name);
+    if (!feature) continue;
+    const end = match.index + match[0].length;
+    const start = end - feature.name.length - 1;
+    yield { feature, source: text.slice(start, end), start, end };
+  }
+}
+
+export function getSollaFeatureMention(source: string): SollaFeature | undefined {
+  const mention = findSollaFeatureMentions(source).next().value;
+  return mention?.source === source ? mention.feature : undefined;
+}
+
+/** The task in a leading /sidechat command, empty if no task was supplied. */
+export function parseSideChatSlashCommand(text: string): string | null {
+  const match = /^\/sidechat(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  return match ? (match[1] ?? "").trim() : null;
+}
+
+export function sideChatRequestMessage(task: string): string {
+  return `Create an @sidechat (Solla side chat) for this task:\n\n${task.trim()}`;
+}

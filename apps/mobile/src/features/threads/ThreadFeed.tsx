@@ -1,5 +1,6 @@
 import {
   parseUserInputResponseMessage,
+  userInputQuestionExcerpt,
   visibleAttachmentMessageText,
 } from "@t3tools/shared/userMessagePresentation";
 import { WORK_LOG_IMAGE_ROW_HEIGHT } from "@t3tools/client-runtime/state/work-log-images";
@@ -19,13 +20,19 @@ import { type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
 import { resolveSenderThreadRef } from "@t3tools/client-runtime/state/thread-provenance";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { isExecutableInspectionUnavailable } from "@t3tools/client-runtime/state/shell";
+import { hasExecutableFileName } from "@t3tools/shared/fileView";
 import { showConfirmDialog } from "../../components/ConfirmDialogHost";
 import { readThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type {
   EnvironmentId,
+  ExecutableInspection,
   MessageId,
   OrchestrationMessage,
   ScopedThreadRef,
@@ -33,6 +40,8 @@ import type {
   TurnId,
 } from "@t3tools/contracts";
 import { environmentPresentations } from "../../state/presentation";
+import { shellEnvironment } from "../../state/shell";
+import { RunExecutableModal } from "./RunExecutableModal";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import {
   CHAT_LOAD_SETTLE_QUIET_MS,
@@ -2070,7 +2079,7 @@ function renderFeedEntry(
                 {questionResponse.sections.map((section) => (
                   <View key={section.offset} className="gap-0.5">
                     {section.question ? (
-                      <Text className="text-xs text-foreground-muted">{section.question}</Text>
+                      <AnsweredQuestionQuote question={section.question} />
                     ) : null}
                     <UserMessageContent
                       text={section.answer}
@@ -2352,6 +2361,27 @@ const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
     </View>
   );
 });
+
+function AnsweredQuestionQuote({ question }: { readonly question: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const excerpt = userInputQuestionExcerpt(question);
+  return (
+    <View className="border-l-2 border-foreground/20 pl-2">
+      {excerpt !== null ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityHint={expanded ? "Collapse original question" : "Expand original question"}
+          onPress={() => setExpanded((open) => !open)}
+        >
+          <Text className="text-xs text-foreground-muted">{expanded ? question : excerpt}</Text>
+        </Pressable>
+      ) : (
+        <Text className="text-xs text-foreground-muted">{question}</Text>
+      )}
+    </View>
+  );
+}
 
 function UserMessageContent(props: {
   readonly text: string;
@@ -2707,6 +2737,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     failure: openFileFailure,
     dismissFailure: dismissOpenFileFailure,
   } = useThreadFileOpener(props.environmentId, props.threadId);
+  const inspectExecutable = useAtomCommand(shellEnvironment.inspectExecutable, {
+    reportFailure: false,
+  });
+  const [executable, setExecutable] = useState<Exclude<
+    ExecutableInspection,
+    { kind: "ordinary" }
+  > | null>(null);
+  const [fileInspectionFailure, setFileInspectionFailure] = useState<string | null>(null);
   const openChatTarget = useCallback(
     (target: ScopedThreadRef) => {
       const resolved = resolveChatNavigation({
@@ -2763,16 +2801,41 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           presentation.path,
         );
         void Haptics.selectionAsync();
-        if (relativePath) {
-          navigation.navigate("ThreadFile", {
-            environmentId: String(props.environmentId),
-            threadId: String(props.threadId),
-            path: relativePath.split("/").filter((segment) => segment.length > 0),
-            ...(presentation.line ? { line: String(presentation.line) } : {}),
+        const hostPath =
+          relativePath && props.workspaceRoot
+            ? `${props.workspaceRoot.replace(/[\\/]+$/u, "")}/${relativePath}`
+            : presentation.path;
+        void (async () => {
+          setFileInspectionFailure(null);
+          const result = await inspectExecutable({
+            environmentId: props.environmentId,
+            input: { path: hostPath },
           });
-        } else {
-          openFileFromHost(presentation.path);
-        }
+          if (result._tag === "Failure") {
+            if (isAtomCommandInterrupted(result)) return;
+            const olderHost = isExecutableInspectionUnavailable(squashAtomCommandFailure(result));
+            if (!olderHost || hasExecutableFileName(hostPath)) {
+              setFileInspectionFailure(
+                olderHost
+                  ? "Update the host to open this executable."
+                  : "Unable to check file type on the host.",
+              );
+              return;
+            }
+          }
+          if (result._tag === "Success" && result.value.kind !== "ordinary") {
+            setExecutable(result.value);
+          } else if (relativePath) {
+            navigation.navigate("ThreadFile", {
+              environmentId: String(props.environmentId),
+              threadId: String(props.threadId),
+              path: relativePath.split("/").filter((segment) => segment.length > 0),
+              ...(presentation.line ? { line: String(presentation.line) } : {}),
+            });
+          } else {
+            openFileFromHost(presentation.path);
+          }
+        })();
         return;
       }
 
@@ -2785,6 +2848,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       props.threadId,
       props.workspaceRoot,
       navigation,
+      inspectExecutable,
       openChatTarget,
       openFileFromHost,
       openThreadUrl,
@@ -3451,10 +3515,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   return (
     <>
       <View className="flex-1" onLayout={handleViewportLayout}>
-        {openFileFailure !== null ? (
+        {openFileFailure !== null || fileInspectionFailure !== null ? (
           <Pressable
             accessibilityRole="alert"
-            onPress={dismissOpenFileFailure}
+            onPress={() => {
+              setFileInspectionFailure(null);
+              dismissOpenFileFailure();
+            }}
             style={{
               position: "absolute",
               top: topContentInset + 8,
@@ -3463,7 +3530,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               zIndex: 10,
             }}
           >
-            <ErrorBanner message={openFileFailure} />
+            <ErrorBanner message={fileInspectionFailure ?? openFileFailure ?? ""} />
           </Pressable>
         ) : null}
         <View className="flex-1">
@@ -3635,6 +3702,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         onLinkPress={onMarkdownLinkPress}
         onClose={() => setOpenRepliesFor(null)}
       />
+      {executable && (
+        <RunExecutableModal
+          key={executable.kind === "runnable" ? executable.confirmationId : executable.fileName}
+          executable={executable}
+          environmentId={props.environmentId}
+          onClose={() => setExecutable(null)}
+        />
+      )}
       {props.onEditMessage ? (
         <EditMessageModal
           target={editingMessage}

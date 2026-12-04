@@ -24,21 +24,16 @@ export function shouldInterceptWindowCloseForQuit(input: {
   readonly platform: NodeJS.Platform;
   readonly quitAllowed: boolean;
   readonly quitAlreadyRequested: boolean;
-  /**
-   * Whether the closing window is an auxiliary surface - the "Connecting to
-   * WSL" splash or the floating voice orb - rather than the app's own window.
-   */
-  readonly windowIsAuxiliary: boolean;
+  readonly windowIsMain: boolean;
 }): boolean {
-  // Dismissing an auxiliary window is not the user asking to quit. The splash
-  // is taken down with an ordinary `close()` the moment the real main window
-  // reveals, so on Windows - where closing the app's window does quit - a
-  // WSL-only boot killed the process about 140ms after the backend had come up
-  // and started answering requests. That machine is reached over the network
-  // from a phone, so tearing the server down was the worst possible response to
-  // the app finishing its own startup.
-  if (input.windowIsAuxiliary) return false;
-  return input.platform !== "darwin" && !input.quitAllowed && !input.quitAlreadyRequested;
+  // Chromium can create preview popups outside the desktop window registry.
+  // Only the known main window can turn a close into an application quit.
+  return (
+    input.windowIsMain &&
+    input.platform !== "darwin" &&
+    !input.quitAllowed &&
+    !input.quitAlreadyRequested
+  );
 }
 
 /**

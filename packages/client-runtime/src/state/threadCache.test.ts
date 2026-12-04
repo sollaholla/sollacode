@@ -67,6 +67,29 @@ const snapshot = (thread: OrchestrationThread): OrchestrationThreadDetailSnapsho
 });
 
 describe("boundedThreadCacheSnapshot", () => {
+  it("keeps older open input cards without resurrecting settled requests or skipping history", () => {
+    const value = snapshot({
+      ...BASE_THREAD,
+      activities: [
+        activity(1, "user-input.requested", { requestId: "open" }),
+        activity(2, "user-input.requested", { requestId: "answered" }),
+        activity(3, "user-input.resolved", { requestId: "answered" }),
+        activity(4, "user-input.requested", { requestId: "stale" }),
+        activity(5, "provider.user-input.respond.failed", {
+          requestId: "stale",
+          detail: "No active provider session is bound",
+        }),
+        ...Array.from({ length: 205 }, (_, index) => activity(index + 6)),
+      ],
+    });
+    const cached = boundedThreadCacheSnapshot(value);
+    expect(cached.thread.activities).toEqual([
+      value.thread.activities[0],
+      ...value.thread.activities.slice(-200),
+    ]);
+    expect(cached.history?.activityCursor?.activityId).toBe("activity-11");
+  });
+
   it("keeps small snapshots and their history by reference", () => {
     const value = snapshot(BASE_THREAD);
     expect(boundedThreadCacheSnapshot(value)).toBe(value);

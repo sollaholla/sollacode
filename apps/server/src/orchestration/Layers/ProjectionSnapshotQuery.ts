@@ -88,6 +88,7 @@ import { ProjectionThreadProposedPlan } from "../../persistence/Services/Project
 import { ProjectionThreadSession } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import { ProjectionThread } from "../../persistence/Services/ProjectionThreads.ts";
 import { listOpenBackgroundTasksBefore } from "../../persistence/BackgroundTaskProjection.ts";
+import { openUserInputActivityIds } from "../../persistence/OpenUserInputActivities.ts";
 import { TURN_USAGE_ACTIVITY_KIND } from "@t3tools/shared/turnUsage";
 import type {
   ProjectStatisticsRows,
@@ -2456,6 +2457,26 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const listOpenUserInputRows = SqlSchema.findAll({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadActivityDbRowSchema,
+    execute: ({ threadId }) => sql`
+      SELECT
+        activity_id AS "activityId",
+        thread_id AS "threadId",
+        turn_id AS "turnId",
+        tone,
+        kind,
+        summary,
+        payload_json AS "payload",
+        sequence,
+        created_at AS "createdAt"
+      FROM projection_thread_activities
+      WHERE activity_id IN (${openUserInputActivityIds(sql, threadId)})
+      ORDER BY created_at ASC, activity_id ASC
+    `,
+  });
+
   const listOlderThreadActivityRows = SqlSchema.findAll({
     Request: ThreadActivityHistoryLookupInput,
     Result: ProjectionThreadActivityDbRowSchema,
@@ -4706,7 +4727,36 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       ]);
 
       if (Option.isNone(threadRow)) {
-        return Option.none<OrchestrationThread>();
+        return Option.none();
+      }
+      const activityWindow =
+        options?.dropSupersededToolUpdates === true
+          ? trimSnapshotToolRawOutput(dropSupersededToolUpdates(activityRows.map(mapActivityRow)))
+          : activityRows.map(mapActivityRow);
+      // Requests can outlive the turn that raised them. Keep open cards
+      // available to the client and to the reactor that handles their answers.
+      const openUserInputRows =
+        options?.activityLimit !== undefined &&
+        options.activityLimit > 0 &&
+        threadRow.value.pendingUserInputCount > 0
+          ? yield* listOpenUserInputRows({ threadId }).pipe(
+              Effect.mapError(
+                toPersistenceSqlOrDecodeError(
+                  "ProjectionSnapshotQuery.getThreadDetailById:listOpenUserInputs:query",
+                  "ProjectionSnapshotQuery.getThreadDetailById:listOpenUserInputs:decodeRows",
+                ),
+              ),
+            )
+          : [];
+      let activities = activityWindow;
+      if (openUserInputRows.length > 0) {
+        const activityIds = new Set(activityWindow.map((activity) => activity.id));
+        activities = [
+          ...openUserInputRows
+            .map(mapActivityRow)
+            .filter((activity) => !activityIds.has(activity.id)),
+          ...activityWindow,
+        ];
       }
       const messageRows =
         options?.includeQueuedHeldMessages === true && options.messageLimit !== undefined
@@ -4754,10 +4804,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         deletedAt: null,
         messages: stampHeldMessageQueueState(messageRows.map(mapMessageRow), heldQueueStates),
         proposedPlans: proposedPlanRows.map(mapProposedPlanRow),
-        activities:
-          options?.dropSupersededToolUpdates === true
-            ? trimSnapshotToolRawOutput(dropSupersededToolUpdates(activityRows.map(mapActivityRow)))
-            : activityRows.map(mapActivityRow),
+        activities,
         checkpoints: checkpointRows.map((row) => ({
           turnId: row.turnId,
           checkpointTurnCount: row.checkpointTurnCount,
@@ -4770,19 +4817,21 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         session: Option.isSome(sessionRow) ? mapSessionRow(sessionRow.value) : null,
       };
 
-      return Option.some(
-        yield* decodeThread(thread).pipe(
+      return Option.some({
+        thread: yield* decodeThread(thread).pipe(
           Effect.mapError(
             toPersistenceDecodeError("ProjectionSnapshotQuery.getThreadDetailById:decodeThread"),
           ),
         ),
-      );
+        activityWindow,
+      });
     });
 
   const getThreadDetailById: ProjectionSnapshotQueryShape["getThreadDetailById"] = (
     threadId,
     options,
-  ) => loadThreadDetailById(threadId, options);
+  ) =>
+    loadThreadDetailById(threadId, options).pipe(Effect.map(Option.map((detail) => detail.thread)));
 
   const getThreadDetailSnapshot: ProjectionSnapshotQueryShape["getThreadDetailSnapshot"] = (
     threadId,
@@ -4795,16 +4844,17 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const thread = yield* loadThreadDetailById(threadId, {
+          const detail = yield* loadThreadDetailById(threadId, {
             messageLimit: THREAD_DETAIL_SNAPSHOT_MESSAGE_LIMIT,
             activityLimit: THREAD_DETAIL_SNAPSHOT_ACTIVITY_LIMIT,
             checkpointLimit: THREAD_DETAIL_SNAPSHOT_CHECKPOINT_LIMIT,
             dropSupersededToolUpdates: true,
             resolveHeldMessageReceipts: true,
           });
-          if (Option.isNone(thread)) {
+          if (Option.isNone(detail)) {
             return Option.none<OrchestrationThreadDetailSnapshot>();
           }
+          const { thread, activityWindow } = detail.value;
           const [{ snapshotSequence }, counts, taskRows, taskListRows, sourcePlanRow] =
             yield* Effect.all([
               getSnapshotSequence(),
@@ -4849,7 +4899,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               [
                 ...taskRows.map(mapActivityRow),
                 ...taskListRows.map(mapActivityRow),
-                ...thread.value.activities,
+                ...thread.activities,
               ].map((activity) => [activity.id, activity]),
             ).values(),
           ).sort(
@@ -4859,13 +4909,13 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               left.id.localeCompare(right.id),
           );
           // History cursors describe the contiguous transcript window, not
-          // the older task metadata pinned above; otherwise paging skips gaps.
-          const oldestMessage = thread.value.messages[0];
-          const oldestActivity = thread.value.activities[0];
+          // older tasks or pending requests; otherwise paging skips gaps.
+          const oldestMessage = thread.messages[0];
+          const oldestActivity = activityWindow[0];
           return Option.some({
             snapshotSequence,
             thread: {
-              ...thread.value,
+              ...thread,
               activities,
               ...(Option.isSome(sourcePlanRow)
                 ? {
@@ -4880,12 +4930,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               totalMessages: counts.totalMessages,
               totalActivities: counts.totalActivities,
               messageCursor:
-                counts.totalMessages > thread.value.messages.length && oldestMessage !== undefined
+                counts.totalMessages > thread.messages.length && oldestMessage !== undefined
                   ? { createdAt: oldestMessage.createdAt, messageId: oldestMessage.id }
                   : null,
               activityCursor:
-                counts.totalActivities > thread.value.activities.length &&
-                oldestActivity !== undefined
+                counts.totalActivities > activityWindow.length && oldestActivity !== undefined
                   ? { createdAt: oldestActivity.createdAt, activityId: oldestActivity.id }
                   : null,
             },

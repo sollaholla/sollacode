@@ -46,6 +46,7 @@ import { useClientSettings } from "./useSettings";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useRightPanelStore } from "../rightPanelStore";
 import { markSideChatPromoted, sideChatDisplayTitle } from "../sideChat";
+import { environmentShell } from "../state/shell";
 
 function notifyDeferredThreadAction(action: string) {
   toastManager.add({
@@ -209,12 +210,14 @@ export function useThreadActions() {
         onArchived?: () => void;
         /** Skip asking about the chat's running servers, as a bulk archive does. */
         quiet?: boolean;
+        /** A tab can have a fork receipt before the chat list includes it. */
+        knownSideChat?: boolean;
       } = {},
     ) => {
-      const resolved = resolveThreadTarget(target);
-      if (!resolved) return AsyncResult.success(undefined);
-      const { thread, threadRef } = resolved;
-      if (thread.session?.status === "running" && thread.session.activeTurnId != null) {
+      const thread = resolveThreadTarget(target)?.thread;
+      if (!thread && !opts.knownSideChat) return AsyncResult.success(undefined);
+      const threadRef = target;
+      if (thread?.session?.status === "running" && thread.session.activeTurnId != null) {
         return AsyncResult.failure(
           Cause.fail(
             new ThreadArchiveBlockedError({
@@ -244,7 +247,7 @@ export function useThreadActions() {
       // Not awaited: archiving is done, and the question waits for the person.
       if (opts.quiet !== true) void offerToStopThreadServers(threadRef);
 
-      if (shouldNavigateToDraft) {
+      if (shouldNavigateToDraft && thread) {
         const navigationResult = await settlePromise(() =>
           handleNewThreadRef.current(scopeProjectRef(thread.environmentId, thread.projectId)),
         );
@@ -332,7 +335,17 @@ export function useThreadActions() {
         const owningRef = scopeThreadRef(target.environmentId, owningParentThreadId);
         useRightPanelStore
           .getState()
-          .openSideChat(owningRef, forkedThreadId, sideChatDisplayTitle(resolved.thread.title));
+          .openSideChat(
+            owningRef,
+            forkedThreadId,
+            sideChatDisplayTitle(resolved.thread.title),
+            result.value.sequence,
+          );
+        environmentShell.expectSequence(
+          appAtomRegistry,
+          target.environmentId,
+          result.value.sequence,
+        );
         if (options.navigate === false) return result;
         const sourceNavigationResult = await settlePromise(() =>
           router.navigate({

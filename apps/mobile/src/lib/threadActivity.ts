@@ -1,4 +1,5 @@
 import { isClaudeNoResponseLine } from "@t3tools/shared/resumePrompt";
+import { isStaleUserInputFailureDetail } from "@t3tools/shared/userQuestionPrompt";
 import {
   collectWorkLogImages,
   type WorkLogImage,
@@ -1850,7 +1851,7 @@ export function derivePendingUserInputs(
     if (
       activity.kind === "provider.user-input.respond.failed" &&
       requestId &&
-      isStalePendingRequestFailureDetail(detail)
+      isStaleUserInputFailureDetail(detail)
     ) {
       openByRequestId.delete(requestId);
     }

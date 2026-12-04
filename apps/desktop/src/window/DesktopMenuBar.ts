@@ -14,6 +14,7 @@ import * as Electron from "electron";
 import * as DesktopAssets from "../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { recordWindowsDesktopShutdown } from "../app/DesktopShutdownDiagnostics.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { drawNotificationBadge, NOTIFICATION_BADGE_ICON_SIZE } from "./DesktopNotificationBadge.ts";
@@ -137,7 +138,13 @@ export const make = Effect.gen(function* () {
       { type: "separator" },
       {
         label: `Exit ${environment.displayName}`,
-        click: () => runFork(electronApp.quit),
+        click: () => {
+          recordWindowsDesktopShutdown(environment, {
+            event: "quit-requested",
+            source: "tray-menu",
+          });
+          runFork(electronApp.quit);
+        },
       },
     ]);
   };

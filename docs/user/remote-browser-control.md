@@ -62,6 +62,8 @@ Open the web app from your phone's browser the way you already do for remote acc
   A failed click leaves a red dot until your next gesture. Scrolling, pinching, or cancelling
   a touch removes the initial tap marker without sending a click. Native mobile uses the same
   feedback, and reduced-motion settings replace the pulse with a steady dot.
+- When the page opens a new foreground tab, the viewer follows it if you are still on the
+  tab that opened it. Background tabs appear in the tab strip without moving you off the page.
 - Browser-tab labels repair stray `Â` characters caused by misencoded middle dots or nonbreaking
   spaces in page titles. This applies on web, desktop, and native mobile; custom tab names stay as entered.
 - While an agent drives a tab, its blue cursor is drawn on the frame where it last pointed or

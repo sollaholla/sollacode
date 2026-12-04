@@ -1,6 +1,8 @@
 import { useLocation, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect } from "react";
 
+import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
+
 /** The screen settings was opened from: its entry in the browser's history, and its address. */
 export interface SettingsReturn {
   readonly index: number;
@@ -45,6 +47,7 @@ export function useCloseSettings(): () => void {
   return useCallback(() => {
     const step = settingsCloseStep(router.history.location.state.__TSR_index, settingsReturn);
     if (step !== null) {
+      recordWebPageLifecycleEvent("history-back-settings");
       router.history.go(step);
       return;
     }

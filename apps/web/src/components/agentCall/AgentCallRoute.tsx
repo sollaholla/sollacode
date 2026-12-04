@@ -9,6 +9,7 @@ import { endedAgentCallTitle, isAgentCallPhaseOpen } from "../../agentCall/agent
 import { useAgentCallContext } from "../../agentCall/AgentCallProvider";
 import { isPhoneAppWebView } from "../../agentCall/phoneAppBridge";
 import { useOpenAgentCallRequest } from "../../agentCall/useOpenAgentCallRequest";
+import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { AgentGlyph } from "../agents/AgentGlyph";
 import { Button } from "../ui/button";
 import { agentCallNeedsKeyHint, useAgentCallsAvailable } from "./AgentCallButton";
@@ -98,8 +99,12 @@ export function AgentCallRoute() {
   }, [agent, api, call, embedded, environmentId, onThisDevice]);
 
   const close = () => {
-    if (canGoBack) router.history.back();
-    else void navigate({ to: "/", replace: true });
+    if (canGoBack) {
+      recordWebPageLifecycleEvent("history-back-call");
+      router.history.back();
+      return;
+    }
+    void navigate({ to: "/", replace: true });
   };
 
   const name = agent?.name ?? "Your agent";

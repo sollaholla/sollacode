@@ -77,11 +77,11 @@ export class PreviewManager extends Context.Service<
       { readonly refused: false } | { readonly refused: true; readonly userControlUntil?: string },
       PreviewError
     >;
-    /** Returns lapsed person holds to their agent; returns the tabs that changed. */
-    readonly lapseUserControl: () => Effect.Effect<ReadonlyArray<string>>;
+    /** Expires idle agent control and lapsed user holds; returns the tabs that changed. */
+    readonly lapseIdleControl: () => Effect.Effect<ReadonlyArray<string>>;
     /**
      * Lets go of controlled tabs of a thread whose agents stopped working (see
-     * previewControl.releaseForStoppedAgent): only `tabIds` when given, else
+     * previewControl.releaseAgentControl): only `tabIds` when given, else
      * every one. Returns the tabs that changed.
      */
     readonly releaseAgentControl: (
@@ -485,6 +485,10 @@ export const make = Effect.gen(function* PreviewManagerMake() {
             serverEpoch,
             revision,
             snapshot,
+            ...(input.opener !== undefined &&
+            state.sessions.has(compositeKey(input.threadId, input.opener.tabId))
+              ? { opener: input.opener }
+              : {}),
           });
           return [snapshot, { sessions, revision }] as const;
         }),
@@ -686,14 +690,14 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     );
   });
 
-  const lapseUserControl: PreviewManager["Service"]["lapseUserControl"] = Effect.fn(
-    "PreviewManager.lapseUserControl",
+  const lapseIdleControl: PreviewManager["Service"]["lapseIdleControl"] = Effect.fn(
+    "PreviewManager.lapseIdleControl",
   )(function* () {
     const nowMs = Date.parse(yield* currentIsoTimestamp);
     const due = (session: PreviewSessionState) =>
-      PreviewControl.lapseUserHold(session.snapshot, nowMs, PREVIEW_IDLE_TIMEOUT_MS) !==
+      PreviewControl.lapseIdleControl(session.snapshot, nowMs, PREVIEW_IDLE_TIMEOUT_MS) !==
       session.snapshot;
-    // Runs every second: look without the lock, and take it only when a hold is due.
+    // Runs every second: look without the lock, and take it only when control is due to change.
     let anyDue = false;
     for (const session of SynchronizedRef.getUnsafe(stateRef).sessions.values()) {
       if (due(session)) {
@@ -710,7 +714,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         const changed: string[] = [];
         let revision = state.revision;
         for (const [key, session] of state.sessions) {
-          const snapshot = PreviewControl.lapseUserHold(
+          const snapshot = PreviewControl.lapseIdleControl(
             session.snapshot,
             lockedNowMs,
             PREVIEW_IDLE_TIMEOUT_MS,
@@ -745,7 +749,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         let revision = state.revision;
         for (const session of sessionsForThread(state, threadId)) {
           if (tabIds !== undefined && !tabIds.has(session.tabId)) continue;
-          const snapshot = PreviewControl.releaseForStoppedAgent(session.snapshot);
+          const snapshot = PreviewControl.releaseAgentControl(session.snapshot);
           if (snapshot === session.snapshot) continue;
           sessions.set(compositeKey(session.threadId, session.tabId), { ...session, snapshot });
           changed.push(session.tabId);
@@ -930,7 +934,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     reportStatus,
     reportActivity,
     noteAgentActivity,
-    lapseUserControl,
+    lapseIdleControl,
     releaseAgentControl,
     expireIdle,
     resize,

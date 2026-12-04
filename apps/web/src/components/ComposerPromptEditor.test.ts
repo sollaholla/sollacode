@@ -14,6 +14,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { registerComposerInlineTokenPaste } from "./composerInlineTokenPaste";
 import type { ComposerPromptEditorHandle } from "./ComposerPromptEditor";
+import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
+import { TooltipProvider } from "./ui/tooltip";
 
 class TestClipboardEvent extends Event {
   readonly clipboardData: DataTransfer;
@@ -26,6 +28,18 @@ class TestClipboardEvent extends Event {
     } as unknown as DataTransfer;
   }
 }
+
+it("renders sent feature mentions even without a host tool catalog", () => {
+  const markup = renderToStaticMarkup(
+    createElement(
+      TooltipProvider,
+      null,
+      renderSkillInlineMarkdownChildren("Create an @action in a (@sidechat).", []),
+    ),
+  );
+  expect(markup).toContain('data-solla-feature-mention="action"');
+  expect(markup).toContain('data-solla-feature-mention="sidechat"');
+});
 
 describe("registerComposerInlineTokenPaste", () => {
   afterEach(() => {
@@ -116,10 +130,12 @@ describe("registerComposerInlineTokenPaste", () => {
     expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(command);
   });
 
-  it("pastes a canonical scoped folder link as a mention", () => {
+  it.each([
+    { mention: "[sub](@scope/pkg/sub)", path: "@scope/pkg/sub", toolMention: undefined },
+    { mention: "@sidechat", path: "@sidechat", toolMention: true },
+  ])("pastes $mention as an inline chip", ({ mention, path, toolMention }) => {
     vi.stubGlobal("ClipboardEvent", TestClipboardEvent);
     const editor = createEditor();
-    const mention = "[sub](@scope/pkg/sub)";
     const plainTextFallback = vi.fn(() => true);
 
     editor.update(
@@ -130,8 +146,11 @@ describe("registerComposerInlineTokenPaste", () => {
       },
       { discrete: true },
     );
+    const createMentionNode = vi.fn(({ path }: { path: string }) =>
+      $createTextNode(`<mention:${path}>`),
+    );
     registerComposerInlineTokenPaste(editor, {
-      createMentionNode: ({ path }) => $createTextNode(`<mention:${path}>`),
+      createMentionNode,
       getExpandedAbsoluteOffsetForPoint: () => 0,
     });
     editor.registerCommand(PASTE_COMMAND, plainTextFallback, COMMAND_PRIORITY_EDITOR);
@@ -148,8 +167,9 @@ describe("registerComposerInlineTokenPaste", () => {
     expect(handled).toBe(true);
     expect(plainTextFallback).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
+    expect(createMentionNode).toHaveBeenCalledWith({ path, source: mention, toolMention });
     expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
-      "<mention:@scope/pkg/sub> ",
+      `<mention:${path}> `,
     );
   });
 });
@@ -245,12 +265,15 @@ describe("ComposerPromptEditor placeholder", () => {
           createElement(ComposerPromptEditor, { ...props, value: "" }),
         ),
       );
-      const editorStart = preview.indexOf('data-chat-composer-scroll-container="true"');
+      const editorStart = preview.indexOf("data-composer-prompt-editor=");
       expect(editorStart).toBeGreaterThan(0);
       const suggestionMarkup = preview.slice(0, editorStart);
       expect(suggestionMarkup).toContain('data-testid="composer-follow-up-suggestion"');
-      expect(suggestionMarkup).toContain('aria-label="Suggested reply"');
+      expect(suggestionMarkup).toMatch(
+        /aria-label="Suggested reply"[^>]*data-chat-composer-scroll-container="true"/,
+      );
       expect(suggestionMarkup).toContain("overflow-y-auto");
+      expect(suggestionMarkup).toContain("[scrollbar-width:none]");
       expect(preview).toContain("Suggested line 24");
       expect(preview).toContain("Use this suggestion");
 

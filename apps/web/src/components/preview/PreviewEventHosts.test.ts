@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, type PreviewEvent, PreviewTabId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -42,11 +42,19 @@ vi.mock("~/state/preview", () => ({
   previewEnvironment: { events: mocks.events, list: mocks.list },
 }));
 
-vi.mock("~/previewStateStore", () => ({
-  applyPreviewServerEvent: mocks.applyPreviewServerEvent,
-  reconcilePreviewEnvironmentSessions: mocks.reconcilePreviewEnvironmentSessions,
-}));
+vi.mock("~/previewStateStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/previewStateStore")>();
+  return {
+    ...actual,
+    applyPreviewServerEvent: mocks.applyPreviewServerEvent.mockImplementation(
+      actual.applyPreviewServerEvent,
+    ),
+    reconcilePreviewEnvironmentSessions: mocks.reconcilePreviewEnvironmentSessions,
+  };
+});
 
+import { resetPreviewStateForTests } from "~/previewStateStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import {
   applyPreviewEventForEnvironment,
   applyPreviewListForEnvironment,
@@ -57,6 +65,8 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  resetPreviewStateForTests();
+  useRightPanelStore.setState({ byThreadKey: {} });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.applyPreviewServerEvent.mockClear();
   mocks.reconcilePreviewEnvironmentSessions.mockClear();
@@ -78,32 +88,69 @@ afterEach(async () => {
 });
 
 describe("applyPreviewEventForEnvironment", () => {
-  it("routes a background event to the thread that owns the tab", () => {
-    const environmentId = EnvironmentId.make("environment-a");
-    const event = {
-      type: "opened" as const,
-      threadId: "thread-background",
+  const threadRef = {
+    environmentId: EnvironmentId.make("environment-a"),
+    threadId: ThreadId.make("thread-background"),
+  };
+  const event = {
+    type: "opened" as const,
+    threadId: threadRef.threadId,
+    tabId: PreviewTabId.make("tab_a"),
+    createdAt: "2026-08-27T12:00:00.000Z",
+    serverEpoch: "server-a",
+    revision: 1,
+    snapshot: {
+      threadId: threadRef.threadId,
       tabId: "tab_a",
-      createdAt: "2026-08-27T12:00:00.000Z",
-      serverEpoch: "server-a",
-      revision: 1,
-      snapshot: {
-        threadId: "thread-background",
-        tabId: "tab_a",
-        navStatus: { _tag: "Idle" as const },
-        canGoBack: false,
-        canGoForward: false,
-        updatedAt: "2026-08-27T12:00:00.000Z",
-      },
-    };
+      navStatus: { _tag: "Idle" as const },
+      canGoBack: false,
+      canGoForward: false,
+      updatedAt: "2026-08-27T12:00:00.000Z",
+    },
+  } satisfies PreviewEvent;
 
-    applyPreviewEventForEnvironment(environmentId, event);
+  it("routes a background event to the thread that owns the tab", () => {
+    applyPreviewEventForEnvironment(threadRef.environmentId, event);
 
-    expect(mocks.applyPreviewServerEvent).toHaveBeenCalledWith(
-      { environmentId, threadId: "thread-background" },
-      event,
-    );
+    expect(mocks.applyPreviewServerEvent).toHaveBeenCalledWith(threadRef, event);
   });
+
+  it("follows a foreground tab once when the viewer is on its opener", () => {
+    const store = useRightPanelStore.getState();
+    store.openBrowser(threadRef, "opener");
+    const opened = { ...event, opener: { tabId: PreviewTabId.make("opener"), foreground: true } };
+    const activeSurfaceId = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef)
+        .activeSurfaceId;
+    applyPreviewEventForEnvironment(threadRef.environmentId, opened);
+    expect(activeSurfaceId()).toBe("browser:tab_a");
+
+    store.activateSurface(threadRef, "browser:opener");
+    applyPreviewEventForEnvironment(threadRef.environmentId, opened);
+    expect(activeSurfaceId()).toBe("browser:opener");
+  });
+
+  it.each([
+    { selected: "opener", foreground: false, isOpen: true },
+    { selected: "other", foreground: true, isOpen: true },
+    { selected: "opener", foreground: true, isOpen: false },
+  ])(
+    "keeps the viewer's selection when $selected is selected and foreground is $foreground",
+    ({ selected, foreground, isOpen }) => {
+      const store = useRightPanelStore.getState();
+      store.openBrowser(threadRef, selected);
+      store.setOpen(threadRef, isOpen);
+
+      applyPreviewEventForEnvironment(threadRef.environmentId, {
+        ...event,
+        opener: { tabId: PreviewTabId.make("opener"), foreground },
+      });
+
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
+      ).toMatchObject({ isOpen, activeSurfaceId: `browser:${selected}` });
+    },
+  );
 });
 
 describe("applyPreviewListForEnvironment", () => {

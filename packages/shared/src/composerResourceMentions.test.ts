@@ -1,6 +1,5 @@
 import {
   ThreadArtifactId,
-  ThreadArtifactKey,
   ThreadId,
   type PreviewSessionSnapshot,
   type ThreadArtifactSummary,
@@ -17,7 +16,7 @@ const artifact: ThreadArtifactSummary = {
   artifact: {
     artifactId: ThreadArtifactId.make("artifact-1"),
     threadId,
-    key: ThreadArtifactKey.make("release-notes"),
+    key: "release-notes",
     title: "Release [notes]",
     kind: "markdown",
     description: null,

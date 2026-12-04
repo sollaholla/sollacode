@@ -1827,6 +1827,28 @@ describe("MessagesTimeline mounted scroll ownership", () => {
     expect(onLoadOlderHistory).not.toHaveBeenCalled();
   });
 
+  it("loads one earlier page after touch momentum settles near the top", async () => {
+    const onLoadOlderHistory = vi.fn();
+    await renderTimeline(buildProps({ hasOlderHistory: true, onLoadOlderHistory }));
+    await flushAnimationFrames();
+    const scroller = listHarness.scroller!;
+    listHarness.state.scroll = scroller.scrollTop = 700;
+    act(() => listProps().onTouchStart?.({ touches: [{ clientY: 150 }] }));
+    act(() => listProps().onTouchMove?.({ touches: [{ clientY: 220 }] }));
+    listHarness.state.isAtEnd = false;
+    for (const offset of [590, 400, 30, 0]) {
+      listHarness.state.scroll = scroller.scrollTop = offset;
+      act(() => listProps().onScroll?.());
+    }
+    expect(onLoadOlderHistory).not.toHaveBeenCalled();
+    act(() => listProps().onTouchEnd?.());
+    await act(async () => vi.advanceTimersByTimeAsync(TIMELINE_MOMENTUM_SETTLE_MS + 1));
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+    act(() => listProps().onScroll?.());
+    await flushAnimationFrames();
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+  });
+
   it("applies the saved offset before capturing a visible message on reopen", async () => {
     const props = buildProps({
       followEnd: false,

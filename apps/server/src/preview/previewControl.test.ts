@@ -6,9 +6,10 @@ import {
   claimForAgent,
   controlDisplayChanged,
   isHeldByUser,
+  lapseIdleControl,
   lapseUserHold,
   notePageInput,
-  releaseForStoppedAgent,
+  releaseAgentControl,
   requestControl,
 } from "./previewControl.ts";
 
@@ -103,10 +104,19 @@ describe("explicit preview tab control", () => {
     expect(given.userControlUntil).toBeUndefined();
   });
 
+  it("gives an explicitly returned tab a fresh control window", () => {
+    const driven = claimForAgent(tab(), T0, true, "driving-chat").snapshot;
+    const held = requestControl(driven, T0 + 1_000, "user");
+    const handedBackAt = T0 + 2 * WINDOW;
+    const returned = requestControl(held, handedBackAt, "agent");
+    expect(lapseIdleControl(returned, handedBackAt + WINDOW - 1, WINDOW)).toBe(returned);
+    expect(lapseIdleControl(returned, handedBackAt + WINDOW, WINDOW).controller).toBeUndefined();
+  });
+
   it("keeps the person's hold while the agent is waiting on them in the page", () => {
     const user = requestControl(claimForAgent(tab(), T0, true).snapshot, T0, "user");
     const waiting = { ...user, attentionRequired: true };
-    expect(lapseUserHold(waiting, T0 + 60_000, WINDOW)).toBe(waiting);
+    expect(lapseIdleControl(waiting, T0 + WINDOW + 60_000, WINDOW)).toBe(waiting);
     // And agents stay off it past the 30 seconds, until it is given back.
     expect(claimForAgent(waiting, T0 + 60_000, true)).toMatchObject({
       refused: true,
@@ -121,7 +131,7 @@ describe("explicit preview tab control", () => {
     const driven = claimForAgent(tab(), T0, true).snapshot;
     const held = requestControl(driven, T0, "user");
     for (const before of [driven, held, { ...held, attentionRequired: true }]) {
-      const after = releaseForStoppedAgent(before);
+      const after = releaseAgentControl(before);
       expect(after.controller).toBeUndefined();
       expect(after.userControlUntil).toBeUndefined();
       // Uncovered and not held, so no lapse hands it back to the agent later.
@@ -129,9 +139,9 @@ describe("explicit preview tab control", () => {
       expect(lapseUserHold(after, T0 + 60_000, WINDOW)).toBe(after);
     }
     const untouched = tab();
-    expect(releaseForStoppedAgent(untouched)).toBe(untouched);
+    expect(releaseAgentControl(untouched)).toBe(untouched);
     // An agent that comes back claims it as usual.
-    expect(claimForAgent(releaseForStoppedAgent(held), T0 + 2_000, true).snapshot.controller).toBe(
+    expect(claimForAgent(releaseAgentControl(held), T0 + 2_000, true).snapshot.controller).toBe(
       "agent",
     );
   });
@@ -158,8 +168,8 @@ describe("explicit preview tab control", () => {
     expect(
       claimForAgent(tab(), T0, false, "side-chat").snapshot.controllerThreadId,
     ).toBeUndefined();
-    expect(releaseForStoppedAgent(bySide).controllerThreadId).toBeUndefined();
-    expect(releaseForStoppedAgent(bySide).agentControlStartedAt).toBeUndefined();
+    expect(releaseAgentControl(bySide).controllerThreadId).toBeUndefined();
+    expect(releaseAgentControl(bySide).agentControlStartedAt).toBeUndefined();
   });
 
   it("never lets an unreadable hold time pin the tab", () => {

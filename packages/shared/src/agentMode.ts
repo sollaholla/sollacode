@@ -400,6 +400,16 @@ const PROVIDER_AUTHENTICATION_FAILURE_SIGNATURES = [
  */
 const PROVIDER_AUTHENTICATION_FAILURE_MAX_CHARS = 300;
 
+export const ANTIGRAVITY_QUOTA_WARNINGS = [
+  "Individual quota reached. Please upgrade your subscription to increase your limits.",
+  "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.",
+] as const;
+
+function isAntigravityQuotaWarning(text: string): boolean {
+  const notice = text.replace(/^⚠️?\s*/u, "").toLowerCase();
+  return ANTIGRAVITY_QUOTA_WARNINGS.some((warning) => notice.startsWith(warning.toLowerCase()));
+}
+
 const AGENT_LOOP_FATAL_SIGNATURES = [
   ...PROVIDER_AUTHENTICATION_FAILURE_SIGNATURES,
   /\bcredits? balance is too low\b/i,
@@ -437,7 +447,12 @@ export function isProviderAuthenticationFailure(text: string): boolean {
 export function classifyAgentLoopReplyFailure(text: string): AgentLoopReplyFailure | null {
   const trimmed = text.trim();
   if (trimmed.length === 0 || trimmed.length > AGENT_LOOP_BLOCKING_MAX_CHARS) return null;
-  if (AGENT_LOOP_FATAL_SIGNATURES.some((pattern) => pattern.test(trimmed))) return "fatal";
+  if (
+    isAntigravityQuotaWarning(trimmed) ||
+    AGENT_LOOP_FATAL_SIGNATURES.some((pattern) => pattern.test(trimmed))
+  ) {
+    return "fatal";
+  }
   if (AGENT_LOOP_TRANSIENT_SIGNATURES.some((pattern) => pattern.test(trimmed))) return "transient";
   return null;
 }
@@ -517,7 +532,10 @@ const PROVIDER_TERMINAL_REFUSAL_MAX_CHARS = 400;
 export function isTerminalProviderRefusal(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0 || trimmed.length > PROVIDER_TERMINAL_REFUSAL_MAX_CHARS) return false;
-  return PROVIDER_TERMINAL_REFUSAL_SIGNATURES.some((pattern) => pattern.test(trimmed));
+  return (
+    isAntigravityQuotaWarning(trimmed) ||
+    PROVIDER_TERMINAL_REFUSAL_SIGNATURES.some((pattern) => pattern.test(trimmed))
+  );
 }
 
 /**

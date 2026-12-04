@@ -7,6 +7,7 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
+import type { SollaFeatureMentionItem } from "@t3tools/shared/sollaFeatureMentions";
 import type { SollaToolMentionItem } from "@t3tools/shared/sollaToolMentions";
 import type { ComposerReference } from "@t3tools/shared/composerReferences";
 import {
@@ -15,6 +16,7 @@ import {
   MessageCircleIcon,
   ServerIcon,
   WrenchIcon,
+  SparklesIcon,
   BoxIcon,
   GlobeIcon,
 } from "lucide-react";
@@ -43,6 +45,7 @@ import {
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
 export type ComposerCommandItem =
+  | SollaFeatureMentionItem
   | SollaToolMentionItem
   | ComposerResourceMentionItem
   | {
@@ -144,6 +147,7 @@ const MENTION_GROUP_LABELS = {
   environment: "Environments",
   path: "Files",
   "solla-tool": "Solla tools",
+  "solla-feature": "Solla features",
   artifact: "Artifacts",
   tab: "Browser tabs",
 } as const;
@@ -161,6 +165,7 @@ function groupMentionItems(items: ComposerCommandItem[]): ComposerCommandGroup[]
       item.type === "project" ||
       item.type === "environment" ||
       item.type === "solla-tool" ||
+      item.type === "solla-feature" ||
       item.type === "artifact" ||
       item.type === "tab"
         ? item.type
@@ -345,6 +350,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
     props.item.type === "project" ||
     props.item.type === "environment" ||
     props.item.type === "solla-tool" ||
+    props.item.type === "solla-feature" ||
     props.item.type === "artifact" ||
     props.item.type === "tab";
 
@@ -386,6 +392,9 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/80">
           <SkillGlyph className="size-3.5" />
         </span>
+      ) : null}
+      {props.item.type === "solla-feature" ? (
+        <SparklesIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />
       ) : null}
       {props.item.type === "solla-tool" ? (
         <WrenchIcon className="size-4 shrink-0 text-muted-foreground/80" aria-hidden />

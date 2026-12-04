@@ -1252,20 +1252,15 @@ describe("transfer by voice", () => {
 });
 
 describe("people on the call", () => {
-  const editorEntry: AgentCallRosterEntry = {
-    name: "Copy editor",
-    threadId: ThreadId.make("thread-5"),
-    vmAgentId: VmAgentId.make("agent-5"),
-  };
-
   it("teaches the voice who it can transfer to or add once the roster arrives", async () => {
-    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, notesEntry];
     await goLive();
     const taught = mocks.session.instruct.mock.calls.map(([text]) => text);
     // One append each, the phrases before the names.
-    expect(taught).toHaveLength(4);
+    expect(taught).toHaveLength(5);
     expect(taught[0]).toContain("'Transferring you to <Name>.'");
-    expect(taught.at(-1)).toBe("Your call list: Gregg, Copy editor.");
+    expect(taught).toContain("Your transfer list: Gregg.");
+    expect(taught.at(-1)).toBe("Your call list: Gregg, Release notes.");
   });
 
   it("teaches nothing when there is no one to name, or the host can't say", async () => {
@@ -1275,36 +1270,36 @@ describe("people on the call", () => {
   });
 
   it("adds and removes whoever the voice names, and tells the voice once who joined or left", async () => {
-    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, notesEntry];
     await goLive();
     // Past teaching the roster (see above).
     mocks.session.instruct.mockClear();
 
-    await voiceSays("Okay, adding copy editor to the call.");
+    await voiceSays("Okay, adding release notes to the call.");
     expect(mocks.addCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-5" },
+      input: { callId: "call-1", threadId: "thread-3" },
     });
     expect(mocks.session.instruct).not.toHaveBeenCalled();
-    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
     expect(mocks.session.instruct).toHaveBeenCalledOnce();
-    expect(mocks.session.instruct.mock.calls[0]![0]).toMatch(/^Copy editor joined the call\./u);
+    expect(mocks.session.instruct.mock.calls[0]![0]).toMatch(/^Release notes joined the call\./u);
     // The same snapshot again says nothing new.
-    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
     expect(mocks.session.instruct).toHaveBeenCalledOnce();
 
-    await voiceSays("Removing Copy editor from the call.");
+    await voiceSays("Removing Release notes from the call.");
     expect(mocks.removeCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-5" },
+      input: { callId: "call-1", threadId: "thread-3" },
     });
     hostReports([{ ...activeCall, participants: [] }]);
-    expect(mocks.session.instruct).toHaveBeenLastCalledWith("Copy editor left the call.");
+    expect(mocks.session.instruct).toHaveBeenLastCalledWith("Release notes left the call.");
     expect(mocks.session.instruct).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing when the voice only sounds like it is adding someone", async () => {
-    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, notesEntry];
     await goLive();
     mocks.session.instruct.mockClear();
     await voiceSays("Gregg says the fetch fails, so he's adding a timeout to the call.");
@@ -1320,7 +1315,7 @@ describe("people on the call", () => {
       threadId: ThreadId.make("thread-4"),
       vmAgentId: VmAgentId.make("agent-4"),
     };
-    mocks.roster.entries = [greggEntry, editorEntry, notesEntry, nova];
+    mocks.roster.entries = [greggEntry, notesEntry, nova];
     await goLive();
     mocks.session.instruct.mockClear();
     const added = () =>
@@ -1328,15 +1323,15 @@ describe("people on the call", () => {
         ([request]) => (request as { input: { threadId: string } }).input.threadId,
       );
 
-    await voiceSays("Sure. Adding Gregg to the call. Adding the copy editor to the call.");
-    expect(added()).toEqual(["thread-2", "thread-5"]);
+    await voiceSays("Sure. Adding Gregg to the call. Adding the release notes chat to the call.");
+    expect(added()).toEqual(["thread-2", "thread-3"]);
     await voiceSays("Adding Gregg and Nova Bright to the call.");
-    expect(added()).toEqual(["thread-2", "thread-5", "thread-2", "thread-4"]);
+    expect(added()).toEqual(["thread-2", "thread-3", "thread-2", "thread-4"]);
     expect(mocks.session.instruct).not.toHaveBeenCalled();
 
     // A name nobody on the list has: shown, and the voice is told to put it
     // right, even when someone else in the same phrase was added.
-    await voiceSays("Okay, adding Copy editor and Morgan to the call.");
+    await voiceSays("Okay, adding Release notes and Morgan to the call.");
     expect(added()).toHaveLength(5);
     expect(callScreenText()).toContain("No one called Morgan is on the call list.");
     expect(mocks.session.instruct).toHaveBeenCalledWith(
@@ -1359,7 +1354,7 @@ describe("people on the call", () => {
   });
 
   it("lists who else is on the call, takes them off, and adds from the roster", async () => {
-    mocks.roster.entries = [greggEntry, editorEntry, notesEntry];
+    mocks.roster.entries = [greggEntry, notesEntry];
     await goLive();
     hostReports([{ ...activeCall, participants: [participantFor(greggEntry)] }]);
     expect(container.querySelector('[aria-label="Also on the call"]')?.textContent).toContain(
@@ -1375,7 +1370,7 @@ describe("people on the call", () => {
     });
 
     await act(async () => {
-      button("Add an agent to the call").click();
+      button("Add someone to the call").click();
     });
     const offered = await vi.waitFor(() => {
       const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -1383,13 +1378,13 @@ describe("people on the call", () => {
       return items;
     });
     // Gregg is already on the call.
-    expect(offered.map((item) => item.textContent)).toEqual(["Copy editor"]);
+    expect(offered.map((item) => item.textContent)).toEqual(["Release notes"]);
     await act(async () => {
       offered[0]!.click();
     });
     expect(mocks.addCallParticipant).toHaveBeenCalledWith({
       environmentId: "host-1",
-      input: { callId: "call-1", threadId: "thread-5" },
+      input: { callId: "call-1", threadId: "thread-3" },
     });
   });
 
@@ -1398,11 +1393,10 @@ describe("people on the call", () => {
     await goLive();
     hostReports([{ ...activeCall, participants: [participantFor(greggEntry)] }]);
     await act(async () => {
-      button("Add an agent to the call").click();
+      button("Add someone to the call").click();
     });
     await vi.waitFor(() => {
-      if (!document.body.textContent?.includes("No other agents to add"))
-        throw new Error("Not shown");
+      if (!document.body.textContent?.includes("No one else to add")) throw new Error("Not shown");
     });
 
     const full = ["a", "b", "c", "d"].map((id) => ({
@@ -1411,13 +1405,13 @@ describe("people on the call", () => {
       vmAgentId: null,
     }));
     hostReports([{ ...activeCall, participants: full }]);
-    const add = button("Add an agent to the call");
+    const add = button("Add someone to the call");
     expect(add.disabled || add.hasAttribute("data-disabled")).toBe(true);
   });
 
   it("shows +N on the minimised call", async () => {
     await goLive();
-    hostReports([{ ...activeCall, participants: [participantFor(editorEntry)] }]);
+    hostReports([{ ...activeCall, participants: [participantFor(notesEntry)] }]);
     await act(async () => {
       button("Minimise call").click();
     });

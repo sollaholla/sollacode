@@ -12,7 +12,6 @@ import {
   selectSecondaryRightPanelSurface,
   selectThreadRightPanelState,
   selectVisibleRightPanelSurfaces,
-  SIDE_CHAT_SPAWN_CONFIRMATION_GRACE_MS,
   type RightPanelSurface,
   useRightPanelStore,
 } from "./rightPanelStore";
@@ -23,7 +22,6 @@ const refB = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-B"))
 beforeEach(() => {
   useRightPanelStore.setState({
     byThreadKey: {},
-    pendingSideChatSpawnsByThreadKey: {},
     openedEmptyThisSession: {},
   });
 });
@@ -680,7 +678,7 @@ describe("rightPanelStore", () => {
       .reconcileSideChatSurfaces(
         refA,
         [{ threadId: "side-2", title: "Check scroll anchoring" }],
-        Date.now() + SIDE_CHAT_SPAWN_CONFIRMATION_GRACE_MS + 1,
+        10,
       );
 
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
@@ -697,13 +695,16 @@ describe("rightPanelStore", () => {
     });
   });
 
-  it("keeps a freshly spawned side chat through reconcile until the server confirms it", () => {
-    const spawnedAt = Date.now();
-    useRightPanelStore.getState().openSideChat(refA, "side-1", "Investigate auth");
-
-    // Server shell projection has not caught up yet: reconcile within the
-    // grace window must not drop (or deactivate) the just-spawned surface.
-    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], spawnedAt + 5);
+  it("keeps a fork selected until the live chat list reaches its receipt", () => {
+    useRightPanelStore.getState().openSideChat(refA, "side-1", "Investigate auth", 30);
+    // Restore the persisted tab into a new panel, with the list still behind.
+    useRightPanelStore.setState(
+      migratePersistedRightPanelState(
+        JSON.parse(JSON.stringify({ byThreadKey: useRightPanelStore.getState().byThreadKey })),
+      ),
+    );
+    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], 29);
+    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], null);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
       isOpen: true,
       activeSurfaceId: "side-chat:side-1",
@@ -713,38 +714,30 @@ describe("rightPanelStore", () => {
           kind: "side-chat",
           resourceId: "side-1",
           title: "Investigate auth",
+          forkSequence: 30,
         },
       ],
     });
 
-    // Once the server confirms the child, the pending marker is cleared and a
-    // later authoritative removal is honored immediately.
     useRightPanelStore
       .getState()
-      .reconcileSideChatSurfaces(
-        refA,
-        [{ threadId: "side-1", title: "Investigate auth" }],
-        spawnedAt + 10,
-      );
-    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], spawnedAt + 15);
+      .reconcileSideChatSurfaces(refA, [{ threadId: "side-1", title: "Investigate auth" }], 30);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces[0],
+    ).not.toHaveProperty("forkSequence");
+    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], null);
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).activeSurfaceId,
+    ).toBe("side-chat:side-1");
+    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], 31);
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
     ).toEqual([]);
   });
 
-  it("drops an unconfirmed side chat after the spawn grace window expires", () => {
-    useRightPanelStore.getState().openSideChat(refA, "side-1", "Investigate auth");
-    // Read the clock after the spawn, never before. openSideChat stamps its own
-    // Date.now() and expiry is `now - spawnedAt > GRACE`, so stamping first made
-    // this pass only when both calls landed in the same millisecond; a loaded CI
-    // runner ticking 1ms between them failed the release preflight. The sibling
-    // "keeps a freshly spawned side chat" case stamps early on purpose — there an
-    // early stamp only shortens the elapsed window, which is the safe direction.
-    const spawnedAt = Date.now();
-
-    useRightPanelStore
-      .getState()
-      .reconcileSideChatSurfaces(refA, [], spawnedAt + SIDE_CHAT_SPAWN_CONFIRMATION_GRACE_MS + 1);
+  it("removes a fork archived before the live chat list first shows it", () => {
+    useRightPanelStore.getState().openSideChat(refA, "side-1", "Investigate auth", 30);
+    useRightPanelStore.getState().reconcileSideChatSurfaces(refA, [], 32);
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
     ).toEqual([]);
@@ -837,7 +830,7 @@ describe("rightPanelStore", () => {
   it("keeps side-chat titles server-synced without shadowing customTitle overrides", () => {
     useRightPanelStore
       .getState()
-      .reconcileSideChatSurfaces(refA, [{ threadId: "side-1", title: "Original Tab" }]);
+      .reconcileSideChatSurfaces(refA, [{ threadId: "side-1", title: "Original Tab" }], 1);
     useRightPanelStore.getState().renameSurface(refA, "side-chat:side-1", "  Renamed Tab  ");
     const renamed = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)
       .surfaces[0];
@@ -847,7 +840,7 @@ describe("rightPanelStore", () => {
     // A remote rename arriving from the server replaces the tab title cleanly.
     useRightPanelStore
       .getState()
-      .reconcileSideChatSurfaces(refA, [{ threadId: "side-1", title: "Remote Synced Title" }]);
+      .reconcileSideChatSurfaces(refA, [{ threadId: "side-1", title: "Remote Synced Title" }], 2);
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces[0],
     ).toMatchObject({ kind: "side-chat", title: "Remote Synced Title" });

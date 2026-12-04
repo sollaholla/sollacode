@@ -11,4 +11,6 @@ Click the bolt on a Mac, or right-click the tray icon on Windows, for:
 
 Closing the window only puts it away. Chats, terminals, and browser tabs keep running. On a Mac the bolt or the Dock icon brings the window back. On Windows, click the tray icon or open Solla Code again. Windows may tuck a new icon behind the **^** arrow beside the clock, and you can drag it out to keep it in view.
 
+Closing a browser sign-in popup also keeps Solla Code and its remote connections running.
+
 To really quit, choose **Exit Solla Code**, or press Cmd+Q on a Mac.

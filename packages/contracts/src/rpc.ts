@@ -420,6 +420,8 @@ export const WS_METHODS = {
 
   // Shell methods
   shellOpenInEditor: "shell.openInEditor",
+  shellInspectExecutable: "shell.inspectExecutable",
+  shellRunExecutable: "shell.runExecutable",
 
   // Filesystem methods
   filesystemBrowse: "filesystem.browse",
@@ -1139,6 +1141,36 @@ export const WsProjectsDeleteEntryRpc = Rpc.make(WS_METHODS.projectsDeleteEntry,
 export const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: LaunchEditorInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
+});
+
+export const ExecutableInspection = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("ordinary") }),
+  Schema.Struct({ kind: Schema.Literal("unavailable"), fileName: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("runnable"),
+    fileName: Schema.String,
+    confirmationId: Schema.String,
+  }),
+]);
+export type ExecutableInspection = typeof ExecutableInspection.Type;
+
+export class RunExecutableError extends Schema.TaggedErrorClass<RunExecutableError>()(
+  "RunExecutableError",
+  { message: Schema.String },
+) {}
+
+export const WsShellInspectExecutableRpc = Rpc.make(WS_METHODS.shellInspectExecutable, {
+  payload: Schema.Struct({ path: Schema.String.check(Schema.isMaxLength(4096)) }),
+  success: ExecutableInspection,
+  error: EnvironmentAuthorizationError,
+});
+
+export const WsShellRunExecutableRpc = Rpc.make(WS_METHODS.shellRunExecutable, {
+  payload: Schema.Struct({
+    confirmationId: Schema.String.check(Schema.isMaxLength(64)),
+    fileName: Schema.String.check(Schema.isMaxLength(1024)),
+  }),
+  error: Schema.Union([RunExecutableError, EnvironmentAuthorizationError]),
 });
 
 export const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
@@ -2325,6 +2357,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsRenameEntryRpc,
   WsProjectsDeleteEntryRpc,
   WsShellOpenInEditorRpc,
+  WsShellInspectExecutableRpc,
+  WsShellRunExecutableRpc,
   WsFilesystemBrowseRpc,
   WsFilesystemPathsExistRpc,
   WsAssetsCreateUrlRpc,

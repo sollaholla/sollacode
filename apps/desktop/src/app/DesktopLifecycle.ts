@@ -12,6 +12,7 @@ import * as Electron from "electron";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
+import { recordWindowsDesktopShutdown } from "./DesktopShutdownDiagnostics.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -214,6 +215,10 @@ export const make = DesktopLifecycle.of({
     yield* logLifecycleInfo("desktop relaunch requested", { reason });
     yield* Effect.gen(function* () {
       yield* Effect.yieldNow;
+      recordWindowsDesktopShutdown(environment, {
+        event: "quit-requested",
+        source: "settings-relaunch",
+      });
       yield* Ref.set(state.quitting, true);
       if (!environment.isDevelopment) {
         // Register the replacement before teardown starts. Electron launches it
@@ -271,6 +276,25 @@ export const make = DesktopLifecycle.of({
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     let quitAllowed = false;
     let windowCloseQuitRequested = false;
+    const isWindows = environment.platform === "win32";
+    if (isWindows) {
+      recordWindowsDesktopShutdown(environment, { event: "startup" });
+      // The Effect scope can finish during the backend drain, before Electron
+      // exits. Keep this listener until the process exits.
+      process.once("exit", (exitCode) => {
+        recordWindowsDesktopShutdown(environment, { event: "process-exit", exitCode });
+      });
+      yield* addScopedListener(
+        process,
+        "uncaughtExceptionMonitor",
+        (_error: Error, origin: NodeJS.UncaughtExceptionOrigin) => {
+          recordWindowsDesktopShutdown(environment, { event: "uncaught-exception", origin });
+        },
+      );
+      yield* electronApp.on("will-quit", () => {
+        recordWindowsDesktopShutdown(environment, { event: "will-quit" });
+      });
+    }
     yield* electronTheme.onUpdated(() => {
       runDetached(
         "theme-updated",
@@ -278,11 +302,13 @@ export const make = DesktopLifecycle.of({
       );
     });
     yield* electronApp.on("before-quit", (event: Electron.Event) => {
+      if (!quitAllowed) recordWindowsDesktopShutdown(environment, { event: "before-quit" });
       handleBeforeQuit(
         event,
         runDetached,
         () => quitAllowed,
         () => {
+          recordWindowsDesktopShutdown(environment, { event: "shutdown-handler-settled" });
           quitAllowed = true;
         },
       );
@@ -290,14 +316,48 @@ export const make = DesktopLifecycle.of({
     yield* electronApp.on(
       "browser-window-created",
       (_event: Electron.Event, window: Electron.BrowserWindow) => {
+        if (isWindows) {
+          window.on("query-session-end", ({ reasons }) => {
+            recordWindowsDesktopShutdown(environment, {
+              event: "query-session-end",
+              windowId: window.id,
+              reasons,
+            });
+          });
+          window.on("session-end", ({ reasons }) => {
+            recordWindowsDesktopShutdown(environment, {
+              event: "session-end",
+              windowId: window.id,
+              reasons,
+            });
+          });
+        }
         window.on("close", (closeEvent) => {
-          if (
-            shouldHideWindowOnClose({
+          const windowIsMain = electronWindow.isMainWindowId(window.id);
+          const windowIsAuxiliary = electronWindow.isAuxiliaryWindowId(window.id);
+          const hide = shouldHideWindowOnClose({
+            platform: environment.platform,
+            quitAllowed,
+            windowIsMain,
+          });
+          const intercept =
+            !hide &&
+            shouldInterceptWindowCloseForQuit({
               platform: environment.platform,
               quitAllowed,
-              windowIsMain: electronWindow.isMainWindowId(window.id),
-            })
-          ) {
+              quitAlreadyRequested: windowCloseQuitRequested,
+              windowIsMain,
+            });
+          if (isWindows) {
+            recordWindowsDesktopShutdown(environment, {
+              event: "window-close",
+              windowId: window.id,
+              parentWindowId: window.getParentWindow()?.id ?? null,
+              role: windowIsMain ? "main" : windowIsAuxiliary ? "auxiliary" : "other",
+              action: hide ? "hide" : intercept ? "quit" : "allow",
+            });
+          }
+          if (hide) {
             closeEvent.preventDefault();
             // A full-screen window hides to a black Space unless it leaves first.
             if (window.isFullScreen()) {
@@ -308,13 +368,6 @@ export const make = DesktopLifecycle.of({
             }
             return;
           }
-          const windowIsAuxiliary = electronWindow.isAuxiliaryWindowId(window.id);
-          const intercept = shouldInterceptWindowCloseForQuit({
-            platform: environment.platform,
-            quitAllowed,
-            quitAlreadyRequested: windowCloseQuitRequested,
-            windowIsAuxiliary,
-          });
           // Which window closed, and what that meant, is the whole story when
           // the app exits seconds after starting - and it is invisible in the
           // trace, because quitting from here opens no span of its own.
@@ -331,6 +384,10 @@ export const make = DesktopLifecycle.of({
           }
           closeEvent.preventDefault();
           windowCloseQuitRequested = true;
+          recordWindowsDesktopShutdown(environment, {
+            event: "quit-requested",
+            source: "main-window-close",
+          });
           runDetached("window-close-quit", electronApp.quit);
         });
       },
@@ -340,12 +397,18 @@ export const make = DesktopLifecycle.of({
     yield* electronApp.on(
       "second-instance",
       (_event: Electron.Event, argv: ReadonlyArray<string>) => {
-        runDetached(
-          "second-instance",
-          argv.includes(QUIT_RUNNING_APP_ARGUMENT)
-            ? electronApp.quit
-            : desktopWindow.activate.pipe(Effect.withSpan("desktop.lifecycle.secondInstance")),
-        );
+        if (argv.includes(QUIT_RUNNING_APP_ARGUMENT)) {
+          recordWindowsDesktopShutdown(environment, {
+            event: "quit-requested",
+            source: "second-instance-quit-command",
+          });
+          runDetached("second-instance", electronApp.quit);
+        } else {
+          runDetached(
+            "second-instance",
+            desktopWindow.activate.pipe(Effect.withSpan("desktop.lifecycle.secondInstance")),
+          );
+        }
       },
     );
     yield* electronApp.on("activate", () => {
@@ -362,6 +425,10 @@ export const make = DesktopLifecycle.of({
           const state = yield* DesktopState.DesktopState;
           yield* logLifecycleInfo("all windows closed");
           if (environment.platform !== "darwin" && !(yield* Ref.get(state.quitting))) {
+            recordWindowsDesktopShutdown(environment, {
+              event: "quit-requested",
+              source: "all-windows-closed",
+            });
             yield* app.quit;
           }
         }).pipe(Effect.withSpan("desktop.lifecycle.windowAllClosed")),

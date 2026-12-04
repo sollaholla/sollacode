@@ -105,6 +105,26 @@ it.layer(managerTestLayer)("PreviewManager", (it) => {
     }),
   );
 
+  it.effect("broadcasts a foreground opener only for a tab in the same thread", () =>
+    Effect.gen(function* () {
+      const threadId = freshThreadId();
+      const manager = yield* PreviewManager.PreviewManager;
+      const collector = yield* collectEvents;
+      const source = yield* manager.open({ threadId });
+      const opener = { tabId: source.tabId, foreground: true };
+      const child = yield* manager.open({ threadId, url: "https://example.com/next", opener });
+      const unrelated = yield* manager.open({ threadId: freshThreadId(), opener });
+
+      const events = yield* collector.drain;
+      expect(events.find((event) => event.tabId === child.tabId)).toMatchObject({
+        type: "opened",
+        opener,
+      });
+      expect(events.find((event) => event.tabId === unrelated.tabId)).not.toHaveProperty("opener");
+      expect(child).not.toHaveProperty("opener");
+    }),
+  );
+
   it.effect("preserves simulator metadata across open and list", () =>
     Effect.gen(function* () {
       const threadId = freshThreadId();

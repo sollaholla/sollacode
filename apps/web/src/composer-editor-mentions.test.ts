@@ -7,6 +7,14 @@ import {
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 
 describe("splitPromptIntoComposerSegments", () => {
+  it("preserves feature references as inline chips and leaves the separator editable", () => {
+    expect(splitPromptIntoComposerSegments("Use @sidechat to investigate")).toEqual([
+      { type: "text", text: "Use " },
+      { type: "mention", path: "@sidechat", source: "@sidechat", toolMention: true },
+      { type: "text", text: " to investigate" },
+    ]);
+  });
+
   it("splits mention tokens followed by whitespace into mention segments", () => {
     expect(splitPromptIntoComposerSegments("Inspect @AGENTS.md please")).toEqual([
       { type: "text", text: "Inspect " },

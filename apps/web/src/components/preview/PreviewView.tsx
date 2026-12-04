@@ -188,27 +188,38 @@ export function PreviewView({
   );
   // Matches the branch below that shows the desktop's tab through RemoteBrowserFrame.
   const remoteFrameShown = Boolean(
-    runtimeTabId && snapshot && !showEmptyState && !locallyHosted && tabId,
+    runtimeTabId && snapshot && !showEmptyState && !isUnreachable && !locallyHosted && tabId,
   );
   const controlChipState = previewControlChipState({
     view: tabControl.view,
     driver: controller,
     covered: coverShown,
   });
+  const controlOwner =
+    controlChipState?.kind === "agent" && snapshot?.controllerThreadId ? (
+      <PreviewControlOwner
+        browserThread={threadRef}
+        controllingThreadId={snapshot.controllerThreadId}
+        startedAt={snapshot.agentControlStartedAt}
+      />
+    ) : null;
   const controlChip =
     controlChipState === null ? null : (
       <PreviewControlChip
         state={controlChipState}
         onGiveBack={tabControl.giveBack}
-        owner={
-          controlChipState.kind === "agent" && snapshot?.controllerThreadId ? (
-            <PreviewControlOwner
-              browserThread={threadRef}
-              controllingThreadId={snapshot.controllerThreadId}
-              startedAt={snapshot.agentControlStartedAt}
-            />
-          ) : null
-        }
+        owner={controlOwner}
+      />
+    );
+  const unavailableControls =
+    controlChipState === null ? null : (
+      <PreviewControlChip
+        key={tabId}
+        state={controlChipState}
+        placement="bar"
+        onTakeOver={tabControl.takeOver}
+        onGiveBack={tabControl.giveBack}
+        owner={controlOwner}
       />
     );
   const controlCover = coverShown ? (
@@ -1103,7 +1114,7 @@ export function PreviewView({
               audible={visible && !isUnreachable}
               className="absolute inset-0 h-full w-full"
             />
-          ) : tabId ? (
+          ) : tabId && !isUnreachable ? (
             // Non-Electron clients (phone Safari over Tailscale, plain
             // browsers) have no local guest to present; show the desktop
             // host's rendered tab and forward touches to it instead.
@@ -1119,6 +1130,7 @@ export function PreviewView({
                   {controlChip}
                 </>
               }
+              unavailableControls={unavailableControls}
               visible={visible && !isUnreachable}
               className="absolute inset-0 h-full w-full"
               onOpenInNewTab={(url) => void handleOpenRemoteInNewTab(url)}
@@ -1154,7 +1166,7 @@ export function PreviewView({
             controller={controller === "waiting-for-user" ? "none" : controller}
           />
         ) : null}
-        {!remoteFrameShown ? (
+        {!remoteFrameShown && !showEmptyState && !isUnreachable ? (
           <>
             {controlCover}
             {controlChip}
@@ -1228,6 +1240,7 @@ export function PreviewView({
           </div>
         ) : null}
       </div>
+      {showEmptyState || isUnreachable ? unavailableControls : null}
       {diagnosticsOpen && canUseDiagnostics ? (
         <PreviewDiagnosticsDrawer
           pageUrl={url}

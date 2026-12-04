@@ -1,7 +1,7 @@
 import * as TestClock from "effect/testing/TestClock";
 import { it } from "@effect/vitest";
 import { expect, describe } from "vite-plus/test";
-import { Effect, Layer, PubSub } from "effect";
+import { Effect, Layer, PubSub, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import {
   ThreadId,
@@ -15,6 +15,7 @@ import { PreviewSessionStore } from "../persistence/Services/PreviewSessions.ts"
 import { ProjectionThreadRepositoryLive } from "../persistence/Layers/ProjectionThreads.ts";
 import { ProjectionThreadRepository } from "../persistence/Services/ProjectionThreads.ts";
 import * as Manager from "./Manager.ts";
+import { findOrphanedCredentialRequests } from "./CredentialRequests.ts";
 import { makeSweep, protectedPreviewTabIds, layer as expiryLayer } from "./Expiry.ts";
 
 const persistence = Layer.mergeAll(PreviewSessionStoreLive, ProjectionThreadRepositoryLive).pipe(
@@ -23,6 +24,7 @@ const persistence = Layer.mergeAll(PreviewSessionStoreLive, ProjectionThreadRepo
 const testLayer = Manager.layer.pipe(Layer.provideMerge(persistence));
 const none = new Set<string>();
 const threadId = ThreadId.make("expiry-thread");
+const encodeFixture = Schema.encodeSync(Schema.UnknownFromJsonString);
 
 const insertThread = (id: string, parent: string | null = null, pendingApprovalCount = 0) =>
   Effect.gen(function* () {
@@ -53,6 +55,53 @@ const insertThread = (id: string, parent: string | null = null, pendingApprovalC
       deletedAt: null,
     });
   });
+
+it.effect("only clears open sign-in requests whose preview tab is gone", () =>
+  Effect.gen(function* () {
+    const manager = yield* Manager.PreviewManager;
+    const sql = yield* SqlClient.SqlClient;
+    const side = "preview-side-chat";
+    yield* insertThread(threadId);
+    yield* insertThread(side, threadId);
+    yield* sql`UPDATE projection_threads SET pending_user_input_count = 4 WHERE thread_id = ${side}`;
+    const target = yield* manager.open({ threadId, url: "https://login.example.test" });
+    const unrelated = yield* manager.open({ threadId, url: "https://other.example.test" });
+    for (const [id, credentialRequest] of [
+      ["linked", { origin: "https://login.example.test", tabId: target.tabId }],
+      ["legacy", { origin: "https://login.example.test" }],
+      ["manual", { origin: null }],
+      ["answered", { origin: "https://login.example.test", tabId: target.tabId }],
+    ] as const) {
+      yield* sql`INSERT INTO projection_thread_activities
+        (activity_id, thread_id, tone, kind, summary, payload_json, created_at)
+        VALUES (${id}, ${side}, 'approval', 'user-input.requested', 'Sign-in needed',
+          ${encodeFixture({ requestId: id, credentialRequest })},
+          '2026-09-22T00:00:00.000Z')`;
+    }
+    yield* sql`INSERT INTO projection_thread_activities
+      (activity_id, thread_id, tone, kind, summary, payload_json, created_at)
+      VALUES ('resolved', ${side}, 'info', 'user-input.resolved', 'Answered',
+        '{"requestId":"answered"}', '2026-09-22T01:00:00.000Z')`;
+    expect(yield* findOrphanedCredentialRequests()).toEqual([]);
+
+    yield* manager.close({ threadId, tabId: target.tabId });
+    expect(
+      yield* findOrphanedCredentialRequests({
+        kind: "closed",
+        threadId,
+        tabId: target.tabId,
+      }),
+    ).toEqual([{ threadId: side, requestId: "linked" }]);
+    yield* manager.close({ threadId, tabId: unrelated.tabId });
+    expect(
+      yield* findOrphanedCredentialRequests({
+        kind: "closed",
+        threadId,
+        tabId: unrelated.tabId,
+      }),
+    ).toEqual([{ threadId: side, requestId: "legacy" }]);
+  }).pipe(Effect.provide(testLayer)),
+);
 
 it.effect("closes at 30 minutes, persists removal, and emits ordered close events", () =>
   Effect.gen(function* () {
@@ -371,17 +420,68 @@ describe("explicit tab control and expiry", () => {
       });
       yield* TestClock.adjust("30 seconds");
       // The agent last acted 30.5 minutes ago: no hand-back, no cover.
-      expect(yield* manager.lapseUserControl()).toEqual([tab.tabId]);
+      expect(yield* manager.lapseIdleControl()).toEqual([tab.tabId]);
       const [lapsed] = (yield* manager.list({ threadId: controlThread })).sessions;
       expect(lapsed?.controller).toBe("user");
       expect(lapsed?.userControlUntil).toBeUndefined();
-      expect(yield* manager.lapseUserControl()).toEqual([]);
+      expect(yield* manager.lapseIdleControl()).toEqual([]);
       // Expiry counts from the person's last input, 30 minutes on.
       yield* TestClock.adjust("29 minutes");
       expect(yield* manager.expireIdle(none)).toEqual([]);
       yield* TestClock.adjust("30 seconds");
       expect(yield* manager.expireIdle(none)).toEqual([tab.tabId]);
     }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "releases only the agent cover when its renewed control expires on a protected tab",
+    () =>
+      Effect.gen(function* () {
+        const manager = yield* Manager.PreviewManager;
+        const tab = yield* manager.open({ threadId: controlThread, url: "https://example.test" });
+        const target = { threadId: controlThread, tabId: tab.tabId };
+        const claim = { ...target, take: true, agentThreadId: "driving-chat" };
+        yield* manager.noteAgentActivity(claim);
+        yield* TestClock.adjust("25 minutes");
+        yield* manager.noteAgentActivity(claim);
+        yield* TestClock.adjust("5 minutes");
+        expect(yield* manager.lapseIdleControl()).toEqual([]);
+        yield* manager.reportActivity({ ...target, interacted: false, attentionRequired: true });
+
+        yield* TestClock.adjust("24 minutes");
+        yield* TestClock.adjust("59 seconds");
+        expect(yield* manager.lapseIdleControl()).toEqual([]);
+        const [before] = (yield* manager.list({ threadId: controlThread })).sessions;
+        expect(before?.controller).toBe("agent");
+
+        const events = yield* manager.subscribeEvents;
+        yield* Layer.build(expiryLayer);
+        yield* TestClock.adjust("1 second");
+        const [after] = (yield* manager.list({ threadId: controlThread })).sessions;
+        expect(after).toMatchObject({
+          tabId: tab.tabId,
+          navStatus: tab.navStatus,
+          attentionRequired: true,
+          lastActivityAt: before?.lastActivityAt,
+        });
+        expect(after?.controller).toBeUndefined();
+        expect(after?.controllerThreadId).toBeUndefined();
+        expect(after?.agentControlStartedAt).toBeUndefined();
+        expect(yield* PubSub.takeUpTo(events, 10)).toMatchObject([
+          { type: "navigated", snapshot: after },
+        ]);
+        expect(yield* manager.lapseIdleControl()).toEqual([]);
+        expect(yield* manager.expireIdle(none)).toEqual([]);
+
+        yield* manager.noteAgentActivity({ ...claim, take: false });
+        expect(
+          (yield* manager.list({ threadId: controlThread })).sessions[0]?.controller,
+        ).toBeUndefined();
+        yield* manager.noteAgentActivity(claim);
+        expect((yield* manager.list({ threadId: controlThread })).sessions[0]?.controller).toBe(
+          "agent",
+        );
+      }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("an agent tab nobody touches closes on the ordinary schedule", () =>
@@ -392,7 +492,7 @@ describe("explicit tab control and expiry", () => {
       // Status-style observation and the control tick do not keep it alive.
       for (let minute = 0; minute < 29; minute++) {
         yield* TestClock.adjust("1 minute");
-        yield* manager.lapseUserControl();
+        yield* manager.lapseIdleControl();
       }
       expect(yield* manager.expireIdle(none)).toEqual([]);
       yield* TestClock.adjust("1 minute");

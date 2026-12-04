@@ -94,6 +94,7 @@ import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { recordWindowsDesktopShutdown } from "../app/DesktopShutdownDiagnostics.ts";
 import {
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
   PREVIEW_USER_INPUT_CHANNEL,
@@ -1169,6 +1170,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   pictureInPicturePreloadPath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const browserSession = yield* BrowserSession.BrowserSession;
   const passkeyVault = yield* BrowserPasskeyVault.BrowserPasskeyVault;
   const hostPlatform = yield* HostProcessPlatform;
@@ -3358,7 +3360,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           webContentsId: session.webContents.id,
         },
         () => {
-          if (!session.window.isDestroyed()) session.window.close();
+          if (session.window.isDestroyed()) return;
+          recordWindowsDesktopShutdown(environment, {
+            event: "preview-popup-close-requested",
+            windowId: session.window.id,
+            source: "tab-cleanup",
+          });
+          session.window.close();
         },
       ).pipe(Effect.ignore);
     }
@@ -3382,7 +3390,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       yield* attempt(
         { operation: "closeOrphanedPopupWindow", tabId, webContentsId: popupWebContents.id },
         () => {
-          if (!window.isDestroyed()) window.close();
+          if (window.isDestroyed()) return;
+          recordWindowsDesktopShutdown(environment, {
+            event: "preview-popup-close-requested",
+            windowId: window.id,
+            source: "orphan-cleanup",
+          });
+          window.close();
         },
       ).pipe(Effect.ignore);
       return;
@@ -4823,7 +4837,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           // sessions in the renderer. Never navigate the source tab as a
           // fallback: that makes target=_blank indistinguishable from a normal
           // link and destroys the page the user intentionally kept open.
-          runFork(emitNewTabRequest({ sourceTabId: tabId, url }));
+          runFork(
+            emitNewTabRequest({
+              sourceTabId: tabId,
+              url,
+              ...(disposition === "background-tab" ? { background: true } : {}),
+            }),
+          );
           return { action: "deny" };
         });
         wc.on("before-input-event", beforeInput);

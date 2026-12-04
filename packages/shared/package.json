@@ -307,6 +307,10 @@
       "types": "./src/userMessagePresentation.ts",
       "import": "./src/userMessagePresentation.ts"
     },
+    "./sollaFeatureMentions": {
+      "types": "./src/sollaFeatureMentions.ts",
+      "import": "./src/sollaFeatureMentions.ts"
+    },
     "./sollaToolMentions": {
       "types": "./src/sollaToolMentions.ts",
       "import": "./src/sollaToolMentions.ts"

@@ -12,8 +12,15 @@ the page, a pill shows the controlling chat's avatar, name, and how long it has 
 Select it to open that chat while its agent keeps using the browser. The take-over hint sits next
 to it, above the controls bar when you view the browser remotely.
 
+When the page is unavailable or waiting for a remote picture, a blue control bar shows who has
+the tab. Use **Take over** in that bar. Error details and reload controls stay clear of it.
+
 Download prompts, sign-in prompts and human-verification cards stay above the cover and remain
 usable.
+
+Agent control expires after 30 minutes without agent activity on that tab, even if the chat is
+still working elsewhere. The cover goes away. The tab follows its normal idle-close and approval
+rules, and a new agent page action can take control again.
 
 ## Taking over
 

@@ -211,6 +211,7 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
     cause: Cause.Cause<EnvironmentRpcStreamFailure<TTag>>,
   ) => Effect.Effect<void, never, never>;
   readonly retryExpectedFailureAfter?: Duration.Input;
+  readonly onEnd?: Effect.Effect<void>;
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
 }
 
@@ -261,7 +262,7 @@ export function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
                         method: tag,
                         input,
                       });
-                      return method(input).pipe(
+                      const subscription = method(input).pipe(
                         Stream.ensuring(completeObservation),
                         Stream.catchCause((cause) => {
                           const hasOnlyExpectedFailures =
@@ -310,6 +311,9 @@ export function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
                           return Stream.failCause(cause);
                         }),
                       );
+                      return options?.onEnd === undefined
+                        ? subscription
+                        : subscription.pipe(Stream.onEnd(options.onEnd));
                     }),
                   ),
                 );

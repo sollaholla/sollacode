@@ -41,6 +41,7 @@ export type CredentialRequest = {
       /** Read from the tab by the server, never supplied by the agent. */
       readonly origin: string;
       readonly mode: CredentialRequestMode;
+      readonly tabId?: string;
     }
   | {
       /** A request inferred from prose has no verified destination. */
@@ -92,8 +93,9 @@ export function credentialRequestSiteName(origin: string): string {
 export function credentialRequestFingerprint(input: {
   readonly origin: string;
   readonly mode: CredentialRequestMode;
+  readonly tabId?: string;
 }): string {
-  return `credential\n${input.origin}\n${input.mode}`;
+  return `credential\n${input.origin}\n${input.mode}\n${input.tabId ?? ""}`;
 }
 
 /** The request on a `user-input.requested` payload, or null if it is not one. */
@@ -101,7 +103,7 @@ export function parseCredentialRequest(payload: unknown): CredentialRequest | nu
   if (typeof payload !== "object" || payload === null) return null;
   const request = (payload as Record<string, unknown>).credentialRequest;
   if (typeof request !== "object" || request === null) return null;
-  const { origin, mode, reason, usernameHint } = request as Record<string, unknown>;
+  const { origin, mode, reason, usernameHint, tabId } = request as Record<string, unknown>;
   if (typeof reason !== "string") return null;
   if (mode === "manual") return origin === null ? { origin, mode, reason } : null;
   if (typeof origin !== "string") return null;
@@ -118,6 +120,7 @@ export function parseCredentialRequest(payload: unknown): CredentialRequest | nu
     origin,
     mode,
     reason,
+    ...(typeof tabId === "string" && tabId.length > 0 ? { tabId } : {}),
     ...(typeof usernameHint === "string" && usernameHint.length > 0 ? { usernameHint } : {}),
   };
 }

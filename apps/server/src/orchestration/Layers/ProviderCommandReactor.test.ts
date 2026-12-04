@@ -15913,11 +15913,15 @@ describe("ProviderCommandReactor", () => {
       }),
     );
 
+    const answerMessageId = "user-input-response:async-question:call_1";
     await waitFor(async () => {
       const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
-      return thread?.messages.some((message) => message.text.includes("Which one?\nBeta")) === true;
+      return thread?.messages.some((message) => message.id === answerMessageId) === true;
     });
     const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+    expect(thread?.messages.find((message) => message.id === answerMessageId)?.text).toContain(
+      "> Question:\n> Which one?\n\nBeta",
+    );
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
     expect(
       thread?.activities.some(

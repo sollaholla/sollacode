@@ -161,9 +161,15 @@ export function PreviewAgentControlCover(props: { readonly onTakeOver: () => voi
 export function PreviewTakeOverConfirm(props: {
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
+  readonly inline?: boolean;
 }) {
   return (
-    <div className="absolute inset-0 flex cursor-default items-center justify-center bg-background/45 px-4">
+    <div
+      className={cn(
+        "flex cursor-default items-center justify-center",
+        props.inline ? "px-2" : "absolute inset-0 bg-background/45 px-4",
+      )}
+    >
       <div
         role="alertdialog"
         aria-label={PREVIEW_TAKE_OVER_CONFIRM_TITLE}
@@ -239,13 +245,33 @@ export function PreviewControlChip(props: {
   readonly state: PreviewControlChipState;
   readonly onGiveBack: () => void;
   readonly owner?: ReactNode;
+  readonly placement?: "page" | "bar";
+  readonly onTakeOver?: () => void;
 }) {
   const { state } = props;
+  const inBar = props.placement === "bar";
+  const [confirming, setConfirming] = useState(false);
   return (
     <div
       data-preview-control-chip={state.kind}
-      className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3"
+      data-preview-control-placement={inBar ? "bar" : "page"}
+      className={cn(
+        inBar
+          ? "flex shrink-0 flex-col items-center gap-2 border-t bg-background px-3 py-2"
+          : "pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3",
+        inBar && state.kind === "agent" && "border-t-2 border-blue-400",
+      )}
     >
+      {confirming && state.kind === "agent" && props.onTakeOver ? (
+        <PreviewTakeOverConfirm
+          inline
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false);
+            props.onTakeOver?.();
+          }}
+        />
+      ) : null}
       <div
         className={cn(
           "flex max-w-full flex-wrap items-center justify-center rounded-full border text-xs font-medium shadow-sm backdrop-blur",
@@ -254,13 +280,25 @@ export function PreviewControlChip(props: {
           // being blocked, "the agent is stopped, waiting on you".
           state.kind === "waiting"
             ? "border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-300"
-            : "border-border/70 bg-background/95 text-foreground",
+            : inBar && state.kind === "agent"
+              ? "border-blue-400/65 bg-blue-500/10 text-foreground"
+              : "border-border/70 bg-background/95 text-foreground",
         )}
       >
         {state.kind === "agent" ? (
           <>
             {props.owner ?? <span className="px-1 py-0.5">{PREVIEW_AGENT_CONTROL_LABEL}</span>}
-            {state.canTakeOver ? (
+            {props.onTakeOver ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="pointer-events-auto shrink-0 rounded-full"
+                aria-expanded={confirming}
+                onClick={() => setConfirming((current) => !current)}
+              >
+                {PREVIEW_TAKE_OVER_CONFIRM_ACTION}
+              </Button>
+            ) : state.canTakeOver ? (
               <span className="inline-flex shrink-0 items-center whitespace-nowrap pr-1">
                 <span className="px-1.5 text-muted-foreground" aria-hidden>
                   ·

@@ -56,9 +56,15 @@ import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, resolveAsset, type ResolvedAsset } from "./assets/AssetAccess.ts";
 import { getLinkPreview, getLinkPreviewImage } from "./linkPreview.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
-import { decodeFileViewPath, FILE_VIEW_ROUTE_PREFIX } from "@t3tools/shared/fileView";
+import {
+  decodeFileViewPath,
+  FILE_VIEW_ROUTE_PREFIX,
+  FILE_VIEW_TEXT_MAX_BYTES,
+} from "@t3tools/shared/fileView";
+import { isExecutablePreviewFile } from "./process/executableFile.ts";
 import {
   FILE_VIEW_PAGE_HEADERS,
+  FILE_VIEW_TEXT_CONTENT_TYPE,
   fileViewContentDisposition,
   fileViewContentType,
   fileViewResponseHeaders,
@@ -1020,6 +1026,7 @@ export const assetRouteLayer = HttpRouter.add(
             request,
             targetPath: asset.path,
             size: Number(info.size),
+            mode: info.mode,
             allowCrossOrigin: true,
           });
     }
@@ -1236,13 +1243,14 @@ const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(functio
   );
 });
 
-const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input: {
+export const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly targetPath: string;
   readonly size: number;
+  readonly mode: number;
   readonly allowCrossOrigin?: boolean;
 }) {
-  const { request, targetPath, size } = input;
+  const { request, targetPath, size, mode } = input;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const head = yield* Effect.scoped(
@@ -1258,18 +1266,71 @@ const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* (input:
     return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
   }
   const fileName = path.basename(targetPath);
+  const executableResponse = () =>
+    HttpServerResponse.text(
+      "Open this executable from its chat in Solla Code to review and run it.",
+      {
+        status: 415,
+        headers: FILE_VIEW_PAGE_HEADERS,
+      },
+    );
+  if (isExecutablePreviewFile(fileName, head, mode)) return executableResponse();
   const contentType = fileViewContentType({
     fileName,
     mimeType: Mime.getType(targetPath),
     looksBinary: head.includes(0),
   });
-  const baseHeaders = {
-    ...fileViewResponseHeaders(contentType, {
-      ...(input.allowCrossOrigin ? { allowCrossOrigin: true } : {}),
-    }),
-    "Accept-Ranges": "bytes",
+  const headers = {
+    ...fileViewResponseHeaders(contentType, input),
     "Content-Disposition": fileViewContentDisposition(fileName),
   };
+  if (contentType === FILE_VIEW_TEXT_CONTENT_TYPE) {
+    const tooLarge = () =>
+      HttpServerResponse.text("This file is too large to open as text (1 MiB limit).", {
+        status: 413,
+        headers: FILE_VIEW_PAGE_HEADERS,
+      });
+    if (size > FILE_VIEW_TEXT_MAX_BYTES) return tooLarge();
+    // Cap the actual read as well, in case a writer grows the file after stat.
+    const bytes = yield* Effect.scoped(
+      Effect.flatMap(fileSystem.open(targetPath, { flag: "r" }), (file) =>
+        file.readAlloc(FILE_VIEW_TEXT_MAX_BYTES + 1),
+      ),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (bytes === null)
+      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+    const body = Option.getOrElse(bytes, () => new Uint8Array(0));
+    if (body.byteLength > FILE_VIEW_TEXT_MAX_BYTES) return tooLarge();
+    if (isExecutablePreviewFile(fileName, body, mode)) return executableResponse();
+    if (body.includes(0)) {
+      return HttpServerResponse.text("This file cannot be opened as text.", {
+        status: 415,
+        headers: FILE_VIEW_PAGE_HEADERS,
+      });
+    }
+    const textHeaders = { ...headers, "Accept-Ranges": "bytes" };
+    const range = resolveByteRange(request.headers.range, body.byteLength);
+    if (range === "unsatisfiable") {
+      return HttpServerResponse.text("Range Not Satisfiable", {
+        status: 416,
+        headers: { ...textHeaders, "Content-Range": `bytes */${body.byteLength}` },
+      });
+    }
+    return range
+      ? HttpServerResponse.uint8Array(
+          body.subarray(range.offset, range.offset + range.bytesToRead),
+          {
+            status: 206,
+            contentType,
+            headers: {
+              ...textHeaders,
+              "Content-Range": `bytes ${range.offset}-${range.offset + range.bytesToRead - 1}/${body.byteLength}`,
+            },
+          },
+        )
+      : HttpServerResponse.uint8Array(body, { contentType, headers: textHeaders });
+  }
+  const baseHeaders = { ...headers, "Accept-Ranges": "bytes" };
   const range = Number.isSafeInteger(size) ? resolveByteRange(request.headers.range, size) : null;
   if (range === "unsatisfiable") {
     return HttpServerResponse.text("Range Not Satisfiable", {
@@ -1416,7 +1477,12 @@ export const fileViewRouteLayer = HttpRouter.add(
       });
     }
 
-    return yield* fileViewFileResponse({ request, targetPath, size: Number(info.size) });
+    return yield* fileViewFileResponse({
+      request,
+      targetPath,
+      size: Number(info.size),
+      mode: info.mode,
+    });
   }).pipe(
     Effect.catchTags({
       EnvironmentAuthInvalidError: () =>

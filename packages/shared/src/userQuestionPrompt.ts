@@ -7,6 +7,20 @@ import type { UserInputQuestion } from "@t3tools/contracts";
 export const USER_QUESTION_REQUEST_ID_PREFIX = "user-question:";
 export const USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX = "user-question-response:";
 
+export const STALE_USER_INPUT_FAILURE_DETAILS = [
+  "stale pending user-input request",
+  "unknown pending user-input request",
+  "unknown pending user input request",
+  "unknown pending codex user input request",
+  "no active provider session is bound",
+] as const;
+
+export function isStaleUserInputFailureDetail(detail: unknown): boolean {
+  if (typeof detail !== "string") return false;
+  const normalized = detail.toLowerCase();
+  return STALE_USER_INPUT_FAILURE_DETAILS.some((phrase) => normalized.includes(phrase));
+}
+
 export function isUserQuestionRequestId(requestId: string): boolean {
   return requestId.startsWith(USER_QUESTION_REQUEST_ID_PREFIX);
 }

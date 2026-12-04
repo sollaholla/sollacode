@@ -14,6 +14,11 @@
  * with {@link decodeFileViewPath}.
  */
 export const FILE_VIEW_ROUTE_PREFIX = "/api/view";
+export const FILE_VIEW_TEXT_MAX_BYTES = 1024 * 1024;
+
+export function hasExecutableFileName(path: string): boolean {
+  return /\.(?:exe|com|app|bat|cmd)[\\/]*$/iu.test(path);
+}
 
 const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
 

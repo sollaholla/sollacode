@@ -65,6 +65,7 @@ describe("extractResponseApprovalPrompt", () => {
     ["Waiting on your call.", "Waiting on your call."],
     ["Still waiting on you, unchanged:", "Still waiting on you, unchanged:"],
     ["I’m still waiting on your call.", "I’m still waiting on your call."],
+    ["It’s waiting for you to pick a time.", "It’s waiting for you to pick a time."],
     ["**Waiting for your approval:** Review the changes.", "Review the changes."],
     ["## Awaiting your decision", "Awaiting your decision"],
     ["- Standing by for your go-ahead", "Standing by for your go-ahead"],
@@ -91,6 +92,21 @@ describe("extractResponseApprovalPrompt", () => {
       question: "Waiting on your call before I publish it.",
       context,
     });
+  });
+
+  it("captures a delegated agent waiting for a go/no-go in the same sentence", () => {
+    const context =
+      "The agent asked whether the package is ready. I told it to hold, and it's waiting for your go/no-go.";
+    expect(extractResponseApprovalPrompt(context)).toEqual({
+      kind: "waiting-on-you",
+      question: "it's waiting for your go/no-go.",
+      context,
+    });
+    expect(
+      extractResponseApprovalPrompt(
+        "I restarted the task, and it's waiting for your build to finish.",
+      ),
+    ).toBeNull();
   });
 
   it.each(["still waiting on your approval for that fix", "still waiting on you"])(
@@ -252,6 +268,22 @@ describe("extractResponseApprovalPrompt", () => {
       expect(extractResponseApprovalPrompt(nonPrompt)).toBeNull();
       expect(hasResponseWaitingOnPerson(nonPrompt)).toBe(false);
     }
+  });
+
+  it("nudges for a Your call heading and keeps the choices below it", () => {
+    const reply = [
+      "The build passed.",
+      "",
+      "**Your call: two demo checks (changing them would change the approved look)**",
+      "",
+      "- **Flight:** tune the tutorial threshold.",
+      "- **Texture:** regenerate the terrain colors.",
+    ].join("\n");
+    const prompt = extractResponseApprovalPrompt(reply);
+    expect(prompt?.kind).toBe("waiting-on-you");
+    expect(prompt?.context).toContain("**Texture:** regenerate the terrain colors.");
+    expect(prompt && isLiveResponseApprovalPrompt(prompt)).toBe(true);
+    expect(extractResponseApprovalPrompt("Your call with the team is at noon.")).toBeNull();
   });
 
   it("ignores Waiting on you when it is quoted, code, polite closing, or negated", () => {

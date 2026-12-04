@@ -7,6 +7,7 @@ import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { useEffect, useRef } from "react";
 
 import { applyPreviewServerEvent, reconcilePreviewEnvironmentSessions } from "~/previewStateStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironments } from "~/state/environments";
 import { previewEnvironment } from "~/state/preview";
 
@@ -14,7 +15,15 @@ export function applyPreviewEventForEnvironment(
   environmentId: EnvironmentId,
   event: PreviewEvent,
 ): void {
-  applyPreviewServerEvent(scopeThreadRef(environmentId, ThreadId.make(event.threadId)), event);
+  const threadRef = scopeThreadRef(environmentId, ThreadId.make(event.threadId));
+  const applied = applyPreviewServerEvent(threadRef, event);
+  if (!applied || event.type !== "opened" || !event.opener?.foreground) return;
+
+  const store = useRightPanelStore.getState();
+  const panel = selectThreadRightPanelState(store.byThreadKey, threadRef);
+  if (panel.isOpen && panel.activeSurfaceId === `browser:${event.opener.tabId}`) {
+    store.openBrowser(threadRef, event.tabId);
+  }
 }
 
 export function applyPreviewListForEnvironment(

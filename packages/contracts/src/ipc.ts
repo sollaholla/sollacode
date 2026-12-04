@@ -674,6 +674,7 @@ export interface DesktopPreviewTabState {
 export interface DesktopPreviewNewTabRequest {
   readonly sourceTabId: string;
   readonly url: string;
+  readonly background?: true;
 }
 
 /**

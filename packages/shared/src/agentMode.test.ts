@@ -366,6 +366,11 @@ describe("shouldAgentContinueAfterReply", () => {
         "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 64h58m45s.",
       ),
     ).toBe(false);
+    expect(
+      shouldAgentContinueAfterReply(
+        "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h8m5s.",
+      ),
+    ).toBe(false);
   });
 
   it("stops when the token is wrapped or trailed by a short postscript", () => {
@@ -441,6 +446,11 @@ describe("isTerminalProviderRefusal", () => {
     expect(
       isTerminalProviderRefusal(
         "Antigravity was rejected by Google with RESOURCE_EXHAUSTED (429). Check the account quota or switch accounts before retrying.",
+      ),
+    ).toBe(true);
+    expect(
+      isTerminalProviderRefusal(
+        "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h8m5s.",
       ),
     ).toBe(true);
     expect(isTerminalProviderRefusal("HTTP 429: retry in one second")).toBe(false);

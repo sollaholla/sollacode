@@ -152,7 +152,7 @@ function splitPromptTextIntoComposerSegments(text: string): ComposerPromptSegmen
         type: "mention",
         path: match.value,
         source: match.source,
-        ...(match.toolMention ? { toolMention: true } : {}),
+        ...(match.toolMention || match.featureMention ? { toolMention: true } : {}),
         ...(match.reference ? { reference: match.reference, label: match.label ?? "" } : {}),
       });
     } else {

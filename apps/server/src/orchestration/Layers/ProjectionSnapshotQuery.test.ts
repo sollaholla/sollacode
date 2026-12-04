@@ -47,6 +47,70 @@ const projectionSnapshotLayer = it.layer(
 );
 
 projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
+  it.effect("keeps unresolved input answerable beyond the activity history window", () =>
+    Effect.gen(function* () {
+      const query = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("input-window-thread");
+      yield* sql`INSERT INTO projection_projects (
+        project_id, title, workspace_root, scripts_json, created_at, updated_at
+      ) VALUES ('input-window-project', 'Input', '/tmp/input', '[]',
+        '2026-09-15T20:00:00.000Z', '2026-09-15T20:00:00.000Z')`;
+      yield* sql`INSERT INTO projection_threads (
+        thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+        created_at, updated_at, pending_user_input_count
+      ) VALUES (${threadId}, 'input-window-project', 'Input',
+        '{"instanceId":"codex","model":"gpt-5-codex"}', 'full-access', 'agent',
+        '2026-09-15T20:00:00.000Z', '2026-09-15T20:00:00.000Z', 2)`;
+      for (const [id, kind, requestId, detail] of [
+        ["01", "user-input.requested", "signin", null],
+        ["02", "user-input.requested", "resolved", null],
+        ["03", "user-input.resolved", "resolved", null],
+        ["04", "user-input.requested", "stale", null],
+        [
+          "05",
+          "provider.user-input.respond.failed",
+          "stale",
+          "No active provider session is bound",
+        ],
+        ["06", "user-input.requested", "retryable", null],
+        ["07", "provider.user-input.respond.failed", "retryable", "Timed out"],
+      ] as const) {
+        yield* sql`INSERT INTO projection_thread_activities (
+          activity_id, thread_id, tone, kind, summary, payload_json, created_at
+        ) VALUES (${`input-window-${id}`}, ${threadId}, 'info', ${kind}, 'Input',
+          ${encodeUnknownJson({ requestId, detail })}, ${`2026-09-15T20:00:${id}.000Z`})`;
+      }
+      yield* sql`WITH RECURSIVE numbers(value) AS (
+        SELECT 1 UNION ALL SELECT value + 1 FROM numbers WHERE value < 205
+      ) INSERT INTO projection_thread_activities (
+        activity_id, thread_id, tone, kind, summary, payload_json, sequence, created_at
+      ) SELECT printf('input-window-noise-%04d', value), ${threadId}, 'info',
+        'runtime.note', 'Activity', '{}', value, '2026-09-15T20:01:00.000Z' FROM numbers`;
+
+      const snapshot = yield* query.getThreadDetailSnapshot(threadId);
+      assert.isTrue(Option.isSome(snapshot));
+      if (Option.isSome(snapshot)) {
+        assert.deepEqual(
+          snapshot.value.thread.activities
+            .filter((activity) => activity.kind === "user-input.requested")
+            .map((activity) => activity.id),
+          ["input-window-01", "input-window-06"],
+        );
+        assert.equal(snapshot.value.history?.activityCursor?.activityId, "input-window-noise-0006");
+      }
+
+      const forReply = yield* query.getThreadDetailById(threadId, { activityLimit: 1 });
+      assert.isTrue(Option.isSome(forReply));
+      if (Option.isSome(forReply)) {
+        assert.deepEqual(
+          forReply.value.activities.map((activity) => activity.id),
+          ["input-window-01", "input-window-06", "input-window-noise-0205"],
+        );
+      }
+    }),
+  );
+
   it.effect("keeps task lifecycles outside the activity window without skipping history", () =>
     Effect.gen(function* () {
       const query = yield* ProjectionSnapshotQuery;

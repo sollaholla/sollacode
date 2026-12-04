@@ -145,6 +145,10 @@ import {
   parseStandaloneComposerSlashCommand,
 } from "../composer-logic";
 import { projectActionRequestMessage, parseActionSlashCommand } from "../projectActionRequest";
+import {
+  parseSideChatSlashCommand,
+  sideChatRequestMessage,
+} from "@t3tools/shared/sollaFeatureMentions";
 import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import { useProjectActionReadyNotice } from "./useProjectActionReadyNotice";
 import { shouldTranscribeStoppedRecording } from "../pushToTalkTranscription";
@@ -452,6 +456,7 @@ import {
   readEnvironmentSupportsSideChats,
 } from "../state/entities";
 import { environmentShell } from "../state/shell";
+import { scopeThreadShell } from "@t3tools/client-runtime/state/models";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { ComposerAgentCall } from "./agentCall/ComposerAgentCall";
 import { retainBackgroundScope } from "../lib/backgroundActivityReporter";
@@ -2011,18 +2016,27 @@ function ChatViewContent(props: ChatViewContentProps) {
     () => new Set(),
   );
   const [promotingSideChatThreadId, setPromotingSideChatThreadId] = useState<string | null>(null);
+  const activeEnvironmentShell = useEnvironmentQuery(
+    activeThreadRef ? environmentShell.stateAtom(activeThreadRef.environmentId) : null,
+  );
+  const sideChatShellSnapshot =
+    activeEnvironmentShell.data?.snapshot._tag === "Some"
+      ? activeEnvironmentShell.data.snapshot.value
+      : null;
+  const sideChatShellThreads = sideChatShellSnapshot?.threads;
   const sideChatChildShells = useMemo(
     () =>
-      activeThreadRef
-        ? allThreadShells.filter(
-            (thread) =>
-              thread.environmentId === activeThreadRef.environmentId &&
-              thread.isSideChat === true &&
-              thread.sideChatParentThreadId === activeThreadRef.threadId &&
-              thread.archivedAt === null,
-          )
+      activeThreadRef && sideChatShellThreads
+        ? sideChatShellThreads
+            .filter(
+              (thread) =>
+                thread.isSideChat === true &&
+                thread.sideChatParentThreadId === activeThreadRef.threadId &&
+                thread.archivedAt === null,
+            )
+            .map((thread) => scopeThreadShell(activeThreadRef.environmentId, thread))
         : [],
-    [activeThreadRef, allThreadShells],
+    [activeThreadRef, sideChatShellThreads],
   );
   const allSideChatChildren = useMemo(
     () =>
@@ -2249,10 +2263,16 @@ function ChatViewContent(props: ChatViewContentProps) {
   const sideChatAvailable =
     !embeddedSideChat && isServerThread && readEnvironmentSupportsSideChats(environmentId);
 
+  const liveSideChatShellSequence =
+    activeEnvironmentShell.data?.status === "live" && sideChatShellSnapshot
+      ? sideChatShellSnapshot.snapshotSequence
+      : null;
   useEffect(() => {
     if (!activeThreadRef) return;
-    useRightPanelStore.getState().reconcileSideChatSurfaces(activeThreadRef, sideChatChildren);
-  }, [activeThreadRef, sideChatChildren]);
+    useRightPanelStore
+      .getState()
+      .reconcileSideChatSurfaces(activeThreadRef, sideChatChildren, liveSideChatShellSequence);
+  }, [activeThreadRef, liveSideChatShellSequence, sideChatChildren]);
 
   useLayoutEffect(() => {
     const focus = resolveRightPanelThreadFocus(
@@ -2506,9 +2526,6 @@ function ChatViewContent(props: ChatViewContentProps) {
       void persistLocalDraftThreadRef.current({ notify: false });
     }
   }, [terminalMainSurfaceActive]);
-  const activeEnvironmentShell = useEnvironmentQuery(
-    activeThread ? environmentShell.stateAtom(activeThread.environmentId) : null,
-  );
   const deferredCommands = useEnvironmentQuery(environmentShell.deferredAtom(environmentId));
   const pendingSends = useMemo(
     () =>
@@ -6265,10 +6282,10 @@ function ChatViewContent(props: ChatViewContentProps) {
           );
           // One chat may offer to stop its running servers; a batch does not
           // ask once per chat.
-          const result = await archiveThreadAction(
-            sideChatThreadRef,
-            surfaces.length > 1 ? { quiet: true } : {},
-          ).catch((error: unknown) => ({ _tag: "Thrown" as const, error }));
+          const result = await archiveThreadAction(sideChatThreadRef, {
+            quiet: surfaces.length > 1,
+            knownSideChat: true,
+          }).catch((error: unknown) => ({ _tag: "Thrown" as const, error }));
           if (result._tag === "Success") {
             archived += 1;
             useRightPanelStore.getState().closeSurface(parentThreadRef, surface.id);
@@ -8113,6 +8130,17 @@ function ChatViewContent(props: ChatViewContentProps) {
       );
       return;
     }
+    const sideChatTask = parseSideChatSlashCommand(slashCommandPrompt);
+    if (sideChatTask === "") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: "Give the side chat a task",
+          description: "For example: /sidechat check the failing tests",
+        }),
+      );
+      return;
+    }
     // Bare `/noslop` opens the configuration UI; `/noslop <fields>` expands directly.
     const noSlopFields =
       promptOverride === undefined ? parseNoSlopSlashCommand(slashCommandPrompt) : null;
@@ -8134,9 +8162,11 @@ function ChatViewContent(props: ChatViewContentProps) {
           ? RESUME_PROMPT
           : actionRequest !== null
             ? projectActionRequestMessage(actionRequest)
-            : noSlopFields !== null
-              ? noSlopRequestMessage(noSlopFields)
-              : draftPrompt;
+            : sideChatTask !== null
+              ? sideChatRequestMessage(sideChatTask)
+              : noSlopFields !== null
+                ? noSlopRequestMessage(noSlopFields)
+                : draftPrompt;
     const sendScope = composerSendScopeRef.current;
     const ownsComposer = () =>
       chatViewMountedRef.current &&

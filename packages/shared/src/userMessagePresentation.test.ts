@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   ASK_FEWER_QUESTIONS_NOTE,
+  formatUserInputResponseQuestion,
   IMAGE_ONLY_BOOTSTRAP_PROMPT,
   parseUserInputResponseMessage,
   USER_INPUT_RESPONSE_PREFIX,
+  userInputQuestionExcerpt,
   visibleAttachmentMessageText,
 } from "./userMessagePresentation.ts";
 
@@ -46,5 +48,30 @@ describe("question responses delivered as messages", () => {
       ],
       preferFewerQuestions: false,
     });
+  });
+
+  it("quotes a legacy question followed by explanatory context on the same line", () => {
+    const question =
+      "May I include these files? The build requires them and the original list omitted them.";
+    const text = `${USER_INPUT_RESPONSE_PREFIX}${question}\nInclude the files.`;
+    expect(parseUserInputResponseMessage(responseId, text)?.sections).toEqual([
+      { offset: 0, question, answer: "Include the files." },
+    ]);
+  });
+
+  it("preserves multi-line questions and answer paragraphs in newly formatted responses", () => {
+    const question = "Choose a deployment target\n\nBoth regions are available.";
+    const answer = "Use the first region.\n\nIs the backup ready?\nKeep it until verification.";
+    const text = `${USER_INPUT_RESPONSE_PREFIX}${formatUserInputResponseQuestion(question)}\n\n${answer}`;
+    expect(parseUserInputResponseMessage(responseId, text)?.sections).toEqual([
+      { offset: 0, question, answer },
+    ]);
+  });
+
+  it("offers an ellipsized preview only for long questions", () => {
+    expect(userInputQuestionExcerpt("Continue now?")).toBeNull();
+    const excerpt = userInputQuestionExcerpt("Should I keep the current configuration? ".repeat(6));
+    expect(excerpt?.endsWith("…")).toBe(true);
+    expect(excerpt?.length).toBeLessThanOrEqual(110);
   });
 });

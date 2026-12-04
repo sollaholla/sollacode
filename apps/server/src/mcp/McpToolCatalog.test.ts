@@ -17,6 +17,33 @@ import {
 } from "./McpToolCatalog.ts";
 
 describe("McpToolCatalog", () => {
+  it("explains Solla features and gives the agent the available tool for each", () => {
+    const scope = mcpToolsForThreadScope({
+      threadId: ThreadId.make("feature-mentions"),
+      capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
+    });
+    const prompt = buildSollaToolMentionContext(
+      "Create an @sidechat to document @action and @t3-preview/open. Mention @SideChat once.",
+      scope,
+    );
+    expect(prompt).toContain("Solla feature mentions in the user message:");
+    expect(prompt).toContain("use t3-code MCP thread_collaboration. To create one");
+    expect(prompt).toContain("action=create_side_chat");
+    expect(prompt).toContain("use t3-code MCP project_actions.");
+    expect(prompt).toContain("@t3-preview/open maps to t3-code MCP: preview_open.");
+    expect(prompt?.match(/@sidechat:/g)).toHaveLength(1);
+  });
+
+  it("describes a feature even when its tool is unavailable to the chat", () => {
+    const prompt = buildSollaToolMentionContext("Explain @sidechat.", []);
+    expect(prompt).toContain("@sidechat: A separate conversation");
+    expect(prompt).toContain("thread_collaboration is unavailable to this chat.");
+    expect(prompt).not.toContain("action=create_side_chat");
+    expect(
+      buildSollaToolMentionContext("Read @action.ts and install @action/plugin.", []),
+    ).toBeUndefined();
+  });
+
   it("resolves specific and category mentions to the current chat's tools", () => {
     const scope = mcpToolsForThreadScope({
       threadId: ThreadId.make("tool-mentions"),

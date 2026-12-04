@@ -90,6 +90,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectsRenameEntry]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsDeleteEntry]: AuthOrchestrationOperateScope,
   [WS_METHODS.shellOpenInEditor]: AuthOrchestrationOperateScope,
+  [WS_METHODS.shellInspectExecutable]: AuthOrchestrationReadScope,
+  [WS_METHODS.shellRunExecutable]: AuthTerminalOperateScope,
   [WS_METHODS.filesystemBrowse]: AuthOrchestrationReadScope,
   [WS_METHODS.filesystemPathsExist]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsCreateUrl]: AuthOrchestrationReadScope,

@@ -10,6 +10,10 @@ import { useFontFamily } from "../../lib/useFontFamily";
 import { EnvironmentId } from "@t3tools/contracts";
 import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import {
+  parseSideChatSlashCommand,
+  sideChatRequestMessage,
+} from "@t3tools/shared/sollaFeatureMentions";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -817,6 +821,11 @@ export function NewTaskDraftScreen(props: {
       return;
     }
 
+    const sideChatTask = overrideText ? null : parseSideChatSlashCommand(rawInitialMessageText);
+    if (sideChatTask === "") {
+      Alert.alert("Give the side chat a task", "For example: /sidechat check the failing tests");
+      return;
+    }
     const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawInitialMessageText);
     if (noSlopFields === "") {
       setNoSlopModalOpen(true);
@@ -824,9 +833,11 @@ export function NewTaskDraftScreen(props: {
     }
     const initialMessageText = overrideText
       ? overrideText
-      : noSlopFields !== null
-        ? noSlopRequestMessage(noSlopFields)
-        : rawInitialMessageText;
+      : sideChatTask !== null
+        ? sideChatRequestMessage(sideChatTask)
+        : noSlopFields !== null
+          ? noSlopRequestMessage(noSlopFields)
+          : rawInitialMessageText;
 
     const editingPendingTask = flow.editingPendingTask;
 

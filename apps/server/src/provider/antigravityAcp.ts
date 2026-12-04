@@ -24,6 +24,7 @@ import type {
   ToolLifecycleItemType,
   UserInputQuestion,
 } from "@t3tools/contracts";
+import { ANTIGRAVITY_QUOTA_WARNINGS } from "@t3tools/shared/agentMode";
 import {
   ANTIGRAVITY_TOOL_OUTPUT_MAX_CHARS,
   normalizeAntigravityToolPayload,
@@ -988,8 +989,9 @@ export function isAntigravityUnauthenticatedErrorText(text: string): boolean {
 
 export const ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE =
   "Your AI credits balance is too low to continue.";
-const ANTIGRAVITY_QUOTA_MESSAGE =
-  "Individual quota reached. Please upgrade your subscription to increase your limits.";
+const ANTIGRAVITY_QUOTA_PREFIXES = ANTIGRAVITY_QUOTA_WARNINGS.map((warning) =>
+  warning.toLowerCase(),
+);
 
 /** Recognizes CLI errors sent through ACP assistant text, including split warnings. */
 export function classifyAntigravityAssistantChunk(
@@ -1019,9 +1021,8 @@ export function classifyAntigravityAssistantChunk(
   }
 
   const lower = stripped.toLowerCase();
-  const quotaMessage = ANTIGRAVITY_QUOTA_MESSAGE.toLowerCase();
-  if (lower.startsWith(quotaMessage)) return "usage-error";
-  if (quotaMessage.startsWith(lower)) return "prefix";
+  if (ANTIGRAVITY_QUOTA_PREFIXES.some((prefix) => lower.startsWith(prefix))) return "usage-error";
+  if (ANTIGRAVITY_QUOTA_PREFIXES.some((prefix) => prefix.startsWith(lower))) return "prefix";
 
   const normalizedPrefix = stripped
     .replace(/\s+/gu, " ")

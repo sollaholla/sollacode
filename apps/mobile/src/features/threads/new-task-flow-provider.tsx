@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import {
+  parseSideChatSlashCommand,
+  sideChatRequestMessage,
+} from "@t3tools/shared/sollaFeatureMentions";
 
 import type {
   EnvironmentId,
@@ -701,15 +705,18 @@ export function NewTaskFlowProvider(props: React.PropsWithChildren) {
       if (rawText.length === 0 || !draftModelSelection) {
         return null;
       }
+      const sideChatTask = overrideText ? null : parseSideChatSlashCommand(rawText);
       const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawText);
-      if (noSlopFields === "") {
+      if (sideChatTask === "" || noSlopFields === "") {
         return null;
       }
       const text = overrideText
         ? overrideText
-        : noSlopFields !== null
-          ? noSlopRequestMessage(noSlopFields)
-          : rawText;
+        : sideChatTask !== null
+          ? sideChatRequestMessage(sideChatTask)
+          : noSlopFields !== null
+            ? noSlopRequestMessage(noSlopFields)
+            : rawText;
       const workspaceSelection = draft.workspaceSelection;
       const mode = workspaceSelection?.mode ?? "local";
       // When the selection is the stand-in built from the queued snapshot,

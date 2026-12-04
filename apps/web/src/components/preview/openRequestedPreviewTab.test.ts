@@ -23,7 +23,7 @@ const snapshot: PreviewSessionSnapshot = {
 
 beforeEach(() => {
   resetPreviewStateForTests();
-  useRightPanelStore.setState({ byThreadKey: {}, pendingSideChatSpawnsByThreadKey: {} });
+  useRightPanelStore.setState({ byThreadKey: {} });
 });
 
 describe("openRequestedPreviewTab", () => {
@@ -33,7 +33,7 @@ describe("openRequestedPreviewTab", () => {
     const outcome = await openRequestedPreviewTab({
       sourceRuntimeTabId: "runtime-source",
       url: "https://example.com/next",
-      sessions: [{ runtimeTabId: "runtime-source", threadRef }],
+      sessions: [{ runtimeTabId: "runtime-source", tabId: "tab-source", threadRef }],
       openPreview: ({ input }) => open(input),
     });
 
@@ -41,6 +41,7 @@ describe("openRequestedPreviewTab", () => {
     expect(open).toHaveBeenCalledWith({
       threadId: "thread-1",
       url: "https://example.com/next",
+      opener: { tabId: "tab-source", foreground: true },
     });
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
@@ -56,11 +57,34 @@ describe("openRequestedPreviewTab", () => {
     const outcome = await openRequestedPreviewTab({
       sourceRuntimeTabId: "missing",
       url: "https://example.com/next",
-      sessions: [{ runtimeTabId: "runtime-source", threadRef }],
+      sessions: [{ runtimeTabId: "runtime-source", tabId: "tab-source", threadRef }],
       openPreview: open,
     });
 
     expect(outcome).toBe("source-missing");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opens a requested background tab without switching the host panel", async () => {
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-source");
+    const open = vi.fn(async (_input: PreviewOpenInput) => AsyncResult.success(snapshot));
+
+    const outcome = await openRequestedPreviewTab({
+      sourceRuntimeTabId: "runtime-source",
+      url: "https://example.com/next",
+      background: true,
+      sessions: [{ runtimeTabId: "runtime-source", tabId: "tab-source", threadRef }],
+      openPreview: ({ input }) => open(input),
+    });
+
+    expect(outcome).toBe("opened");
+    expect(open).toHaveBeenCalledWith({
+      threadId: "thread-1",
+      url: "https://example.com/next",
+      opener: { tabId: "tab-source", foreground: false },
+    });
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef),
+    ).toMatchObject({ activeSurfaceId: "browser:tab-source" });
   });
 });

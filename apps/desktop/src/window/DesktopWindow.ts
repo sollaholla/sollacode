@@ -12,6 +12,7 @@ import { withDesktopRelaunchArguments } from "../app/DesktopLifecycle.logic.ts";
 import { resolveDatabaseCompactionLaunch } from "../backend/databaseCompactionLaunch.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { recordWindowsDesktopShutdown } from "../app/DesktopShutdownDiagnostics.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
@@ -330,6 +331,10 @@ export const make = Effect.gen(function* () {
   const requestRecoveryRestart = () => {
     if (recoveryRestartRequested) return;
     recoveryRestartRequested = true;
+    recordWindowsDesktopShutdown(environment, {
+      event: "quit-requested",
+      source: "renderer-recovery",
+    });
     if (environment.isDevelopment) {
       Electron.app.exit(75);
       return;

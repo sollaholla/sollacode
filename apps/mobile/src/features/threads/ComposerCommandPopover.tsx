@@ -3,6 +3,7 @@ import type { ComposerResourceMentionItem } from "@t3tools/shared/composerRefere
 import { useAtomCommand } from "../../state/use-atom-command";
 import { previewEnvironment } from "../../state/preview";
 import { isLiquidGlassSupported, LiquidGlassView } from "@callstack/liquid-glass";
+import type { SollaFeatureMentionItem } from "@t3tools/shared/sollaFeatureMentions";
 import type { SollaToolMentionItem } from "@t3tools/shared/sollaToolMentions";
 import type { ComposerReference } from "@t3tools/shared/composerReferences";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
@@ -14,6 +15,7 @@ import { Image, Pressable, ScrollView, useColorScheme, View, type ViewStyle } fr
 import { AppText as Text } from "../../components/AppText";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 export type ComposerCommandItem =
+  | SollaFeatureMentionItem
   | SollaToolMentionItem
   | ComposerResourceMentionItem
   | {
@@ -117,6 +119,8 @@ function itemIcon(item: ComposerCommandItem) {
     case "slash-command":
     case "provider-slash-command":
       return "terminal" as const;
+    case "solla-feature":
+      return { ios: "sparkles", android: "auto_awesome" } as const;
     case "solla-tool":
       return "wrench" as const;
     case "skill":
@@ -140,6 +144,8 @@ function sectionLabelForItem(item: ComposerCommandItem): string {
       return "Browser tabs";
     case "path":
       return "Files";
+    case "solla-feature":
+      return "Solla features";
     case "solla-tool":
       return "Solla tools";
     case "skill":
@@ -197,7 +203,10 @@ const CommandRow = memo(function CommandRow(props: {
         {props.item.label}
       </Text>
       {props.item.description ? (
-        <Text className="min-w-0 flex-1 text-xs text-zinc-400" numberOfLines={1}>
+        <Text
+          className="min-w-0 flex-1 text-xs text-zinc-400"
+          numberOfLines={props.item.type === "solla-feature" ? 2 : 1}
+        >
           {props.item.type === "solla-tool" ? (
             <>
               Reference the <Text className="font-mono">{props.item.referenceName}</Text> tool to

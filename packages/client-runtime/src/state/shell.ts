@@ -18,7 +18,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom } from "effect/unstable/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/unstable/reactivity";
 
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { connectionProjectionPhase, type SupervisorConnectionState } from "../connection/model.ts";
@@ -54,7 +54,9 @@ function shellStatusForSnapshot(
 
 const SHELL_SYNCHRONIZATION_ERROR_MESSAGE = "Could not synchronize environment data.";
 
-export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* () {
+export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")(function* (
+  expectedSequence: Stream.Stream<number> = Stream.never,
+) {
   const supervisor = yield* EnvironmentSupervisor;
   const cache = yield* EnvironmentCacheStore;
   const snapshotLoader = yield* ShellSnapshotLoader;
@@ -81,8 +83,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // notification from the same connection cannot put the shell back into a
   // permanent synchronizing state.
   const synchronizedGeneration = yield* Ref.make(Option.none<number>());
-  const forceSnapshot = yield* Ref.make(false);
   const resubscribeRequests = yield* Queue.sliding<void>(1);
+  const subscriptionAttempts = yield* Queue.sliding<void>(1);
   const persistence = yield* Queue.sliding<OrchestrationShellSnapshot>(1);
 
   const persist = Effect.fn("EnvironmentShellState.persist")(function* (
@@ -216,7 +218,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     item: OrchestrationShellStreamItem,
   ) {
     if (item.kind === "resync-required") {
-      yield* Ref.set(forceSnapshot, true);
       yield* Ref.set(synchronizedGeneration, Option.none());
       yield* setSynchronizing;
       yield* Queue.offer(resubscribeRequests, undefined);
@@ -235,7 +236,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     }
 
     if (item.kind === "snapshot") {
-      yield* Ref.set(forceSnapshot, false);
       const waiting = yield* Ref.get(awaitingCompletion);
       if (!waiting) {
         yield* markCurrentGenerationSynchronized;
@@ -300,6 +300,53 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       ),
   });
 
+  yield* Stream.fromQueue(subscriptionAttempts).pipe(
+    Stream.debounce("15 seconds"),
+    Stream.runForEach(
+      Effect.fn("EnvironmentShellState.checkSynchronization")(function* () {
+        const current = yield* SubscriptionRef.get(state);
+        const session = yield* SubscriptionRef.get(supervisor.session);
+        if (current.status !== "synchronizing" || Option.isNone(session)) return;
+        yield* Effect.logWarning("Chat list synchronization did not complete. Resubscribing.").pipe(
+          Effect.annotateLogs({
+            environmentId,
+            snapshotSequence: Option.getOrUndefined(
+              Option.map(current.snapshot, (snapshot) => snapshot.snapshotSequence),
+            ),
+          }),
+        );
+        yield* Queue.offer(resubscribeRequests, undefined);
+      }),
+    ),
+    Effect.forkScoped,
+  );
+
+  yield* expectedSequence.pipe(
+    Stream.debounce("3 seconds"),
+    Stream.runForEach(
+      Effect.fn("EnvironmentShellState.checkCommandReceipt")(function* (sequence) {
+        const current = yield* SubscriptionRef.get(state);
+        const snapshotSequence = Option.getOrUndefined(
+          Option.map(current.snapshot, (snapshot) => snapshot.snapshotSequence),
+        );
+        if (snapshotSequence !== undefined && snapshotSequence >= sequence) return;
+        yield* Effect.logWarning(
+          "Chat list is behind an acknowledged command. Resubscribing.",
+        ).pipe(Effect.annotateLogs({ environmentId, snapshotSequence, commandSequence: sequence }));
+        yield* Queue.offer(resubscribeRequests, undefined);
+      }),
+    ),
+    Effect.forkScoped,
+  );
+
+  const onSubscriptionEnd = Effect.fn("EnvironmentShellState.onEnd")(function* () {
+    yield* Effect.sleep("1 second");
+    yield* Effect.logWarning("Chat list subscription ended. Resubscribing.").pipe(
+      Effect.annotateLogs({ environmentId }),
+    );
+    yield* Queue.offer(resubscribeRequests, undefined);
+  });
+
   yield* setSynchronizing;
   yield* Effect.forkScoped(
     subscribeDynamic(
@@ -326,22 +373,26 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         yield* Ref.set(synchronizedGeneration, Option.none());
         yield* Ref.set(awaitingCompletion, supportsCompletionMarker);
         yield* setSynchronizing;
+        yield* Queue.offer(subscriptionAttempts, undefined);
 
         const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
           Effect.flatMap(
             Option.match({
-              onSome: Effect.succeed,
+              onSome: (value) => Effect.succeed(Option.some(value)),
               onNone: () =>
                 SubscriptionRef.changes(supervisor.prepared).pipe(
                   Stream.filter(Option.isSome),
                   Stream.map((value) => value.value),
                   Stream.runHead,
-                  Effect.map(Option.getOrThrow),
                 ),
             }),
           ),
+          Effect.timeoutOption("5 seconds"),
+          Effect.map(Option.flatten),
         );
-        const httpSnapshot = yield* snapshotLoader.load(prepared);
+        const httpSnapshot = Option.isSome(prepared)
+          ? yield* snapshotLoader.load(prepared.value)
+          : Option.none();
         if (Option.isSome(httpSnapshot)) {
           yield* applyItem({ kind: "snapshot", snapshot: httpSnapshot.value });
           return {
@@ -359,6 +410,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       {
         onExpectedFailure: (cause) => setStreamError(Cause.squash(cause)),
         retryExpectedFailureAfter: "250 millis",
+        onEnd: onSubscriptionEnd(),
         resubscribe: Stream.merge(
           Stream.fromQueue(resubscribeRequests) as Stream.Stream<unknown>,
           foregroundResubscriptions,
@@ -393,10 +445,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   return state;
 });
 
-export function shellStateChanges(environmentId: EnvironmentId) {
+export function shellStateChanges(
+  environmentId: EnvironmentId,
+  expectedSequence: Stream.Stream<number> = Stream.never,
+) {
   return followStreamInEnvironment(
     environmentId,
-    Stream.unwrap(makeEnvironmentShellState().pipe(Effect.map(SubscriptionRef.changes))),
+    Stream.unwrap(
+      makeEnvironmentShellState(expectedSequence).pipe(Effect.map(SubscriptionRef.changes)),
+    ),
   );
 }
 
@@ -524,10 +581,20 @@ export function createEnvironmentShellAtoms<R, E>(
     E
   >,
 ) {
+  const expectedSequenceAtom = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<number | null>(null),
+  );
   const rawStateAtom = Atom.family((environmentId: EnvironmentId) =>
-    runtime.atom(shellStateChanges(environmentId), {
-      initialValue: EMPTY_SHELL_STATE,
-    }),
+    runtime.atom(
+      (get) =>
+        shellStateChanges(
+          environmentId,
+          get
+            .stream(expectedSequenceAtom(environmentId))
+            .pipe(Stream.filter((sequence): sequence is number => sequence !== null)),
+        ),
+      { initialValue: EMPTY_SHELL_STATE },
+    ),
   );
 
   const deferredAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -559,6 +626,11 @@ export function createEnvironmentShellAtoms<R, E>(
     stateAtom,
     stateValueAtom,
     deferredAtom,
+    expectSequence: (
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+      sequence: number,
+    ) => registry.set(expectedSequenceAtom(environmentId), sequence),
   };
 }
 

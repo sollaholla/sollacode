@@ -3,7 +3,12 @@ import {
   TOUCH_PRESS_MARKER_DELAY_MS,
 } from "@t3tools/client-runtime/preview/click-feedback";
 import { RemoteClickMarkers } from "./RemoteClickMarkers";
-import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { RemotePreviewCommandCoordinator } from "@t3tools/client-runtime/preview/remote-command-coordinator";
 import { formatPreviewTitle } from "@t3tools/client-runtime/preview/title";
 import {
@@ -210,6 +215,9 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     [environmentId],
   );
   const latestPreviewEvent = useEnvironmentQuery(eventsAtom).data;
+  const isFocused = useIsFocused();
+  const handledOpenEvent = useRef(latestPreviewEvent);
+  const pendingForegroundTab = useRef<{ from: string; to: string } | null>(null);
   const refreshPreviews = previews.refresh;
   useEffect(() => {
     // The tab list is a cached query: this thread's tab events (a navigation,
@@ -291,6 +299,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     optimisticControl !== null && optimisticControl.tabId === selectedSession?.tabId
       ? optimisticControl.view
       : serverControlView;
+  const pageUnavailable = !frame || selectedSession?.navStatus._tag === "LoadFailed";
   const inputBlockedRef = useRef(false);
   inputBlockedRef.current = controlView === "agent";
   const requestTabControl = useCallback(
@@ -316,6 +325,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
   const selectTab = useCallback(
     (next: string | null) => {
       if (selectedTabIdRef.current !== next) {
+        pendingForegroundTab.current = null;
         coordinatorRef.current.reset();
         clickFeedback.reset();
         setFrameError(null);
@@ -343,6 +353,33 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
       : (sessions[0]?.tabId ?? null);
     selectTab(next);
   }, [selectTab, selectedTabId, sessions, requestedTabId]);
+
+  useEffect(() => {
+    if (latestPreviewEvent !== handledOpenEvent.current) {
+      handledOpenEvent.current = latestPreviewEvent;
+      if (
+        isFocused &&
+        latestPreviewEvent?.type === "opened" &&
+        latestPreviewEvent.threadId === threadId &&
+        latestPreviewEvent.opener?.foreground &&
+        latestPreviewEvent.opener.tabId === selectedTabIdRef.current
+      ) {
+        pendingForegroundTab.current = {
+          from: latestPreviewEvent.opener.tabId,
+          to: latestPreviewEvent.tabId,
+        };
+      }
+    }
+    const pending = pendingForegroundTab.current;
+    if (!isFocused) pendingForegroundTab.current = null;
+    else if (
+      pending !== null &&
+      pending.from === selectedTabIdRef.current &&
+      sessions.some((session) => session.tabId === pending.to)
+    ) {
+      selectTab(pending.to);
+    }
+  }, [isFocused, latestPreviewEvent, selectTab, sessions, threadId]);
 
   useEffect(() => () => coordinatorRef.current.reset(), []);
 
@@ -673,46 +710,57 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
 
           <View
             className={`min-w-0 overflow-hidden rounded-2xl border bg-black ${
-              controlView === "agent" ? "border-amber-400" : "border-border"
+              controlView === "agent"
+                ? pageUnavailable
+                  ? "border-blue-400"
+                  : "border-amber-400"
+                : "border-border"
             }`}
           >
-            {frame && controlView === "agent" ? (
-              <>
-                <Pressable
-                  accessible={false}
-                  className="absolute inset-0 z-10"
-                  onPress={confirmTakeOver}
-                />
-                <View
-                  pointerEvents="box-none"
-                  className="absolute inset-x-0 bottom-4 z-20 flex-row flex-wrap items-center justify-center gap-1.5 px-2"
-                >
-                  {selectedSession?.controllerThreadId ? (
-                    <PreviewControlOwner
-                      environmentId={environmentId}
-                      threadId={ThreadId.make(selectedSession.controllerThreadId)}
-                      startedAt={selectedSession.agentControlStartedAt}
-                    />
-                  ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    className="min-h-9 justify-center rounded-full border border-border bg-sheet px-3"
-                    onPress={confirmTakeOver}
-                  >
-                    <Text className="text-xs text-foreground">
-                      {selectedSession?.controllerThreadId
-                        ? "Tap to take over"
-                        : `${PREVIEW_AGENT_CONTROL_LABEL} · Tap to take over`}
-                    </Text>
-                  </Pressable>
-                </View>
-              </>
+            {!pageUnavailable && controlView === "agent" ? (
+              <Pressable
+                accessible={false}
+                className="absolute inset-0 z-10"
+                onPress={confirmTakeOver}
+              />
             ) : null}
-            {frame && controlView === "user" ? (
-              // Where "Tap to take over" was, so giving back happens in the same spot.
+            {controlView === "agent" ? (
               <View
                 pointerEvents="box-none"
-                className="absolute inset-x-0 bottom-0 z-10 items-center pb-4"
+                className={`flex-row flex-wrap items-center justify-center gap-1.5 px-2 ${
+                  pageUnavailable
+                    ? "border-b border-blue-400 bg-sheet py-2"
+                    : "absolute inset-x-0 bottom-4 z-20"
+                }`}
+              >
+                {selectedSession?.controllerThreadId ? (
+                  <PreviewControlOwner
+                    environmentId={environmentId}
+                    threadId={ThreadId.make(selectedSession.controllerThreadId)}
+                    startedAt={selectedSession.agentControlStartedAt}
+                  />
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-9 justify-center rounded-full border border-border bg-sheet px-3"
+                  onPress={confirmTakeOver}
+                >
+                  <Text className="text-xs text-foreground">
+                    {selectedSession?.controllerThreadId
+                      ? "Tap to take over"
+                      : `${PREVIEW_AGENT_CONTROL_LABEL} · Tap to take over`}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+            {controlView === "user" ? (
+              <View
+                pointerEvents="box-none"
+                className={`items-center ${
+                  pageUnavailable
+                    ? "border-b border-border bg-sheet py-2"
+                    : "absolute inset-x-0 bottom-0 z-10 pb-4"
+                }`}
               >
                 <View className="flex-row items-center rounded-full border border-border bg-sheet py-0.5 pl-3 pr-0.5">
                   <Text className="text-xs text-foreground">{PREVIEW_USER_CONTROL_LABEL}</Text>

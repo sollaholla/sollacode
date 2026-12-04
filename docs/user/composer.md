@@ -76,6 +76,17 @@ Selecting an entry inserts an inline chip that resolves to a `solla://` referenc
 - **Files and folders** reference paths inside the current workspace.
 - **Browser tabs** can be previewed by hovering a result with a desktop pointer. Click the row to insert the reference.
 
+## Reference Solla features
+
+Type `@sidechat` or `@action` to find the feature in the composer. The picker describes each
+feature, and on web and desktop you can hover or focus the chip to see its description again.
+Use the reference in a request such as “Create an @sidechat to review the API design” or
+“Create an @action to run the unit tests.” The agent receives the feature description and
+guidance for using it in the current chat.
+
+At the start of a message, `/sidechat <task>` asks the agent to start a
+[side chat](./side-chats.md) for that task.
+
 ## Reference local files
 
 In the desktop app, drag a file onto the conversation or composer, or copy it in Finder or File
@@ -90,9 +101,11 @@ unusable path.
 
 After a message is sent, HTTP and HTTPS links open through the app's system-browser integration.
 File references open in the owning environment: previewable workspace files use the file panel,
-while local videos, audio, documents, archives, and executables are revealed in Finder or File
-Explorer. Missing local files report an error instead of failing silently, and remote paths are
-never passed to the desktop's local file explorer.
+while local videos, audio, documents, and archives can be revealed in Finder or File Explorer.
+Tapping an executable that the owning host can run opens a confirmation. Select and copy the
+filename if you prefer, then type or paste it exactly. For a remote chat, the program opens on the
+host. The direct file viewer limits text to 1 MiB. The workspace preview shows a capped excerpt for
+larger text files.
 
 ## Provider slash commands
 
@@ -128,6 +141,9 @@ OpenCode and Antigravity are asked to put the final plan in one
 so the message that carried it no longer repeats it.
 
 Codex can ask you a question in any mode, not only Plan mode. It shows as the same question card as other providers, with options to pick. Codex has two kinds of question. One stops and waits for you. The other keeps working while it waits: your answer is sent as a message, which joins the turn if it is still running, or starts a new one if not. A question with no options to pick stays as a plain message. Before version 0.1.805 Codex's questions could show up as a bulleted list instead.
+
+When an answer appears as a chat message, it quotes the original question above the answer.
+Select a shortened quote to read the full question.
 
 - **Plan Ready** names the waiting plan above the composer, in any mode
   (Claude can switch itself into plan mode while you are in Build). Tap its
@@ -419,6 +435,6 @@ The attachment appears immediately while the image loads. Use its remove button 
 
 ## Suggested replies
 
-On desktop and web, a suggested reply appears above your draft. You can scroll the suggestion
-and select draft text independently. Choose **Use suggestion** or press **Tab** with the caret at
-the end of your draft to insert the reply.
+On desktop and web, a suggested reply appears above your draft. Long suggestions scroll within
+the card with a hidden scrollbar, independently of the draft. Choose **Use suggestion** or press
+**Tab** with the caret at the end of your draft to insert the reply.

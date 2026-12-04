@@ -1,5 +1,9 @@
 import { PendingModelSelections } from "@t3tools/client-runtime/state/model-selection-sync";
 import { isResumePrompt, RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import {
+  parseSideChatSlashCommand,
+  sideChatRequestMessage,
+} from "@t3tools/shared/sollaFeatureMentions";
 import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import { backgroundHeldMessageId, backgroundSendInterruption } from "@t3tools/shared/heldMessages";
 import { isSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
@@ -804,6 +808,12 @@ export function useThreadComposerState() {
       if (isEmptyDraft && !(options?.allowEmptyResume === true && hasThreadHistory)) {
         return null;
       }
+      const sideChatTask =
+        promptOverride || isEmptyDraft ? null : parseSideChatSlashCommand(trimmedDraftText);
+      if (sideChatTask === "") {
+        Alert.alert("Give the side chat a task", "For example: /sidechat check the failing tests");
+        return null;
+      }
       const noSlopFields =
         promptOverride || isEmptyDraft ? null : parseNoSlopSlashCommand(trimmedDraftText);
       if (noSlopFields === "") {
@@ -817,9 +827,11 @@ export function useThreadComposerState() {
         ? promptOverride
         : isEmptyDraft
           ? RESUME_PROMPT
-          : noSlopFields !== null
-            ? noSlopRequestMessage(noSlopFields)
-            : trimmedDraftText;
+          : sideChatTask !== null
+            ? sideChatRequestMessage(sideChatTask)
+            : noSlopFields !== null
+              ? noSlopRequestMessage(noSlopFields)
+              : trimmedDraftText;
 
       const metadata = makeQueuedMessageMetadata();
       const modelSelection = draft.modelSelection ?? thread.modelSelection;

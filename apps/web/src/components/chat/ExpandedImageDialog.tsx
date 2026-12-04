@@ -14,6 +14,7 @@ import {
   useAssetUrlState,
   withAssetRevision,
 } from "../../assets/assetUrls";
+import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { ChatImageMarkup, type ImageMarkupProps } from "./ChatImageMarkup";
@@ -307,6 +308,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const dismiss = useCallback(() => {
     if (fullScreenMobile && currentMobileImageViewerHistoryEntry() === mobileHistoryEntryId) {
+      recordWebPageLifecycleEvent("history-back-image");
       window.history.back();
       return;
     }

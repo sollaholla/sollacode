@@ -3,6 +3,7 @@ import type {
   OrchestrationThreadDetailSnapshot,
 } from "@t3tools/contracts";
 import { isHeldMessageId, removedHeldMessageIds } from "@t3tools/shared/heldMessages";
+import { isStaleUserInputFailureDetail } from "@t3tools/shared/userQuestionPrompt";
 
 const MESSAGE_LIMIT = 100;
 const ACTIVITY_LIMIT = 200;
@@ -39,9 +40,31 @@ export function boundedThreadCacheSnapshot(
   }
 
   const recentMessages = thread.messages.toSorted(compareHistoryRows).slice(-MESSAGE_LIMIT);
-  const recentActivities = thread.activities.toSorted(compareHistoryRows).slice(-ACTIVITY_LIMIT);
+  const activitiesByDate = thread.activities.toSorted(compareHistoryRows);
+  const recentActivities = activitiesByDate.slice(-ACTIVITY_LIMIT);
   const messageIds = new Set<string>(recentMessages.map((message) => message.id));
   const activityIds = new Set(recentActivities.map((activity) => activity.id));
+  const seenRequestIds = new Set<string>();
+  for (let index = activitiesByDate.length - 1; index >= 0; index -= 1) {
+    const activity = activitiesByDate[index]!;
+    if (
+      activity.kind !== "user-input.requested" &&
+      activity.kind !== "user-input.resolved" &&
+      activity.kind !== "provider.user-input.respond.failed"
+    ) {
+      continue;
+    }
+    const { requestId, detail } = payloadRecord(activity);
+    if (
+      activity.kind === "provider.user-input.respond.failed" &&
+      !isStaleUserInputFailureDetail(detail)
+    ) {
+      continue;
+    }
+    if (typeof requestId !== "string" || seenRequestIds.has(requestId)) continue;
+    seenRequestIds.add(requestId);
+    if (activity.kind === "user-input.requested") activityIds.add(activity.id);
+  }
   const removedIds = removedHeldMessageIds(thread.activities);
   const deliveredIds = new Set<string>();
   for (const activity of thread.activities) {

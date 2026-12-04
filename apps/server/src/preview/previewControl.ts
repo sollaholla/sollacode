@@ -7,7 +7,8 @@
  * the tab to the person ("user"), who keeps it while they keep touching the
  * page. Thirty seconds after their last input the hold lapses: the agent gets
  * the tab back if it is still active on it, and otherwise the tab stays the
- * person's until the ordinary idle expiry closes it.
+ * person's until the ordinary idle expiry closes it. Agent control also
+ * expires after the tab goes unused by agents for the idle window.
  *
  * The PreviewManager applies these under its mutation lock and supplies the
  * time; the automation broker decides which calls are agent page actions.
@@ -168,15 +169,25 @@ export function lapseUserHold(
     : withoutUserHold(snapshot);
 }
 
-/**
- * The agent's chat stopped working: nobody is left to drive the tab, or to give
- * it back to. It becomes the person's, uncovered and with no hold, so no Give
- * back hands it to a finished agent. An agent that later acts on it again
- * claims it as usual.
- */
-export function releaseForStoppedAgent(snapshot: PreviewSessionSnapshot): PreviewSessionSnapshot {
+/** Clear the cover and hold when the controlling chat stops or its control expires. */
+export function releaseAgentControl(snapshot: PreviewSessionSnapshot): PreviewSessionSnapshot {
   if (snapshot.controller === undefined) return snapshot;
   return withoutController(withoutUserHold(snapshot));
+}
+
+/** Expire an inactive agent's control or return a lapsed user hold. */
+export function lapseIdleControl(
+  snapshot: PreviewSessionSnapshot,
+  nowMs: number,
+  activeWindowMs: number,
+): PreviewSessionSnapshot {
+  if (snapshot.controller !== "agent") return lapseUserHold(snapshot, nowMs, activeWindowMs);
+  // An explicit Give back starts a fresh period of control before the agent acts again.
+  const lastUse = Math.max(
+    timeOf(snapshot.lastAgentActivityAt),
+    timeOf(snapshot.agentControlStartedAt),
+  );
+  return nowMs - lastUse >= activeWindowMs ? releaseAgentControl(snapshot) : snapshot;
 }
 
 /**

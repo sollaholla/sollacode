@@ -7,7 +7,11 @@ import type {
 } from "@t3tools/contracts";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 
-import { applyPreviewServerSnapshot, rememberPreviewUrl } from "~/previewStateStore";
+import {
+  applyPreviewServerSnapshot,
+  rememberPreviewUrl,
+  updatePreviewServerSnapshot,
+} from "~/previewStateStore";
 
 interface OpenPreviewSessionInput<E> {
   openPreview: (input: {
@@ -17,6 +21,7 @@ interface OpenPreviewSessionInput<E> {
   threadRef: ScopedThreadRef;
   url?: string;
   simulator?: PreviewSimulatorMeta;
+  opener?: PreviewOpenInput["opener"];
 }
 
 export async function openPreviewSession<E>(
@@ -28,6 +33,7 @@ export async function openPreviewSession<E>(
       threadId: input.threadRef.threadId,
       ...(input.url === undefined ? {} : { url: input.url }),
       ...(input.simulator === undefined ? {} : { simulator: input.simulator }),
+      ...(input.opener === undefined ? {} : { opener: input.opener }),
     },
   });
   if (result._tag === "Failure") {
@@ -37,7 +43,8 @@ export async function openPreviewSession<E>(
     input.simulator !== undefined && result.value.simulator === undefined
       ? { ...result.value, simulator: input.simulator }
       : result.value;
-  applyPreviewServerSnapshot(input.threadRef, snapshot);
+  if (input.opener?.foreground === false) updatePreviewServerSnapshot(input.threadRef, snapshot);
+  else applyPreviewServerSnapshot(input.threadRef, snapshot);
   if (
     input.url !== undefined &&
     input.simulator === undefined &&

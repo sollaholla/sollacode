@@ -1,3 +1,5 @@
+import { formatQuoteBlock, truncateReplyQuote } from "./composerQuote.ts";
+
 export const IMAGE_ONLY_BOOTSTRAP_PROMPT =
   "[User attached one or more images without additional text. Respond using the conversation context and the attached image(s).]";
 
@@ -6,6 +8,17 @@ export const ASK_FEWER_QUESTIONS_NOTE =
 
 export const USER_INPUT_RESPONSE_PREFIX = "Answering the question you asked:\n\n";
 export const USER_INPUT_RESPONSE_ID_PREFIX = "user-input-response:";
+const USER_INPUT_QUESTION_PREFIX = "> Question:\n";
+
+export function formatUserInputResponseQuestion(question: string): string {
+  return USER_INPUT_QUESTION_PREFIX + formatQuoteBlock(question);
+}
+
+export function userInputQuestionExcerpt(question: string): string | null {
+  const singleLine = question.replace(/\s+/g, " ").trim();
+  const excerpt = truncateReplyQuote(singleLine, 110);
+  return excerpt === singleLine ? null : excerpt.slice(0, -3) + "…";
+}
 
 export function visibleAttachmentMessageText(text: string, hasImage: boolean): string {
   return hasImage && text.trim() === IMAGE_ONLY_BOOTSTRAP_PROMPT ? "" : text;
@@ -24,15 +37,22 @@ export function parseUserInputResponseMessage(messageId: string, text: string) {
   const preferFewerQuestions = body.endsWith(preferenceFooter);
   const content = preferFewerQuestions ? body.slice(0, -preferenceFooter.length) : body;
   const sections: { offset: number; question: string | null; answer: string }[] = [];
+  const paragraphs = content.split("\n\n");
+  const hasQuotedQuestions = paragraphs.some((paragraph) =>
+    paragraph.startsWith(USER_INPUT_QUESTION_PREFIX),
+  );
   let offset = 0;
-  for (const paragraph of content.split("\n\n")) {
+  for (const paragraph of paragraphs) {
     const lineBreak = paragraph.indexOf("\n");
     const firstLine = lineBreak > 0 ? paragraph.slice(0, lineBreak).trim() : "";
     const previous = sections.at(-1);
-    if (firstLine.endsWith("?")) {
+    if (paragraph.startsWith(USER_INPUT_QUESTION_PREFIX)) {
+      const question = paragraph.slice(USER_INPUT_QUESTION_PREFIX.length).replace(/^> ?/gm, "");
+      sections.push({ offset, question, answer: "" });
+    } else if (!hasQuotedQuestions && /\?(?:\s|$)/.test(firstLine)) {
       sections.push({ offset, question: firstLine, answer: paragraph.slice(lineBreak + 1) });
     } else if (previous) {
-      previous.answer += `\n\n${paragraph}`;
+      previous.answer = previous.answer ? `${previous.answer}\n\n${paragraph}` : paragraph;
     } else {
       sections.push({ offset, question: null, answer: paragraph });
     }
