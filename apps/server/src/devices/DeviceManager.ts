@@ -77,6 +77,8 @@ export class DeviceManager extends Context.Service<
     readonly remove: (ref: DeviceRef) => Effect.Effect<void, DeviceError>;
     readonly setPower: (input: DevicePowerInput) => Effect.Effect<void, DeviceError>;
     readonly view: (ref: DeviceRef) => Effect.Effect<DeviceViewResult, DeviceError>;
+    /** Stops a device's viewer after the device went off some other way. */
+    readonly stopView: (ref: DeviceRef) => Effect.Effect<void, DeviceError>;
   }
 >()("t3/devices/DeviceManager") {}
 
@@ -313,6 +315,38 @@ export function makeDeviceTools(input: {
       process.kill(-child.pid, "SIGTERM");
     } catch {
       child.kill("SIGTERM");
+    }
+  };
+
+  /**
+   * Also stops a viewer an earlier server process started: its pid is only in
+   * serve-sim's state file. serve-sim itself recycles such a helper only the
+   * next time it runs, so a simulator shut down with simctl kept it alive.
+   */
+  const stopSimulatorView = async (udid: string) => {
+    stopServeSim(udid);
+    const state = await readServeSimState(udid);
+    if (state !== null) {
+      try {
+        process.kill(state.pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
+    // serve-sim opens Simulator.app. With no simulator left running it shows
+    // nothing and only holds memory, so ask it to quit; with one running,
+    // someone may be looking at it.
+    const list = await readSimctl();
+    const anyRunning =
+      list === null || parseSimulators(list).some((device) => device.state !== "off");
+    if (!anyRunning) {
+      await run(
+        "osascript",
+        ["-e", 'if application "Simulator" is running then tell application "Simulator" to quit'],
+        {
+          timeoutMs: 10_000,
+        },
+      );
     }
   };
 
@@ -916,6 +950,11 @@ export function makeDeviceTools(input: {
       serialized(`${ref.platform}:${ref.id}`, () =>
         ref.platform === "ios" ? viewSimulator(ref.id) : viewEmulator(ref.id),
       ),
+    stopView: (ref: DeviceRef) =>
+      serialized(`${ref.platform}:${ref.id}`, async () => {
+        // The Android viewer is one in-process page shared by every emulator.
+        if (ref.platform === "ios" && SIMULATOR_UDID.test(ref.id)) await stopSimulatorView(ref.id);
+      }),
     dispose: async () => {
       for (const udid of serveSimProcesses.keys()) stopServeSim(udid);
       for (const { control } of androidScreens.values()) control?.close();
@@ -950,6 +989,7 @@ export const layer = Layer.effect(
           tools.setPower(request),
         ),
       view: (ref) => call("open the device", () => tools.view(ref)),
+      stopView: (ref) => call("close the device view", () => tools.stopView(ref)),
     });
   }),
 );

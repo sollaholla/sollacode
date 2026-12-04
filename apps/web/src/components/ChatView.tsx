@@ -288,6 +288,10 @@ import {
 } from "./preview/PreviewDownloadApprovalPrompt";
 import { reconcileHydratedBrowserSurfaces } from "./preview/reconcileHydratedBrowserSurfaces";
 import {
+  resolveNewSimulatorSessions,
+  type SimulatorSessionsSeen,
+} from "./simulator/simulatorAutoFocus";
+import {
   selectThreadPreviewMiniPlayer,
   usePreviewMiniPlayerStore,
 } from "../previewMiniPlayerStore";
@@ -2294,12 +2298,25 @@ function ChatViewContent(props: ChatViewContentProps) {
     );
   }, [allSideChatChildren]);
 
+  const simulatorSessionsSeenRef = useRef<SimulatorSessionsSeen | null>(null);
   useEffect(() => {
     if (!activeThreadRef) return;
     reconcileHydratedBrowserSurfaces(activeThreadRef, {
       serverEpoch: activePreviewState.serverEpoch,
       sessions: activePreviewState.sessions,
     });
+    if (activePreviewState.serverEpoch === null) return;
+    // A device an agent just booted opens here on the server; show it.
+    const { seen, appeared } = resolveNewSimulatorSessions(simulatorSessionsSeenRef.current, {
+      threadKey: scopedThreadKey(activeThreadRef),
+      serverEpoch: activePreviewState.serverEpoch,
+      sessions: Object.values(activePreviewState.sessions),
+    });
+    simulatorSessionsSeenRef.current = seen;
+    const newest = appeared.at(-1);
+    if (newest !== undefined) {
+      useRightPanelStore.getState().openSimulator(activeThreadRef, newest);
+    }
   }, [activePreviewState.serverEpoch, activePreviewState.sessions, activeThreadRef]);
 
   useEffect(() => {

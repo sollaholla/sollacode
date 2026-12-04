@@ -155,6 +155,7 @@ import * as ResourceMonitorBinary from "./resourceTelemetry/ResourceMonitorBinar
 import * as HostVitalsMonitor from "./hostVitals/HostVitalsMonitor.ts";
 import * as AppUpdateService from "./appUpdate/AppUpdateService.ts";
 import * as DeviceManager from "./devices/DeviceManager.ts";
+import * as SimulatorAutoView from "./devices/SimulatorAutoView.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import { relayRouteLayer } from "./relay/relayRoute.ts";
 import { remoteConsultRouteLayer } from "./mcp/toolkits/consult/remoteRoute.ts";
@@ -551,6 +552,8 @@ const AgentCallRuntimeLive = Layer.mergeAll(
   PreviewCredentialRequests.layer,
   // A download held for an answer rings the chat's agent and pushes to devices.
   PreviewDownloadAttention.layer,
+  // A simulator an agent starts opens in that chat's Simulator panel.
+  SimulatorAutoView.layer,
   // A chat started with project_chat reports back to the chat that started it.
   SpawnedChatNotices.layer,
 ).pipe(
