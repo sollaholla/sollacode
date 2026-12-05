@@ -15,6 +15,7 @@ import {
   type OrchestrationThreadActivity,
   type OrchestrationThreadShell,
 } from "@t3tools/contracts";
+import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
 import { automaticMessageChip } from "@t3tools/shared/automaticMessages";
 import { browserTabCleanupIds } from "@t3tools/shared/browserTabCleanup";
 import { CREDENTIAL_REQUEST_ID_PREFIX } from "@t3tools/shared/credentialRequest";
@@ -31,6 +32,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 
+import { agentAutoResumeIds } from "../agentModeContinuation.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { makeResponseApprovalReactor } from "./ResponseApprovalReactor.ts";
@@ -331,6 +333,41 @@ describe("ResponseApprovalReactor", () => {
       expect(command.message.text).toContain("sign-in request");
       expect(command.message.text).toContain("preview_request_credentials");
       expect(command.message.text).toContain("report_blocker");
+      expect(command.message.text).toContain("AGENT_STOP");
+    }),
+  );
+
+  it.effect("nudges an Agent-mode sign-off that states its blocker only in prose", () =>
+    Effect.gen(function* () {
+      // Shape of a real 2026-12-05 side chat: an automatic continue turn ends
+      // with a blocker and AGENT_STOP, but no card, so nothing listed the chat.
+      const reply = [
+        "Fixed four more shader defects before compiling.",
+        "**Concrete blocker requiring your input:** The editor (`PID 4812`) is stuck on the modal dialog **Builds need the new pipeline** (`OK`).",
+        "**Remaining once you click OK in the editor and reply:**\n1. Recompile.\n2. Profile Play Mode.",
+        "AGENT_STOP",
+      ].join("\n\n");
+      const shell = makeShell({ interactionMode: "agent", isSideChat: true });
+      const [command, duplicate] = yield* runScenario({
+        shell,
+        messages: [
+          makeUserMessage(AGENT_CONTINUE_PROMPT, {
+            id: agentAutoResumeIds({ threadId: THREAD_ID, completedTurnId: "turn-previous" })
+              .messageId,
+            inputOrigin: "agent-loop",
+          }),
+          makeAssistantMessage(reply),
+        ],
+        events: [makeSessionSetEvent("ready")],
+      });
+
+      expect(duplicate).toBeUndefined();
+      if (command?.type !== "thread.turn.start") {
+        throw new Error("Expected a nudge turn.start command");
+      }
+      expect(command.message.messageId).toBe(responseRequestNudgeMessageId(ASSISTANT_MSG_ID));
+      expect(command.message.text).toContain("The editor (PID 4812) is stuck on the modal dialog");
+      expect(command.message.text).toContain("ask_user_question");
       expect(command.message.text).toContain("AGENT_STOP");
     }),
   );

@@ -77,6 +77,8 @@ Solla automatically starts another turn for you when this one ends, so do not as
 
 When the work is complete, or you are blocked on something only the user can resolve, end your final message with the exact token \`${AGENT_STOP_TOKEN}\` on its own line. That token is the only way to hand control back. Without it Solla will start another turn.
 
+When you stop on a blocker, first raise it with your question tool (or \`ask_user_question\`), naming the one thing the user must do. A blocker stated only in prose never reaches their waiting-on-you list.
+
 Do not emit \`${AGENT_STOP_TOKEN}\` while work remains, and never write it in the middle of a message.`;
 
 function bodyFor(mode: ProviderInteractionMode): string {

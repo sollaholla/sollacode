@@ -131,6 +131,65 @@ describe("extractResponseApprovalPrompt", () => {
     });
   });
 
+  it("captures a stated blocker that echoes the Agent-mode stop rule", () => {
+    // Shape of a real Agent-mode sign-off (2026-12-05) that never reached the
+    // waiting-on-you list: the blocker is mid-reply, followed by a work list.
+    const blocker =
+      "**Concrete blocker requiring your input:** The editor (`PID 4812`) is stuck on the modal dialog **Builds need the new pipeline** (`OK`) from the earlier test run.";
+    const reply = [
+      "Fixed four more shader defects before compiling.",
+      blocker,
+      "**Remaining once you click OK in the editor and reply:**\n1. Recompile and verify 0 errors.\n2. Profile Play Mode.",
+      "AGENT_STOP",
+    ].join("\n\n");
+    const prompt = extractResponseApprovalPrompt(reply);
+    expect(prompt?.kind).toBe("waiting-on-you");
+    expect(prompt?.question).toMatch(/^The editor \(PID 4812\) is stuck on the modal dialog/u);
+    expect(hasResponseWaitingOnPerson(reply)).toBe(true);
+  });
+
+  it.each([
+    [
+      "Windows is still waiting on your go-ahead, since another chat is active there.",
+      "Windows is still waiting on your go-ahead, since another chat is active there.",
+    ],
+    [
+      "Two things are waiting on you: whether to ship it, and whether to tag it.",
+      "whether to ship it, and whether to tag it.",
+    ],
+    ["Going to production needs your go-ahead.", "Going to production needs your go-ahead."],
+    [
+      "The download gate requires your action before I can finish the comparison.",
+      "The download gate requires your action before I can finish the comparison.",
+    ],
+    [
+      "The Fly.io payments are still waiting on you.",
+      "The Fly.io payments are still waiting on you.",
+    ],
+    ["Blocker that needs your decision: keep or drop the cache.", "keep or drop the cache."],
+  ])("captures a waiting claim with its own subject: %s", (status, question) => {
+    const context = `The draft is ready.\n\n${status}`;
+    expect(extractResponseApprovalPrompt(`${context}\n\nAGENT_STOP`)).toEqual({
+      kind: "waiting-on-you",
+      question,
+      context,
+    });
+  });
+
+  it.each([
+    "Nobody is waiting on you.",
+    "Nothing is waiting on you right now.",
+    "The release is no longer waiting on your approval.",
+    "I can't see which of those items are still waiting on you.",
+    "I'll report anything that needs your decision tomorrow.",
+    "If the heading needs your OK, it asks first.",
+    "This build requires your token in the environment.",
+    "No blocker requires your input.",
+  ])("does not treat %s as waiting on the person", (text) => {
+    expect(extractResponseApprovalPrompt(text)).toBeNull();
+    expect(hasResponseWaitingOnPerson(text)).toBe(false);
+  });
+
   it("includes details after a waiting status that introduces a list", () => {
     const context =
       "Both drafts are ready.\n\nStill waiting on you, unchanged:\n\n- Pick the shorter or longer draft.";

@@ -510,7 +510,18 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
-  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|need(?:s|ed)?|require[ds]?|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
+  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
+/** What a person can owe the agent: "your go-ahead", "your input", "your sign-in". */
+const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)`;
+/** Where a waiting status ends: a separator, the sentence end, or a linking word. */
+const WAITING_STATUS_END = String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:to|for|before|on|about|whether|if|so|and|since|because|once)\b)`;
+/**
+ * Any subject for a "... is waiting on you" / "... needs your go-ahead" claim,
+ * as long as it does not negate it ("nothing", "no longer"), describe a
+ * category ("which of those items are waiting on you") or open a condition
+ * ("if the heading needs your OK, it asks first").
+ */
+const WAITING_SUBJECT = String.raw`(?!(?:no|nothing|nobody|none|no\s+one|if|when|whenever|unless|once|whether)\b)(?:(?!\b(?:not|never|no\s+longer|nothing|nobody|which|whichever|what|whatever)\b)(?:[^.!?:;()\n]|\.(?=\S))){1,120}?`;
 const WAITING_ON_YOU_STATUS_RE = new RegExp(
   [
     String.raw`^([ \t]*(?:(?:#{1,6}|[-*+•]|\d+[.)])\s+)?)(?:\*\*|__)?`,
@@ -527,6 +538,15 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     String.raw`(?:still\s+|currently\s+|now\s+)?`,
     String.raw`(?:(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by))\s+(?:you|(?:(?:a|one|this|that|some|the)\s+)?(?:(?:quick|manual|final|single|remaining|last|next)\s+)?(?:step|action|thing|change|sign[- ]?in|log[- ]?in|confirmation|input|reply|response|answer|decision|approval|go[- ]ahead|green light|ok(?:ay)?)\s+from\s+you)|(?:wait(?:ing)?\s+(?:on|for)|blocked\s+(?:on|by)|awaiting|standing\s+by\s+for)\s+your\s+(?:call|go[- ]ahead|go(?:/|[- ]or[- ])no[- ]go|green light|decision|approval|confirmation|input|reply|response|answer|sign[- ]off|sign[- ]in|log[- ]?in|direction|instructions?|help|action|turn|next\s+step))`,
     String.raw`(?:\*\*|__)?(?=$|\s*[:–—(\-]|[.,;?!](?:\s|$)|\s+(?:to|for|before|on|about|whether|if|so|and)\b)|`,
+    // A stated blocker. Agent mode tells models to stop only for "a concrete
+    // blocker [that] truly requires user input", and they echo it back:
+    // "Concrete blocker requiring your input: ...".
+    String.raw`(?:(?:the|a|one|my)\s+)?(?:(?:concrete|current|remaining|only|last|final|open|hard|single)\s+)?blockers?\s+(?:that\s+)?(?:requir(?:es|e|ing)|need(?:s|ing)?)\s+your\s+${OWED_BY_YOU}${WAITING_STATUS_END}|`,
+    // Any subject that is waiting on the person: "Windows is still waiting on
+    // your go-ahead", "Two things are waiting on you:", "Going to production
+    // needs your go-ahead." Not a relative clause ("anything that needs your
+    // decision"), which describes a category rather than a request.
+    String.raw`${WAITING_SUBJECT}\s(?<!\b(?:that|which|what|whatever|anything|something|everything)\s)(?:(?:is|are|remains?)\s+(?:still\s+|currently\s+|now\s+)?(?:(?:waiting|blocked)\s+(?:on|for)\s+(?:you\b|your\s+${OWED_BY_YOU})|awaiting\s+your\s+${OWED_BY_YOU})|(?:still\s+)?(?:needs|requires)\s+your\s+${OWED_BY_YOU})${WAITING_STATUS_END}|`,
     // Direct imperative request ("I need you to ...", "I'll need you to ...")
     String.raw`(?:I|We)(?:['’]ll|\s+will|\s+still|\s+just)?\s+need\s+you\s+to\b(?!(?:\*\*|__)?[ \t]+(?:do\s+nothing|ignore)\b)(?:\*\*|__)?|`,
     // Explicit completion handoff ("Tell me when that's done", "Let me know once you've signed back in")
