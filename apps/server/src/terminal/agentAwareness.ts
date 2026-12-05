@@ -110,7 +110,10 @@ $injectedArgs = switch ($Provider) {
         $temporaryMcpConfig = $candidate
         break
       }
-      catch {}
+      catch {
+        # Candidate temp path was unwritable; try the next candidate location.
+        continue
+      }
     }
     if ($null -eq $temporaryMcpConfig) {
       [Console]::Error.WriteLine("Solla Code could not prepare Claude's private MCP configuration automatically. Restart Solla Code and try again.")

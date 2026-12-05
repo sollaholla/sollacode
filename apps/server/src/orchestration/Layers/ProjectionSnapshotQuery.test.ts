@@ -4580,3 +4580,81 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "uses FTS5 trigram index for message search and expression indexes for turn-start lookups without full table scans",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json, scripts_json,
+          created_at, updated_at, deleted_at
+        ) VALUES (
+          'project-fts', 'FTS Project', '/tmp/fts-root',
+          '{"provider":"codex","model":"gpt-5-codex"}', '[]',
+          '2026-04-04T00:00:00.000Z', '2026-04-04T00:00:00.000Z', NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          branch, worktree_path, latest_turn_id, created_at, updated_at, archived_at, deleted_at
+        ) VALUES (
+          'thread-fts', 'project-fts', 'Indexed thread',
+          '{"provider":"codex","model":"gpt-5-codex"}', 'full-access', 'default',
+          'main', '/tmp/fts-root', NULL,
+          '2026-04-04T00:00:00.000Z', '2026-04-04T00:00:00.000Z', NULL, NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at
+        ) VALUES (
+          'msg-fts-1', 'thread-fts', NULL, 'user',
+          'Investigate quantum_telemetry_pipeline regression on remote relay',
+          0, '2026-04-04T00:00:01.000Z', '2026-04-04T00:00:01.000Z'
+        )
+      `;
+
+      const result = yield* snapshotQuery.searchThreads({ query: "quantum_telemetry", limit: 10 });
+      assert.equal(result.matches.length, 1);
+      assert.equal(result.matches[0]?.threadId, "thread-fts");
+
+      const ftsPlan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT messages.message_id
+        FROM projection_thread_messages AS messages
+        WHERE messages.rowid IN (
+          SELECT rowid
+          FROM projection_thread_messages_fts
+          WHERE projection_thread_messages_fts MATCH '"quantum_telemetry"'
+        )
+      `;
+      const ftsDetails = ftsPlan.map((row) => row.detail).join(" | ");
+      assert.include(ftsDetails, "projection_thread_messages_fts");
+      assert.notInclude(ftsDetails, "SCAN messages");
+
+      const eventPlan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT later.sequence
+        FROM orchestration_events AS later
+        WHERE later.aggregate_kind = 'thread'
+          AND later.stream_id = 'thread-fts'
+          AND later.event_type = 'thread.turn-start-requested'
+          AND later.sequence > 0
+      `;
+      const eventDetails = eventPlan.map((row) => row.detail).join(" | ");
+      assert.include(eventDetails, "idx_orchestration_events_turn_start_message_seq");
+    }).pipe(
+      Effect.provide(
+        OrchestrationProjectionSnapshotQueryLive.pipe(
+          Layer.provideMerge(RepositoryIdentityResolver.layer),
+          Layer.provideMerge(SqlitePersistenceMemory),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);

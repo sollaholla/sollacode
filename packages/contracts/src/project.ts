@@ -194,7 +194,7 @@ export class ProjectSearchEntriesError extends Schema.TaggedErrorClass<ProjectSe
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to search workspace entries in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -225,7 +225,7 @@ export class ProjectSearchContentsError extends Schema.TaggedErrorClass<ProjectS
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to search workspace contents in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -247,7 +247,7 @@ export class ProjectListEntriesError extends Schema.TaggedErrorClass<ProjectList
       ...props,
       message:
         decodedProjectErrorMessage(props) ?? `Failed to list workspace entries in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -341,7 +341,7 @@ export class ProjectReadFileError extends Schema.TaggedErrorClass<ProjectReadFil
       message:
         decodedProjectErrorMessage(props) ??
         `Failed to read workspace file '${props.relativePath}' in '${props.cwd}'.`,
-    } as any);
+    });
   }
 }
 
@@ -380,7 +380,7 @@ export class ProjectWriteFileError extends Schema.TaggedErrorClass<ProjectWriteF
     super({
       ...props,
       message: decodedProjectErrorMessage(props) ?? defaultProjectFileWriteMessage(props),
-    } as any);
+    });
   }
 }
 
@@ -420,7 +420,7 @@ export class ProjectCreateDirectoryError extends Schema.TaggedErrorClass<Project
           : props.failure === "protected_path"
             ? `Workspace path '${props.relativePath}' is protected and cannot be created.`
             : `Failed to create workspace folder '${props.relativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }
 
@@ -475,7 +475,7 @@ export class ProjectRenameEntryError extends Schema.TaggedErrorClass<ProjectRena
             : props.failure === "protected_path"
               ? `Workspace path '${props.relativePath}' is protected and cannot be renamed.`
               : `Failed to rename '${props.fromRelativePath}' to '${props.toRelativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }
 
@@ -518,6 +518,6 @@ export class ProjectDeleteEntryError extends Schema.TaggedErrorClass<ProjectDele
             : props.failure === "directory_not_empty"
               ? `Workspace folder '${props.relativePath}' is not empty.`
               : `Failed to delete workspace path '${props.relativePath}' in '${props.cwd}'.`),
-    } as any);
+    });
   }
 }

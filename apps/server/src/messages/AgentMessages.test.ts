@@ -213,7 +213,7 @@ const makeLayer = (
     ),
   );
 
-const tick = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+const tick = Effect.repeat(Effect.yieldNow, { times: 8 });
 /** Lets the watcher wake, wait out its debounce, and read. */
 const read = tick.pipe(Effect.andThen(TestClock.adjust("100 millis")), Effect.andThen(tick));
 /** Reads, then waits out the quiet that passes a chat's texts on as one message. */

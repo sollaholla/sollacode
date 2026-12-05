@@ -686,7 +686,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     if ((await Effect.runPromise(Clock.currentTimeMillis)) >= deadline) {
       throw new Error("Timed out waiting for condition");
     }
-    await Effect.runPromise(Effect.sleep("5 millis"));
+    await Effect.runPromise(Effect.yieldNow);
   }
 }
 

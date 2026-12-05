@@ -202,6 +202,7 @@ const ProjectionCountsRowSchema = Schema.Struct({
 });
 const ProjectionThreadSearchRequest = Schema.Struct({
   pattern: Schema.String,
+  ftsQuery: Schema.NullOr(Schema.String),
   limit: Schema.Int,
 });
 const ProjectionThreadSearchRow = Schema.Struct({
@@ -1544,7 +1545,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const searchActiveThreadRows = SqlSchema.findAll({
     Request: ProjectionThreadSearchRequest,
     Result: ProjectionThreadSearchRow,
-    execute: ({ pattern, limit }) =>
+    execute: ({ pattern, ftsQuery, limit }) =>
       sql`
         WITH ranked AS (
           SELECT
@@ -1592,7 +1593,15 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 )
               )
             )
-            AND messages.text LIKE ${pattern} ESCAPE '!'
+            AND ${
+              ftsQuery !== null
+                ? sql`messages.rowid IN (
+                    SELECT rowid
+                    FROM projection_thread_messages_fts
+                    WHERE projection_thread_messages_fts MATCH ${ftsQuery}
+                  ) AND messages.text LIKE ${pattern} ESCAPE '!'`
+                : sql`messages.text LIKE ${pattern} ESCAPE '!'`
+            }
         )
         SELECT
           thread_id AS "threadId",
@@ -3822,8 +3831,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     "ProjectionSnapshotQuery.searchThreads",
   )(function* (input) {
     const escapedQuery = escapeLikePattern(input.query);
+    const trimmedForFts = input.query.trim();
+    const ftsQuery =
+      [...trimmedForFts].length >= 3 ? `"${trimmedForFts.replaceAll('"', '""')}"` : null;
     const rows = yield* searchActiveThreadRows({
       pattern: `%${escapedQuery}%`,
+      ftsQuery,
       limit: input.limit ?? 50,
     }).pipe(
       Effect.mapError(

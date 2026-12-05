@@ -70,7 +70,7 @@ function buildMobileGlbViewerHtml(isDark: boolean): string {
 <script>
 (function(){
   const IS_DARK = ${isDark ? "true" : "false"};
-  const post = (msg) => { try { window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(msg)); } catch {} };
+  const post = (msg) => { try { window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(msg)); } catch (err) { console.debug("[glbPreview] postMessage failed", err); } };
   const canvas = document.getElementById("c");
   const backendEl = document.getElementById("backend");
   const statsEl = document.getElementById("stats");

@@ -387,7 +387,11 @@ ${toolbarButton("rotate", "Rotate")}${toolbarButton("volumeDown", "Volume down")
     sending = true;
     while (queue.length) {
       const input = queue.shift();
-      try { await (await fetch("input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })).arrayBuffer(); } catch {}
+      try {
+        await (await fetch("input", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })).arrayBuffer();
+      } catch (err) {
+        console.debug("[androidViewer] input POST failed", err);
+      }
       nudge();
     }
     sending = false;

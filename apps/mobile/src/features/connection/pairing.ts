@@ -79,7 +79,10 @@ export function readPairingLink(value: string): string {
   let url: URL | undefined;
   try {
     url = new URL(pairingUrl);
-  } catch {}
+  } catch (error) {
+    // Non-URL inputs are validated and reported by resolveRemotePairingTarget below.
+    void error;
+  }
   if (url && MOBILE_SCHEMES.has(url.protocol)) {
     pairingUrl = url.searchParams.get(MOBILE_PAIRING_URL_PARAM)?.trim() ?? "";
   }
