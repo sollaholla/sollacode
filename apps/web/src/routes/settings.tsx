@@ -4,6 +4,7 @@ import {
   SettingsRouteLayout,
   SettingsRoutePending,
 } from "../components/settings/SettingsRouteLayout";
+import { SettingsNotFound } from "./settings.$";
 
 export const Route = createFileRoute("/settings")({
   beforeLoad: async ({ context }) => {
@@ -16,6 +17,7 @@ export const Route = createFileRoute("/settings")({
   },
   component: SettingsRouteLayout,
   pendingComponent: SettingsRoutePending,
+  notFoundComponent: SettingsNotFound,
   pendingMs: 0,
   pendingMinMs: 0,
 });

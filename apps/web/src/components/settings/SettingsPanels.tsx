@@ -2800,7 +2800,7 @@ export function ProviderSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection
         id="setting-providers"
-        title="Providers"
+        title="Configured providers"
         headerAction={
           <div className="flex items-center gap-2">
             <ProviderLastChecked lastCheckedAt={lastCheckedAt} />

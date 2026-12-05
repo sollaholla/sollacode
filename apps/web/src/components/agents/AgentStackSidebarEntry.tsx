@@ -649,7 +649,13 @@ function AgentSidebarRow(props: {
   );
 
   return (
-    <div className="relative overflow-x-clip">
+    <div
+      className={cn(
+        "group/agent-row relative flex items-center overflow-x-clip rounded-md",
+        !props.isActive && "hover:bg-sidebar-row-hover",
+        props.isActive && "bg-sidebar-row-active",
+      )}
+    >
       {swipe.state.offset !== 0 ? (
         <div
           aria-hidden
@@ -684,7 +690,7 @@ function AgentSidebarRow(props: {
         data-testid="agent-sidebar-entry"
         className={cn(
           // A hopping character rises past this short row; the name truncates on its own.
-          "group/agent-row overflow-visible select-none [-webkit-touch-callout:none]",
+          "min-w-0 flex-1 overflow-visible bg-transparent hover:bg-transparent data-active:bg-transparent select-none [-webkit-touch-callout:none]",
           usesTouch && "touch-pan-y",
           !swipe.state.dragging && swipe.state.offset === 0 && "transition-transform duration-200",
         )}
@@ -710,30 +716,6 @@ function AgentSidebarRow(props: {
           })}
         />
         <span className="flex-1 truncate text-left">{agent.name}</span>
-        {onCall ? (
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label={`Return to the call with ${agent.name}`}
-            title={`On a call with ${agent.name}`}
-            data-testid="agent-sidebar-on-call"
-            className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-success hover:bg-foreground/10"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              returnToCall();
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              event.stopPropagation();
-              returnToCall();
-            }}
-          >
-            <PhoneIcon className="size-3.5 shrink-0" />
-          </span>
-        ) : null}
         {/* Deliberately identical to the thread rows' working indicator, minus
             their "Working 4m" label — same CircleDashedIcon, same sky tint,
             same duty-cycled fade from `animate-sidebar-working-text`. It span
@@ -832,101 +814,87 @@ function AgentSidebarRow(props: {
             )}
           />
         </span>
-        {/* The on/off switch shares the X's reveal rules below: hidden until
-            the row is hovered or focused, reachable but undrawn on touch. */}
+      </SidebarMenuButton>
+      {/* Row actions live as sibling native <button> controls rather than
+          nested inside SidebarMenuButton so HTML semantics and assistive-tech
+          trees keep every action independently focusable with >= 24px targets. */}
+      <div className="flex shrink-0 items-center gap-0.5 pr-1">
+        {onCall ? (
+          <button
+            type="button"
+            aria-label={`Return to the call with ${agent.name}`}
+            title={`On a call with ${agent.name}`}
+            data-testid="agent-sidebar-on-call"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-success hover:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              returnToCall();
+            }}
+          >
+            <PhoneIcon className="size-3.5 shrink-0" />
+          </button>
+        ) : null}
         {agentPowerSwitchable(agent.status) ? (
-          <span
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             aria-label={`${agentPowerActionLabel(agent.status)} ${agent.name}`}
-            aria-disabled={props.powerBusy || undefined}
+            disabled={props.powerBusy}
             title={agentPowerTitle(agent)}
             className={cn(
-              "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+              "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
               agent.status !== "running" && "text-gold-700 dark:text-gold-300",
               props.powerBusy && "animate-pulse",
               usesTouch
-                ? "sr-only"
+                ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
                 : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
             )}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onTogglePower();
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
               event.stopPropagation();
               onTogglePower();
             }}
           >
             <PowerIcon className="size-3.5" />
-          </span>
+          </button>
         ) : null}
-        <span
-          role="button"
-          tabIndex={0}
+        <button
+          type="button"
           aria-label={`Rename ${agent.name}`}
           title={`Rename ${agent.name}`}
           className={cn(
-            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground",
+            "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             usesTouch
-              ? "sr-only"
+              ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
           )}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            props.onRequestRename();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
             event.stopPropagation();
             props.onRequestRename();
           }}
         >
           <PencilIcon className="size-3.5" />
-        </span>
-        {/* Collapsed out of layout while hidden, not made transparent: a
-            reserved-but-invisible box left the status dot sitting beside a
-            hole at the row's edge. When the X appears the dot simply yields
-            left; when it is away the dot holds the edge. Undrawn on touch
-            rather than unmounted, because sliding is a gesture assistive tech
-            cannot perform, so the control stays reachable where it is not
-            painted. On pointer devices focus-within does the revealing — a
-            display-collapsed element cannot be tabbed to, so focusing the row
-            is what materialises the X, and the next tab stop is the X itself. */}
-        <span
-          role="button"
-          tabIndex={0}
+        </button>
+        <button
+          type="button"
           aria-label={`Delete ${agent.name}`}
           title={`Delete ${agent.name}`}
           className={cn(
-            "-mr-1 size-5 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive",
+            "size-6 shrink-0 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             usesTouch
-              ? "sr-only"
+              ? "sr-only focus-visible:not-sr-only focus-visible:inline-flex"
               : "hidden group-hover/agent-row:inline-flex group-focus-within/agent-row:inline-flex",
           )}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onRequestDelete();
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
             event.stopPropagation();
             onRequestDelete();
           }}
         >
           <XIcon className="size-3.5" />
-        </span>
-      </SidebarMenuButton>
+        </button>
+      </div>
     </div>
   );
 }
@@ -956,7 +924,7 @@ function MeetAgentsButton(props: { readonly onClick: () => void }) {
       </span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-xs font-medium">Meet your agents</span>
-        <span className="truncate text-[11px] text-sidebar-muted-foreground/70">
+        <span className="truncate text-[11px] text-sidebar-muted-foreground">
           Create your first one
         </span>
       </span>
@@ -970,7 +938,7 @@ function MeetAgentsButton(props: { readonly onClick: () => void }) {
  * grows past the 28px button without moving the icon.
  */
 const SECTION_ICON_BUTTON_CLASS_NAME =
-  "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors after:absolute after:content-[''] pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-2 hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
+  "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors after:absolute after:content-[''] pointer-coarse:after:-inset-x-0.5 pointer-coarse:after:-inset-y-2 hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
 
 function NewAgentButton(props: { readonly onClick: () => void }) {
   return (

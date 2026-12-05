@@ -1,0 +1,27 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+
+import { Button } from "../components/ui/button";
+
+export function SettingsNotFound() {
+  return (
+    <div id="main-content" className="flex flex-1 items-center justify-center p-6">
+      <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+        <h1 className="text-base font-semibold text-foreground">Settings section not found</h1>
+        <p className="text-sm text-muted-foreground">
+          This settings page doesn&apos;t exist or may have moved.
+        </p>
+        <Button render={<Link to="/settings/general" />} size="sm">
+          Go to General settings
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Catches unknown `/settings/*` URLs so they stay inside the Settings layout
+ * instead of falling through to the `/$environmentId/$threadId` chat route.
+ */
+export const Route = createFileRoute("/settings/$")({
+  component: SettingsNotFound,
+});

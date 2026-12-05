@@ -132,8 +132,8 @@ export const ChatHeader = memo(function ChatHeader({
       isDesktopClient: isElectron,
     });
   return (
-    <div className="@container/header-actions flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-3">
+    <div className="@container/header-actions flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:gap-3">
         {/* The project always leads the header: knowing which project a
             thread lives in is priority zero, and the thread title alone
             doesn't answer it. It is the one that gives way when the row is
@@ -196,7 +196,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.25rem] @sm/header-actions:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
           // The right-panel toggle is parked absolutely over this row's end
           // while the panel is closed. Stop one ordinary gap before it: its
           // footprint plus this row's gap, less the header's own padding.
@@ -257,18 +257,26 @@ export const ChatHeader = memo(function ChatHeader({
           </Tooltip>
         ) : null}
         {activeProjectScripts && !projectReadOnly && (
-          <ProjectScriptsControlForProject
-            environmentId={activeThreadEnvironmentId}
-            cwd={activeProjectCwd}
-            scripts={activeProjectScripts}
-            keybindings={keybindings}
-            preferredScriptId={preferredScriptId}
-            onRunScript={onRunProjectScript}
-            onAddScript={onAddProjectScript}
-            onUpdateScript={onUpdateProjectScript}
-            onDeleteScript={onDeleteProjectScript}
-            agentRequest={projectActionAgentRequest}
-          />
+          <div
+            className={
+              activeProjectScripts.length === 0
+                ? "hidden @sm/header-actions:inline-flex"
+                : "inline-flex"
+            }
+          >
+            <ProjectScriptsControlForProject
+              environmentId={activeThreadEnvironmentId}
+              cwd={activeProjectCwd}
+              scripts={activeProjectScripts}
+              keybindings={keybindings}
+              preferredScriptId={preferredScriptId}
+              onRunScript={onRunProjectScript}
+              onAddScript={onAddProjectScript}
+              onUpdateScript={onUpdateProjectScript}
+              onDeleteScript={onDeleteProjectScript}
+              agentRequest={projectActionAgentRequest}
+            />
+          </div>
         )}
         <RemoteConnectionControl activeEnvironmentId={activeThreadEnvironmentId} />
         {showOpenInPicker && (

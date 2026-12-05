@@ -16,7 +16,7 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
     >
       <span
         aria-hidden="true"
-        className="inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] items-center rounded-full p-px transition-colors duration-200 [--thumb-size:--spacing(5)] group-data-checked/switch:bg-primary group-data-unchecked/switch:bg-zinc-500 dark:group-data-unchecked/switch:bg-zinc-600 sm:[--thumb-size:--spacing(4)]"
+        className="inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] items-center rounded-full p-px transition-colors duration-200 [--thumb-size:--spacing(5)] group-data-checked/switch:bg-primary group-data-unchecked/switch:bg-zinc-500 dark:group-data-unchecked/switch:bg-zinc-500 sm:[--thumb-size:--spacing(4)]"
       >
         <SwitchPrimitive.Thumb
           className={cn(

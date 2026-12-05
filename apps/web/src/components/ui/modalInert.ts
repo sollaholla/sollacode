@@ -3,8 +3,11 @@ import { useEffect } from "react";
 const FOCUSABLE_SELECTOR =
   'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [tabindex="-1"]';
 
+const MODAL_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+
 let activeModalHooks = 0;
-let bodyObserver: MutationObserver | null = null;
+let portalObserver: MutationObserver | null = null;
+let attrObserver: MutationObserver | null = null;
 let scheduledRafId: number | null = null;
 const inertManagedElements = new Set<HTMLElement>();
 
@@ -25,9 +28,9 @@ function isVisibleElement(el: HTMLElement): boolean {
  */
 export function syncAriaHiddenInert(): void {
   if (typeof document === "undefined" || !document.body) return;
-  const openDialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
-    (dialog) => dialog.closest('[aria-hidden="true"]') === null && isVisibleElement(dialog),
-  );
+  const openDialogs = Array.from(
+    document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR),
+  ).filter((dialog) => dialog.closest('[aria-hidden="true"]') === null && isVisibleElement(dialog));
   if (openDialogs.length === 0) {
     clearManagedInert();
     return;
@@ -99,21 +102,26 @@ export function useModalInertBackground(): void {
     activeModalHooks += 1;
 
     if (activeModalHooks === 1 && typeof MutationObserver !== "undefined") {
-      bodyObserver = new MutationObserver((mutations) => {
-        // Coalesce bursts into one frame and skip pure text/unrelated mutations.
+      // Split observation so inner DOM churn (typing into Command Palette or
+      // streaming background messages) never triggers reflows: only direct
+      // `document.body` portal mounts/unmounts and `aria-hidden`/`role`
+      // attribute transitions schedule a sync pass.
+      portalObserver = new MutationObserver((mutations) => {
         for (const mutation of mutations) {
-          if (
-            mutation.type === "attributes" ||
-            mutation.addedNodes.length > 0 ||
-            mutation.removedNodes.length > 0
-          ) {
+          if (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) {
             scheduleSyncAriaHiddenInert();
             return;
           }
         }
       });
-      bodyObserver.observe(document.body, {
+      portalObserver.observe(document.body, {
         childList: true,
+      });
+
+      attrObserver = new MutationObserver(() => {
+        scheduleSyncAriaHiddenInert();
+      });
+      attrObserver.observe(document.body, {
         subtree: true,
         attributes: true,
         attributeFilter: ["aria-hidden", "role"],
@@ -126,8 +134,10 @@ export function useModalInertBackground(): void {
     return () => {
       activeModalHooks = Math.max(0, activeModalHooks - 1);
       if (activeModalHooks === 0) {
-        bodyObserver?.disconnect();
-        bodyObserver = null;
+        portalObserver?.disconnect();
+        portalObserver = null;
+        attrObserver?.disconnect();
+        attrObserver = null;
         clearManagedInert();
       } else {
         scheduleSyncAriaHiddenInert();

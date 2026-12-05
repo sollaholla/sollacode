@@ -34,6 +34,7 @@ import { Route as SettingsBetaRouteImport } from './routes/settings.beta'
 import { Route as SettingsArchivedRouteImport } from './routes/settings.archived'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings.appearance'
 import { Route as SettingsAgentsRouteImport } from './routes/settings.agents'
+import { Route as SettingsSplatRouteImport } from './routes/settings.$'
 import { Route as CallEnvironmentIdCallIdRouteImport } from './routes/call.$environmentId.$callId'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
 import { Route as ChatAgentsAgentIdRouteImport } from './routes/_chat.agents.$agentId'
@@ -165,6 +166,11 @@ const SettingsAgentsRoute = SettingsAgentsRouteImport.update({
   path: '/agents',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsSplatRoute = SettingsSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const CallEnvironmentIdCallIdRoute = CallEnvironmentIdCallIdRouteImport.update({
   id: '/call/$environmentId/$callId',
   path: '/call/$environmentId/$callId',
@@ -204,6 +210,7 @@ export interface FileRoutesByFullPath {
   '/orchestrator': typeof OrchestratorRoute
   '/pair': typeof PairRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/settings/$': typeof SettingsSplatRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/archived': typeof SettingsArchivedRoute
@@ -234,6 +241,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/orchestrator': typeof OrchestratorRoute
   '/pair': typeof PairRoute
+  '/settings/$': typeof SettingsSplatRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/archived': typeof SettingsArchivedRoute
@@ -268,6 +276,7 @@ export interface FileRoutesById {
   '/orchestrator': typeof OrchestratorRoute
   '/pair': typeof PairRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/settings/$': typeof SettingsSplatRoute
   '/settings/agents': typeof SettingsAgentsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/archived': typeof SettingsArchivedRoute
@@ -303,6 +312,7 @@ export interface FileRouteTypes {
     | '/orchestrator'
     | '/pair'
     | '/settings'
+    | '/settings/$'
     | '/settings/agents'
     | '/settings/appearance'
     | '/settings/archived'
@@ -333,6 +343,7 @@ export interface FileRouteTypes {
   to:
     | '/orchestrator'
     | '/pair'
+    | '/settings/$'
     | '/settings/agents'
     | '/settings/appearance'
     | '/settings/archived'
@@ -366,6 +377,7 @@ export interface FileRouteTypes {
     | '/orchestrator'
     | '/pair'
     | '/settings'
+    | '/settings/$'
     | '/settings/agents'
     | '/settings/appearance'
     | '/settings/archived'
@@ -580,6 +592,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAgentsRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/$': {
+      id: '/settings/$'
+      path: '/$'
+      fullPath: '/settings/$'
+      preLoaderRoute: typeof SettingsSplatRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/call/$environmentId/$callId': {
       id: '/call/$environmentId/$callId'
       path: '/call/$environmentId/$callId'
@@ -644,6 +663,7 @@ const ChatRouteChildren: ChatRouteChildren = {
 const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)
 
 interface SettingsRouteChildren {
+  SettingsSplatRoute: typeof SettingsSplatRoute
   SettingsAgentsRoute: typeof SettingsAgentsRoute
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute
   SettingsArchivedRoute: typeof SettingsArchivedRoute
@@ -668,6 +688,7 @@ interface SettingsRouteChildren {
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsSplatRoute: SettingsSplatRoute,
   SettingsAgentsRoute: SettingsAgentsRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
   SettingsArchivedRoute: SettingsArchivedRoute,

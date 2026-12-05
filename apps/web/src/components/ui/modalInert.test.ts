@@ -65,4 +65,24 @@ describe("syncAriaHiddenInert", () => {
     expect(topDrawer.inert).toBe(false);
     expect(topBtn.inert).toBe(false);
   });
+
+  it("isolates aria-hidden background controls when an alertdialog is open", () => {
+    const appRoot = document.createElement("div");
+    appRoot.setAttribute("aria-hidden", "true");
+    const bgBtn = document.createElement("button");
+    appRoot.append(bgBtn);
+
+    const alertDialog = document.createElement("div");
+    alertDialog.setAttribute("role", "alertdialog");
+    const confirmBtn = document.createElement("button");
+    alertDialog.append(confirmBtn);
+    makeVisible(alertDialog);
+
+    document.body.append(appRoot, alertDialog);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(alertDialog.inert).toBe(false);
+    expect(confirmBtn.inert).toBe(false);
+  });
 });

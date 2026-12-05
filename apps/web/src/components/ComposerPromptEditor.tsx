@@ -1420,7 +1420,7 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
             aria-hidden="true"
             data-testid="composer-placeholder"
             className={cn(
-              "pointer-events-none col-start-1 row-start-1 min-w-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground/65 select-none",
+              "pointer-events-none col-start-1 row-start-1 min-w-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none",
               className,
               "pe-8",
             )}
@@ -2590,7 +2590,7 @@ function ComposerPromptEditorInner({
                   aria-hidden="true"
                   data-testid="composer-placeholder"
                   className={cn(
-                    "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground/65 select-none sm:text-[14px]",
+                    "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none sm:text-[14px]",
                     className,
                     // Stays clear of the emoji button floating at the top right,
                     // which hid words of the hint on phones.
