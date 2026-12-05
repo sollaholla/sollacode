@@ -4,12 +4,11 @@ import {
   ORCHESTRATOR_VOICE_PROVIDERS,
   OPENAI_LIVE_MODEL,
   OPENAI_LIVE_VOICES,
-  liveVoiceFor,
   type OrchestratorActivationMode,
   type OrchestratorAuthority,
   type OrchestratorVoiceProvider,
-  resolveOrchestratorVoiceSelection,
 } from "@t3tools/contracts";
+import { liveVoiceFor, resolveOrchestratorVoiceSelection } from "@t3tools/shared/orchestratorVoice";
 import { AudioLinesIcon, CheckIcon } from "lucide-react";
 
 import { useAtomValue } from "@effect/atom-react";

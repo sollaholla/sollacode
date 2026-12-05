@@ -7,9 +7,11 @@ import {
   DEFAULT_XAI_REALTIME_VOICE,
   XAI_CLIENT_SECRET_TTL_SECONDS,
   XAI_REALTIME_CLIENT_SECRETS_URL,
+} from "@t3tools/contracts";
+import {
   buildXaiRealtimeWebsocketUrl,
   xaiClientSecretProtocol,
-} from "@t3tools/contracts";
+} from "@t3tools/shared/orchestratorVoice";
 
 import { normalizeRecordedFrame, type RecordedFrame } from "./recordingFormat";
 

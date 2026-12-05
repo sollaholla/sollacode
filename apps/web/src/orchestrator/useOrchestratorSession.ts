@@ -8,10 +8,10 @@ import {
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ThreadId,
-  liveVoiceFor,
   type DesktopOrchestratorBubbleState,
   type OrchestratorVoiceProvider,
 } from "@t3tools/contracts";
+import { liveVoiceFor } from "@t3tools/shared/orchestratorVoice";
 
 import { useAtomValue } from "@effect/atom-react";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";

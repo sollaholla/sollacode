@@ -1140,8 +1140,8 @@ describe("OrchestrationEngine", () => {
           Stream.take(engine.streamDomainEvents, 2).pipe(
             Stream.runForEach((event) => Queue.offer(eventQueue, event).pipe(Effect.asVoid)),
           ),
+          { startImmediately: true },
         );
-        yield* Effect.sleep("10 millis");
         yield* engine.dispatch({
           type: "thread.create",
           commandId: CommandId.make("cmd-stream-thread-create"),
@@ -1878,8 +1878,7 @@ describe("OrchestrationEngine", () => {
               serverB.engine.streamDomainEvents,
               (event) => event.commandId === sentinelCommandId,
             ),
-          ).pipe(Effect.forkScoped);
-          yield* Effect.sleep("10 millis");
+          ).pipe(Effect.forkScoped({ startImmediately: true }));
           // B's command model is still empty, so this fails and reconciles.
           yield* serverB.engine
             .dispatch({

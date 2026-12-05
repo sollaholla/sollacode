@@ -1542,6 +1542,33 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const searchActiveThreadTitleRows = SqlSchema.findAll({
+    Request: Schema.Struct({ pattern: Schema.String, limit: Schema.Int }),
+    Result: ProjectionThreadSearchRow,
+    execute: ({ pattern, limit }) =>
+      sql`
+        SELECT
+          threads.thread_id AS "threadId",
+          threads.project_id AS "projectId",
+          'user' AS source,
+          threads.title AS "matchText",
+          threads.updated_at AS "messageCreatedAt",
+          threads.title AS "threadTitle",
+          threads.archived_at IS NOT NULL AS archived
+        FROM projection_threads AS threads
+        INNER JOIN projection_projects AS projects
+          ON projects.project_id = threads.project_id
+        WHERE threads.deleted_at IS NULL
+          AND projects.deleted_at IS NULL
+          AND threads.title LIKE ${pattern} ESCAPE '!'
+        ORDER BY
+          archived ASC,
+          threads.updated_at DESC,
+          threads.thread_id ASC
+        LIMIT ${limit}
+      `,
+  });
+
   const searchActiveThreadRows = SqlSchema.findAll({
     Request: ProjectionThreadSearchRequest,
     Result: ProjectionThreadSearchRow,
@@ -1593,15 +1620,12 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 )
               )
             )
-            AND ${
-              ftsQuery !== null
-                ? sql`messages.rowid IN (
-                    SELECT rowid
-                    FROM projection_thread_messages_fts
-                    WHERE projection_thread_messages_fts MATCH ${ftsQuery}
-                  ) AND messages.text LIKE ${pattern} ESCAPE '!'`
-                : sql`messages.text LIKE ${pattern} ESCAPE '!'`
-            }
+            AND messages.rowid IN (
+              SELECT rowid
+              FROM projection_thread_messages_fts
+              WHERE projection_thread_messages_fts MATCH ${ftsQuery ?? ""}
+            )
+            AND messages.text LIKE ${pattern} ESCAPE '!'
         )
         SELECT
           thread_id AS "threadId",
@@ -1884,17 +1908,21 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         .filter(([messageId, state]) => state === "queued" && !present.has(messageId))
         .map(([messageId]) => MessageId.make(messageId));
       if (missing.length === 0) return windowRows;
-      const found = yield* Effect.forEach(missing, (messageId) =>
-        getThreadMessageRowById({ threadId, messageId }).pipe(
+      const extra: Array<Schema.Schema.Type<typeof ProjectionThreadMessageDbRowSchema>> = [];
+      // Batch in chunks of 500 instead of issuing an N+1 per-message query loop.
+      const batchSize = 500;
+      for (let offset = 0; offset < missing.length; offset += batchSize) {
+        const chunk = missing.slice(offset, offset + batchSize);
+        const rows = yield* listThreadMessageRowsByIds({ threadId, messageIds: chunk }).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
               "ProjectionSnapshotQuery.getThreadDetailById:getQueuedHeldMessage:query",
               "ProjectionSnapshotQuery.getThreadDetailById:getQueuedHeldMessage:decodeRow",
             ),
           ),
-        ),
-      );
-      const extra = found.flatMap((row) => (Option.isSome(row) ? [row.value] : []));
+        );
+        extra.push(...rows);
+      }
       return [...extra, ...windowRows].toSorted((left, right) =>
         left.createdAt === right.createdAt
           ? left.messageId.localeCompare(right.messageId)
@@ -2664,6 +2692,34 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         WHERE thread_id = ${threadId}
           AND message_id = ${messageId}
         LIMIT 1
+      `,
+  });
+
+  const listThreadMessageRowsByIds = SqlSchema.findAll({
+    Request: Schema.Struct({ threadId: ThreadId, messageIds: Schema.Array(MessageId) }),
+    Result: ProjectionThreadMessageDbRowSchema,
+    execute: ({ threadId, messageIds }) =>
+      sql`
+        SELECT
+          message_id AS "messageId",
+          thread_id AS "threadId",
+          turn_id AS "turnId",
+          role,
+          text,
+          input_origin AS "inputOrigin",
+          sender_thread_id AS "senderThreadId",
+          sender_thread_title AS "senderThreadTitle",
+          delegation_id AS "delegationId",
+          voice_transcript AS "voiceTranscript",
+          reply_to_message_id AS "replyToMessageId",
+          reply_to_excerpt AS "replyToExcerpt",
+          attachments_json AS "attachments",
+          is_streaming AS "isStreaming",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId}
+          AND ${sql.in("message_id", messageIds)}
       `,
   });
 
@@ -3834,11 +3890,16 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     const trimmedForFts = input.query.trim();
     const ftsQuery =
       [...trimmedForFts].length >= 3 ? `"${trimmedForFts.replaceAll('"', '""')}"` : null;
-    const rows = yield* searchActiveThreadRows({
-      pattern: `%${escapedQuery}%`,
-      ftsQuery,
-      limit: input.limit ?? 50,
-    }).pipe(
+    const limit = input.limit ?? 50;
+    const pattern = `%${escapedQuery}%`;
+    // Short 1–2 character queries cannot use the trigram FTS index; restrict
+    // them to thread titles rather than triggering a full-table LIKE scan over
+    // every persisted message body.
+    const rows = yield* (
+      ftsQuery !== null
+        ? searchActiveThreadRows({ pattern, ftsQuery, limit })
+        : searchActiveThreadTitleRows({ pattern, limit })
+    ).pipe(
       Effect.mapError(
         toPersistenceSqlOrDecodeError(
           "ProjectionSnapshotQuery.searchThreads:query",

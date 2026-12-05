@@ -1,5 +1,5 @@
 import type { OrchestratorAuthority, OrchestratorVoiceProvider } from "@t3tools/contracts";
-import { xaiLanguageHint } from "@t3tools/contracts";
+import { xaiLanguageHint } from "@t3tools/shared/orchestratorVoice";
 
 /**
  * Pure helpers for the OpenAI Realtime wire protocol.

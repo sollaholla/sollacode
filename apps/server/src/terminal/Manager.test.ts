@@ -1711,13 +1711,18 @@ it.layer(
 
   it.effect("does not persist resume metadata for a non-agent subprocess", () =>
     Effect.gen(function* () {
+      let pollCount = 0;
       let inspect: {
         readonly hasRunningSubprocess: boolean;
         readonly childCommand: string | null;
         readonly processIds: ReadonlyArray<number>;
       } = { hasRunningSubprocess: true, childCommand: "vim", processIds: [100] };
       const { manager, logsDir, getEvents } = yield* createManager(5, {
-        subprocessInspector: () => Effect.succeed(inspect),
+        subprocessInspector: () =>
+          Effect.sync(() => {
+            pollCount += 1;
+            return inspect;
+          }),
         subprocessPollIntervalMs: 20,
       });
       const path = yield* Path.Path;
@@ -1732,7 +1737,11 @@ it.layer(
         ),
         "1200 millis",
       );
-      yield* Effect.sleep("80 millis");
+      const pollsAtActivity = pollCount;
+      yield* waitFor(
+        Effect.sync(() => pollCount >= pollsAtActivity + 2),
+        "1200 millis",
+      );
       expect(yield* pathExists(resumePath)).toBe(false);
     }),
   );
@@ -1976,7 +1985,13 @@ it.layer(
       expect(process).toBeDefined();
       if (!process) return;
       assert.equal(opened.history, "");
-      yield* Effect.sleep("700 millis");
+      yield* waitFor(
+        Effect.map(
+          readFileString(resumePath),
+          (raw) => parseAgentCliResumeState(raw)?.resumeOnRestore === false,
+        ),
+        "1200 millis",
+      );
       expect(process.writes).toEqual([]);
       expect(parseAgentCliResumeState(yield* readFileString(resumePath))?.resumeOnRestore).toBe(
         false,

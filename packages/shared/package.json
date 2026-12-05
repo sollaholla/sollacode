@@ -479,6 +479,14 @@
     "./contactChangeRequest": {
       "types": "./src/contactChangeRequest.ts",
       "import": "./src/contactChangeRequest.ts"
+    },
+    "./orchestratorVoice": {
+      "types": "./src/orchestratorVoice.ts",
+      "import": "./src/orchestratorVoice.ts"
+    },
+    "./sensitiveTextRedaction": {
+      "types": "./src/sensitiveTextRedaction.ts",
+      "import": "./src/sensitiveTextRedaction.ts"
     }
   },
   "scripts": {

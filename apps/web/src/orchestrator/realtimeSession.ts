@@ -4,9 +4,11 @@ import {
   ORCHESTRATOR_REALTIME_TOKEN_PATH,
   type OrchestratorAuthority,
   type OrchestratorVoiceProvider,
+} from "@t3tools/contracts";
+import {
   buildXaiRealtimeWebsocketUrl,
   xaiClientSecretProtocol,
-} from "@t3tools/contracts";
+} from "@t3tools/shared/orchestratorVoice";
 import { createLiveVoiceSession } from "./liveSession";
 import type { LiveVoiceUsage } from "./liveUsageStore";
 import {

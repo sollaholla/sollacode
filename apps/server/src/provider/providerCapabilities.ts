@@ -1,8 +1,21 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { isDeepCodeContextOverflow } from "./deepcodeContext.ts";
 
 export type ProviderDeferredRecoveryKind = "context-overflow-retry" | "progress-timeout-retry";
+
+/** Canonical list of built-in provider driver kinds owned at the provider boundary. */
+export const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
+  ProviderDriverKind.make("claudeAgent"),
+  ProviderDriverKind.make("codex"),
+  ProviderDriverKind.make("cursor"),
+  ProviderDriverKind.make("grok"),
+  ProviderDriverKind.make("opencode"),
+  ProviderDriverKind.make("antigravity"),
+  ProviderDriverKind.make("deepcode"),
+  ProviderDriverKind.make("muse"),
+  ProviderDriverKind.make("kimi"),
+];
 
 /**
  * Typed orchestration capabilities owned by the provider adapter boundary so
@@ -26,6 +39,12 @@ export interface ProviderOrchestrationCapabilities {
   readonly replacesStreamedAssistantWithSnapshots: boolean;
   /** Provider supports replaying missed durable transcripts after an idle turn completion. */
   readonly supportsTranscriptReplayRecovery: boolean;
+  /** Provider `turn.usage` events already report direct prompt-cache reads. */
+  readonly reportsCacheUsage: boolean;
+  /** Provider receives MCP host tools natively rather than per-turn shell bridge hints. */
+  readonly supportsNativeHostTools: boolean;
+  /** Provider supports proactive pre-expiry idle session compaction. */
+  readonly supportsIdleCompaction: boolean;
 }
 
 const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
@@ -37,6 +56,9 @@ const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
   tracksRestartedSessionIdentity: false,
   replacesStreamedAssistantWithSnapshots: false,
   supportsTranscriptReplayRecovery: false,
+  reportsCacheUsage: false,
+  supportsNativeHostTools: false,
+  supportsIdleCompaction: false,
 };
 
 const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapabilities>> = {
@@ -46,11 +68,20 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     restartsSessionOnModelSelectionChange: true,
     emitsMessageDeliveryActivities: true,
     supportsStopMonitorsOnAgentStop: true,
+    reportsCacheUsage: true,
+    supportsNativeHostTools: true,
+    supportsIdleCompaction: true,
   },
   codex: {
     ...DEFAULT_CAPABILITIES,
     recoversLocalResumeTimeout: true,
     tracksRestartedSessionIdentity: true,
+    reportsCacheUsage: true,
+    supportsNativeHostTools: true,
+  },
+  antigravity: {
+    ...DEFAULT_CAPABILITIES,
+    reportsCacheUsage: true,
   },
   muse: {
     ...DEFAULT_CAPABILITIES,
