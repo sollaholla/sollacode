@@ -71,6 +71,8 @@ export interface DesktopProtocolRegistrationInput {
   readonly scheme: string;
   readonly targetOrigin: URL;
   readonly backendOrigin: URL;
+  /** Only enabled in local Vite HMR dev mode for `@react-refresh` preamble injection. */
+  readonly allowDevInlineScripts?: boolean | undefined;
 }
 
 export class ElectronProtocol extends Context.Service<
@@ -91,7 +93,7 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
   const scriptSources = [
     "'self'",
     appSchemeSource,
-    "'unsafe-inline'",
+    ...(input.allowDevInlineScripts === true ? ["'unsafe-inline'"] : []),
     // Required for locally bundled ONNX Runtime WebAssembly compilation.
     // This does not permit JavaScript string evaluation like `'unsafe-eval'`.
     "'wasm-unsafe-eval'",
@@ -111,6 +113,8 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
     `font-src 'self' ${appSchemeSource} data:`,
     `worker-src 'self' ${appSchemeSource} blob:`,
     `frame-src 'self' ${appSchemeSource}`,
+    "object-src 'none'",
+    "base-uri 'none'",
     "form-action 'self'",
   ].join("; ");
 }

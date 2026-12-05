@@ -15,7 +15,12 @@ function getPerformance(): ReviewPerformanceLike | null {
 }
 
 export function isReviewPerfEnabled(): boolean {
-  return typeof __DEV__ !== "undefined" ? __DEV__ : false;
+  return (
+    typeof __DEV__ !== "undefined" &&
+    __DEV__ &&
+    typeof globalThis !== "undefined" &&
+    (globalThis as { __T3_REVIEW_DEBUG__?: boolean }).__T3_REVIEW_DEBUG__ === true
+  );
 }
 
 export function measureReviewWork<T>(name: string, callback: () => T): T {

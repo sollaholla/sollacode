@@ -82,16 +82,19 @@ export class ElectronApp extends Context.Service<
 const addScopedAppListener = <Args extends ReadonlyArray<unknown>>(
   eventName: string,
   listener: (...args: Args) => void,
-): Effect.Effect<void, never, Scope.Scope> =>
-  Effect.acquireRelease(
+): Effect.Effect<void, never, Scope.Scope> => {
+  const emitter: NodeJS.EventEmitter = Electron.app;
+  const typedListener = listener as (...args: ReadonlyArray<unknown>) => void;
+  return Effect.acquireRelease(
     Effect.sync(() => {
-      Electron.app.on(eventName as any, listener as any);
+      emitter.on(eventName, typedListener);
     }),
     () =>
       Effect.sync(() => {
-        Electron.app.removeListener(eventName as any, listener as any);
+        emitter.removeListener(eventName, typedListener);
       }),
   ).pipe(Effect.asVoid);
+};
 
 export const make = ElectronApp.of({
   metadata: Effect.gen(function* () {

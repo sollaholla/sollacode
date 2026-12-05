@@ -1,9 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useMemo } from "react";
-import { Linking, Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { AppText as Text } from "../../components/AppText";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useEnvironments } from "../../state/environments";
 import { usePreparedConnection } from "../../state/session";
 import {
@@ -91,7 +92,7 @@ export function EnvironmentWebScreen(props: {
       // UI, and replacing this screen with a web page would strand the user.
       onShouldStartLoadWithRequest={(request) => {
         if (isSameEnvironmentOrigin(request.url, httpBaseUrl)) return true;
-        void Linking.openURL(request.url).catch(() => undefined);
+        void tryOpenExternalUrl(request.url, "orchestrator-link");
         return false;
       }}
       // Always set, even where nothing is listening: the WebView only gives
@@ -100,7 +101,13 @@ export function EnvironmentWebScreen(props: {
       // then leaves agents' incoming calls to the app instead of ringing
       // inside the orchestrator.
       onMessage={(event) => onMessage?.(event.nativeEvent.data)}
-      {...(Platform.OS === "android" ? { mixedContentMode: "always" as const } : {})}
+      {...(Platform.OS === "android"
+        ? {
+            mixedContentMode: source.uri.startsWith("http://")
+              ? ("compatibility" as const)
+              : ("never" as const),
+          }
+        : {})}
     />
   );
 }

@@ -28,16 +28,18 @@ export class ElectronPowerMonitor extends Context.Service<
   }
 >()("@t3tools/desktop/electron/ElectronPowerMonitor") {}
 
-const onSimpleEvent: ElectronPowerMonitor["Service"]["onSimpleEvent"] = (eventName, listener) =>
-  Effect.acquireRelease(
+const onSimpleEvent: ElectronPowerMonitor["Service"]["onSimpleEvent"] = (eventName, listener) => {
+  const emitter: NodeJS.EventEmitter = Electron.powerMonitor;
+  return Effect.acquireRelease(
     Effect.sync(() => {
-      Electron.powerMonitor.on(eventName as any, listener as any);
+      emitter.on(eventName, listener);
     }),
     () =>
       Effect.sync(() => {
-        Electron.powerMonitor.removeListener(eventName as any, listener as any);
+        emitter.removeListener(eventName, listener);
       }),
   ).pipe(Effect.asVoid);
+};
 
 const onThermalStateChange: ElectronPowerMonitor["Service"]["onThermalStateChange"] = (
   listener,

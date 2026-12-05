@@ -129,6 +129,7 @@ import Animated, {
 import { useThemeColor } from "../../lib/useThemeColor";
 import { useFontFamily } from "../../lib/useFontFamily";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import {
   hasNativeSelectableMarkdownText,
   SelectableMarkdownText,
@@ -348,14 +349,20 @@ function MessageVoiceNote(props: {
         accessibilityRole="button"
         accessibilityLabel="Play voice note"
         onPress={() => {
-          if (uri) void Linking.openURL(uri);
+          if (uri) void tryOpenExternalUrl(uri, "voice-note");
         }}
       >
         <Text>▶ Voice note · {Math.round(props.attachment.durationMs / 1000)}s</Text>
       </Pressable>
       {props.attachment.transcript ? (
         <>
-          <Pressable accessibilityRole="button" onPress={() => setExpanded(!expanded)}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Toggle voice note transcript"
+            accessibilityState={{ expanded }}
+            hitSlop={10}
+            onPress={() => setExpanded(!expanded)}
+          >
             <Text className="text-xs text-neutral-500">Transcribed {expanded ? "▴" : "▾"}</Text>
           </Pressable>
           {expanded ? <Text>{props.attachment.transcript}</Text> : null}
