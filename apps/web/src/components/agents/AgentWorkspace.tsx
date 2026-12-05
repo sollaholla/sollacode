@@ -443,11 +443,17 @@ function AgentWorkspaceResolved(props: {
               data-chat-header-actions
               className="flex shrink-0 items-center justify-end gap-2 @3xl/header-actions:gap-3"
             >
-              <AgentCallButton environmentId={environmentId} agent={agent} />
-              {view === "chat" && agentThreadId ? (
-                <div ref={setProjectScriptsPortalTarget} className="flex shrink-0 items-center" />
-              ) : null}
+              {/* Power leads: it governs everything after it. */}
               <AgentPowerToggle agent={agent} environmentId={environmentId} />
+              <AgentCallButton environmentId={environmentId} agent={agent} />
+              {/* Collapsed while the project has no actions to portal in, so an
+                  empty slot never adds a second gap to the row. */}
+              {view === "chat" && agentThreadId ? (
+                <div
+                  ref={setProjectScriptsPortalTarget}
+                  className="flex shrink-0 items-center empty:hidden"
+                />
+              ) : null}
               {/* Agent threads reach the same remote machines as ordinary threads,
               so the control that connects to one belongs here too — a device
               driving an agent had no way to start a session from this header. */}
