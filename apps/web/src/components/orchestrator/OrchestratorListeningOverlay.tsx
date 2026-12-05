@@ -237,22 +237,12 @@ export function VoiceOrb({
           {speaker === "assistant" ? (
             <AudioLinesIcon size={28} strokeWidth={1.9} />
           ) : speaker === "waiting" || speaker === "connecting" ? (
-            <LoaderIcon
-              size={28}
-              strokeWidth={1.9}
-              className="animate-[orchestrator-orb-spin_1.2s_linear_infinite]"
-            />
+            <LoaderIcon size={28} strokeWidth={1.9} className="animate-spin" />
           ) : (
             <MicIcon size={28} strokeWidth={1.9} />
           )}
         </span>
       </GalacticOrb>
-      <style>{`
-        @keyframes orchestrator-orb-spin {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
     </div>
   );
 }

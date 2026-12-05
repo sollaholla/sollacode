@@ -2397,7 +2397,7 @@ html {
   inset: 0;
   border: 1px solid currentColor;
   border-radius: 50%;
-  animation: remote-click-waiting 1s ease-in-out infinite;
+  animation: remote-click-waiting 1s steps(6, end) infinite;
 }
 .remote-click-marker-dot {
   position: absolute;

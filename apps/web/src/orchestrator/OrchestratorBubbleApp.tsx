@@ -309,7 +309,7 @@ export function OrchestratorBubbleApp() {
               size={20}
               color="rgba(255,255,255,0.9)"
               strokeWidth={2.2}
-              style={{ animation: "orchestrator-bubble-spin 1.1s linear infinite" }}
+              style={{ animation: "orchestrator-bubble-spin 0.9s steps(8, end) infinite" }}
             />
           ) : listening ? (
             <MicIcon size={20} color="rgba(255,255,255,0.95)" strokeWidth={2.2} />

@@ -2,6 +2,8 @@ import { NotificationBell } from "./NotificationBell";
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -27,8 +29,11 @@ import { useOrchestratorThread } from "../orchestrator/useOrchestratorThread";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { DesktopMenuBarStats } from "./DesktopMenuBarStats";
 import { useEnvironmentIdentificationMode, useSidebarV2Enabled } from "../hooks/useSettings";
-import ThreadSidebar from "./Sidebar";
 import ThreadSidebarV2 from "./SidebarV2";
+
+// Legacy grouped v1 sidebar and settings navigation are loaded lazily so the
+// main startup bundle only evaluates SidebarV2 on normal thread routes.
+const ThreadSidebar = lazy(() => import("./Sidebar"));
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
   resolveInitialThreadSidebarWidth,
@@ -351,7 +356,18 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
           onResize: setSidebarWidth,
         }}
       >
-        {useSidebarV2 ? <ThreadSidebarV2 /> : <ThreadSidebar />}
+        <nav
+          aria-label={isOnSettings ? "Settings navigation" : "Primary navigation"}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          {useSidebarV2 ? (
+            <ThreadSidebarV2 />
+          ) : (
+            <Suspense fallback={null}>
+              <ThreadSidebar />
+            </Suspense>
+          )}
+        </nav>
         <SidebarRail />
       </Sidebar>
       <SidebarInsetChromeProvider top={<MobileTopBar />}>{children}</SidebarInsetChromeProvider>

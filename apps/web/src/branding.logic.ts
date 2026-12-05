@@ -29,10 +29,9 @@ export function resolveSidebarV2Default(_stageLabel: string): boolean {
  * would otherwise lose the opt-in and drop such users back to v1 on production.
  *
  * `settingsHydrated` guards the startup window: client settings load
- * asynchronously and the pre-hydration snapshot is just the schema defaults, so
- * resolving against it would mount one sidebar and swap it out a tick later,
- * remounting the tree. While hydrating, hold v1 — where both paths already
- * start.
+ * asynchronously and the pre-hydration snapshot is just the schema defaults.
+ * Hold the stage default while hydrating so default users (the common case)
+ * never mount v1 and immediately unmount/remount v2 a tick later.
  */
 export function resolveSidebarV2Enabled(input: {
   readonly enabled: boolean;
@@ -41,7 +40,7 @@ export function resolveSidebarV2Enabled(input: {
   readonly stageLabel: string;
 }): boolean {
   if (!input.settingsHydrated) {
-    return false;
+    return resolveSidebarV2Default(input.stageLabel);
   }
 
   return input.configuredByUser || input.enabled

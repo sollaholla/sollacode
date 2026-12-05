@@ -818,49 +818,65 @@ export default function CodeSurface({
     [debugControlCmd, effectiveCwd, environmentId],
   );
 
-  // Poll active debug session state only while alive; stops immediately on failure/stop/unmount
+  // Poll active debug session state only while alive; recursive timeout guarantees
+  // non-overlapping requests even over high-latency remote links.
   useEffect(() => {
     if (!activeDebugSessionId) return;
     let cancelled = false;
     let consecutiveFailures = 0;
-    let inFlight = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      timeoutId = setTimeout(poll, delayMs);
+    };
     const poll = () => {
-      if (inFlight || cancelled) return;
-      inFlight = true;
+      if (cancelled) return;
       void debugGetStateCmd({
         environmentId,
         input: { sessionId: activeDebugSessionId },
-      }).then((res) => {
-        inFlight = false;
-        if (cancelled) return;
-        if (res._tag === "Success") {
-          consecutiveFailures = 0;
-          setDebugSession((prev) => (isDebugSnapshotUnchanged(prev, res.value) ? prev : res.value));
-          return;
-        }
-        consecutiveFailures += 1;
-        if (consecutiveFailures >= 2) {
-          const cause = squashAtomCommandFailure(res);
-          const detail =
-            cause instanceof Error ? cause.message : "Debug session is no longer reachable.";
-          setDebugSession((prev) =>
-            prev && prev.sessionId === activeDebugSessionId
-              ? {
-                  ...prev,
-                  status: "stopped",
-                  callFrames: [],
-                  scopes: [],
-                  errorMessage: detail,
-                }
-              : prev,
-          );
-        }
-      });
+      })
+        .then((res) => {
+          if (cancelled) return;
+          if (res._tag === "Success") {
+            consecutiveFailures = 0;
+            setDebugSession((prev) =>
+              isDebugSnapshotUnchanged(prev, res.value) ? prev : res.value,
+            );
+            scheduleNext(450);
+            return;
+          }
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 2) {
+            const cause = squashAtomCommandFailure(res);
+            const detail =
+              cause instanceof Error ? cause.message : "Debug session is no longer reachable.";
+            setDebugSession((prev) =>
+              prev && prev.sessionId === activeDebugSessionId
+                ? {
+                    ...prev,
+                    status: "stopped",
+                    callFrames: [],
+                    scopes: [],
+                    errorMessage: detail,
+                  }
+                : prev,
+            );
+            return;
+          }
+          scheduleNext(1_500);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          consecutiveFailures += 1;
+          if (consecutiveFailures < 2) {
+            scheduleNext(1_500);
+          }
+        });
     };
-    const interval = setInterval(poll, 450);
+    scheduleNext(450);
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (timeoutId !== null) clearTimeout(timeoutId);
     };
   }, [activeDebugSessionId, debugGetStateCmd, environmentId]);
 

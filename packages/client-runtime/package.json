@@ -335,6 +335,10 @@
       "types": "./src/state/vcs.ts",
       "default": "./src/state/vcs.ts"
     },
+    "./files/file-path": {
+      "types": "./src/files/filePath.ts",
+      "default": "./src/files/filePath.ts"
+    },
     "./preview/link-routing": {
       "types": "./src/preview/linkRouting.ts",
       "default": "./src/preview/linkRouting.ts"

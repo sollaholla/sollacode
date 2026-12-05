@@ -88,8 +88,17 @@ function getSystemDark() {
   );
 }
 
+function hasReadableLocalStorage(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.localStorage === "object" &&
+    window.localStorage !== null &&
+    typeof window.localStorage.getItem === "function"
+  );
+}
+
 export function readThemePreference(): Theme {
-  if (typeof window === "undefined") return DEFAULT_THEME_SNAPSHOT.theme;
+  if (!hasReadableLocalStorage()) return DEFAULT_THEME_SNAPSHOT.theme;
   let raw: string | null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
@@ -122,7 +131,7 @@ export function writeThemePreference(theme: Theme): void {
 /** The stored named color theme, or null for Solla's own palette. */
 export function readColorThemeId(): NamedColorThemeId | null {
   // A failed storage read latches until a storage event, like the mode does.
-  if (typeof window === "undefined" || themeStorageReadFailure !== null) return null;
+  if (!hasReadableLocalStorage() || themeStorageReadFailure !== null) return null;
   try {
     const theme = findColorTheme(window.localStorage.getItem(COLOR_THEME_STORAGE_KEY));
     return theme ? (theme.id as NamedColorThemeId) : null;
@@ -368,8 +377,8 @@ export function syncDesktopTheme(theme: Theme) {
   });
 }
 
-// Apply immediately on module load to prevent flash
-if (typeof document !== "undefined" && typeof window !== "undefined") {
+// Apply immediately on module load to prevent flash when running in a browser.
+if (typeof document !== "undefined" && hasReadableLocalStorage()) {
   applyTheme(getStored());
 }
 

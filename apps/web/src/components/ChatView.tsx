@@ -477,7 +477,7 @@ import {
   sideChatParentActivityKey,
 } from "../sideChat";
 import { useStartupResumeStore } from "../startupResumeStore";
-import { isStartupAutoResumeStalled } from "./StartupResumeCoordinator.logic";
+import { useStartupAutoResumeStalled } from "./chat/useChatViewTimers";
 import { ProviderAccountSwitchConfirmation } from "./chat/ProviderAccountSwitchConfirmation";
 import { ProviderApiKeyAccountDialog } from "./settings/ProviderApiKeyAccounts";
 import {
@@ -3965,24 +3965,14 @@ function ChatViewContent(props: ChatViewContentProps) {
   // is swallowed, and an indefinite spinner reads as progress. Past the
   // deadline we stop claiming it, which reveals the Resume control the user
   // can actually act on.
-  const [autoResumeNowMs, setAutoResumeNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (startupAutoResumeStartedAt === null) return;
-    setAutoResumeNowMs(Date.now());
-    const timer = setInterval(() => setAutoResumeNowMs(Date.now()), 5_000);
-    return () => clearInterval(timer);
-  }, [startupAutoResumeStartedAt]);
+  const startupAutoResumeStalled = useStartupAutoResumeStalled(startupAutoResumeStartedAt);
   const serverStartupAutoResumePending = isAutoResumePendingWork(
     serverPendingWork,
     "startup-resume",
   );
   const startupAutoResumePending =
     serverStartupAutoResumePending ||
-    (startupAutoResumeStartedAt !== null &&
-      !isStartupAutoResumeStalled({
-        startedAt: startupAutoResumeStartedAt,
-        nowMs: autoResumeNowMs,
-      }));
+    (startupAutoResumeStartedAt !== null && !startupAutoResumeStalled);
   // A turn that is actually running outranks any queued work. The scheduler
   // surfaces a queued successor over the executing obligation, so a startup
   // resume parked behind a live turn stays pending for that turn's whole
