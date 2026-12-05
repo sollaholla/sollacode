@@ -48,7 +48,9 @@ import { replyToAgentCall } from "../vm/AgentCallReply.ts";
 import { SparkService } from "./SparkService.ts";
 import { SparkInbox, withAutoAnswers } from "./SparkInbox.ts";
 import { getLinkPreview, getLinkPreviewImage } from "../linkPreview.ts";
-import { readSparkImage, readSparkPdf } from "./sparkImages.ts";
+import * as ServerConfig from "../config.ts";
+import { fileViewResponseHeaders, resolveByteRange } from "../fileView.ts";
+import { readSparkImage, resolveSparkPdfFile } from "./sparkImages.ts";
 import { sparkStream } from "./SparkStream.ts";
 
 const PlaceCallInput = Schema.Struct({ vmAgentId: Schema.String.check(Schema.isMinLength(1)) });
@@ -255,14 +257,18 @@ export const sparkRouteLayer = Layer.mergeAll(
         index,
       );
       if (Option.isNone(path)) return notFound;
-      const image = yield* readSparkImage(path.value);
+      const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const pathOpts = Option.isSome(configOpt)
+        ? { stateDir: configOpt.value.stateDir, baseDir: configOpt.value.baseDir }
+        : undefined;
+      const image = yield* readSparkImage(path.value, pathOpts);
       if (Option.isNone(image)) return notFound;
       return HttpServerResponse.uint8Array(image.value.bytes, {
         contentType: image.value.contentType,
         headers: {
+          ...fileViewResponseHeaders(image.value.contentType),
           // The file can be rewritten under the same name; the phone keeps its own copy.
           "cache-control": "private, no-cache",
-          "x-content-type-options": "nosniff",
         },
       });
     }),
@@ -272,6 +278,7 @@ export const sparkRouteLayer = Layer.mergeAll(
     "/threads/:threadId/messages/:messageId/files/:index",
     Effect.gen(function* () {
       yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const request = yield* HttpServerRequest.HttpServerRequest;
       const params = yield* HttpRouter.params;
       const index = /^\d{1,2}$/u.test(params.index ?? "") ? Number(params.index) : -1;
       const notFound = HttpServerResponse.empty({ status: 404 });
@@ -282,15 +289,41 @@ export const sparkRouteLayer = Layer.mergeAll(
         index,
       );
       if (Option.isNone(path)) return notFound;
-      const file = yield* readSparkPdf(path.value);
+      const configOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const pathOpts = Option.isSome(configOpt)
+        ? { stateDir: configOpt.value.stateDir, baseDir: configOpt.value.baseDir }
+        : undefined;
+      const file = yield* resolveSparkPdfFile(path.value, pathOpts);
       if (Option.isNone(file)) return notFound;
-      return HttpServerResponse.uint8Array(file.value.bytes, {
-        contentType: file.value.contentType,
-        headers: {
-          "cache-control": "private, no-cache",
-          "x-content-type-options": "nosniff",
-        },
-      });
+      const baseHeaders = {
+        ...fileViewResponseHeaders(file.value.contentType),
+        "cache-control": "private, no-cache",
+        "Accept-Ranges": "bytes",
+      };
+      const range = resolveByteRange(request.headers.range, file.value.size);
+      if (range === "unsatisfiable") {
+        return HttpServerResponse.text("Range Not Satisfiable", {
+          status: 416,
+          headers: { ...baseHeaders, "Content-Range": `bytes */${file.value.size}` },
+        });
+      }
+      const options = range
+        ? {
+            status: 206,
+            headers: {
+              ...baseHeaders,
+              "Content-Range": `bytes ${range.offset}-${range.offset + range.bytesToRead - 1}/${file.value.size}`,
+            },
+            offset: range.offset,
+            bytesToRead: range.bytesToRead,
+          }
+        : { status: 200, headers: baseHeaders };
+      return yield* HttpServerResponse.file(file.value.canonicalPath, options).pipe(
+        Effect.map((response) =>
+          HttpServerResponse.setHeader(response, "content-type", file.value.contentType),
+        ),
+        Effect.orElseSucceed(() => notFound),
+      );
     }),
   ),
   route(

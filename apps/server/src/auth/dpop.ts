@@ -14,6 +14,68 @@ import {
 } from "./EnvironmentAuth.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 
+/**
+ * Covers `DEFAULT_MAX_AGE_SECONDS` (300s) plus the 60s future clock-skew window
+ * enforced by `verifyDpopProof`, so any proof older than this window is already
+ * rejected before replay lookup.
+ */
+export const DPOP_REPLAY_TTL_MS = 360_000;
+export const DPOP_REPLAY_MAX_ENTRIES = 16_384;
+
+export interface DpopReplayCache {
+  /** Returns `true` if the key is fresh and recorded; `false` on replay within TTL. */
+  readonly record: (key: string, nowMs: number) => boolean;
+  readonly size: () => number;
+  readonly clear: () => void;
+}
+
+/**
+ * Bounded, TTL-pruned in-memory DPoP replay cache. Avoids writing an unpruned
+ * `.bin` file + `fsync` per authenticated request while keeping replay memory
+ * strictly bounded.
+ */
+export function createDpopReplayCache(options?: {
+  readonly ttlMs?: number;
+  readonly maxEntries?: number;
+}): DpopReplayCache {
+  const ttlMs = options?.ttlMs ?? DPOP_REPLAY_TTL_MS;
+  const maxEntries = options?.maxEntries ?? DPOP_REPLAY_MAX_ENTRIES;
+  const entries = new Map<string, number>();
+
+  const pruneExpired = (nowMs: number) => {
+    for (const [entryKey, expiresAt] of entries) {
+      if (expiresAt > nowMs) break;
+      entries.delete(entryKey);
+    }
+  };
+
+  return {
+    record(key: string, nowMs: number): boolean {
+      pruneExpired(nowMs);
+      const existingExpiry = entries.get(key);
+      if (existingExpiry !== undefined && existingExpiry > nowMs) {
+        return false;
+      }
+      if (existingExpiry !== undefined) {
+        entries.delete(key);
+      }
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+      entries.set(key, nowMs + ttlMs);
+      return true;
+    },
+    size: () => entries.size,
+    clear: () => {
+      entries.clear();
+    },
+  };
+}
+
+const defaultDpopReplayCache = createDpopReplayCache();
+
 export const mapDpopReplayStoreError = (
   error: ServerSecretStore.SecretStoreError,
 ): ServerAuthInvalidCredentialError | ServerAuthInternalError =>
@@ -30,6 +92,7 @@ export const verifyRequestDpopProof = (input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly expectedThumbprint?: string;
   readonly expectedAccessToken?: string;
+  readonly replayCache?: DpopReplayCache;
 }) =>
   Effect.gen(function* () {
     const proof = input.request.headers.dpop;
@@ -53,7 +116,6 @@ export const verifyRequestDpopProof = (input: {
         diagnostic: result.reason,
       });
     }
-    const secretStore = yield* ServerSecretStore.ServerSecretStore;
     const replayKey = yield* Crypto.Crypto.pipe(
       Effect.flatMap((crypto) =>
         crypto.digest("SHA-256", new TextEncoder().encode(`${result.thumbprint}:${result.jti}`)),
@@ -66,22 +128,11 @@ export const verifyRequestDpopProof = (input: {
           }),
       ),
     );
-    yield* secretStore
-      .create(
-        `dpop-proof-${replayKey}`,
-        new TextEncoder().encode(
-          [
-            `thumbprint=${result.thumbprint}`,
-            `jti=${result.jti}`,
-            `iat=${result.iat}`,
-            `consumedAt=${DateTime.formatIso(now)}`,
-          ].join("\n"),
-        ),
-      )
-      .pipe(
-        Effect.catchIf(ServerSecretStore.isSecretStoreError, (error) =>
-          Effect.fail(mapDpopReplayStoreError(error)),
-        ),
-      );
+    const cache = input.replayCache ?? defaultDpopReplayCache;
+    if (!cache.record(replayKey, now.epochMilliseconds)) {
+      return yield* new ServerAuthInvalidCredentialError({
+        diagnostic: "DPoP proof replayed.",
+      });
+    }
     return result.thumbprint;
   });

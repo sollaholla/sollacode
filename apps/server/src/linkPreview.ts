@@ -593,6 +593,14 @@ export function toLinkPreviewWirePayload(meta: LinkPreviewMetadata): LinkPreview
   };
 }
 
+function safeDecodeUriComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export async function fetchLinkPreviewMetadata(
   rawUrl: string,
   options: FetchLinkOptions = {},
@@ -634,7 +642,7 @@ export async function fetchLinkPreviewMetadata(
       const value: LinkPreviewMetadata = {
         url: normalized.url,
         host: normalized.host,
-        title: filename ? decodeURIComponent(filename) : normalized.host,
+        title: filename ? safeDecodeUriComponent(filename) : normalized.host,
         description: null,
         siteName: normalized.host,
         imageUrl: fetched.finalUrl,

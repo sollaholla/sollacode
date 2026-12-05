@@ -10,6 +10,7 @@ import { messageAuthorizesExternalFilePath } from "../assets/ThreadAssetAuthoriz
 import {
   readSparkImage,
   readSparkPdf,
+  resolveSparkPdfFile,
   sparkMessageImagePaths,
   sparkMessageLinks,
   sparkMessagePdfPaths,
@@ -146,7 +147,36 @@ describe("readSparkImage", () => {
         yield* fs.writeFileString(at("fake.pdf"), "<html>not a pdf</html>");
         const valid = yield* readSparkPdf(at("valid.pdf"));
         assert.strictEqual(Option.getOrThrow(valid).contentType, "application/pdf");
+        const meta = yield* resolveSparkPdfFile(at("valid.pdf"));
+        assert.strictEqual(Option.getOrThrow(meta).contentType, "application/pdf");
+        assert.isTrue(Option.getOrThrow(meta).size > 0);
         assert.isTrue(Option.isNone(yield* readSparkPdf(at("fake.pdf"))));
+        assert.isTrue(Option.isNone(yield* resolveSparkPdfFile(at("fake.pdf"))));
+      }),
+    ),
+  );
+
+  it.effect("refuses sensitive host paths for both Spark images and PDFs", () =>
+    inTempDir(({ fs, at }) =>
+      Effect.gen(function* () {
+        const fakeHome = at("home");
+        const sshDir = `${fakeHome}/.ssh`;
+        yield* fs.makeDirectory(sshDir, { recursive: true });
+        const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
+        yield* fs.writeFile(`${sshDir}/secret.png`, png);
+        yield* fs.writeFileString(`${sshDir}/secret.pdf`, "%PDF-1.4\n%%EOF");
+
+        assert.isTrue(
+          Option.isNone(yield* readSparkImage(`${sshDir}/secret.png`, { homeDirectory: fakeHome })),
+        );
+        assert.isTrue(
+          Option.isNone(yield* readSparkPdf(`${sshDir}/secret.pdf`, { homeDirectory: fakeHome })),
+        );
+        assert.isTrue(
+          Option.isNone(
+            yield* resolveSparkPdfFile(`${sshDir}/secret.pdf`, { homeDirectory: fakeHome }),
+          ),
+        );
       }),
     ),
   );

@@ -207,6 +207,37 @@ export function fileViewResponseHeaders(
   };
 }
 
+/**
+ * Parse a single HTTP `Range: bytes=...` header into an offset + byte count.
+ * Shared across static assets, workspace file viewer, and Spark PDF streaming.
+ */
+export function resolveByteRange(
+  headerValue: string | undefined,
+  size: number,
+): { readonly offset: number; readonly bytesToRead: number } | "unsatisfiable" | null {
+  if (headerValue === undefined || size <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(headerValue.trim());
+  if (!match) return null;
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === undefined || rawEnd === undefined) return null;
+  if (rawStart === "" && rawEnd === "") return null;
+
+  if (rawStart === "") {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return "unsatisfiable";
+    const length = Math.min(suffixLength, size);
+    return { offset: size - length, bytesToRead: length };
+  }
+
+  const start = Number(rawStart);
+  if (!Number.isSafeInteger(start) || start < 0) return "unsatisfiable";
+  if (start >= size) return "unsatisfiable";
+  const end = rawEnd === "" ? size - 1 : Number(rawEnd);
+  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
+  const inclusiveEnd = Math.min(end, size - 1);
+  return { offset: start, bytesToRead: inclusiveEnd - start + 1 };
+}
+
 export const FILE_VIEW_PAGE_HEADERS: Readonly<Record<string, string>> = {
   "Cache-Control": "private, no-store, max-age=0",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",

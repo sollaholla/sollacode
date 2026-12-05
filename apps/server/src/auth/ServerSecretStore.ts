@@ -166,6 +166,20 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // Best-effort sweep of legacy per-request DPoP replay marker files that
+  // older builds persisted to disk. DPoP replay state is now kept in a bounded
+  // TTL memory cache in `dpop.ts`.
+  yield* fileSystem.readDirectory(serverConfig.secretsDir).pipe(
+    Effect.flatMap((entries) =>
+      Effect.forEach(
+        entries.filter((entry) => entry.startsWith("dpop-proof-") && entry.endsWith(".bin")),
+        (entry) => fileSystem.remove(path.join(serverConfig.secretsDir, entry)).pipe(Effect.ignore),
+        { concurrency: 16, discard: true },
+      ),
+    ),
+    Effect.ignore,
+  );
+
   const resolveSecretPath = (name: string) => path.join(serverConfig.secretsDir, `${name}.bin`);
 
   const get: ServerSecretStore["Service"]["get"] = (name) =>

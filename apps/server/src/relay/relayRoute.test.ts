@@ -22,7 +22,9 @@ import * as HttpResponseCompression from "../httpCompression/HttpResponseCompres
 import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import {
+  allowRelayMediaDial,
   parseRelayPath,
+  recordActiveRelayClient,
   readBoundedRelayBody,
   relayBuffersForCompression,
   relayPathIsPublic,
@@ -410,6 +412,27 @@ describe("relay route", () => {
         }
       }),
   );
+
+  it("isolates relay media dial authorization per authenticated client IP and rejects replayed tickets", () => {
+    const now = 1_700_000_000_000;
+    const env = "env-media-isolation-test";
+    const legitClient = "10.0.0.10";
+    const attackerClient = "10.0.0.99";
+
+    // Unauthenticated client cannot dial before authenticating.
+    expect(allowRelayMediaDial(env, attackerClient, "a".repeat(32), now)).toBe(false);
+
+    // Authenticating legitClient activates media dials ONLY for legitClient.
+    recordActiveRelayClient(env, legitClient, now);
+    expect(allowRelayMediaDial(env, attackerClient, "b".repeat(32), now + 100)).toBe(false);
+    // Short/forged tickets are rejected.
+    expect(allowRelayMediaDial(env, legitClient, "short", now + 100)).toBe(false);
+
+    // Fresh media ticket from legitClient succeeds once and cannot be replayed.
+    const ticket = "c".repeat(32);
+    expect(allowRelayMediaDial(env, legitClient, ticket, now + 100)).toBe(true);
+    expect(allowRelayMediaDial(env, legitClient, ticket, now + 200)).toBe(false);
+  });
 
   it("answers 404 for a machine the host does not share", async () => {
     const { app, call } = relayFixture(() => new Response("{}"));

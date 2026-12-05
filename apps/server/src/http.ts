@@ -75,8 +75,10 @@ import {
   isPathWithinCanonicalRoot,
   renderFileViewDirectoryPage,
   renderFileViewSignInPage,
+  resolveByteRange,
   type FileViewDirectoryEntry,
 } from "./fileView.ts";
+export { resolveByteRange };
 import {
   activityAuthorizesExternalFilePath,
   messageAuthorizesExternalFilePath,
@@ -1769,35 +1771,6 @@ export const fileViewRouteLayer = HttpRouter.add(
  * answering 200 with the whole file is a valid response to a Range a server
  * chooses not to satisfy.
  */
-export function resolveByteRange(
-  headerValue: string | undefined,
-  size: number,
-): { readonly offset: number; readonly bytesToRead: number } | "unsatisfiable" | null {
-  if (headerValue === undefined || size <= 0) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(headerValue.trim());
-  if (!match) return null;
-  const [, rawStart, rawEnd] = match;
-  if (rawStart === undefined || rawEnd === undefined) return null;
-  if (rawStart === "" && rawEnd === "") return null;
-
-  // "bytes=-500" is the LAST 500 bytes, not the first 500. MP4 players lean on
-  // this to read a trailing moov atom before requesting any media data.
-  if (rawStart === "") {
-    const suffixLength = Number(rawEnd);
-    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return "unsatisfiable";
-    const length = Math.min(suffixLength, size);
-    return { offset: size - length, bytesToRead: length };
-  }
-
-  const start = Number(rawStart);
-  if (!Number.isSafeInteger(start) || start < 0) return "unsatisfiable";
-  if (start >= size) return "unsatisfiable";
-  const end = rawEnd === "" ? size - 1 : Number(rawEnd);
-  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
-  const inclusiveEnd = Math.min(end, size - 1);
-  return { offset: start, bytesToRead: inclusiveEnd - start + 1 };
-}
-
 export const staticAndDevRouteLayer = HttpRouter.add(
   "GET",
   "*",

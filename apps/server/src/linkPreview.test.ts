@@ -144,4 +144,20 @@ describe("linkPreview", () => {
     expect(blocked.title).toBeNull();
     expect(blocked.imageUrl).toBeNull();
   });
+
+  it("handles image URLs with literal percent signs without throwing URIError", async () => {
+    const lookup = async () => [{ address: "93.184.216.34" }];
+    const fetchImpl = (async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      })) as unknown as typeof fetch;
+
+    const meta = await fetchLinkPreviewMetadata("https://example.com/charts/100%_report.png", {
+      fetchImpl,
+      lookup,
+    });
+    expect(meta.title).toBe("100%_report.png");
+    expect(meta.imageUrl).toBe("https://example.com/charts/100%_report.png");
+  });
 });
