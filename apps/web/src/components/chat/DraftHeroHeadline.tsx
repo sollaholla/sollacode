@@ -194,7 +194,7 @@ export function DraftHeroHeadline({
 
   return (
     <div className="mx-auto w-full max-w-5xl text-center">
-      <h1
+      <h2
         data-chat-draft-headline="true"
         className="font-normal text-2xl text-foreground tracking-tight [overflow-wrap:anywhere] sm:text-3xl"
       >
@@ -207,7 +207,7 @@ export function DraftHeroHeadline({
         ) : (
           <>Add a project to start</>
         )}
-      </h1>
+      </h2>
       {isQuickChatActive ? (
         <p className="mt-1.5 text-sm text-muted-foreground">Quick chat · {projectSelector}</p>
       ) : null}
