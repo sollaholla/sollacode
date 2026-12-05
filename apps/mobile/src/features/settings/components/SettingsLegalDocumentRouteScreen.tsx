@@ -1,11 +1,12 @@
 import { type NavigationProp, type ParamListBase, useNavigation } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useState } from "react";
-import { ActivityIndicator, Linking, Pressable, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { AppText as Text } from "../../../components/AppText";
 import { LoadingStrip } from "../../../components/LoadingStrip";
 import { SymbolView } from "../../../components/AppSymbol";
+import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 import { useThemeColor } from "../../../lib/useThemeColor";
 import { isLegalDocumentUrl, LEGAL_URL } from "../lib/legal-document-url";
 
@@ -45,7 +46,7 @@ export function SettingsLegalDocumentExternalHeaderButton({
       accessibilityLabel="Open legal documents in external browser"
       accessibilityRole="button"
       hitSlop={12}
-      onPress={() => void Linking.openURL(safeExternalUrl).catch(() => undefined)}
+      onPress={() => void tryOpenExternalUrl(safeExternalUrl, "legal-document")}
       className="p-2 active:opacity-60"
     >
       <SymbolView
@@ -86,7 +87,7 @@ export function SettingsLegalDocumentRouteScreen({
   }, [navigation, renderExternalHeaderButton]);
 
   const openExternalUrl = useCallback((url: string) => {
-    void Linking.openURL(url).catch(() => undefined);
+    void tryOpenExternalUrl(url, "legal-document", { allowMailto: true });
   }, []);
   if (loadError) {
     return (

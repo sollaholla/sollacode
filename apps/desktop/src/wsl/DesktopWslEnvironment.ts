@@ -194,7 +194,7 @@ const runWslShell = (
         { concurrency: "unbounded" },
       );
       return {
-        exitCode: exitCode as unknown as number,
+        exitCode: Number(exitCode),
         stdout: decodeUtf8(concatChunks(stdoutBytes)),
         stderr: decodeUtf8(concatChunks(stderrBytes)),
         transportFailure: null,
@@ -597,7 +597,7 @@ export const probeWslDistros: Effect.Effect<
     const handle = yield* spawner.spawn(command);
     const stdoutBytes = yield* Stream.runCollect(handle.stdout);
     const exitCode = yield* handle.exitCode;
-    if ((exitCode as unknown as number) !== 0) {
+    if (Number(exitCode) !== 0) {
       return yield* new DesktopWslDistroListError({
         reason: `wsl.exe --list --verbose exited with code ${String(exitCode)}`,
       });
@@ -669,7 +669,7 @@ const windowsToWslPathImpl = (
       const handle = yield* spawner.spawn(command);
       const stdoutBytes = yield* Stream.runCollect(handle.stdout);
       const exitCode = yield* handle.exitCode;
-      if ((exitCode as unknown as number) !== 0) return Option.none<string>();
+      if (Number(exitCode) !== 0) return Option.none<string>();
       const converted = decodeUtf8(concatChunks(stdoutBytes)).trim();
       return converted.length > 0 ? Option.some(converted) : Option.none<string>();
     }),
@@ -706,7 +706,7 @@ const getDistroIpImpl = (
       const handle = yield* spawner.spawn(command);
       const stdoutBytes = yield* Stream.runCollect(handle.stdout);
       const exitCode = yield* handle.exitCode;
-      if ((exitCode as unknown as number) !== 0) return Option.none<string>();
+      if (Number(exitCode) !== 0) return Option.none<string>();
       const raw = decodeUtf8(concatChunks(stdoutBytes)).trim();
       const candidate = raw.split(/\s+/).find((part) => IPV4_PATTERN.test(part));
       return candidate ? Option.some(candidate) : Option.none<string>();
@@ -745,7 +745,7 @@ const getUserHomeImpl = (
       const handle = yield* spawner.spawn(command);
       const stdoutBytes = yield* Stream.runCollect(handle.stdout);
       const exitCode = yield* handle.exitCode;
-      if ((exitCode as unknown as number) !== 0) return Option.none<string>();
+      if (Number(exitCode) !== 0) return Option.none<string>();
       const home = decodeUtf8(concatChunks(stdoutBytes)).trim();
       return home.startsWith("/") ? Option.some(home) : Option.none<string>();
     }),

@@ -73,6 +73,12 @@ export interface DesktopProtocolRegistrationInput {
   readonly backendOrigin: URL;
   /** Only enabled in local Vite HMR dev mode for `@react-refresh` preamble injection. */
   readonly allowDevInlineScripts?: boolean | undefined;
+  /**
+   * Authorizes which remote origins `/__solla/remote-asset` and
+   * `/__solla/remote-artifact/*` may proxy. When supplied, unregistered origins
+   * are rejected with 403 to prevent SSRF via the Electron protocol loader.
+   */
+  readonly isAllowedRemoteOrigin?: ((origin: string) => boolean | Promise<boolean>) | undefined;
 }
 
 export class ElectronProtocol extends Context.Service<
@@ -119,9 +125,51 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
   ].join("; ");
 }
 
+const REMOTE_ASSET_SANDBOX_CSP =
+  "default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'unsafe-inline'; sandbox";
+const FALLBACK_SANDBOX_CSP = "default-src 'none'; sandbox";
+
+function hasSandboxDirective(csp: string): boolean {
+  return /(?:^|;)\s*sandbox(?:\s|;|$)/iu.test(csp);
+}
+
 function withContentSecurityPolicy(response: Response, policy: string): Response {
   const headers = new Headers(response.headers);
   headers.set("Content-Security-Policy", policy);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * Applies `fallbackPolicy` only when upstream did not already declare a
+ * `Content-Security-Policy`, so stricter server-supplied `sandbox` policies on
+ * `/api/assets/*` or `/api/view/*` are never weakened into the privileged
+ * desktop renderer CSP.
+ */
+function withPreservedOrDefaultContentSecurityPolicy(
+  response: Response,
+  fallbackPolicy: string,
+): Response {
+  if (response.headers.has("Content-Security-Policy")) {
+    return response;
+  }
+  return withContentSecurityPolicy(response, fallbackPolicy);
+}
+
+/**
+ * Guarantees every `/__solla/remote-asset` response stays sandboxed and never
+ * inherits the privileged Electron renderer CSP.
+ */
+function withRemoteAssetSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  const existingCsp = headers.get("Content-Security-Policy");
+  if (!existingCsp || !hasSandboxDirective(existingCsp)) {
+    headers.set("Content-Security-Policy", REMOTE_ASSET_SANDBOX_CSP);
+  }
+  headers.set("X-Content-Type-Options", "nosniff");
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -384,6 +432,7 @@ async function proxyRequest(
   contentSecurityPolicy: string,
   proxyFetch: ProxyFetch,
   resourceFetch: ProxyFetch,
+  isAllowedRemoteOrigin?: (origin: string) => boolean | Promise<boolean>,
 ): Promise<Response> {
   const requestUrl = new URL(request.url);
   if (requestUrl.host !== DESKTOP_HOST) {
@@ -398,15 +447,21 @@ async function proxyRequest(
     if (remoteAssetUrl === null) {
       return new Response(null, { status: 400 });
     }
+    if (
+      isAllowedRemoteOrigin !== undefined &&
+      !(await isAllowedRemoteOrigin(remoteAssetUrl.origin))
+    ) {
+      return new Response("Remote asset origin is not registered.", {
+        status: 403,
+        headers: { "cache-control": "no-store" },
+      });
+    }
     const response = await fetchRemoteWithDeadline(
       resourceFetch,
       remoteAssetUrl.toString(),
       request,
     );
-    return withContentSecurityPolicy(
-      withRemoteAssetCachePolicy(response, requestUrl),
-      contentSecurityPolicy,
-    );
+    return withRemoteAssetSecurityHeaders(withRemoteAssetCachePolicy(response, requestUrl));
   }
 
   if (requestUrl.pathname.startsWith(`${DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/`)) {
@@ -416,6 +471,15 @@ async function proxyRequest(
     const remoteArtifactUrl = resolveRemoteArtifactProxyTarget(requestUrl);
     if (remoteArtifactUrl === null) {
       return new Response(null, { status: 400 });
+    }
+    if (
+      isAllowedRemoteOrigin !== undefined &&
+      !(await isAllowedRemoteOrigin(remoteArtifactUrl.origin))
+    ) {
+      return new Response("Remote artifact origin is not registered.", {
+        status: 403,
+        headers: { "cache-control": "no-store" },
+      });
     }
     const response = await fetchRemoteWithDeadline(
       resourceFetch,
@@ -434,7 +498,7 @@ async function proxyRequest(
     isBundledDesktopResource(targetUrl, backendOrigin)
   ) {
     const response = await fetchRemoteWithDeadline(resourceFetch, targetUrl.toString(), request);
-    return withContentSecurityPolicy(response, contentSecurityPolicy);
+    return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);
   }
   const headers = new Headers(request.headers);
   const headersToRemove: string[] = [];
@@ -467,7 +531,16 @@ async function proxyRequest(
     request.method === "GET" || request.method === "HEAD"
       ? await fetchWithTransientRetry(proxyFetch, targetUrl.toString(), init)
       : await proxyFetch(targetUrl.toString(), init);
-  return withContentSecurityPolicy(response, contentSecurityPolicy);
+  // Untrusted user/workspace files served under `/api/assets/*` or `/api/view/*`
+  // must preserve their upstream sandbox CSP (or fail closed into a strict
+  // sandbox) and never inherit the privileged Electron renderer CSP.
+  if (
+    requestUrl.pathname.startsWith("/api/assets/") ||
+    requestUrl.pathname.startsWith("/api/view/")
+  ) {
+    return withPreservedOrDefaultContentSecurityPolicy(response, FALLBACK_SANDBOX_CSP);
+  }
+  return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);
 }
 
 const TRANSIENT_FETCH_RETRY_DELAYS_MS = [0, 50, 150] as const;
@@ -576,6 +649,7 @@ export const make = Effect.gen(function* () {
                 contentSecurityPolicy,
                 proxyFetch.fetch,
                 resourceFetch.fetch,
+                input.isAllowedRemoteOrigin,
               ),
             );
           },

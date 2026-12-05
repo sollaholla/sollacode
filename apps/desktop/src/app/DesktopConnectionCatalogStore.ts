@@ -47,6 +47,35 @@ const encodeRuntimeConnectionCatalogDocumentJson = Schema.encodeEffect(
   RuntimeConnectionCatalogDocumentJson,
 );
 
+const decodeRuntimeConnectionCatalogDocumentJson = Schema.decodeUnknownOption(
+  RuntimeConnectionCatalogDocumentJson,
+);
+
+function extractAllowedOriginsFromCatalogJson(rawCatalog: string): Set<string> {
+  const origins = new Set<string>();
+  const decoded = decodeRuntimeConnectionCatalogDocumentJson(rawCatalog);
+  if (Option.isNone(decoded)) return origins;
+  for (const profile of decoded.value.profiles) {
+    if (profile._tag === "BearerConnectionProfile") {
+      try {
+        origins.add(new URL(profile.httpBaseUrl).origin);
+      } catch {
+        // Ignore invalid saved URLs.
+      }
+      try {
+        const ws = new URL(profile.wsBaseUrl);
+        if (ws.protocol === "ws:" || ws.protocol === "wss:") {
+          const httpProto = ws.protocol === "wss:" ? "https:" : "http:";
+          origins.add(new URL(`${httpProto}//${ws.host}`).origin);
+        }
+      } catch {
+        // Ignore invalid saved URLs.
+      }
+    }
+  }
+  return origins;
+}
+
 const DesktopConnectionCatalogStoreWriteOperation = Schema.Literals([
   "create-temporary-file-name",
   "encode-document",
@@ -165,6 +194,7 @@ export class DesktopConnectionCatalogStore extends Context.Service<
       DesktopConnectionCatalogStoreWriteError | DesktopConnectionCatalogStoreProtectionError
     >;
     readonly clear: Effect.Effect<void>;
+    readonly isAllowedOrigin: (origin: string) => boolean;
   }
 >()("@t3tools/desktop/app/DesktopConnectionCatalogStore") {}
 
@@ -378,6 +408,11 @@ export const make = Effect.gen(function* () {
   const crypto = yield* Crypto.Crypto;
   const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
   const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
+  let allowedOrigins = new Set<string>();
+  const syncAllowedOrigins = (rawCatalog: string | null) => {
+    allowedOrigins =
+      rawCatalog === null ? new Set<string>() : extractAllowedOriginsFromCatalogJson(rawCatalog);
+  };
   const encryptionAvailable = safeStorage.isEncryptionAvailable.pipe(
     Effect.mapError(
       (cause) =>
@@ -468,7 +503,9 @@ export const make = Effect.gen(function* () {
     get: Effect.gen(function* () {
       const document = yield* readDocument(fileSystem, catalogPath);
       if (Option.isNone(document)) {
-        return yield* migrateLegacyCatalog;
+        const migrated = yield* migrateLegacyCatalog;
+        if (Option.isSome(migrated)) syncAllowedOrigins(migrated.value);
+        return migrated;
       }
       if (!(yield* encryptionAvailable)) {
         return Option.none<string>();
@@ -487,6 +524,7 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
+      syncAllowedOrigins(decrypted);
       return Option.some(decrypted);
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
@@ -494,9 +532,11 @@ export const make = Effect.gen(function* () {
         return false;
       }
       yield* writeCatalog(catalog);
+      syncAllowedOrigins(catalog);
       return true;
     }),
     clear: fileSystem.remove(catalogPath, { force: true }).pipe(
+      Effect.tap(() => Effect.sync(() => syncAllowedOrigins(null))),
       Effect.catch((error) =>
         Effect.logWarning("Could not clear the desktop connection catalog.", {
           catalogPath,
@@ -505,6 +545,7 @@ export const make = Effect.gen(function* () {
       ),
       Effect.withSpan("desktop.connectionCatalogStore.clear"),
     ),
+    isAllowedOrigin: (origin) => allowedOrigins.has(origin),
   });
 });
 

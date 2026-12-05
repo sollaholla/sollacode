@@ -697,4 +697,84 @@ describe("ElectronProtocol", () => {
       assert.isTrue(upstream?.aborted);
     });
   });
+
+  it.effect(
+    "preserves upstream sandbox CSP on /api/assets and /api/view, sandboxes /__solla/remote-asset, and rejects unregistered remote origins",
+    () =>
+      Effect.gen(function* () {
+        let handler: ((request: Request) => Promise<Response>) | undefined;
+        handleMock.mockImplementation((_scheme, nextHandler) => {
+          handler = nextHandler;
+        });
+        netFetchMock.mockImplementation((url: string) => {
+          if (url.includes("/api/view/")) {
+            return Promise.resolve(
+              new Response("hello", {
+                headers: {
+                  "content-type": "text/plain",
+                  "content-security-policy": "default-src 'none'; sandbox",
+                },
+              }),
+            );
+          }
+          if (url.includes("/api/assets/")) {
+            return Promise.resolve(
+              new Response("<svg></svg>", {
+                headers: {
+                  "content-type": "image/svg+xml",
+                  "content-security-policy":
+                    "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                },
+              }),
+            );
+          }
+          return Promise.resolve(new Response("<html></html>", { status: 200 }));
+        });
+
+        const [viewRes, assetRes, remoteAllowedRes, remoteBlockedRes] = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const protocol = yield* ElectronProtocol.ElectronProtocol;
+            yield* protocol.registerDesktopProtocol({
+              scheme: "sollacode",
+              targetOrigin: new URL("http://127.0.0.1:3773/"),
+              backendOrigin: new URL("http://127.0.0.1:3773/"),
+              isAllowedRemoteOrigin: (origin) => origin === "https://studio.example.ts.net",
+            });
+            const view = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/view/notes.txt")),
+            );
+            const asset = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/assets/t.s/icon.svg")),
+            );
+            const remoteOk = yield* Effect.promise(() =>
+              handler!(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent("https://studio.example.ts.net/api/assets/t.s/pic.png")}`,
+                ),
+              ),
+            );
+            const remoteDenied = yield* Effect.promise(() =>
+              handler!(
+                new Request(
+                  `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent("http://169.254.169.254/api/assets/t.s/meta.png")}`,
+                ),
+              ),
+            );
+            return [view, asset, remoteOk, remoteDenied] as const;
+          }),
+        );
+
+        assert.equal(viewRes.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+        assert.equal(
+          assetRes.headers.get("content-security-policy"),
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+        assert.include(remoteAllowedRes.headers.get("content-security-policy") ?? "", "sandbox");
+        assert.notInclude(
+          remoteAllowedRes.headers.get("content-security-policy") ?? "",
+          "wasm-unsafe-eval",
+        );
+        assert.equal(remoteBlockedRes.status, 403);
+      }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
 });

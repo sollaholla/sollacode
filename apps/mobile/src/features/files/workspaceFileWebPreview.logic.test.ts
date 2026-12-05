@@ -27,6 +27,15 @@ describe("workspaceFileWebPreview navigation policy", () => {
     expect(isAllowedWorkspaceFileNavigation("about:blank", entryUri)).toBe(true);
 
     expect(isAllowedWorkspaceFileNavigation("https://evil.example/phish", entryUri)).toBe(false);
+    expect(
+      isAllowedWorkspaceFileNavigation("https://studio.example.ts.net/api/auth/session", entryUri),
+    ).toBe(false);
+    expect(
+      isAllowedWorkspaceFileNavigation(
+        "https://studio.example.ts.net/api/assets/other.sig/secret.html",
+        entryUri,
+      ),
+    ).toBe(false);
     expect(isAllowedWorkspaceFileNavigation("tel:+15551234567", entryUri)).toBe(false);
     expect(isAllowedWorkspaceFileNavigation("shortcuts://run-shortcut?name=x", entryUri)).toBe(
       false,

@@ -76,7 +76,7 @@ function MarkdownTextPrimitiveChild({ style, children, ...rest }: MarkdownTextPr
           {...rest}
           // ellipsizeMode={rest.ellipsizeMode ?? rest.lineBreakMode ?? 'tail'}
           style={[flattenedStyle]}
-          // @ts-expect-error Weirdness
+          // @ts-expect-error Clear RN Text press handlers before forwarding to the Fabric UITextView host.
           onPress={undefined}
           onLongPress={undefined}
         >

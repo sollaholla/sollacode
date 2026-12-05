@@ -21,6 +21,8 @@ import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopMenuBar from "../window/DesktopMenuBar.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
+import * as DesktopConnectionCatalogStore from "./DesktopConnectionCatalogStore.ts";
+import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
@@ -195,14 +197,37 @@ const bootstrap = Effect.gen(function* () {
   const serverExposureState = yield* serverExposure.configureFromSettings({ port: backendPort });
   const backendConfig = yield* serverExposure.backendConfig;
   const electronProtocol = yield* ElectronProtocol.ElectronProtocol;
+  const connectionCatalogStore = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+  const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+  // Hydrate saved remote origins before the renderer fetches remote assets.
+  yield* connectionCatalogStore.get.pipe(Effect.ignore);
   const rendererTarget = environment.isDevelopment
     ? Option.getOrThrow(environment.devServerUrl)
     : backendConfig.httpBaseUrl;
+  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const isAllowedRemoteOrigin = async (origin: string): Promise<boolean> => {
+    if (
+      origin === backendConfig.httpBaseUrl.origin ||
+      connectionCatalogStore.isAllowedOrigin(origin) ||
+      sshEnvironment.isAllowedTunnelOrigin(origin)
+    ) {
+      return true;
+    }
+    const instances = await runPromise(pool.list);
+    for (const instance of instances) {
+      const config = await runPromise(instance.currentConfig);
+      if (Option.isSome(config) && config.value.httpBaseUrl.origin === origin) {
+        return true;
+      }
+    }
+    return false;
+  };
   yield* electronProtocol.registerDesktopProtocol({
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
     targetOrigin: rendererTarget,
     backendOrigin: backendConfig.httpBaseUrl,
     allowDevInlineScripts: environment.isDevelopment,
+    isAllowedRemoteOrigin,
   });
   yield* logBootstrapInfo("bootstrap resolved backend endpoint", {
     baseUrl: backendConfig.httpBaseUrl.href,

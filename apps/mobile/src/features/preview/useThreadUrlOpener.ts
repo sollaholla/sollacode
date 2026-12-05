@@ -11,7 +11,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useCallback, useContext, type ComponentProps } from "react";
-import { Alert, Linking } from "react-native";
+import { Alert } from "react-native";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ThreadArtifactRouteScreen } from "../artifacts/ThreadArtifactRouteScreens";
@@ -39,7 +40,12 @@ export function useThreadUrlOpener(environmentId: EnvironmentId | null, threadId
       void openThreadUrl({
         url,
         isRemoteClient: environmentId !== null && threadId !== null,
-        openExternally: (target) => Linking.openURL(target),
+        openExternally: async (target) => {
+          const opened = await tryOpenExternalUrl(target, "thread-link");
+          if (!opened) {
+            throw new Error("Only http and https links can be opened externally.");
+          }
+        },
         openInPreview: async (target) => {
           if (environmentId === null || threadId === null) return;
           const result = await openPreview({ environmentId, input: { threadId, url: target } });
