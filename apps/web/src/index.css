@@ -653,10 +653,15 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     container-type: inline-size;
   }
 
+  /* One row: activity chips (side chats, terminals, tasks, queued) sit to the
+     left of the usage bar, so one appearing or clearing doesn't change the
+     rail's height and shove the transcript. They wrap only when the composer
+     is too narrow to hold both. */
   .chat-composer-status-rail {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: center;
     gap: 0.375rem;
     min-height: 2rem;
     padding: 0 0.75rem 0.375rem;
