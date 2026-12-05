@@ -1,0 +1,450 @@
+import * as Effect from "effect/Effect";
+import { WS_METHODS } from "@t3tools/contracts";
+import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as RemoteControlBroker from "../remoteControl/RemoteControlBroker.ts";
+import * as HostApprovalBroker from "../hostApproval/HostApprovalBroker.ts";
+import * as TabAudioRelay from "../preview/TabAudioRelay.ts";
+import * as RemoteFrameRelay from "../preview/RemoteFrameRelay.ts";
+import * as PreviewMediaBroker from "../preview/PreviewMediaBroker.ts";
+import * as PreviewManager from "../preview/Manager.ts";
+import { captureRemotePreviewSnapshot } from "../preview/RemotePreviewCapture.ts";
+import {
+  listRemoteCredentials,
+  removeRemoteCredential,
+  saveRemoteCredential,
+  remoteAccountsLink,
+  remoteAccountsSignOut,
+  remoteAccountsSnapshot,
+  remotePasskeysRemove,
+  remotePasskeysSetSite,
+  remotePasskeysSnapshot,
+} from "../preview/RemoteCredentialVault.ts";
+import { dispatchRemotePreviewInput } from "../preview/RemotePreviewInput.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { type PreviewWsHandlers, type WsRpcSessionContext } from "./shared.ts";
+
+export interface PreviewRpcBrokers {
+  readonly previewAutomationBroker: PreviewAutomationBroker.PreviewAutomationBroker["Service"];
+  readonly remoteControlBroker: RemoteControlBroker.RemoteControlBroker["Service"];
+  readonly hostApprovalBroker: HostApprovalBroker.HostApprovalBroker["Service"];
+  readonly tabAudioRelay: TabAudioRelay.TabAudioRelay["Service"];
+  readonly remoteFrameRelay: RemoteFrameRelay.RemoteFrameRelay["Service"];
+  readonly previewMediaBroker: PreviewMediaBroker.PreviewMediaBroker["Service"];
+}
+
+export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: PreviewRpcBrokers) =>
+  Effect.gen(function* () {
+    const {
+      currentSession,
+      currentSessionId,
+      isLocalDesktopSession,
+      authorizeDesktopHostEffect,
+      observeRpcEffect,
+      observeRpcStream,
+      observeRpcStreamEffect,
+    } = ctx;
+    const {
+      previewAutomationBroker,
+      remoteControlBroker,
+      hostApprovalBroker,
+      tabAudioRelay,
+      remoteFrameRelay,
+      previewMediaBroker,
+    } = brokers;
+    const previewManager = yield* PreviewManager.PreviewManager;
+    const portDiscovery = yield* PortScanner.PortDiscovery;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+
+    const handlers: PreviewWsHandlers = {
+      [WS_METHODS.previewOpen]: (input) =>
+        observeRpcEffect(WS_METHODS.previewOpen, previewManager.open(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewNavigate]: (input) =>
+        observeRpcEffect(WS_METHODS.previewNavigate, previewManager.navigate(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewResize]: (input) =>
+        observeRpcEffect(WS_METHODS.previewResize, previewManager.resize(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewRefresh]: (input) =>
+        observeRpcEffect(WS_METHODS.previewRefresh, previewManager.refresh(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewClose]: (input) =>
+        observeRpcEffect(WS_METHODS.previewClose, previewManager.close(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewStopLocalServer]: (input) =>
+        observeRpcEffect(WS_METHODS.previewStopLocalServer, portDiscovery.stop(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewList]: (input) =>
+        observeRpcEffect(WS_METHODS.previewList, previewManager.list(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewRemoteSnapshot]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewRemoteSnapshot,
+          Effect.gen(function* () {
+            const environmentId = yield* serverEnvironment.getEnvironmentId;
+            const issuedAt = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+            const frame = yield* captureRemotePreviewSnapshot({
+              broker: previewAutomationBroker,
+              environmentId,
+              sessionId: currentSessionId,
+              request: input,
+              issuedAt,
+            });
+            // What the rendering desktop last reported, so every viewer of
+            // the frame can tell an agent has the tab.
+            const tab = (yield* previewManager.list({ threadId: input.threadId })).sessions.find(
+              (session) => session.tabId === input.tabId,
+            );
+            return tab?.agentControl === undefined
+              ? frame
+              : { ...frame, agentControl: tab.agentControl };
+          }),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewRemoteInput]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewRemoteInput,
+          Effect.gen(function* () {
+            const environmentId = yield* serverEnvironment.getEnvironmentId;
+            const issuedAt = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
+            return yield* dispatchRemotePreviewInput({
+              broker: previewAutomationBroker,
+              environmentId,
+              sessionId: currentSessionId,
+              request: input,
+              issuedAt,
+            });
+          }),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewMediaWatch]: (input) =>
+        observeRpcStream(
+          WS_METHODS.previewMediaWatch,
+          previewMediaBroker.watch(input, currentSessionId),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewMediaTicket]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewMediaTicket,
+          previewMediaBroker.issueTicket(input, currentSessionId),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewHostMediaTicket]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewHostMediaTicket,
+          previewMediaBroker.issueHostTicket(input, currentSessionId),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewRemoteFrames]: (input) =>
+        observeRpcStream(WS_METHODS.previewRemoteFrames, remoteFrameRelay.watch(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewRemoteFramePublish]: (input) =>
+        observeRpcEffect(WS_METHODS.previewRemoteFramePublish, remoteFrameRelay.publish(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewTabAudioWatch]: (input) =>
+        observeRpcStream(WS_METHODS.previewTabAudioWatch, tabAudioRelay.listen(input), {
+          "rpc.aggregate": "preview",
+        }),
+      // Nothing to store: the listener's own account of playback lands in
+      // this RPC's trace span, next to the relay's spans for the same tab.
+      [WS_METHODS.previewTabAudioReport]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewTabAudioReport,
+          Effect.annotateCurrentSpan({
+            "tabAudio.threadId": input.threadId,
+            "tabAudio.tabId": input.tabId,
+            "tabAudio.batches": input.batches,
+            "tabAudio.batchesWhileLocked": input.batchesWhileLocked,
+            "tabAudio.packetsDecoded": input.packetsDecoded,
+            "tabAudio.framesOut": input.framesOut,
+            "tabAudio.buffersStarted": input.buffersStarted,
+            "tabAudio.lateDropped": input.lateDropped,
+            "tabAudio.contextState": input.contextState,
+            ...(input.lastError === undefined ? {} : { "tabAudio.lastError": input.lastError }),
+          }),
+          { "rpc.aggregate": "preview" },
+        ),
+      [WS_METHODS.previewTabAudioPublish]: (input) =>
+        observeRpcEffect(WS_METHODS.previewTabAudioPublish, tabAudioRelay.publish(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewReportActivity]: (input) =>
+        observeRpcEffect(WS_METHODS.previewReportActivity, previewManager.reportActivity(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewReportStatus]: (input) =>
+        observeRpcEffect(WS_METHODS.previewReportStatus, previewManager.reportStatus(input), {
+          "rpc.aggregate": "preview",
+        }),
+      [WS_METHODS.previewAutomationConnect]: (input) =>
+        observeRpcStreamEffect(
+          WS_METHODS.previewAutomationConnect,
+          // Only the desktop on this machine may receive saved-password
+          // changes: a paired client claiming the role would be handed every
+          // new password typed into another device's settings.
+          previewAutomationBroker
+            .connect(
+              input.manageCredentials && !isLocalDesktopSession
+                ? { ...input, manageCredentials: false }
+                : input,
+              currentSessionId,
+            )
+            .pipe(
+              Effect.map((events) =>
+                input.streamsTabAudio
+                  ? TabAudioRelay.withTabAudioDemand(events, tabAudioRelay.demand)
+                  : events,
+              ),
+              Effect.map((events) =>
+                input.streamsRemoteFrames
+                  ? RemoteFrameRelay.withRemoteFrameDemand(events, remoteFrameRelay)
+                  : events,
+              ),
+              Effect.map((events) =>
+                input.streamsPreviewMedia
+                  ? PreviewMediaBroker.withPreviewMediaDemand(events, previewMediaBroker)
+                  : events,
+              ),
+            ),
+          { "rpc.aggregate": "preview-automation" },
+        ),
+      [WS_METHODS.previewAutomationRespond]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewAutomationRespond,
+          previewAutomationBroker.respond(input),
+          { "rpc.aggregate": "preview-automation" },
+        ),
+      [WS_METHODS.previewAutomationFocusHost]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewAutomationFocusHost,
+          previewAutomationBroker.focusHost(input),
+          { "rpc.aggregate": "preview-automation" },
+        ),
+      [WS_METHODS.previewAccountsSnapshot]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewAccountsSnapshot,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remoteAccountsSnapshot({
+              broker: previewAutomationBroker,
+              environmentId,
+              refresh: input.refresh ?? false,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewAccountsSignOut]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewAccountsSignOut,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remoteAccountsSignOut({
+              broker: previewAutomationBroker,
+              environmentId,
+              signOut: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewAccountsLink]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewAccountsLink,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remoteAccountsLink({
+              broker: previewAutomationBroker,
+              environmentId,
+              link: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewCredentialsList]: () =>
+        observeRpcEffect(
+          WS_METHODS.previewCredentialsList,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            listRemoteCredentials({ broker: previewAutomationBroker, environmentId }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewCredentialsSave]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewCredentialsSave,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            saveRemoteCredential({
+              broker: previewAutomationBroker,
+              environmentId,
+              credential: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewCredentialsRemove]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewCredentialsRemove,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            removeRemoteCredential({
+              broker: previewAutomationBroker,
+              environmentId,
+              request: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewPasskeysSnapshot]: () =>
+        observeRpcEffect(
+          WS_METHODS.previewPasskeysSnapshot,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remotePasskeysSnapshot({ broker: previewAutomationBroker, environmentId }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewPasskeysSetSite]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewPasskeysSetSite,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remotePasskeysSetSite({
+              broker: previewAutomationBroker,
+              environmentId,
+              request: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.previewPasskeysRemove]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.previewPasskeysRemove,
+          Effect.flatMap(serverEnvironment.getEnvironmentId, (environmentId) =>
+            remotePasskeysRemove({
+              broker: previewAutomationBroker,
+              environmentId,
+              request: input,
+            }),
+          ),
+          { "rpc.aggregate": "preview-credentials" },
+        ),
+      [WS_METHODS.remoteControlHostConnect]: (input) =>
+        observeRpcStreamEffect(
+          WS_METHODS.remoteControlHostConnect,
+          authorizeDesktopHostEffect(remoteControlBroker.connectHost(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostRespond]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostRespond,
+          authorizeDesktopHostEffect(remoteControlBroker.respondToRequest(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostPublishFrame]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostPublishFrame,
+          authorizeDesktopHostEffect(remoteControlBroker.publishFrame(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostPublishVideoChunk]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostPublishVideoChunk,
+          authorizeDesktopHostEffect(
+            remoteControlBroker.publishVideoChunk(input, currentSessionId),
+          ),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostAcknowledgeInput]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostAcknowledgeInput,
+          authorizeDesktopHostEffect(remoteControlBroker.acknowledgeInput(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostReportStatus]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostReportStatus,
+          authorizeDesktopHostEffect(remoteControlBroker.reportHostStatus(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostEnd]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostEnd,
+          authorizeDesktopHostEffect(remoteControlBroker.endByHost(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlRequestAccess]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlRequestAccess,
+          remoteControlBroker.requestAccess(input, {
+            sessionId: currentSessionId,
+            subject: currentSession.subject,
+            client: {
+              label: currentSession.subject,
+              deviceType: "unknown",
+            },
+          }),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlWatch]: (input) =>
+        observeRpcStreamEffect(
+          WS_METHODS.remoteControlWatch,
+          remoteControlBroker.watch(input, currentSessionId),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlSendInput]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlSendInput,
+          remoteControlBroker.sendInput(input, currentSessionId),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlCancel]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlCancel,
+          remoteControlBroker.cancel(input, currentSessionId),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlMediaTicket]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlMediaTicket,
+          remoteControlBroker.issueMediaTicket(input, currentSessionId),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostMediaTicket]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostMediaTicket,
+          authorizeDesktopHostEffect(
+            remoteControlBroker.issueHostMediaTicket(input, currentSessionId),
+          ),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.remoteControlHostReportPointer]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.remoteControlHostReportPointer,
+          authorizeDesktopHostEffect(remoteControlBroker.reportPointer(input, currentSessionId)),
+          { "rpc.aggregate": "remote-control" },
+        ),
+      [WS_METHODS.hostApprovalSubscribe]: () =>
+        observeRpcStream(WS_METHODS.hostApprovalSubscribe, hostApprovalBroker.subscribe, {
+          "rpc.aggregate": "host-approval",
+        }),
+      [WS_METHODS.hostApprovalRequest]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.hostApprovalRequest,
+          authorizeDesktopHostEffect(hostApprovalBroker.request(input)),
+          { "rpc.aggregate": "host-approval" },
+        ),
+      [WS_METHODS.hostApprovalRespond]: (input) =>
+        observeRpcEffect(WS_METHODS.hostApprovalRespond, hostApprovalBroker.respond(input), {
+          "rpc.aggregate": "host-approval",
+        }),
+      [WS_METHODS.hostApprovalCancel]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.hostApprovalCancel,
+          authorizeDesktopHostEffect(hostApprovalBroker.cancel(input)),
+          { "rpc.aggregate": "host-approval" },
+        ),
+    };
+    return handlers;
+  });
