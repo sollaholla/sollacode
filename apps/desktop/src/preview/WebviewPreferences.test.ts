@@ -70,8 +70,8 @@ describe("PREVIEW_WEBVIEW_PREFERENCES", () => {
     }
   });
 
-  it("disables context isolation (so react-grab can see the page's React DevTools hook)", () => {
-    expect(parsed["contextIsolation"]).toBe("false");
+  it("enables context isolation (keeping preload ipcRenderer isolated from untrusted pages)", () => {
+    expect(parsed["contextIsolation"]).toBe("true");
   });
 
   it("keeps the renderer sandbox enabled (so the page cannot reach Node APIs)", () => {

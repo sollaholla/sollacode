@@ -549,10 +549,10 @@ describe("DesktopWindow", () => {
         ) => void;
         assert.isFunction(handler);
 
-        const decide = (permission: string, details: unknown) => {
+        const decide = (permission: string, details: unknown, contents: unknown = null) => {
           let granted: boolean | undefined;
           handler(
-            null,
+            contents,
             permission,
             (value) => {
               granted = value;
@@ -562,14 +562,25 @@ describe("DesktopWindow", () => {
           return granted;
         };
 
-        // Dictation and the voice orchestrator both need audio.
-        assert.isTrue(decide("media", { mediaTypes: ["audio"] }));
+        const appUrl = "t3code-dev://app/chat";
+        // Dictation and the voice orchestrator both need audio on app pages.
+        assert.isTrue(decide("media", { mediaTypes: ["audio"], requestingUrl: appUrl }));
+        // Non-app origins must be denied every permission, including audio & clipboard.
+        assert.isFalse(
+          decide("media", { mediaTypes: ["audio"], requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(decide("clipboard-read", { requestingUrl: "https://example.com/" }));
+        assert.isFalse(
+          decide("clipboard-sanitized-write", { requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(decide("fullscreen", { requestingUrl: "https://example.com/" }));
+        assert.isFalse(decide("pointerLock", { requestingUrl: "https://example.com/" }));
         // The app never captures video; a video request means something
         // unexpected is asking.
-        assert.isFalse(decide("media", { mediaTypes: ["audio", "video"] }));
-        assert.isFalse(decide("media", { mediaTypes: ["video"] }));
+        assert.isFalse(decide("media", { mediaTypes: ["audio", "video"], requestingUrl: appUrl }));
+        assert.isFalse(decide("media", { mediaTypes: ["video"], requestingUrl: appUrl }));
         // Electron would otherwise default to granting these.
-        assert.isFalse(decide("geolocation", {}));
+        assert.isFalse(decide("geolocation", { requestingUrl: appUrl }));
         // Agent alerts and incoming agent calls notify from the app's own
         // pages; nothing else in the session may.
         assert.isTrue(decide("notifications", { requestingUrl: "t3code-dev://app/agents/a/b" }));
@@ -581,14 +592,14 @@ describe("DesktopWindow", () => {
         // "clipboard-write", which is not a valid Electron permission name.
         // Denying it broke every copy button in the app with "Write permission
         // denied".
-        assert.isTrue(decide("clipboard-sanitized-write", {}));
-        assert.isTrue(decide("clipboard-read", {}));
+        assert.isTrue(decide("clipboard-sanitized-write", { requestingUrl: appUrl }));
+        assert.isTrue(decide("clipboard-read", { requestingUrl: appUrl }));
 
         // The remote-control viewer needs both: element fullscreen for its
         // fullscreen button, pointer lock for the mouse-look mirror. Denied,
         // each request fails silently and the buttons read as dead clicks.
-        assert.isTrue(decide("fullscreen", {}));
-        assert.isTrue(decide("pointerLock", {}));
+        assert.isTrue(decide("fullscreen", { requestingUrl: appUrl }));
+        assert.isTrue(decide("pointerLock", { requestingUrl: appUrl }));
 
         // Async clipboard writes consult the check handler as well, so a
         // request handler that allows it on its own is not enough.
@@ -599,16 +610,41 @@ describe("DesktopWindow", () => {
           details: unknown,
         ) => boolean;
         assert.isFunction(check);
-        assert.isTrue(check(null, "clipboard-sanitized-write", "sollacode://app", {}));
-        assert.isTrue(check(null, "media", "sollacode://app", { mediaType: "audio" }));
-        assert.isFalse(check(null, "media", "sollacode://app", { mediaType: "video" }));
+        assert.isTrue(check(null, "clipboard-sanitized-write", "t3code-dev://app", {}));
+        assert.isTrue(check(null, "media", "t3code-dev://app", { mediaType: "audio" }));
+        assert.isFalse(check(null, "media", "t3code-dev://app", { mediaType: "video" }));
         // Chromium runs this check with "unknown" for device enumeration.
         // Answering no there tells the app the microphone is unavailable.
-        assert.isTrue(check(null, "media", "sollacode://app", { mediaType: "unknown" }));
-        assert.isTrue(check(null, "media", "sollacode://app", {}));
-        assert.isFalse(check(null, "geolocation", "sollacode://app", {}));
+        assert.isTrue(check(null, "media", "t3code-dev://app", { mediaType: "unknown" }));
+        assert.isTrue(check(null, "media", "t3code-dev://app", {}));
+        assert.isFalse(check(null, "geolocation", "t3code-dev://app", {}));
         assert.isTrue(check(null, "notifications", "t3code-dev://app", {}));
         assert.isFalse(check(null, "notifications", "https://example.com", {}));
+        assert.isFalse(check(null, "clipboard-read", "https://example.com", {}));
+        assert.isFalse(check(null, "media", "https://example.com", { mediaType: "audio" }));
+
+        // will-attach-webview must force sandbox=true, nodeIntegration=false, contextIsolation=true
+        const attachListener = fakeWindow.webContentsListeners.get("will-attach-webview");
+        assert.isFunction(attachListener);
+        const prefs: Record<string, unknown> = {
+          sandbox: false,
+          nodeIntegration: true,
+          nodeIntegrationInSubFrames: true,
+          contextIsolation: false,
+          backgroundThrottling: true,
+        };
+        const fakeEvent = { preventDefault: vi.fn() };
+        attachListener?.(fakeEvent, prefs, { partition: "persist:t3code-preview-test" });
+        assert.equal(fakeEvent.preventDefault.mock.calls.length, 0);
+        assert.equal(prefs.sandbox, true);
+        assert.equal(prefs.nodeIntegration, false);
+        assert.equal(prefs.nodeIntegrationInSubFrames, false);
+        assert.equal(prefs.contextIsolation, true);
+        assert.equal(prefs.backgroundThrottling, false);
+
+        const blockedEvent = { preventDefault: vi.fn() };
+        attachListener?.(blockedEvent, {}, { partition: "persist:untrusted" });
+        assert.equal(blockedEvent.preventDefault.mock.calls.length, 1);
       }).pipe(Effect.provide(layer));
     }),
   );

@@ -636,7 +636,7 @@ export const make = Effect.gen(function* () {
       webPreferences.sandbox = true;
       webPreferences.nodeIntegration = false;
       webPreferences.nodeIntegrationInSubFrames = false;
-      webPreferences.contextIsolation = false;
+      webPreferences.contextIsolation = true;
       // This must be applied to the guest itself. Disabling throttling on the
       // host BrowserWindow keeps its renderer alive, but a background webview
       // otherwise still suspends auth hydration and reports a hidden page
@@ -758,7 +758,12 @@ export const make = Effect.gen(function* () {
       return requested.every((type) => type === "audio");
     };
     window.webContents.session.setPermissionRequestHandler(
-      (_webContents, permission, callback, details) => {
+      (webContents, permission, callback, details) => {
+        const candidateUrl = details.requestingUrl || webContents?.getURL?.();
+        if (!isApplicationPage(candidateUrl)) {
+          callback(false);
+          return;
+        }
         if (permission === "media") {
           callback(isAudioOnlyMediaRequest(details));
           return;
@@ -771,7 +776,9 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.session.setPermissionCheckHandler(
-      (_webContents, permission, requestingOrigin, details) => {
+      (webContents, permission, requestingOrigin, details) => {
+        const candidateOrigin = requestingOrigin || webContents?.getURL?.();
+        if (!isApplicationPage(candidateOrigin)) return false;
         if (permission === "notifications") return isApplicationPage(requestingOrigin);
         if (permission === "media") {
           // Only an explicit video check is refused. Chromium also runs this

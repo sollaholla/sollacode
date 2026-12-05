@@ -224,7 +224,28 @@ const electronLayer = Layer.mergeAll(
   ElectronShell.layer,
   ElectronTheme.layer,
   ElectronWindow.layer,
-  DesktopIpc.layer(Electron.ipcMain),
+);
+
+const desktopIpcLayer = Layer.effect(
+  DesktopIpc.DesktopIpc,
+  Effect.gen(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const allowedAppUrls = [ElectronProtocol.getDesktopUrl(environment.isDevelopment)];
+    return DesktopIpc.make(Electron.ipcMain, {
+      authorizeSender: ({ channel, event }) =>
+        DesktopIpc.isAuthorizedDesktopIpcSender({
+          channel,
+          event,
+          allowedAppUrls,
+          isKnownAppSender: (sender) => {
+            const ownerWindow = Electron.BrowserWindow.fromWebContents(
+              sender as unknown as Electron.WebContents,
+            );
+            return ownerWindow !== null && !ownerWindow.isDestroyed();
+          },
+        }),
+    });
+  }),
 );
 
 const desktopFoundationLayer = Layer.mergeAll(
@@ -235,6 +256,7 @@ const desktopFoundationLayer = Layer.mergeAll(
   DesktopConnectionCatalogStore.layer.pipe(Layer.provideMerge(DesktopSavedEnvironments.layer)),
   DesktopAssets.layer,
   DesktopObservability.layer,
+  desktopIpcLayer,
 ).pipe(Layer.provideMerge(desktopEnvironmentLayer));
 
 const desktopSshLayer = desktopSshEnvironmentLayer.pipe(
