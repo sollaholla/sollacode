@@ -11624,14 +11624,17 @@ function ChatViewContent(props: ChatViewContentProps) {
               data-chat-header
               className={cn(
                 "bg-background transition-[padding-left] duration-200 ease-out motion-reduce:transition-none",
+                // The right padding lives in `--chat-header-pad-right` so the
+                // header actions can subtract it when they reserve room for
+                // the parked right-panel toggle (see ChatHeader).
                 isElectron
                   ? cn(
-                      "workspace-topbar drag-region relative px-3 sm:px-5",
+                      "workspace-topbar drag-region relative pl-3 sm:pl-5 pr-[var(--chat-header-pad-right)] [--chat-header-pad-right:0.75rem] sm:[--chat-header-pad-right:1.25rem]",
                       reserveTitleBarControlInset &&
                         !inlineRightPanelOwnsTitleBar &&
-                        "wco:pr-[var(--workspace-native-controls-inset)]",
+                        "wco:[--chat-header-pad-right:var(--workspace-native-controls-inset)]",
                     )
-                  : "workspace-topbar pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)]",
+                  : "workspace-topbar pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[var(--chat-header-pad-right)] [--chat-header-pad-right:calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:[--chat-header-pad-right:calc(env(safe-area-inset-right)+1.25rem)]",
                 COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
               )}
             >

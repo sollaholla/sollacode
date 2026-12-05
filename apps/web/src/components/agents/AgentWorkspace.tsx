@@ -441,7 +441,12 @@ function AgentWorkspaceResolved(props: {
             {/* The same controls, order and spacing as a thread's header. */}
             <div
               data-chat-header-actions
-              className="flex shrink-0 items-center justify-end gap-2 @3xl/header-actions:gap-3"
+              className={cn(
+                "flex shrink-0 items-center justify-end gap-2 @3xl/header-actions:gap-3",
+                // One ordinary gap before the parked panel toggle; the row
+                // itself reserves the toggle's footprint.
+                !panelOwnsTitleBar && "md:mr-2 md:@3xl/header-actions:mr-3",
+              )}
             >
               {/* Power leads: it governs everything after it. */}
               <AgentPowerToggle agent={agent} environmentId={environmentId} />

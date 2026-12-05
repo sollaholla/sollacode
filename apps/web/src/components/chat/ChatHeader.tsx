@@ -190,12 +190,13 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-2 @3xl/header-actions:gap-3",
-          // The panel toggles are absolutely positioned over this row when the
-          // right panel is closed, so the reserve has to track their real
-          // width. The old flat `pr-16` was 8px short on desktop and 16px
-          // short on phones, where the toggles grow to 2rem.
-          rightPanelOpen ? "pr-0" : "pr-[var(--workspace-titlebar-content-right)]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
+          // The right-panel toggle is parked absolutely over this row's end
+          // while the panel is closed. Stop one ordinary gap before it: its
+          // footprint plus this row's gap, less the header's own padding.
+          rightPanelOpen
+            ? "pr-0"
+            : "pr-[max(0px,calc(var(--workspace-titlebar-content-right)+var(--chat-header-actions-gap)-var(--chat-header-pad-right,0px)))]",
         )}
       >
         {mainSurface !== undefined && onMainSurfaceChange ? (

@@ -295,23 +295,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   );
   --workspace-collapsed-titlebar-content-left: var(--workspace-titlebar-content-left);
 
-  /* Mirror of the left inset, for the right-panel toggle parked absolutely at
-     the top right whenever the panel is closed. It is a `Toggle size="sm"`:
-     2rem wide below the `sm` breakpoint and 1.75rem at and above it. Header
-     content has to clear it, or the trailing action renders underneath rather
-     than beside it — worst on phones, where the toggle is at its widest. */
+  /* The right-panel toggle parked absolutely at the top right whenever the
+     panel is closed: its inset plus its width (a 1.75rem ToolbarControl at
+     every size). Header rows reserve this and add their own action gap, so
+     the toggle sits one ordinary gap after the last action; a fixed gap here
+     left it stranded on phones, where the row's gap is narrower. */
   --workspace-titlebar-content-right: calc(
-    var(--workspace-controls-right) + 2rem + var(--workspace-titlebar-control-gap)
+    var(--workspace-controls-right) + var(--workspace-titlebar-control-size)
   );
-}
-
-@media (min-width: 40rem) {
-  [data-slot="sidebar-wrapper"] {
-    --workspace-titlebar-content-right: calc(
-      var(--workspace-controls-right) + var(--workspace-titlebar-control-size) +
-        var(--workspace-titlebar-control-gap)
-    );
-  }
 }
 
 @media (min-width: 48rem) {

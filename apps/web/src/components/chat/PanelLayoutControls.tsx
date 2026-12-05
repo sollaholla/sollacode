@@ -1,7 +1,9 @@
 import { Maximize2Icon, Minimize2Icon, PanelRightIcon } from "lucide-react";
 import { memo } from "react";
 
+import { cn } from "~/lib/utils";
 import { Toggle } from "../ui/toggle";
+import { ToolbarControl } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 interface PanelLayoutControlsProps {
@@ -30,17 +32,20 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       <Tooltip>
         <TooltipTrigger
           render={
-            <Toggle
-              className="shrink-0 [-webkit-app-region:no-drag]"
-              pressed={rightPanelOpen}
-              onPressedChange={onToggleRightPanel}
+            // Outlined like the header actions it ends the row after.
+            <ToolbarControl
+              size="icon-xs"
+              className={cn(
+                "shrink-0 [-webkit-app-region:no-drag]",
+                rightPanelOpen && "border-gold-500",
+              )}
+              aria-pressed={rightPanelOpen}
+              onClick={onToggleRightPanel}
               aria-label="Toggle right panel"
-              variant="ghost"
-              size="sm"
               disabled={!rightPanelAvailable}
             >
-              <PanelRightIcon className="size-4" />
-            </Toggle>
+              <PanelRightIcon className="size-3.5" />
+            </ToolbarControl>
           }
         />
         <TooltipPopup side="bottom">
