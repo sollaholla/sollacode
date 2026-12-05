@@ -361,18 +361,26 @@ export const makeWorkspaceRpcHandlers = (
           "rpc.aggregate": "workspace",
         }),
       [WS_METHODS.shellInspectExecutable]: ({ path: targetPath }) =>
-        Effect.promise(() =>
-          executableConfirmations.inspect(expandHostHomePath(targetPath, NodeOS.homedir())),
+        observeRpcEffect(
+          WS_METHODS.shellInspectExecutable,
+          Effect.promise(() =>
+            executableConfirmations.inspect(expandHostHomePath(targetPath, NodeOS.homedir())),
+          ),
+          { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.shellRunExecutable]: ({ confirmationId, fileName }) =>
-        Effect.tryPromise({
-          try: () => executableConfirmations.run(confirmationId, fileName),
-          catch: (cause) =>
-            new RunExecutableError({
-              message:
-                cause instanceof Error ? cause.message : "The host could not launch the file.",
-            }),
-        }),
+        observeRpcEffect(
+          WS_METHODS.shellRunExecutable,
+          Effect.tryPromise({
+            try: () => executableConfirmations.run(confirmationId, fileName),
+            catch: (cause) =>
+              new RunExecutableError({
+                message:
+                  cause instanceof Error ? cause.message : "The host could not launch the file.",
+              }),
+          }),
+          { "rpc.aggregate": "workspace" },
+        ),
       [WS_METHODS.codeGitBlame]: (input) =>
         observeRpcEffect(WS_METHODS.codeGitBlame, codeGitService.blameFile(input), {
           "rpc.aggregate": "code",

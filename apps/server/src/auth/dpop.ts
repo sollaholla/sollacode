@@ -8,11 +8,8 @@ import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
 import {
   ServerAuthDpopReplayKeyCalculationError,
-  ServerAuthDpopReplayStateRecordError,
   ServerAuthInvalidCredentialError,
-  type ServerAuthInternalError,
 } from "./EnvironmentAuth.ts";
-import * as ServerSecretStore from "./ServerSecretStore.ts";
 
 /**
  * Covers `DEFAULT_MAX_AGE_SECONDS` (300s) plus the 60s future clock-skew window
@@ -75,18 +72,6 @@ export function createDpopReplayCache(options?: {
 }
 
 const defaultDpopReplayCache = createDpopReplayCache();
-
-export const mapDpopReplayStoreError = (
-  error: ServerSecretStore.SecretStoreError,
-): ServerAuthInvalidCredentialError | ServerAuthInternalError =>
-  ServerSecretStore.isSecretAlreadyExistsError(error)
-    ? new ServerAuthInvalidCredentialError({
-        diagnostic: "DPoP proof replayed.",
-        cause: error,
-      })
-    : new ServerAuthDpopReplayStateRecordError({
-        cause: error,
-      });
 
 export const verifyRequestDpopProof = (input: {
   readonly request: HttpServerRequest.HttpServerRequest;

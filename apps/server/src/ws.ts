@@ -52,6 +52,7 @@ import { makePreviewRpcHandlers, type PreviewRpcBrokers } from "./ws/previewHand
 import { makeServerRpcHandlers } from "./ws/serverHandlers.ts";
 import {
   agentRpcGroup,
+  enforceRpcGroupScopes,
   makeWsRpcSessionContext,
   orchestrationRpcGroup,
   previewRpcGroup,
@@ -100,11 +101,11 @@ const makeWsRpcHandlers = (
     const agentHandlers = yield* makeAgentRpcHandlers(ctx);
 
     return Context.mergeAll(
-      yield* agentRpcGroup.toHandlers(agentHandlers),
-      yield* previewRpcGroup.toHandlers(previewHandlers),
-      yield* orchestrationRpcGroup.toHandlers(orchestrationHandlers),
-      yield* workspaceRpcGroup.toHandlers(workspaceHandlers),
-      yield* serverRpcGroup.toHandlers(serverHandlers),
+      yield* agentRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, agentHandlers)),
+      yield* previewRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, previewHandlers)),
+      yield* orchestrationRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, orchestrationHandlers)),
+      yield* workspaceRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, workspaceHandlers)),
+      yield* serverRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, serverHandlers)),
     );
   });
 

@@ -74,6 +74,28 @@ export function isTrustedForwardedProxy(request: HttpServerRequest.HttpServerReq
   return remoteAddress === undefined || isLoopbackRemoteAddress(remoteAddress);
 }
 
+/**
+ * Resolves the real client IP for rate-limiting and per-peer isolation.
+ * Standard loopback reverse proxies (Tailscale Serve, Vite dev proxy, nginx,
+ * Caddy) append the connecting peer's IP to the **right** end of
+ * `X-Forwarded-For`, so reading the rightmost entry prevents clients from
+ * spoofing a fake prefix (`X-Forwarded-For: <spoofed>, <real-ip>`).
+ */
+export function resolveClientRemoteIp(
+  request: HttpServerRequest.HttpServerRequest,
+  fallback = "local",
+): string {
+  const direct = getDirectRemoteAddress(request)?.trim();
+  if (isTrustedForwardedProxy(request)) {
+    const forwardedFor = request.headers["x-forwarded-for"]
+      ?.split(",")
+      .map((entry) => entry.trim())
+      .findLast((entry) => entry.length > 0);
+    if (forwardedFor) return forwardedFor;
+  }
+  return direct && direct.length > 0 ? direct : fallback;
+}
+
 export function isSafeHttpMethod(method: string): boolean {
   return SAFE_HTTP_METHODS.has(method.toUpperCase());
 }

@@ -43,8 +43,8 @@ import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import {
   enforceMutatingRouteSecurity,
-  getDirectRemoteAddress,
   isTrustedForwardedProxy,
+  resolveClientRemoteIp,
 } from "../httpSecurity.ts";
 
 const AUTH_FAILURE_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -109,12 +109,7 @@ export function createAuthFailureRateLimiter(options?: {
 }
 
 function authRateLimitKey(request: HttpServerRequest.HttpServerRequest): string {
-  const direct = getDirectRemoteAddress(request);
-  if (isTrustedForwardedProxy(request)) {
-    const forwardedFor = request.headers["x-forwarded-for"]?.split(",")[0]?.trim();
-    if (forwardedFor) return forwardedFor;
-  }
-  return direct ?? "local";
+  return resolveClientRemoteIp(request, "local");
 }
 
 const CREDENTIAL_RESPONSE_HEADERS = {

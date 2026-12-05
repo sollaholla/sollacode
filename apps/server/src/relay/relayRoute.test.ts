@@ -50,11 +50,19 @@ describe("relay paths", () => {
     });
     expect(parseRelayPath("/api/relay/")).toBeNull();
     expect(parseRelayPath("/api/assets/x")).toBeNull();
+    expect(parseRelayPath("/api/relay/windows-env/../../etc/passwd")).toBeNull();
+    expect(parseRelayPath("/api/relay/windows-env/%2e%2e/secret")).toBeNull();
+    expect(parseRelayPath("/api/relay/windows-env/api%2fauth/session")).toBeNull();
+    expect(parseRelayPath("/api/relay/windows-env/api/%5csecret")).toBeNull();
+    expect(parseRelayPath("/api/relay/windows-env/api/%00null")).toBeNull();
   });
 
   it("lets only the descriptor and signed asset links through unsigned", () => {
     expect(relayPathIsPublic("/.well-known/t3/environment")).toBe(true);
-    expect(relayPathIsPublic("/api/assets/token.sig/index.html")).toBe(true);
+    expect(relayPathIsPublic("/api/assets/token.sig/index.html", "GET")).toBe(true);
+    expect(relayPathIsPublic("/api/assets/token.sig/index.html", "HEAD")).toBe(true);
+    expect(relayPathIsPublic("/api/assets/token.sig/index.html", "POST")).toBe(false);
+    expect(relayPathIsPublic("/.well-known/t3/environment", "DELETE")).toBe(false);
     expect(relayPathIsPublic("/api/auth/websocket-ticket")).toBe(false);
     expect(relayPathIsPublic("/api/orchestration/shell")).toBe(false);
   });

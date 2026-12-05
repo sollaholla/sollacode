@@ -15,7 +15,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { type Rpc, RpcGroup } from "effect/unstable/rpc";
+import { type Rpc, RpcGroup, RpcSchema } from "effect/unstable/rpc";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 
 import type * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -156,6 +156,35 @@ export interface WsRpcSessionContext {
   readonly serverCommandId: (
     tag: string,
   ) => Effect.Effect<CommandId, OrchestrationDispatchCommandError>;
+}
+
+/**
+ * Structural scope enforcement wrapper applied to every registered WS RPC
+ * handler map. Guarantees `requiredScopeForRpcMethod(method)` is checked before
+ * executing any handler (unary Effect or Stream) even if an individual handler
+ * omits `observeRpcEffect` / `observeRpcStream`.
+ */
+export function enforceRpcGroupScopes<H extends Record<string, unknown>>(
+  ctx: WsRpcSessionContext,
+  handlers: H,
+): H {
+  const guarded: Record<string, unknown> = {};
+  for (const [method, handler] of Object.entries(handlers)) {
+    const rpc = WsRpcGroup.requests.get(method);
+    const requiredScope = requiredScopeForRpcMethod(method);
+    const isStream = rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema);
+    guarded[method] = (...args: ReadonlyArray<unknown>) => {
+      if (!ctx.currentSession.scopes.includes(requiredScope)) {
+        const error = new EnvironmentAuthorizationError({
+          message: `The authenticated token is missing required scope: ${requiredScope}.`,
+          requiredScope,
+        });
+        return isStream ? Stream.fail(error) : Effect.fail(error);
+      }
+      return (handler as (...callArgs: ReadonlyArray<unknown>) => unknown)(...args);
+    };
+  }
+  return guarded as H;
 }
 
 export const makeWsRpcSessionContext = (

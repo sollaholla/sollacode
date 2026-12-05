@@ -28,9 +28,9 @@ import {
 } from "../auth/http.ts";
 import {
   enforceMutatingRouteSecurity,
-  getDirectRemoteAddress,
   isAllowedCookieBrowserOrigin,
   isTrustedForwardedProxy,
+  resolveClientRemoteIp,
 } from "../httpSecurity.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
 
@@ -50,6 +50,28 @@ export interface RelayRequestPath {
   readonly path: string;
 }
 
+function hasTraversalOrEncodedSeparator(path: string): boolean {
+  for (const segment of path.split("/")) {
+    if (segment === "." || segment === "..") return true;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return true;
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.includes("\0")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseRelayPath(pathname: string): RelayRequestPath | null {
   const prefix = `${RELAY_ROUTE_PREFIX}/`;
   if (!pathname.startsWith(prefix)) return null;
@@ -58,16 +80,19 @@ export function parseRelayPath(pathname: string): RelayRequestPath | null {
   const environmentId = separator < 0 ? suffix : suffix.slice(0, separator);
   if (environmentId.length === 0) return null;
   const path = separator < 0 ? "/" : suffix.slice(separator);
-  if (path.split("/").some((segment) => segment === "..")) return null;
+  if (hasTraversalOrEncodedSeparator(path)) return null;
   return { environmentId, path };
 }
 
 /**
  * Requests that carry their own authority: the public environment descriptor,
  * and signed asset links, which pages load without the session (an artifact
- * frame's opaque origin sends no cookies). They pass through unsigned.
+ * frame's opaque origin sends no cookies). Restricted to safe read methods
+ * (`GET`/`HEAD`) and forwarded unsigned.
  */
-export function relayPathIsPublic(path: string): boolean {
+export function relayPathIsPublic(path: string, method = "GET"): boolean {
+  const upper = method.toUpperCase();
+  if (upper !== "GET" && upper !== "HEAD") return false;
   return path === "/.well-known/t3/environment" || path.startsWith("/api/assets/");
 }
 
@@ -183,12 +208,7 @@ const mediaDialTimestamps = new Map<string, Array<number>>();
 const seenRelayMediaTickets = new Map<string, number>();
 
 function resolveRelayClientKey(request: HttpServerRequest.HttpServerRequest): string {
-  const direct = getDirectRemoteAddress(request)?.trim() || "unknown";
-  if (isTrustedForwardedProxy(request)) {
-    const forwarded = request.headers["x-forwarded-for"]?.split(",")[0]?.trim();
-    if (forwarded && forwarded.length > 0) return forwarded;
-  }
-  return direct;
+  return resolveClientRemoteIp(request, "unknown");
 }
 
 export function recordActiveRelayClient(
@@ -353,7 +373,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const relays = yield* RelayedEnvironments;
   const httpClient = yield* HttpClient.HttpClient;
   const clientKey = resolveRelayClientKey(request);
-  const isPublic = relayPathIsPublic(path);
+  const isPublic = relayPathIsPublic(path, request.method);
   if (!isPublic) {
     yield* authenticateRelayCaller(request);
     recordActiveRelayClient(environmentId, clientKey, yield* Clock.currentTimeMillis);
