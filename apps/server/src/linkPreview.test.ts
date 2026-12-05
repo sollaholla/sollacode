@@ -59,12 +59,43 @@ describe("linkPreview", () => {
     expect(isPrivateOrDisallowedIp("100.64.0.1")).toBe(true);
     expect(isPrivateOrDisallowedIp("::1")).toBe(true);
     expect(isPrivateOrDisallowedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::ffff:a9fe:a9fe")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::ffff:a00:1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("64:ff9b::7f00:1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("2002:7f00:1::1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("2001:db8::1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("100::1")).toBe(true);
+    expect(isPrivateOrDisallowedIp("::ffff:93.184.216.34")).toBe(false);
     expect(isPrivateOrDisallowedIp("93.184.216.34")).toBe(false);
 
     expect(isPublicPreviewHostname("localhost")).toBe(false);
     expect(isPublicPreviewHostname("printer.local")).toBe(false);
     expect(isPublicPreviewHostname("intranet")).toBe(false);
+    expect(isPublicPreviewHostname("[::ffff:7f00:1]")).toBe(false);
+    expect(isPublicPreviewHostname("[::ffff:a9fe:a9fe]")).toBe(false);
     expect(isPublicPreviewHostname("example.com")).toBe(true);
+  });
+
+  it("blocks IPv6-mapped IPv4 SSRF URLs through fetchLinkPreviewMetadata with zero fetches", async () => {
+    let fetchCalls = 0;
+    const fetchImpl = (async () => {
+      fetchCalls += 1;
+      return new Response("secret", { status: 200 });
+    }) as unknown as typeof fetch;
+
+    for (const ssrfUrl of [
+      "http://[::ffff:127.0.0.1]/admin",
+      "http://[::ffff:169.254.169.254]/latest/meta-data/",
+      "http://[::ffff:7f00:1]/",
+      "http://[::ffff:10.0.0.1]/internal",
+      "http://[64:ff9b::127.0.0.1]/",
+    ]) {
+      const result = await fetchLinkPreviewMetadata(ssrfUrl, { fetchImpl });
+      expect(result.title).toBeNull();
+      expect(result.imageUrl).toBeNull();
+    }
+    expect(fetchCalls).toBe(0);
   });
 
   it("fetches metadata and verified hero image bytes while refusing private redirects", async () => {

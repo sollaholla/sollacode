@@ -1,4 +1,5 @@
 import {
+  AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
@@ -54,5 +55,21 @@ describe("RPC authorization scopes", () => {
       AuthOrchestrationReadScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.shellRunExecutable)).toBe(AuthTerminalOperateScope);
+  });
+
+  it("requires terminal or admin scopes for host process, input, elevation, folder removal, and self-update RPCs", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverSignalProcess)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.projectsRemoveWithFolder)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.remoteControlSendInput)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.hostApprovalRespond)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
   });
 });

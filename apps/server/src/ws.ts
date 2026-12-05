@@ -110,7 +110,9 @@ import {
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
+  HttpServerResponse,
 } from "effect/unstable/http";
+import { isAllowedCookieWebSocketOrigin } from "./http.ts";
 import { type Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
@@ -4908,6 +4910,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     const handleRpcUpgrade = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const serverConfig = yield* ServerConfig.ServerConfig;
       const sessions = yield* SessionStore.SessionStore;
       const sessionChanges = yield* sessions.subscribeChanges;
       const session = yield* serverAuth.authenticateWebSocketUpgrade(request).pipe(
@@ -4918,6 +4921,24 @@ export const websocketRpcRouteLayer = Layer.unwrap(
           failEnvironmentInternal("internal_error", error),
         ),
       );
+      if (session.method === "browser-session-cookie") {
+        const requestUrl = HttpServerRequest.toURL(request);
+        if (
+          Option.isNone(requestUrl) ||
+          !isAllowedCookieWebSocketOrigin({
+            originHeader: request.headers.origin,
+            secFetchSiteHeader: request.headers["sec-fetch-site"],
+            requestUrl: requestUrl.value,
+            forwardedHost: request.headers["x-forwarded-host"],
+            forwardedProto: request.headers["x-forwarded-proto"],
+            devUrl: serverConfig.devUrl,
+          })
+        ) {
+          return HttpServerResponse.text("Cross-origin WebSocket upgrade rejected.", {
+            status: 403,
+          });
+        }
+      }
       const rpcLayer = makeWsRpcLayer(
         session,
         previewAutomationBroker,

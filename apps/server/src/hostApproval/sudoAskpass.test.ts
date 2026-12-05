@@ -10,6 +10,7 @@ import {
   SOLLA_ASKPASS_TOKEN_ENV,
   SOLLA_ASKPASS_URL_ENV,
   isLoopbackAskpassUrl,
+  isLoopbackRemoteAddress,
   layer,
   timingSafeTokenEqual,
 } from "./sudoAskpass.ts";
@@ -24,6 +25,13 @@ describe("sudoAskpass", () => {
     assert.isTrue(isLoopbackAskpassUrl(new URL("http://localhost:3773/api")));
     assert.isFalse(isLoopbackAskpassUrl(new URL("http://100.64.0.1:3773/api")));
     assert.isFalse(isLoopbackAskpassUrl(new URL("https://example.com/api")));
+
+    assert.isTrue(isLoopbackRemoteAddress("127.0.0.1"));
+    assert.isTrue(isLoopbackRemoteAddress("::1"));
+    assert.isTrue(isLoopbackRemoteAddress("::ffff:127.0.0.1"));
+    assert.isFalse(isLoopbackRemoteAddress("192.168.1.50"));
+    assert.isFalse(isLoopbackRemoteAddress("100.64.0.10"));
+    assert.isFalse(isLoopbackRemoteAddress(undefined));
   });
 
   it("passes the bearer token over stdin config rather than curl argv", () => {

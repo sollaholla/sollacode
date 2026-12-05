@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
@@ -195,6 +196,21 @@ export const environmentAuthenticatedAuthLayer = Layer.effect(
   }),
 );
 
+export function isSecureHttpRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  const forwardedProto = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim().toLowerCase();
+  if (forwardedProto === "https") return true;
+  if (request.originalUrl.toLowerCase().startsWith("https://")) return true;
+  const source = request.source as
+    | { readonly url?: unknown; readonly socket?: { readonly encrypted?: unknown } }
+    | undefined;
+  if (source?.socket?.encrypted === true) return true;
+  if (typeof source?.url === "string" && source.url.toLowerCase().startsWith("https://")) {
+    return true;
+  }
+  const requestUrl = HttpServerRequest.toURL(request);
+  return Option.isSome(requestUrl) && requestUrl.value.protocol === "https:";
+}
+
 export const authHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "auth",
@@ -232,6 +248,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 httpOnly: true,
                 path: "/",
                 sameSite: "lax",
+                secure: isSecureHttpRequest(request),
               }),
             ).pipe(Effect.catch(() => failEnvironmentInternal("browser_session_cookie_failed")));
 

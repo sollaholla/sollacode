@@ -335,6 +335,116 @@ export function renderFileViewDirectoryPage(input: {
 }
 
 /** The page a signed-out browser gets instead of the file. */
+/**
+ * Normalizes a filesystem path for prefix containment checks across POSIX and
+ * Windows separators, stripping trailing slashes except on filesystem roots.
+ */
+function normalizeContainmentPath(rawPath: string): string {
+  const unified = rawPath.replaceAll("\\", "/").replace(/\/+/g, "/");
+  const isWindowsDriveRoot = /^[A-Za-z]:\/$/u.test(unified);
+  const trimmed =
+    unified.length > 1 && !isWindowsDriveRoot ? unified.replace(/\/+$/u, "") : unified;
+  return /^[A-Za-z]:/u.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+/** Whether `canonicalPath` equals or sits strictly beneath `canonicalRoot`. */
+export function isPathWithinCanonicalRoot(canonicalPath: string, canonicalRoot: string): boolean {
+  const target = normalizeContainmentPath(canonicalPath);
+  const root = normalizeContainmentPath(canonicalRoot);
+  if (target === root) return true;
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return target.startsWith(prefix);
+}
+
+const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".docker/config.json",
+  ".git-credentials",
+] as const;
+
+const SENSITIVE_STATE_DIR_ENTRIES = [
+  "secrets",
+  "state.sqlite",
+  "state.sqlite-wal",
+  "state.sqlite-shm",
+  "state.sqlite-journal",
+  "settings.json",
+  "keybindings.json",
+  "server-runtime.json",
+  "environment-id",
+  "anonymous-id",
+] as const;
+
+const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] as const;
+
+function matchesSensitiveStateDirEntry(normalizedTarget: string, stateRoot: string): boolean {
+  const root = normalizeContainmentPath(stateRoot);
+  if (!isPathWithinCanonicalRoot(normalizedTarget, root)) return false;
+  for (const entry of SENSITIVE_STATE_DIR_ENTRIES) {
+    if (isPathWithinCanonicalRoot(normalizedTarget, `${root}/${entry}`)) return true;
+  }
+  const relative = normalizedTarget.slice(root.endsWith("/") ? root.length : root.length + 1);
+  if (/^state\.sqlite/iu.test(relative)) return true;
+  return false;
+}
+
+/**
+ * Paths that `GET /api/view/*` must never serve even if referenced by a symlink
+ * or chat text: Solla's own secrets/database/settings files and standard host
+ * credential stores. Workspace folders under `stateDir` (such as `orchestrator`
+ * and `agents`) remain viewable when registered as active workspaces.
+ */
+export function isHardDeniedSensitiveHostPath(
+  canonicalPath: string,
+  options: {
+    readonly stateDir?: string | undefined;
+    readonly baseDir?: string | undefined;
+    readonly homeDir?: string | undefined;
+  },
+): boolean {
+  const normalizedTarget = normalizeContainmentPath(canonicalPath);
+  if (
+    options.stateDir !== undefined &&
+    options.stateDir.length > 0 &&
+    matchesSensitiveStateDirEntry(normalizedTarget, options.stateDir)
+  ) {
+    return true;
+  }
+  if (options.baseDir !== undefined && options.baseDir.length > 0) {
+    const base = normalizeContainmentPath(options.baseDir);
+    if (
+      matchesSensitiveStateDirEntry(normalizedTarget, `${base}/userdata`) ||
+      matchesSensitiveStateDirEntry(normalizedTarget, `${base}/dev`)
+    ) {
+      return true;
+    }
+  }
+  for (const systemPath of SENSITIVE_SYSTEM_PATHS) {
+    if (isPathWithinCanonicalRoot(normalizedTarget, systemPath)) return true;
+  }
+  if (options.homeDir !== undefined && options.homeDir.length > 0) {
+    const home = normalizeContainmentPath(options.homeDir);
+    if (
+      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/userdata`) ||
+      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/userdata`)
+    ) {
+      return true;
+    }
+    for (const rel of SENSITIVE_HOME_RELATIVE_SEGMENTS) {
+      if (isPathWithinCanonicalRoot(normalizedTarget, `${home}/${rel}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function renderFileViewSignInPage(): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to Solla Code</title><style>${PAGE_STYLE}</style></head><body><h1>Sign in to Solla Code first</h1><p>This link shows a file from the Solla Code workspace. Open Solla Code in this browser, sign in, and then open the link again.</p><p class="note">Route: ${escapeHtml(FILE_VIEW_ROUTE_PREFIX)}</p></body></html>`;
 }

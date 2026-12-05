@@ -6,6 +6,8 @@
  * when no hero image is present).
  */
 import * as NodeDnsPromises from "node:dns/promises";
+import * as NodeHttp from "node:http";
+import * as NodeHttps from "node:https";
 import * as NodeNet from "node:net";
 
 import { normalizeWebUrl } from "@t3tools/shared/referencedLinks";
@@ -87,26 +89,87 @@ function isPrivateIpv4(ip: string): boolean {
   return false;
 }
 
+function parseIpv6Hextets(raw: string): Uint16Array | null {
+  const ip = raw.trim().toLowerCase().split("%")[0] ?? "";
+  if (NodeNet.isIP(ip) !== 6) return null;
+
+  // Expand optional embedded IPv4 dotted-quad suffix (e.g. `::ffff:127.0.0.1`).
+  let normalized = ip;
+  const lastColon = normalized.lastIndexOf(":");
+  const tail = lastColon >= 0 ? normalized.slice(lastColon + 1) : "";
+  if (tail.includes(".")) {
+    const octets = tail.split(".").map((part) => Number(part));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || missing < 0) return null;
+
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (groups.length !== 8) return null;
+  const out = new Uint16Array(8);
+  for (let i = 0; i < 8; i += 1) {
+    const parsed = Number.parseInt(groups[i]!, 16);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffff) return null;
+    out[i] = parsed;
+  }
+  return out;
+}
+
+function ipv4FromHextets(hi: number, lo: number): string {
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+}
+
 export function isPrivateOrDisallowedIp(address: string): boolean {
-  const ip = address.trim().toLowerCase();
+  const ip = address.trim().toLowerCase().split("%")[0] ?? "";
   const version = NodeNet.isIP(ip);
   if (version === 4) return isPrivateIpv4(ip);
   if (version === 6) {
-    if (ip === "::" || ip === "::1") return true;
-    const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/iu.exec(ip);
-    if (mappedV4?.[1]) return isPrivateIpv4(mappedV4[1]);
-    // fc00::/7 (unique local), fe80::/10 (link local), ff00::/8 (multicast)
-    if (
-      ip.startsWith("fc") ||
-      ip.startsWith("fd") ||
-      ip.startsWith("fe8") ||
-      ip.startsWith("fe9") ||
-      ip.startsWith("fea") ||
-      ip.startsWith("feb") ||
-      ip.startsWith("ff")
-    ) {
-      return true;
+    const h = parseIpv6Hextets(ip);
+    if (!h) return true;
+    const isAllZeroPrefix6 =
+      h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+    // ::/128 (unspecified) and ::1/128 (loopback)
+    if (isAllZeroPrefix6 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+    // ::/96 (deprecated IPv4-compatible IPv6)
+    if (isAllZeroPrefix6) return true;
+    // ::ffff:0:0/96 (IPv4-mapped IPv6, both dotted-quad and hex-pair forms)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+      return isPrivateIpv4(ipv4FromHextets(h[6]!, h[7]!));
     }
+    // ::ffff:0:0:0/96 (IPv4-translated)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return isPrivateIpv4(ipv4FromHextets(h[6]!, h[7]!));
+    }
+    // 64:ff9b::/96 & 64:ff9b:1::/48 (NAT64)
+    if (h[0] === 0x0064 && h[1] === 0xff9b) {
+      if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+        return isPrivateIpv4(ipv4FromHextets(h[6]!, h[7]!));
+      }
+      if (h[2] === 0x0001) return true;
+    }
+    // 100::/64 (discard-only)
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+    // 2001:db8::/32 (documentation)
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+    // 2002::/16 (6to4 embeds IPv4 in h[1], h[2])
+    if (h[0] === 0x2002) {
+      return isPrivateIpv4(ipv4FromHextets(h[1]!, h[2]!));
+    }
+    // fc00::/7 (unique local), fe80::/10 (link-local), fec0::/10 (site-local), ff00::/8 (multicast)
+    if ((h[0]! & 0xfe00) === 0xfc00) return true;
+    if ((h[0]! & 0xffc0) === 0xfe80) return true;
+    if ((h[0]! & 0xffc0) === 0xfec0) return true;
+    if ((h[0]! & 0xff00) === 0xff00) return true;
     return false;
   }
   return true;
@@ -125,10 +188,16 @@ export function isPublicPreviewHostname(hostname: string): boolean {
   return unwrapped.includes(".");
 }
 
+interface VerifiedPublicTarget {
+  readonly url: URL;
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
 async function resolveAndVerifyPublicUrl(
   rawUrl: string,
   lookup: (hostname: string) => Promise<ReadonlyArray<{ readonly address: string }>>,
-): Promise<URL | null> {
+): Promise<VerifiedPublicTarget | null> {
   const normalized = normalizeWebUrl(rawUrl);
   if (!normalized) return null;
   let parsed: URL;
@@ -142,14 +211,18 @@ async function resolveAndVerifyPublicUrl(
     parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]")
       ? parsed.hostname.slice(1, -1)
       : parsed.hostname;
-  if (NodeNet.isIP(unwrapped) !== 0) {
-    return isPrivateOrDisallowedIp(unwrapped) ? null : parsed;
+  const literalVersion = NodeNet.isIP(unwrapped);
+  if (literalVersion !== 0) {
+    if (isPrivateOrDisallowedIp(unwrapped)) return null;
+    return { url: parsed, address: unwrapped, family: literalVersion === 6 ? 6 : 4 };
   }
   try {
     const records = await lookup(parsed.hostname);
     if (records.length === 0) return null;
     if (records.some((record) => isPrivateOrDisallowedIp(record.address))) return null;
-    return parsed;
+    const first = records[0]!;
+    const family = NodeNet.isIP(first.address) === 6 ? 6 : 4;
+    return { url: parsed, address: first.address, family };
   } catch {
     return null;
   }
@@ -349,33 +422,113 @@ interface FetchLinkOptions {
 
 const defaultLookup = (hostname: string) => NodeDnsPromises.lookup(hostname, { all: true });
 
+/**
+ * Performs an HTTP(S) GET pinned to the exact pre-verified IP address so DNS
+ * cannot rebind between `resolveAndVerifyPublicUrl` and TCP connect.
+ */
+export function fetchWithPinnedIp(
+  target: VerifiedPublicTarget,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const isHttps = target.url.protocol === "https:";
+    const transport = isHttps ? NodeHttps : NodeHttp;
+    const req = transport.request(
+      target.url,
+      {
+        method: "GET",
+        headers,
+        timeout: timeoutMs,
+        lookup: ((
+          _hostname: string,
+          options: unknown,
+          callback: (
+            err: NodeJS.ErrnoException | null,
+            address: string | ReadonlyArray<{ address: string; family: number }>,
+            family?: number,
+          ) => void,
+        ) => {
+          const allRequested =
+            typeof options === "object" &&
+            options !== null &&
+            "all" in options &&
+            Boolean((options as { all?: boolean }).all);
+          if (allRequested) {
+            callback(null, [{ address: target.address, family: target.family }]);
+          } else {
+            callback(null, target.address, target.family);
+          }
+        }) as NodeHttp.RequestOptions["lookup"],
+        ...(isHttps ? { servername: target.url.hostname } : {}),
+      },
+      (res) => {
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (Array.isArray(value)) {
+            for (const entry of value) responseHeaders.append(key, entry);
+          } else if (typeof value === "string") {
+            responseHeaders.set(key, value);
+          }
+        }
+        const status = res.statusCode ?? 502;
+        const body =
+          status === 204 || status === 304
+            ? null
+            : new ReadableStream<Uint8Array>({
+                start(controller) {
+                  res.on("data", (chunk: Buffer) => {
+                    controller.enqueue(
+                      new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+                    );
+                  });
+                  res.on("end", () => controller.close());
+                  res.on("error", (err) => controller.error(err));
+                },
+                cancel() {
+                  res.destroy();
+                },
+              });
+        resolve(new Response(body, { status, headers: responseHeaders }));
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Link preview request timed out"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 async function fetchFollowingSafeRedirects(
   rawUrl: string,
   accept: string,
   timeoutMs: number,
   options: FetchLinkOptions,
 ): Promise<{ readonly response: Response; readonly finalUrl: string } | null> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const lookup = options.lookup ?? defaultLookup;
   let currentUrl = rawUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const verified = await resolveAndVerifyPublicUrl(currentUrl, lookup);
     if (!verified) return null;
-    const response = await fetchImpl(verified.href, {
-      method: "GET",
-      redirect: "manual",
-      headers: {
-        Accept: accept,
-        "User-Agent": USER_AGENT,
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const headers = {
+      Accept: accept,
+      "User-Agent": USER_AGENT,
+    };
+    const response = options.fetchImpl
+      ? await options.fetchImpl(verified.url.href, {
+          method: "GET",
+          redirect: "manual",
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+      : await fetchWithPinnedIp(verified, headers, timeoutMs);
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
       await response.body?.cancel().catch(() => {});
       if (!location) return null;
       try {
-        currentUrl = new URL(location, verified.href).href;
+        currentUrl = new URL(location, verified.url.href).href;
       } catch {
         return null;
       }
@@ -385,7 +538,7 @@ async function fetchFollowingSafeRedirects(
       await response.body?.cancel().catch(() => {});
       return null;
     }
-    return { response, finalUrl: verified.href };
+    return { response, finalUrl: verified.url.href };
   }
   return null;
 }

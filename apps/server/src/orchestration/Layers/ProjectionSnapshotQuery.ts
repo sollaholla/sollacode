@@ -2689,6 +2689,63 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const listAnyAssistantMessageRowsMentioning = SqlSchema.findAll({
+    Request: Schema.Struct({ terms: Schema.Array(Schema.String) }),
+    Result: ProjectionThreadMessageDbRowSchema,
+    execute: ({ terms }) =>
+      sql`
+        SELECT
+          m.message_id AS "messageId",
+          m.thread_id AS "threadId",
+          m.turn_id AS "turnId",
+          m.role,
+          m.text,
+          m.input_origin AS "inputOrigin",
+          m.sender_thread_id AS "senderThreadId",
+          m.sender_thread_title AS "senderThreadTitle",
+          m.delegation_id AS "delegationId",
+          m.voice_transcript AS "voiceTranscript",
+          m.reply_to_message_id AS "replyToMessageId",
+          m.reply_to_excerpt AS "replyToExcerpt",
+          m.attachments_json AS "attachments",
+          m.is_streaming AS "isStreaming",
+          m.created_at AS "createdAt",
+          m.updated_at AS "updatedAt"
+        FROM projection_thread_messages AS m
+        INNER JOIN projection_threads AS t ON t.thread_id = m.thread_id
+        WHERE t.deleted_at IS NULL
+          AND m.role = 'assistant'
+          AND (${sql.or(terms.map((term) => sql`instr(lower(m.text), ${term}) > 0`))})
+        ORDER BY m.created_at DESC
+        LIMIT 200
+      `,
+  });
+
+  const listAnyFileToolActivityRowsMentioning = SqlSchema.findAll({
+    Request: Schema.Struct({ terms: Schema.Array(Schema.String) }),
+    Result: ProjectionThreadActivityDbRowSchema,
+    execute: ({ terms }) =>
+      sql`
+        SELECT
+          a.activity_id AS "activityId",
+          a.thread_id AS "threadId",
+          a.turn_id AS "turnId",
+          a.tone,
+          a.kind,
+          a.summary,
+          a.payload_json AS "payload",
+          a.sequence,
+          a.created_at AS "createdAt"
+        FROM projection_thread_activities AS a
+        INNER JOIN projection_threads AS t ON t.thread_id = a.thread_id
+        WHERE t.deleted_at IS NULL
+          AND a.kind LIKE 'tool.%'
+          AND (${sql.or(terms.map((term) => sql`instr(lower(a.payload_json), ${term}) > 0`))})
+        ORDER BY a.created_at DESC
+        LIMIT 200
+      `,
+  });
+
   const getLatestTaskTitleRow = SqlSchema.findOneOption({
     Request: ThreadTaskLookupInput,
     Result: ProjectionTaskTitleRowSchema,
@@ -4596,15 +4653,47 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const listThreadAssistantMessagesMentioning: NonNullable<
     ProjectionSnapshotQueryShape["listThreadAssistantMessagesMentioning"]
   > = (threadId, terms) =>
-    listThreadAssistantMessageRowsMentioning({ threadId, terms }).pipe(
-      Effect.map((rows) => rows.map(mapMessageRow)),
-      Effect.mapError(
-        toPersistenceSqlOrDecodeError(
-          "ProjectionSnapshotQuery.listThreadAssistantMessagesMentioning:query",
-          "ProjectionSnapshotQuery.listThreadAssistantMessagesMentioning:decodeRow",
-        ),
-      ),
-    );
+    terms.length === 0
+      ? Effect.succeed([])
+      : listThreadAssistantMessageRowsMentioning({ threadId, terms }).pipe(
+          Effect.map((rows) => rows.map(mapMessageRow)),
+          Effect.mapError(
+            toPersistenceSqlOrDecodeError(
+              "ProjectionSnapshotQuery.listThreadAssistantMessagesMentioning:query",
+              "ProjectionSnapshotQuery.listThreadAssistantMessagesMentioning:decodeRow",
+            ),
+          ),
+        );
+
+  const listAnyAssistantMessagesMentioning: NonNullable<
+    ProjectionSnapshotQueryShape["listAnyAssistantMessagesMentioning"]
+  > = (terms) =>
+    terms.length === 0
+      ? Effect.succeed([])
+      : listAnyAssistantMessageRowsMentioning({ terms }).pipe(
+          Effect.map((rows) => rows.map(mapMessageRow)),
+          Effect.mapError(
+            toPersistenceSqlOrDecodeError(
+              "ProjectionSnapshotQuery.listAnyAssistantMessagesMentioning:query",
+              "ProjectionSnapshotQuery.listAnyAssistantMessagesMentioning:decodeRow",
+            ),
+          ),
+        );
+
+  const listAnyFileToolActivitiesMentioning: NonNullable<
+    ProjectionSnapshotQueryShape["listAnyFileToolActivitiesMentioning"]
+  > = (terms) =>
+    terms.length === 0
+      ? Effect.succeed([])
+      : listAnyFileToolActivityRowsMentioning({ terms }).pipe(
+          Effect.map((rows) => rows.map(mapActivityRow)),
+          Effect.mapError(
+            toPersistenceSqlOrDecodeError(
+              "ProjectionSnapshotQuery.listAnyFileToolActivitiesMentioning:query",
+              "ProjectionSnapshotQuery.listAnyFileToolActivitiesMentioning:decodeRow",
+            ),
+          ),
+        );
 
   const getThreadAssetSource: NonNullable<ProjectionSnapshotQueryShape["getThreadAssetSource"]> = (
     threadId,
@@ -5189,6 +5278,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getThreadIngestionContext,
     getThreadAssetSource,
     listThreadAssistantMessagesMentioning,
+    listAnyAssistantMessagesMentioning,
+    listAnyFileToolActivitiesMentioning,
     getLatestClientModelSelection,
     getThreadDetailById,
     getThreadDetailSnapshot,

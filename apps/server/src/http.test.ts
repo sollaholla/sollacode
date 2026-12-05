@@ -20,6 +20,7 @@ import {
   artifactResponseHeaders,
   fileViewFileResponse,
   heldAssetEtag,
+  isAllowedCookieWebSocketOrigin,
   isLoopbackHostname,
   MUTABLE_ASSET_CACHE_CONTROL,
   REVISIONED_ASSET_CACHE_CONTROL,
@@ -27,6 +28,8 @@ import {
   resolveDevRedirectUrl,
   wantsAssetThumbnail,
 } from "./http.ts";
+import { isSecureHttpRequest } from "./auth/http.ts";
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "./fileView.ts";
 
 describe("direct file previews", () => {
   it.effect("refuses executables and limits text even when the file grew after stat", () =>
@@ -295,5 +298,122 @@ describe("asset byte ranges", () => {
     expect(resolveByteRange("bytes=-", 10_000)).toBeNull();
     // An empty file cannot serve a range.
     expect(resolveByteRange("bytes=0-99", 0)).toBeNull();
+  });
+});
+
+describe("WebSocket cookie origin enforcement (CSWSH protection)", () => {
+  const serverUrl = new URL("http://127.0.0.1:3773/ws");
+
+  it("allows same-origin, loopback alias on same port, Vite dev origin, and reverse-proxy origin", () => {
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "http://127.0.0.1:3773",
+        secFetchSiteHeader: "same-origin",
+        requestUrl: serverUrl,
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "http://localhost:3773",
+        secFetchSiteHeader: "same-site",
+        requestUrl: serverUrl,
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "http://localhost:5173",
+        secFetchSiteHeader: "same-origin",
+        requestUrl: serverUrl,
+        devUrl: new URL("http://127.0.0.1:5173/"),
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "https://studio-mac.example.ts.net",
+        secFetchSiteHeader: "same-origin",
+        requestUrl: serverUrl,
+        forwardedHost: "studio-mac.example.ts.net",
+        forwardedProto: "https",
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects cross-port localhost pages, external origins, sandboxed null origins, and cross-site fetches", () => {
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "http://localhost:3000",
+        secFetchSiteHeader: "same-site",
+        requestUrl: serverUrl,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "https://evil.example",
+        secFetchSiteHeader: "cross-site",
+        requestUrl: serverUrl,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "null",
+        secFetchSiteHeader: undefined,
+        requestUrl: serverUrl,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: undefined,
+        secFetchSiteHeader: "cross-site",
+        requestUrl: serverUrl,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("HTTPS session cookie security and file-view containment", () => {
+  it("sets Secure cookie flag on direct HTTPS and reverse-proxied HTTPS requests only", () => {
+    expect(
+      isSecureHttpRequest(HttpServerRequest.fromWeb(new Request("https://studio.example.ts.net/"))),
+    ).toBe(true);
+    expect(
+      isSecureHttpRequest(
+        HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1:3773/", {
+            headers: { "x-forwarded-proto": "https" },
+          }),
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isSecureHttpRequest(HttpServerRequest.fromWeb(new Request("http://localhost:3773/"))),
+    ).toBe(false);
+  });
+
+  it("enforces workspace containment and hard-denies Solla secrets and OS credential stores", () => {
+    expect(isPathWithinCanonicalRoot("/Users/me/proj/src/app.ts", "/Users/me/proj")).toBe(true);
+    expect(isPathWithinCanonicalRoot("/Users/me/proj-evil/a.ts", "/Users/me/proj")).toBe(false);
+
+    const opts = {
+      stateDir: "/Users/me/.solla-code/userdata",
+      baseDir: "/Users/me/.solla-code",
+      homeDir: "/Users/me",
+    };
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.ssh/id_ed25519", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.aws/credentials", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/secrets/k", opts)).toBe(
+      true,
+    );
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/state.sqlite", opts)).toBe(
+      true,
+    );
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/state.sqlite-wal", opts),
+    ).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/etc/shadow", opts)).toBe(true);
+    // Registered agent/orchestrator workspaces under stateDir remain viewable.
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/orchestrator/notes.md", opts),
+    ).toBe(false);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/proj/README.md", opts)).toBe(false);
   });
 });

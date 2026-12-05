@@ -10,7 +10,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import * as FileSystem from "effect/FileSystem";
+import {
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/unstable/http";
 
 import * as HostApprovalBroker from "./HostApprovalBroker.ts";
 
@@ -20,6 +26,8 @@ export const SOLLA_ASKPASS_TOKEN_ENV = "SOLLA_ASKPASS_TOKEN";
 export const SOLLA_ASKPASS_COMMAND_ENV = "SOLLA_ASKPASS_COMMAND";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
+const LOOPBACK_REMOTE_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const ASKPASS_MAX_BODY_BYTES = 16 * 1024;
 
 const AskpassRequestBody = Schema.Struct({
   prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
@@ -69,6 +77,26 @@ export function timingSafeTokenEqual(expected: string, actual: string): boolean 
 
 export function isLoopbackAskpassUrl(url: URL): boolean {
   return LOOPBACK_HOSTNAMES.has(url.hostname.toLowerCase());
+}
+
+/**
+ * Checks the actual TCP peer address (`socket.remoteAddress`) when available so
+ * a remote client cannot bypass loopback enforcement by forging `Host: 127.0.0.1`.
+ */
+export function isLoopbackRemoteAddress(address: string | undefined): boolean {
+  if (address === undefined) return false;
+  return LOOPBACK_REMOTE_ADDRESSES.has(address.trim().toLowerCase());
+}
+
+function readRequestRemoteAddress(
+  request: HttpServerRequest.HttpServerRequest,
+): string | undefined {
+  const source = request.source as
+    | { readonly socket?: { readonly remoteAddress?: unknown } }
+    | undefined;
+  return typeof source?.socket?.remoteAddress === "string"
+    ? source.socket.remoteAddress
+    : undefined;
 }
 
 export class HostApprovalAskpass extends Context.Service<
@@ -134,7 +162,12 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const url = HttpServerRequest.toURL(request);
-        if (Option.isNone(url) || !isLoopbackAskpassUrl(url.value)) {
+        const remoteAddress = readRequestRemoteAddress(request);
+        if (
+          Option.isNone(url) ||
+          !isLoopbackAskpassUrl(url.value) ||
+          (remoteAddress !== undefined && !isLoopbackRemoteAddress(remoteAddress))
+        ) {
           return HttpServerResponse.text("Forbidden", { status: 403 });
         }
 
@@ -146,20 +179,30 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
           return HttpServerResponse.text("Unauthorized", { status: 401 });
         }
 
-        const rawBody = yield* request.json.pipe(Effect.orElseSucceed(() => ({})));
+        const rawBody = yield* request.json.pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            FileSystem.Size(ASKPASS_MAX_BODY_BYTES),
+          ),
+          Effect.orElseSucceed(() => ({})),
+        );
         const parsed = yield* decodeAskpassBody(rawBody).pipe(
           Effect.orElseSucceed(() => ({}) as typeof AskpassRequestBody.Type),
         );
         const promptText = parsed.prompt?.trim() || "Administrator password required";
         const commandLine = parsed.command?.trim() || undefined;
         const cwd = parsed.cwd?.trim() || undefined;
+        const contextNote = "Terminal-reported prompt — verify before approving";
+        const message = cwd
+          ? `${promptText} (${cwd}) · ${contextNote}`
+          : `${promptText} · ${contextNote}`;
 
         const resolution = yield* broker
           .request({
             kind: "macos-sudo",
             inputMode: "password",
             title: "Administrator password required",
-            message: cwd ? `${promptText} (${cwd})` : promptText,
+            message,
             appName: "sudo",
             ...(commandLine ? { commandLine } : {}),
           })

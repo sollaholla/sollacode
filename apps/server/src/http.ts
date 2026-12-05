@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Resolves host home directory for file-view sensitivity checks.
+import * as NodeOS from "node:os";
 import Mime from "@effect/platform-node/Mime";
 import {
   AGENT_CALL_DELEGATION_PATH,
@@ -14,6 +16,7 @@ import {
   AgentCallSessionStartInput,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthTerminalOperateScope,
   AuthVmOperateScope,
   EnvironmentHttpApi,
   ORCHESTRATOR_REALTIME_TOKEN_PATH,
@@ -68,10 +71,18 @@ import {
   fileViewContentDisposition,
   fileViewContentType,
   fileViewResponseHeaders,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
   renderFileViewDirectoryPage,
   renderFileViewSignInPage,
   type FileViewDirectoryEntry,
 } from "./fileView.ts";
+import {
+  activityAuthorizesExternalFilePath,
+  messageAuthorizesExternalFilePath,
+  threadFileMentionTerms,
+} from "./assets/ThreadAssetAuthorization.ts";
+import * as ProjectionSnapshotQuery from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
@@ -101,8 +112,76 @@ import {
 import { isHtmlContentType, withArtifactBaseStyle } from "./artifacts/artifactHtml.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
+const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
+const JSON_CONTROL_ROUTE_MAX_BODY_BYTES = 512 * 1024;
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"];
+
+/**
+ * Validates that a cookie-authenticated WebSocket upgrade originates from the
+ * app's own origin (or its configured Vite dev origin / reverse-proxy origin),
+ * blocking Cross-Site WebSocket Hijacking (CSWSH) from other localhost ports or
+ * external websites without interfering with desktop/mobile/CLI token clients.
+ */
+export function isAllowedCookieWebSocketOrigin(input: {
+  readonly originHeader: string | undefined;
+  readonly secFetchSiteHeader: string | undefined;
+  readonly requestUrl: URL;
+  readonly forwardedHost?: string | undefined;
+  readonly forwardedProto?: string | undefined;
+  readonly devUrl?: URL | undefined;
+}): boolean {
+  const secFetchSite = input.secFetchSiteHeader?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
+  const rawOrigin = input.originHeader?.trim();
+  if (!rawOrigin) {
+    // Non-browser clients omit both headers; a browser cross-site/same-site
+    // upgrade without an Origin header is rejected if Sec-Fetch-Site isn't same-origin.
+    return secFetchSite === undefined || secFetchSite === "same-origin";
+  }
+
+  let origin: URL;
+  try {
+    origin = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+
+  if (DESKTOP_RENDERER_ORIGINS.includes(`${origin.protocol}//${origin.host}`)) {
+    return true;
+  }
+
+  const matchesTargetOrigin = (target: URL): boolean => {
+    if (origin.origin === target.origin) return true;
+    const sameProtocol = origin.protocol === target.protocol;
+    const samePort = origin.port === target.port;
+    return (
+      sameProtocol &&
+      samePort &&
+      isLoopbackHostname(origin.hostname) &&
+      isLoopbackHostname(target.hostname)
+    );
+  };
+
+  if (matchesTargetOrigin(input.requestUrl)) return true;
+  if (input.devUrl && matchesTargetOrigin(input.devUrl)) return true;
+
+  const forwardedHost = input.forwardedHost?.split(",")[0]?.trim();
+  if (forwardedHost) {
+    const rawProto = input.forwardedProto?.split(",")[0]?.trim().toLowerCase();
+    const proto =
+      rawProto === "https" || rawProto === "http" ? `${rawProto}:` : input.requestUrl.protocol;
+    try {
+      const forwardedUrl = new URL(`${proto}//${forwardedHost}`);
+      if (matchesTargetOrigin(forwardedUrl)) return true;
+    } catch {
+      // Ignore malformed forwarded headers.
+    }
+  }
+
+  return false;
+}
 const GZIP_MIN_BYTES = 1024;
 export const MUTABLE_ASSET_CACHE_CONTROL = "private, no-store, max-age=0";
 // As long as a link stays the same (see `issuedAt` in AssetAccess). It was five
@@ -401,6 +480,7 @@ export const authenticateRawRouteWithScope = (
   scope:
     | typeof AuthOrchestrationReadScope
     | typeof AuthOrchestrationOperateScope
+    | typeof AuthTerminalOperateScope
     | typeof AuthVmOperateScope,
 ) =>
   Effect.gen(function* () {
@@ -450,17 +530,28 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
     const otlpTracesUrl = config.otlpTracesUrl;
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
     const httpClient = yield* HttpClient.HttpClient;
-    const bodyJson = cast<unknown, OtlpTracer.TraceData>(yield* request.json);
+    const bodyJson = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(OTLP_TRACES_MAX_BODY_BYTES),
+      ),
+      Effect.map((raw) => cast<unknown, OtlpTracer.TraceData>(raw)),
+      Effect.option,
+    );
+    if (Option.isNone(bodyJson)) {
+      return HttpServerResponse.text("Invalid or oversized trace payload.", { status: 413 });
+    }
+    const tracePayload = bodyJson.value;
 
     yield* Effect.try({
-      try: () => decodeOtlpTraceRecords(bodyJson),
-      catch: (cause) => new DecodeOtlpTraceRecordsError({ cause, bodyJson }),
+      try: () => decodeOtlpTraceRecords(tracePayload),
+      catch: (cause) => new DecodeOtlpTraceRecordsError({ cause, bodyJson: tracePayload }),
     }).pipe(
       Effect.flatMap((records) => browserTraceCollector.record(records)),
       Effect.catch((cause) =>
         Effect.logWarning("Failed to decode browser OTLP traces", {
           cause,
-          bodyJson,
+          bodyJson: tracePayload,
         }),
       ),
     );
@@ -471,7 +562,7 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
 
     return yield* httpClient
       .post(otlpTracesUrl, {
-        body: HttpBody.jsonUnsafe(bodyJson),
+        body: HttpBody.jsonUnsafe(tracePayload),
       })
       .pipe(
         Effect.flatMap(HttpClientResponse.filterStatusOk),
@@ -575,6 +666,10 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveStartInput)),
         Effect.mapError(
           () =>
@@ -601,6 +696,10 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveDelegationInput)),
         Effect.mapError(
           () =>
@@ -625,6 +724,10 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(
           Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.NonEmptyString })),
         ),
@@ -637,7 +740,14 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
 
 /** `{ sessionId }`, the body of the agent-call release and heartbeat routes. */
 const agentCallSessionRef = HttpServerRequest.HttpServerRequest.pipe(
-  Effect.flatMap((request) => request.json),
+  Effect.flatMap((request) =>
+    request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+      ),
+    ),
+  ),
   Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.NonEmptyString }))),
   Effect.mapError(
     () => new OrchestratorLiveError({ status: 400, detail: "A session id is required." }),
@@ -660,6 +770,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(AgentCallSessionStartInput)),
         Effect.mapError(
           () =>
@@ -690,6 +804,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(AgentCallGrokSessionStartInput)),
         Effect.mapError(
           () => new OrchestratorLiveError({ status: 400, detail: "A valid call is required." }),
@@ -716,6 +834,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveDelegationInput)),
         Effect.mapError(
           () =>
@@ -753,6 +875,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       const voice = yield* VoiceLookups;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+        ),
         Effect.flatMap(Schema.decodeUnknownEffect(AgentCallLookupInput)),
         Effect.mapError(
           () => new OrchestratorLiveError({ status: 400, detail: "A valid lookup is required." }),
@@ -882,6 +1008,10 @@ export const orchestratorLookupRouteLayer = HttpRouter.add(
     const voice = yield* VoiceLookups;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const input = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+      ),
       Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLookupInput)),
       Effect.mapError(
         () => new OrchestratorLiveError({ status: 400, detail: "A valid lookup is required." }),
@@ -895,7 +1025,7 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
   "POST",
   ORCHESTRATOR_RUN_COMMAND_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthTerminalOperateScope);
     const settingsService = yield* ServerSettings.ServerSettingsService;
     const settings = yield* settingsService.getSettings;
     if (!settings.orchestrator.enabled) {
@@ -903,8 +1033,17 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
     }
 
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const body = yield* request.json.pipe(Effect.catch(() => Effect.succeed({})));
-    const payload = (body ?? {}) as Record<string, unknown>;
+    const bodyOption = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
+      ),
+      Effect.option,
+    );
+    if (Option.isNone(bodyOption)) {
+      return HttpServerResponse.text("Request body is invalid or too large.", { status: 413 });
+    }
+    const payload = (bodyOption.value ?? {}) as Record<string, unknown>;
     const command = typeof payload.command === "string" ? payload.command : "";
     const cwd = typeof payload.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined;
 
@@ -1460,14 +1599,91 @@ export const fileViewRouteLayer = HttpRouter.add(
 
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
     const targetPath = path.normalize(requestedPath);
     const info = yield* fileSystem.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
     if (info === null) {
       return HttpServerResponse.text("Not Found", { status: 404, headers: FILE_VIEW_PAGE_HEADERS });
     }
 
+    const canonicalTarget = yield* fileSystem
+      .realPath(targetPath)
+      .pipe(Effect.orElseSucceed(() => path.resolve(targetPath)));
+    const homeDir = NodeOS.homedir();
+    if (
+      isHardDeniedSensitiveHostPath(canonicalTarget, {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir,
+      })
+    ) {
+      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+    }
+
+    const shellSnapshot = yield* projectionSnapshotQuery
+      .getShellSnapshot()
+      .pipe(Effect.orElseSucceed(() => null));
+    const candidateRoots = new Set<string>();
+    if (shellSnapshot !== null) {
+      for (const project of shellSnapshot.projects) {
+        if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
+      }
+      for (const thread of shellSnapshot.threads) {
+        if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
+      }
+    }
+    const canonicalRoots = yield* Effect.forEach(
+      [...candidateRoots],
+      (root) => fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
+      { concurrency: 8 },
+    );
+    const insideWorkspace = canonicalRoots.some((root) =>
+      isPathWithinCanonicalRoot(canonicalTarget, root),
+    );
+
+    if (!insideWorkspace) {
+      if (info.type !== "File") {
+        return HttpServerResponse.text("Forbidden", {
+          status: 403,
+          headers: FILE_VIEW_PAGE_HEADERS,
+        });
+      }
+      const terms = [
+        ...new Set([
+          ...threadFileMentionTerms(targetPath),
+          ...threadFileMentionTerms(canonicalTarget),
+        ]),
+      ];
+      const [messages, activities] = yield* Effect.all([
+        (
+          projectionSnapshotQuery.listAnyAssistantMessagesMentioning?.(terms) ?? Effect.succeed([])
+        ).pipe(Effect.orElseSucceed(() => [])),
+        (
+          projectionSnapshotQuery.listAnyFileToolActivitiesMentioning?.(terms) ?? Effect.succeed([])
+        ).pipe(Effect.orElseSucceed(() => [])),
+      ]);
+      const referencedInChat =
+        messages.some(
+          (message) =>
+            messageAuthorizesExternalFilePath(message, targetPath, homeDir) ||
+            messageAuthorizesExternalFilePath(message, canonicalTarget, homeDir),
+        ) ||
+        activities.some(
+          (activity) =>
+            activityAuthorizesExternalFilePath(activity, targetPath, path) ||
+            activityAuthorizesExternalFilePath(activity, canonicalTarget, path),
+        );
+      if (!referencedInChat) {
+        return HttpServerResponse.text("Forbidden", {
+          status: 403,
+          headers: FILE_VIEW_PAGE_HEADERS,
+        });
+      }
+    }
+
     if (info.type === "Directory") {
-      return yield* fileViewDirectoryResponse({ targetPath });
+      return yield* fileViewDirectoryResponse({ targetPath: canonicalTarget });
     }
 
     if (info.type !== "File") {
@@ -1479,7 +1695,7 @@ export const fileViewRouteLayer = HttpRouter.add(
 
     return yield* fileViewFileResponse({
       request,
-      targetPath,
+      targetPath: canonicalTarget,
       size: Number(info.size),
       mode: info.mode,
     });
