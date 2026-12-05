@@ -3,7 +3,11 @@ import { preloadPatchDiff } from "@pierre/diffs/ssr";
 import { expect, it, vi } from "vite-plus/test";
 
 import { contrastRatio, relativeLuminance } from "../theme/colorThemes";
-import { adjustDiffTokenContrast, syncDiffTokenContrast } from "./diffTokenContrast";
+import {
+  adjustDiffTokenContrast,
+  adjustShikiHtmlContrast,
+  syncDiffTokenContrast,
+} from "./diffTokenContrast";
 
 it.each([
   ["#6272a4", "#282a36"],
@@ -142,5 +146,30 @@ it("updates rendered Dracula comments independently on context, changed rows, an
     computedStyle.mockRestore();
     canvas.mockRestore();
     host.remove();
+  }
+});
+
+it("adjusts low-contrast inline Shiki HTML tokens to at least 4.5:1 while preserving high-contrast tokens", () => {
+  const rawHtml =
+    '<pre class="shiki"><code><span style="color:#6A737D">// comment</span><span style="color:#24292E">const x = 1;</span><span style="color:#E36209">123</span></code></pre>';
+  const lightAdjusted = adjustShikiHtmlContrast(rawHtml, "#f4f4f5");
+  expect(lightAdjusted).toContain('style="color:#24292E"');
+  const adjustedColors = [...lightAdjusted.matchAll(/style="color:(#[0-9a-fA-F]{6})"/g)].map(
+    (m) => m[1]!,
+  );
+  expect(adjustedColors).toHaveLength(3);
+  for (const color of adjustedColors) {
+    expect(contrastRatio(color, "#f4f4f5")).toBeGreaterThanOrEqual(4.5);
+  }
+
+  const darkRaw =
+    '<pre class="shiki"><code><span style="color:#6A737D">// comment</span><span style="color:#F4F4F5">const y</span></code></pre>';
+  const darkAdjusted = adjustShikiHtmlContrast(darkRaw, "#151517");
+  expect(darkAdjusted).toContain('style="color:#F4F4F5"');
+  const darkColors = [...darkAdjusted.matchAll(/style="color:(#[0-9a-fA-F]{6})"/g)].map(
+    (m) => m[1]!,
+  );
+  for (const color of darkColors) {
+    expect(contrastRatio(color, "#151517")).toBeGreaterThanOrEqual(4.5);
   }
 });

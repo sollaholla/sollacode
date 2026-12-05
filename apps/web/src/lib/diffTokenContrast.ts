@@ -32,6 +32,41 @@ export function adjustDiffTokenContrast(foreground: string, background: string):
   return adjusted;
 }
 
+const SHIKI_INLINE_COLOR_REGEX = /(style="[^"]*?\bcolor\s*:\s*)(#[0-9a-fA-F]{3,8})\b/g;
+
+function normalizeHexColor(raw: string): string | null {
+  const hex = raw.slice(1);
+  if (hex.length === 3) {
+    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`.toLowerCase();
+  }
+  if (hex.length === 6) {
+    return `#${hex}`.toLowerCase();
+  }
+  if (hex.length === 8) {
+    // Drop alpha suffix only when opaque or treat RGB channels conservatively.
+    return `#${hex.slice(0, 6)}`.toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Adjust inline Shiki token foreground colors in pre-rendered HTML so every
+ * syntax token achieves at least WCAG AA (4.5:1) contrast against `backgroundHex`.
+ */
+export function adjustShikiHtmlContrast(html: string, backgroundHex: string): string {
+  const adjustedCache = new Map<string, string | null>();
+  return html.replace(SHIKI_INLINE_COLOR_REGEX, (match, prefix: string, color: string) => {
+    const normalized = normalizeHexColor(color);
+    if (!normalized) return match;
+    let adjusted = adjustedCache.get(normalized);
+    if (adjusted === undefined) {
+      adjusted = adjustDiffTokenContrast(normalized, backgroundHex);
+      adjustedCache.set(normalized, adjusted);
+    }
+    return adjusted ? `${prefix}${adjusted}` : match;
+  });
+}
+
 const colorContexts = new WeakMap<Document, CanvasRenderingContext2D | null>();
 const pendingFrames = new WeakMap<HTMLElement, number>();
 
@@ -150,6 +185,81 @@ export function syncDiffTokenContrast(
       view.requestAnimationFrame(() => {
         pendingFrames.delete(host);
         if (host.isConnected) updateDiffTokenContrast(host, view);
+      }),
+    );
+  }
+}
+
+const FILE_TOKEN_SELECTOR = "[data-line] span[style]";
+
+function updateFileTokenContrast(host: HTMLElement, view: Window): void {
+  const shadow = host.shadowRoot;
+  const root = shadow?.querySelector("[data-file]") ?? shadow?.querySelector("pre");
+  if (!shadow || !root) return;
+
+  const document = host.ownerDocument;
+  if (!colorContexts.has(document)) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    colorContexts.set(document, canvas.getContext("2d", { willReadFrequently: true }));
+  }
+  const context = colorContexts.get(document);
+  if (!context) return;
+
+  const background = compositeColor(context, [
+    view.getComputedStyle(host).backgroundColor,
+    view.getComputedStyle(root).backgroundColor,
+  ]);
+  const seen = new Set<string>();
+  const rules: string[] = [];
+
+  for (const token of root.querySelectorAll<HTMLElement>(FILE_TOKEN_SELECTOR)) {
+    const originalColor = token.style.color;
+    if (!originalColor) continue;
+    const inlineStyle = token.getAttribute("style");
+    if (!inlineStyle || seen.has(inlineStyle)) continue;
+    seen.add(inlineStyle);
+    const foreground = compositeColor(context, [background, originalColor]);
+    const adjusted = adjustDiffTokenContrast(foreground, background);
+    if (adjusted) {
+      rules.push(`[data-line] span[style=${CSS.escape(inlineStyle)}]{color:${adjusted}!important}`);
+    }
+  }
+
+  const previous = shadow.querySelector<HTMLStyleElement>(CONTRAST_STYLE);
+  if (rules.length === 0) {
+    previous?.remove();
+    return;
+  }
+  const style = previous ?? document.createElement("style");
+  const css = rules.join("\n");
+  if (style.textContent !== css) style.textContent = css;
+  if (!previous) {
+    style.setAttribute("data-diff-token-contrast", "");
+    shadow.append(style);
+  }
+}
+
+/** Coalesce Pierre `<File>` renders into one shadow-DOM syntax token contrast pass per frame. */
+export function syncFileTokenContrast(
+  host: HTMLElement,
+  _file: unknown,
+  phase: "mount" | "update" | "unmount",
+): void {
+  const view = host.ownerDocument.defaultView;
+  if (!view) return;
+
+  const pending = pendingFrames.get(host);
+  if (phase === "unmount") {
+    if (pending !== undefined) view.cancelAnimationFrame(pending);
+    pendingFrames.delete(host);
+    host.shadowRoot?.querySelector(CONTRAST_STYLE)?.remove();
+  } else if (pending === undefined) {
+    pendingFrames.set(
+      host,
+      view.requestAnimationFrame(() => {
+        pendingFrames.delete(host);
+        if (host.isConnected) updateFileTokenContrast(host, view);
       }),
     );
   }

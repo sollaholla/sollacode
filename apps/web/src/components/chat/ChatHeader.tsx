@@ -141,23 +141,26 @@ export const ChatHeader = memo(function ChatHeader({
             title keeps a tappable minimum of its own. As `shrink-0` a long
             project name left the title a few pixels wide on a phone. */}
         {activeProjectName && projectReadOnly ? (
-          <span className="inline-flex min-w-[5.5rem] shrink items-center gap-2">
+          <span className="inline-flex min-w-0 max-w-[38%] shrink items-center gap-1.5">
             <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
               <ProjectFavicon
                 environmentId={activeThreadEnvironmentId}
                 cwd={activeProjectCwd ?? ""}
                 className="size-3.5 shrink-0 text-foreground opacity-100"
               />
-              <span className="min-w-0 max-w-40 truncate text-sm font-medium">
+              <span className="hidden min-w-0 max-w-40 truncate text-sm font-medium @md/header-actions:inline">
                 {activeProjectName}
               </span>
             </span>
-            <span aria-hidden className="shrink-0 text-muted-foreground/40">
+            <span
+              aria-hidden
+              className="hidden shrink-0 text-muted-foreground @md/header-actions:inline"
+            >
               /
             </span>
           </span>
         ) : activeProjectName && !isSingletonChat(activeThreadId) ? (
-          <span className="inline-flex min-w-[5.5rem] shrink items-center gap-2">
+          <span className="inline-flex min-w-0 max-w-[38%] shrink items-center gap-1.5">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -165,7 +168,7 @@ export const ChatHeader = memo(function ChatHeader({
                     type="button"
                     aria-label={`New thread in ${activeProjectName}`}
                     onClick={onNewThreadInProject}
-                    className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md text-foreground transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    className="relative inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-0.5 text-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 }
               >
@@ -174,13 +177,16 @@ export const ChatHeader = memo(function ChatHeader({
                   cwd={activeProjectCwd ?? ""}
                   className="size-3.5 shrink-0 text-foreground opacity-100"
                 />
-                <span className="min-w-0 max-w-40 truncate text-sm font-medium">
+                <span className="hidden min-w-0 max-w-40 truncate text-sm font-medium @md/header-actions:inline">
                   {activeProjectName}
                 </span>
               </TooltipTrigger>
               <TooltipPopup side="top">New thread in {activeProjectName}</TooltipPopup>
             </Tooltip>
-            <span aria-hidden className="shrink-0 text-muted-foreground/40">
+            <span
+              aria-hidden
+              className="hidden shrink-0 text-muted-foreground @md/header-actions:inline"
+            >
               /
             </span>
           </span>
@@ -280,9 +286,13 @@ export const ChatHeader = memo(function ChatHeader({
             {...(draftId ? { draftId } : {})}
           />
         )}
-        {/* Last, so it ends the header row on a wide layout. Below `md` the
-            phone top bar above carries it at the very top right instead. */}
-        <HostVitalsChip environmentId={activeThreadEnvironmentId} className="max-md:hidden" />
+        {/* Last, so it ends the header row on a wide layout. Hidden when the
+            header narrows (phones or desktop split panes) so the thread title
+            stays readable. */}
+        <HostVitalsChip
+          environmentId={activeThreadEnvironmentId}
+          className="hidden @2xl/header-actions:inline-flex"
+        />
       </div>
     </div>
   );

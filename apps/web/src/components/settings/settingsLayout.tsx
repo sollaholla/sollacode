@@ -71,14 +71,14 @@ export function SettingsRow({
       {...rowProps}
       className={cn("settings-row px-3.5 sm:px-4", children ? "pt-3 pb-2" : "py-3", className)}
     >
-      <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)] sm:items-center sm:gap-6">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="flex min-h-5 items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(10rem,auto)] sm:items-center sm:gap-6">
+        <div className="min-w-[min(12rem,100%)] flex-1 space-y-0.5">
+          <div className="flex min-h-6 items-center gap-1.5">
             <h3 className="text-[13.5px] font-medium leading-snug tracking-[-0.005em] text-foreground">
               {title}
             </h3>
             {resetAction ? (
-              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
                 {resetAction}
               </span>
             ) : null}
@@ -89,9 +89,7 @@ export function SettingsRow({
           {status ? <div className="pt-1 text-xs text-muted-foreground">{status}</div> : null}
         </div>
         {control ? (
-          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-            {control}
-          </div>
+          <div className="flex shrink-0 items-center gap-2 sm:w-auto sm:justify-end">{control}</div>
         ) : null}
       </div>
       {children}
@@ -108,7 +106,7 @@ export function SettingResetButton({ label, onClick }: { label: string; onClick:
             size="icon-xs"
             variant="ghost"
             aria-label={`Reset ${label} to default`}
-            className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
             onClick={(event) => {
               event.stopPropagation();
               onClick();

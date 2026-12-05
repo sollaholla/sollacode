@@ -28,7 +28,7 @@ export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: st
   }, []);
 
   return (
-    <h2
+    <h1
       aria-label={title}
       className="min-w-20 flex-1 text-sm font-medium text-foreground"
       data-thread-title
@@ -38,7 +38,7 @@ export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: st
           ref={triggerRef}
           openOnHover
           delay={500}
-          className="block w-full min-w-0 cursor-pointer truncate rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="block min-h-6 w-full min-w-0 cursor-pointer truncate rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
           {title}
         </PopoverTrigger>
@@ -53,6 +53,6 @@ export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: st
           </span>
         </PopoverPopup>
       </Popover>
-    </h2>
+    </h1>
   );
 });

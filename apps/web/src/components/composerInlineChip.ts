@@ -1,5 +1,5 @@
 const INLINE_CHIP_CLASS_NAME =
-  "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-accent/40 px-1.5 py-px font-medium text-[12px] leading-[1.1] text-foreground align-middle";
+  "inline-flex min-h-6 max-w-full items-center gap-1 rounded-md border border-border/70 bg-accent/40 px-1.5 py-0.5 font-medium text-[12px] leading-[1.1] text-foreground align-middle";
 
 export const CHAT_INLINE_CHIP_CLASS_NAME = INLINE_CHIP_CLASS_NAME;
 

@@ -143,7 +143,10 @@ import { canOpenModelPickerForSelection, ProviderModelPicker } from "./ProviderM
 import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
+import {
+  ComposerPrimaryActions,
+  type ComposerSendUnavailableReason,
+} from "./ComposerPrimaryActions";
 import { ComposerPendingApprovalPanel } from "./ComposerPendingApprovalPanel";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { ComposerPlanFollowUpBanner } from "./ComposerPlanFollowUpBanner";
@@ -558,6 +561,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   sendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
+  unavailableReason?: ComposerSendUnavailableReason | null;
   hasSendableContent: boolean;
   canSendEmptyResume: boolean;
   pushToTalkStatus: "recording" | "loading" | "transcribing" | "refining" | null;
@@ -631,6 +635,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         sendDisabledReason={props.sendDisabledReason}
         isConnecting={props.isConnecting}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}
+        unavailableReason={props.unavailableReason ?? null}
         isPreparingWorktree={props.isPreparingWorktree}
         hasSendableContent={props.hasSendableContent}
         canSendEmptyResume={props.canSendEmptyResume}
@@ -3936,6 +3941,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         noProviderAvailable ||
                         projectSelectionRequired
                       }
+                      unavailableReason={
+                        environmentUnavailable !== null
+                          ? "environment-disconnected"
+                          : noProviderAvailable
+                            ? "no-provider"
+                            : projectSelectionRequired
+                              ? "project-required"
+                              : null
+                      }
                       isPreparingWorktree={false}
                       hasSendableContent={false}
                       pushToTalkStatus={pushToTalkStatus}
@@ -4354,6 +4368,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       noProviderAvailable ||
                       projectSelectionRequired
                     }
+                    unavailableReason={
+                      environmentUnavailable !== null
+                        ? "environment-disconnected"
+                        : noProviderAvailable
+                          ? "no-provider"
+                          : projectSelectionRequired
+                            ? "project-required"
+                            : null
+                    }
                     isPreparingWorktree={false}
                     hasSendableContent={false}
                     pushToTalkStatus={pushToTalkStatus}
@@ -4571,6 +4594,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     environmentUnavailable !== null ||
                     noProviderAvailable ||
                     projectSelectionRequired
+                  }
+                  unavailableReason={
+                    environmentUnavailable !== null
+                      ? "environment-disconnected"
+                      : noProviderAvailable
+                        ? "no-provider"
+                        : projectSelectionRequired
+                          ? "project-required"
+                          : null
                   }
                   isPreparingWorktree={isPreparingWorktree}
                   hasSendableContent={hasCurrentSendableContent}

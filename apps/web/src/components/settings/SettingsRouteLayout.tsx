@@ -109,29 +109,29 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
             >
               <div className="flex w-full min-w-0 items-center gap-2">
                 {phoneLayout ? (
-                  <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+                  <h1 className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel ?? "Settings"}</span>
-                  </span>
+                  </h1>
                 ) : (
                   <div className="flex min-w-0 items-center gap-1.5 text-sm">
                     <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
                     {sectionLabel ? (
                       <>
                         <ChevronRightIcon
-                          className="size-3.5 shrink-0 text-muted-foreground/50"
+                          className="size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden
                         />
-                        <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                        <h1 className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                           {SectionIcon ? (
                             <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                           ) : null}
                           <span className="truncate">{sectionLabel}</span>
-                        </span>
+                        </h1>
                         {activeSection?.description ? (
-                          <span className="hidden truncate pl-2 text-xs text-muted-foreground/75 lg:inline">
+                          <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                             {activeSection.description}
                           </span>
                         ) : null}
@@ -159,21 +159,21 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-              <span className="shrink-0 font-medium text-muted-foreground/80">Settings</span>
+              <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
               {sectionLabel ? (
                 <>
                   <ChevronRightIcon
-                    className="size-3.5 shrink-0 text-muted-foreground/45"
+                    className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden
                   />
-                  <span className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                  <h1 className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel}</span>
-                  </span>
+                  </h1>
                   {activeSection?.description ? (
-                    <span className="hidden truncate pl-2 text-xs text-muted-foreground/70 lg:inline">
+                    <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                       {activeSection.description}
                     </span>
                   ) : null}

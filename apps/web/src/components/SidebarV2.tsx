@@ -566,7 +566,7 @@ function SnoozePopoverButton(props: {
             aria-label="Snooze thread"
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
-            className="inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+            className="pointer-events-auto relative z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >
@@ -585,7 +585,7 @@ function SnoozePopoverButton(props: {
             className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground/90 hover:bg-accent hover:text-foreground"
           >
             <span className="flex-1">{preset.label}</span>
-            <span className="font-mono text-[10px] text-muted-foreground/60 tabular-nums">
+            <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
               {preset.whenLabel}
             </span>
           </button>
@@ -891,7 +891,11 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       if (isRenaming || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }
-      if ((event.target as HTMLElement).closest("button, a, input")) return;
+      if (
+        (event.target as HTMLElement).closest("button:not([data-sidebar-row-trigger]), a, input")
+      ) {
+        return;
+      }
       event.preventDefault();
       onStartRename(threadRef, thread.title);
     },
@@ -1112,13 +1116,17 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       : isSelected
         ? "bg-sidebar-row-selected text-sidebar-foreground"
         : shouldRecede
-          ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          ? "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
     isInFlight &&
       !props.isActive &&
       !isSelected &&
-      "opacity-70 transition-opacity hover:opacity-100",
+      "opacity-75 transition-opacity hover:opacity-100",
   );
+
+  const rowPrimaryAriaLabel = props.projectTitle
+    ? `${thread.title} (${props.projectTitle})`
+    : thread.title;
 
   const title = isRenaming ? (
     <input
@@ -1131,7 +1139,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
       onBlur={handleRenameBlur}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground"
+      className="pointer-events-auto relative z-10 min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground"
     />
   ) : (
     <span
@@ -1141,19 +1149,13 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
           ? cn(
               // Card rows lead with the chat title right next to the project
               // icon; the project name itself lives in the icon + hover card.
-              shouldRecede
-                ? "font-normal text-muted-foreground/75"
-                : "font-medium text-foreground/95",
+              shouldRecede ? "font-normal text-muted-foreground" : "font-medium text-foreground",
               (isUnread || isWoke) && "font-medium text-foreground",
             )
           : cn(
               shouldRecede ? "font-normal" : "font-medium",
               "group-hover/v2-row:text-foreground",
-              props.isActive || isWoke
-                ? "text-foreground"
-                : isUnread
-                  ? "text-muted-foreground"
-                  : "text-muted-foreground/70",
+              props.isActive || isWoke ? "text-foreground" : "text-muted-foreground",
             ),
       )}
     >
@@ -1167,11 +1169,11 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
         type="button"
         onClick={handlePrClick}
         className={cn(
-          "shrink-0 font-mono text-xs hover:underline",
+          "pointer-events-auto relative z-10 min-h-6 shrink-0 font-mono text-xs hover:underline",
           variant === "slim" && variantAction === "unsettle"
             ? props.isActive
-              ? "text-muted-foreground/70"
-              : cn("text-muted-foreground/35 transition-colors", settledPrHoverClass)
+              ? "text-muted-foreground"
+              : cn("text-muted-foreground transition-colors", settledPrHoverClass)
             : prStatus.colorClass,
         )}
         aria-label={prStatus.tooltip}
@@ -1191,8 +1193,6 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
           <TooltipTrigger
             render={
               <div
-                role="button"
-                tabIndex={0}
                 data-testid="sidebar-v2-row-slim"
                 className={cn(
                   rowSurfaceClassName,
@@ -1200,10 +1200,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   swipeRowClassName,
                 )}
                 style={swipeStyle}
-                onClick={handleRowClick}
                 onClickCapture={longPress.onClickCapture}
                 onDoubleClick={handleDoubleClick}
-                onKeyDown={handleKeyDown}
                 onContextMenu={handleContextMenu}
                 onPointerDown={handleRowPointerDown}
                 onPointerMove={handleRowPointerMove}
@@ -1212,13 +1210,22 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               />
             }
           >
+            <button
+              type="button"
+              data-sidebar-row-trigger=""
+              aria-label={rowPrimaryAriaLabel}
+              aria-current={props.isActive ? "page" : undefined}
+              onClick={handleRowClick}
+              onKeyDown={handleKeyDown}
+              className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
             {/* Settled history recedes: dimmed favicon at rest, restored on
               hover so the tail stays scannable when you're hunting. */}
             <span
               className={cn(
-                "shrink-0 transition-opacity",
+                "pointer-events-none relative z-10 shrink-0 transition-opacity",
                 !props.isActive &&
-                  "opacity-40 grayscale group-hover/v2-row:opacity-100 group-hover/v2-row:grayscale-0",
+                  "opacity-65 grayscale group-hover/v2-row:opacity-100 group-hover/v2-row:grayscale-0",
               )}
             >
               <ProjectFavicon
@@ -1231,23 +1238,27 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 className="size-4"
               />
             </span>
-            <ThreadProvenanceIndicators thread={thread} />
-            <ThreadServersIndicator environmentId={thread.environmentId} threadId={thread.id} />
-            {title}
+            <span className="pointer-events-none relative z-10 inline-flex shrink-0 items-center gap-1 empty:hidden">
+              <ThreadProvenanceIndicators thread={thread} />
+              <ThreadServersIndicator environmentId={thread.environmentId} threadId={thread.id} />
+            </span>
+            <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 items-center">
+              {title}
+            </span>
             {/* The PR badge stays outside the hover-fading slot: it must
               remain visible AND clickable while the row is hovered. Only
               the time/jump label yields to the settle affordance. */}
             {prBadge}
             {status === "paused" ? (
               <span
-                className="shrink-0 text-amber-700 dark:text-amber-300"
+                className="pointer-events-none relative z-10 shrink-0 text-amber-700 dark:text-amber-300"
                 title="Paused for provider usage"
               >
                 <PauseIcon className="size-3.5" role="img" aria-label="Paused for provider usage" />
               </span>
             ) : null}
-            <span className="relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end">
-              <span className="inline-flex justify-end tabular-nums text-muted-foreground/55 transition-opacity group-hover/v2-row:opacity-0">
+            <span className="relative z-10 ml-auto flex min-h-6 min-w-8 shrink-0 items-center justify-end">
+              <span className="pointer-events-none inline-flex justify-end tabular-nums text-muted-foreground transition-opacity group-hover/v2-row:opacity-0">
                 {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                   // Snoozed rows show when they come BACK, not when they were
                   // last touched — the return ticket is the row's whole story.
@@ -1285,7 +1296,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                       type="button"
                       aria-label="Wake thread now"
                       onClick={handleUnsnoozeClick}
-                      className="absolute inset-y-0 right-0 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/v2-row:opacity-100"
+                      className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                     >
                       <AlarmClockOffIcon className="size-3" />
                     </button>
@@ -1295,7 +1306,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Un-settle thread"
                     onClick={handleUnsettleClick}
-                    className="absolute inset-y-0 right-0 -mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 -mr-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <Undo2Icon className="mb-px size-3.5" />
                   </button>
@@ -1304,7 +1315,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Settle thread"
                     onClick={handleSettleClick}
-                    className="absolute inset-y-0 right-0 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <CheckIcon className="size-3" />
                   </button>
@@ -1352,8 +1363,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   configuredBranchName ? `Branch ${configuredBranchName}` : "Git branch status"
                 }
                 className={cn(
-                  "inline-flex shrink-0 items-center transition-colors hover:text-foreground",
-                  branchMismatch ? "text-warning" : "text-sidebar-muted-foreground/70",
+                  "pointer-events-auto relative z-10 inline-flex shrink-0 items-center transition-colors hover:text-foreground",
+                  branchMismatch ? "text-warning" : "text-sidebar-muted-foreground",
                 )}
               />
             }
@@ -1466,15 +1477,11 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
         <TooltipTrigger
           render={
             <div
-              role="button"
-              tabIndex={0}
               data-testid="sidebar-v2-row-card"
               className={cn(rowSurfaceClassName, swipeRowClassName)}
               style={swipeStyle}
-              onClick={handleRowClick}
               onClickCapture={longPress.onClickCapture}
               onDoubleClick={handleDoubleClick}
-              onKeyDown={handleKeyDown}
               onContextMenu={handleContextMenu}
               onPointerDown={handleRowPointerDown}
               onPointerMove={handleRowPointerMove}
@@ -1483,10 +1490,22 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
             />
           }
         >
+          <button
+            type="button"
+            data-sidebar-row-trigger=""
+            aria-label={rowPrimaryAriaLabel}
+            aria-current={props.isActive ? "page" : undefined}
+            onClick={handleRowClick}
+            onKeyDown={handleKeyDown}
+            className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
           <div
-            className={cn("relative z-10 px-2.5 py-2", hasMetaRow ? "h-[4.875rem]" : "h-[3.75rem]")}
+            className={cn(
+              "pointer-events-none relative z-10 px-2.5 py-2",
+              hasMetaRow ? "h-[4.875rem]" : "h-[3.75rem]",
+            )}
           >
-            <div className="flex h-5 min-w-0 items-center gap-1.5">
+            <div className="flex h-6 min-w-0 items-center gap-1.5">
               <ProjectFavicon
                 environmentId={thread.environmentId}
                 cwd={props.projectCwd ?? ""}
@@ -1503,13 +1522,13 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   actions on hover/focus or while the popover is open. Keeping
                   the hidden state out of flow lets the thread title reclaim
                   space without either state overlapping it. */}
-              <span className="group/v2-status-slot relative ml-auto flex h-5 min-w-8 shrink-0 items-stretch justify-end text-xs">
+              <span className="group/v2-status-slot relative ml-auto flex h-6 min-w-8 shrink-0 items-stretch justify-end text-xs">
                 {/* pointer-events-none: while hovered this label is absolute
                     + opacity-0, which paints it ABOVE the in-flow settle/snooze
                     buttons; without it the invisible label eats their clicks. */}
                 <span
                   className={cn(
-                    "pointer-events-none self-center justify-self-end tabular-nums text-muted-foreground/65 transition-opacity group-focus-within/v2-status-slot:absolute group-focus-within/v2-status-slot:right-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
+                    "pointer-events-none self-center justify-self-end tabular-nums text-muted-foreground transition-opacity group-focus-within/v2-status-slot:absolute group-focus-within/v2-status-slot:right-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
                     snoozeMenuOpen && "absolute right-0 opacity-0",
                   )}
                 >
@@ -1561,7 +1580,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   {props.settlementSupported || showSnoozeButton ? (
                     <span
                       className={cn(
-                        "absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity focus-within:static focus-within:opacity-100 group-hover/v2-row:static group-hover/v2-row:opacity-100",
+                        "pointer-events-auto absolute inset-y-0 right-0 z-10 flex items-stretch opacity-0 transition-opacity focus-within:static focus-within:opacity-100 group-hover/v2-row:static group-hover/v2-row:opacity-100",
                         snoozeMenuOpen && "static opacity-100",
                       )}
                     >
@@ -1577,7 +1596,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                           type="button"
                           aria-label="Settle thread"
                           onClick={handleSettleClick}
-                          className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                          className="pointer-events-auto -mr-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <CheckIcon className="size-3.5" />
                           Settle
@@ -1588,7 +1607,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 </span>
               </span>
             </div>
-            <div className="mt-1 flex min-w-0 items-center gap-1.5">
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
               {(() => {
                 const latestToolText =
                   thread.latestToolSummary?.trim() ||
@@ -1600,13 +1619,9 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                       data-testid="sidebar-v2-row-latest-tool"
                       className={cn(
                         "min-w-0 flex-1 truncate text-xs font-normal",
-                        isUnread || isWoke
-                          ? "text-foreground/85"
-                          : shouldRecede
-                            ? "text-muted-foreground/75"
-                            : status === "failed" || status === "paused"
-                              ? "text-foreground/85"
-                              : "text-muted-foreground/85",
+                        isUnread || isWoke || status === "failed" || status === "paused"
+                          ? "text-foreground"
+                          : "text-muted-foreground",
                       )}
                     >
                       {latestToolText}
@@ -1616,7 +1631,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 return (
                   <span
                     data-testid="sidebar-v2-row-latest-tool"
-                    className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground/50"
+                    className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
                   >
                     {status === "working" ? "Thinking…" : "No tool calls yet"}
                   </span>
@@ -1625,7 +1640,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               {hasMetaRow ? null : trailingIcons}
             </div>
             {hasMetaRow ? (
-              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground/75">
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                 {prBadge}
                 {diff ? (
                   <span className="shrink-0 font-mono">
@@ -3429,7 +3444,7 @@ export default function SidebarV2() {
             <SearchIcon />
             <div className="flex-1 truncate text-left">Search</div>
             {commandPaletteShortcutLabel ? (
-              <Kbd className="mr-px h-4 min-w-0 rounded-sm bg-surface-hover px-1.5 text-[10px] text-sidebar-muted-foreground border border-sidebar-border">
+              <Kbd className="mr-px hidden h-4 min-w-0 rounded-sm border border-sidebar-border bg-surface-hover px-1.5 text-[10px] text-sidebar-muted-foreground md:inline-flex pointer-coarse:hidden">
                 {commandPaletteShortcutLabel}
               </Kbd>
             ) : null}
@@ -3932,7 +3947,7 @@ export default function SidebarV2() {
                                   disabled={clearingSettled}
                                   data-testid="sidebar-v2-settled-shelf-clear"
                                   title={`Archive all ${settledThreads.length} settled threads`}
-                                  className="shrink-0 cursor-pointer rounded-sm px-1 text-xs font-medium text-muted-foreground/50 transition-colors hover:text-sidebar-foreground disabled:cursor-default disabled:opacity-40"
+                                  className="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
                                 >
                                   {clearingSettled ? "Clearing…" : "Clear"}
                                 </button>
@@ -3951,7 +3966,7 @@ export default function SidebarV2() {
                                     <button
                                       type="button"
                                       onClick={showMoreSettled}
-                                      className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                      className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                                     >
                                       <PlusIcon aria-hidden className="size-4 shrink-0" />
                                       Show {Math.min(

@@ -236,8 +236,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --gold-300: #f5d77a;
   --gold-400: #eac45a;
   --gold-500: #d9a93a;
-  --gold-600: #b98a26;
-  --gold-700: #8c6718;
+  --gold-600: #966b15;
+  --gold-700: #7f5a10;
   /* Text drawn on a gold-500 fill. Named themes swap the whole ramp, so this
      follows their accent too. */
   --gold-500-foreground: #0b0b0b;
@@ -256,8 +256,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --line-strong: rgb(0 0 0 / 15%);
   --text-1: #18181b;
   --text-2: #3f3f46;
-  --text-3: #71717a;
-  --text-4: #a1a1aa;
+  --text-3: #52525b;
+  --text-4: #71717a;
   --ok: #059669;
   --danger: #dc2626;
   --warn: #ea580c;
@@ -275,9 +275,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --line: rgb(255 255 255 / 8%);
   --line-strong: rgb(255 255 255 / 14%);
   --text-1: #f4f4f5;
-  --text-2: #b4b4bb;
-  --text-3: #7c7c85;
-  --text-4: #55555c;
+  --text-2: #b8b8c0;
+  --text-3: #8f8f99;
+  --text-4: #6e6e77;
   --gold-glow: rgb(217 169 58 / 40%);
   --gold-tint: rgb(217 169 58 / 11%);
   --gold-tint-strong: rgb(217 169 58 / 18%);
@@ -546,9 +546,15 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 
   .stage-blueprint {
-    --stage-bp-top: #67c2ff;
-    --stage-bp-mid: #347ff8;
-    --stage-bp-bottom: #1538d0;
+    /* Warm bronze-gold blueprint matching the Obsidian & Gold brand while
+       keeping >= 4.5:1 contrast behind the white sidebar header controls. */
+    --stage-bp-top: #9e751c;
+    --stage-bp-mid: #7d5b13;
+    --stage-bp-bottom: #583f0b;
+    --stage-bp-glow-1: #f5d77a;
+    --stage-bp-glow-2: #d9a93a;
+    --stage-bp-glow-3: #8c6718;
+    --stage-bp-ink: #fdf6dc;
   }
 
   .dark .stage-blueprint {
@@ -556,6 +562,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --stage-bp-top: #7a5c17;
     --stage-bp-mid: #4a370d;
     --stage-bp-bottom: #1c1506;
+    --stage-bp-glow-1: #f5d77a;
+    --stage-bp-glow-2: #d9a93a;
+    --stage-bp-glow-3: #583f0b;
+    --stage-bp-ink: #f7e6b2;
   }
 
   .workspace-topbar {
@@ -1166,12 +1176,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --card-foreground: var(--color-zinc-800);
   --popover: var(--color-white);
   --popover-foreground: var(--color-zinc-800);
-  --primary: var(--gold-600);
+  --primary: var(--gold-700);
   --primary-foreground: var(--color-white);
   --secondary: var(--color-zinc-50);
   --secondary-foreground: var(--color-zinc-800);
   --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
+  --muted-foreground: var(--color-zinc-600);
   --accent: var(--color-zinc-100);
   --accent-foreground: var(--color-zinc-900);
   --destructive: var(--color-red-500);
@@ -1202,7 +1212,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --sidebar-scope-card: var(--color-white);
   --sidebar-scope-accent: var(--color-zinc-100);
   --sidebar-scope-muted: var(--color-zinc-50);
-  --sidebar-scope-muted-foreground: var(--color-zinc-500);
+  --sidebar-scope-muted-foreground: var(--color-zinc-600);
   --sidebar-scope-border: var(--color-zinc-200);
   --sidebar-scope-input: var(--color-zinc-300);
   --sidebar-scope-surface: var(--color-zinc-50);

@@ -30,6 +30,7 @@ import {
   ExternalLink as ExternalLinkIcon,
   Eye,
   File as FileIcon,
+  FileCode2,
   Folder as FolderIcon,
   FolderTree,
   Globe2,
@@ -48,6 +49,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import type { DiffThemeName } from "~/lib/diffRendering";
+import { syncFileTokenContrast } from "~/lib/diffTokenContrast";
 import { cn } from "~/lib/utils";
 import { isPreviewSupportedInRuntime } from "~/previewStateStore";
 import { resolvePathLinkTarget } from "~/terminal-links";
@@ -1997,10 +1999,17 @@ export default function FilePreviewPanel({
     localFindReveal?.path === relativePath
       ? 1_000_000 + localFindReveal.requestId
       : revealRequestId;
-  const onFilePostRender = useFileLineReveal(
+  const onFileLineReveal = useFileLineReveal(
     relativePath,
     effectiveRevealLine,
     effectiveRevealRequestId,
+  );
+  const onFilePostRender = useCallback<FilePostRender>(
+    (fileContainer, instance, phase) => {
+      onFileLineReveal(fileContainer, instance, phase);
+      syncFileTokenContrast(fileContainer, instance, phase);
+    },
+    [onFileLineReveal],
   );
 
   useEffect(() => {
@@ -2182,7 +2191,11 @@ export default function FilePreviewPanel({
                     variant="ghost"
                     size="sm"
                   >
-                    {renderMarkdown ? <Code2 className="size-3.5" /> : <Eye className="size-3.5" />}
+                    {renderMarkdown ? (
+                      <FileCode2 className="size-3.5" />
+                    ) : (
+                      <Eye className="size-3.5" />
+                    )}
                   </Toggle>
                 }
               />
@@ -2383,8 +2396,16 @@ export default function FilePreviewPanel({
               reason={file.error}
             />
           ) : relativePath && file.data === null ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
-              <LoaderCircle className="size-5 animate-spin" />
+            <div
+              role="status"
+              aria-label={`Loading ${relativePath}`}
+              className="flex min-h-0 flex-1 flex-col gap-3 p-5"
+            >
+              <div className="h-3.5 w-2/5 rounded bg-muted" />
+              <div className="h-3 w-4/5 rounded bg-muted/80" />
+              <div className="h-3 w-3/4 rounded bg-muted/80" />
+              <div className="h-3 w-5/6 rounded bg-muted/80" />
+              <div className="h-3 w-1/2 rounded bg-muted/60" />
             </div>
           ) : relativePath && file.data ? (
             isMarkdown && renderMarkdown ? (

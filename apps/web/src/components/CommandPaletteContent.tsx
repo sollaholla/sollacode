@@ -50,7 +50,15 @@ export function CommandPaletteContent({
     <div className="contents" data-testid={testId}>
       <Command {...commandProps}>
         <div className="relative">
-          <CommandInput {...inputProps} />
+          <CommandInput
+            aria-label={
+              inputProps["aria-label"] ??
+              (typeof inputProps.placeholder === "string" && inputProps.placeholder.length > 0
+                ? inputProps.placeholder
+                : "Search chats, settings, projects and commands")
+            }
+            {...inputProps}
+          />
           {inputAccessory}
         </div>
         <CommandPanel className={panelClassName}>{children}</CommandPanel>

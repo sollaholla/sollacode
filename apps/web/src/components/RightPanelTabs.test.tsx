@@ -690,5 +690,10 @@ describe("right-panel split controls", () => {
 
     expect(markup).toContain('data-secondary-active-tab="true"');
     expect(markup).toContain("data-right-panel-split-toggle");
+    expect(markup).toContain('role="tablist"');
+    expect(markup).toContain('role="tab"');
+    expect(markup).toContain('aria-selected="true"');
+    expect(markup).toContain('aria-selected="false"');
+    expect(markup).toContain('role="tabpanel"');
   });
 });

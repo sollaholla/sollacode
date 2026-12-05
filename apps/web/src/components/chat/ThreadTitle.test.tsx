@@ -44,7 +44,7 @@ describe("ThreadTitle", () => {
       client: 100,
     });
     try {
-      expect(trigger.closest("h2")?.getAttribute("aria-label")).toBe("Fix missing Sonnet 5.5");
+      expect(trigger.closest("h1")?.getAttribute("aria-label")).toBe("Fix missing Sonnet 5.5");
       expect(trigger.className).toContain("truncate");
     } finally {
       await cleanup();
@@ -59,7 +59,7 @@ describe("ThreadTitle", () => {
       client: 100,
     });
     try {
-      const heading = trigger.closest("h2");
+      const heading = trigger.closest("h1");
       expect(heading?.className).toContain("min-w-20");
       expect(heading?.className).not.toContain("min-w-0");
     } finally {

@@ -387,21 +387,21 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
               placeholder="Search settings"
               aria-label="Search settings"
               data-testid="settings-search-input"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/65 [&::-webkit-search-cancel-button]:hidden"
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 ? (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
               >
                 <XIcon className="size-3" />
               </button>
             ) : (
               <kbd
                 aria-hidden
-                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground/75 sm:inline-block"
+                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-block"
               >
                 /
               </kbd>
@@ -449,7 +449,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             key={group.label}
             className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
           >
-            <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground/65">
+            <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
               {group.label}
             </SidebarGroupLabel>
             <SidebarMenu className="gap-0.5">

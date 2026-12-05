@@ -713,14 +713,22 @@ function SidebarRail({
   );
 }
 
-function SidebarInset({ className, children, ...props }: React.ComponentProps<"main">) {
+function SidebarInset({
+  className,
+  children,
+  id,
+  tabIndex,
+  ...props
+}: React.ComponentProps<"main">) {
   const overlay = React.use(SidebarInsetOverlayContext);
   const chrome = React.use(SidebarInsetChromeContext);
 
   return (
     <main
+      id={id ?? "main-content"}
+      tabIndex={tabIndex ?? -1}
       className={cn(
-        "relative flex min-w-0 w-full flex-1 flex-col bg-background surface-grain",
+        "relative flex min-w-0 w-full flex-1 flex-col bg-background surface-grain focus:outline-none",
         "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2 md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5",
         className,
       )}

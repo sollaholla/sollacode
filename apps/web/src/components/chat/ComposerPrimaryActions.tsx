@@ -29,6 +29,23 @@ interface PendingActionState {
   submitLabel?: string;
 }
 
+export type ComposerSendUnavailableReason =
+  | "environment-disconnected"
+  | "no-provider"
+  | "project-required";
+
+export function formatSendUnavailableLabel(
+  reason: ComposerSendUnavailableReason | null | undefined,
+  isEnvironmentUnavailable: boolean,
+): string | null {
+  if (reason === "no-provider") return "No provider available";
+  if (reason === "project-required") return "Select a project";
+  if (reason === "environment-disconnected" || isEnvironmentUnavailable) {
+    return "Environment disconnected";
+  }
+  return null;
+}
+
 interface ComposerPrimaryActionsProps {
   compact: boolean;
   pendingAction: PendingActionState | null;
@@ -45,6 +62,7 @@ interface ComposerPrimaryActionsProps {
   sendDisabledReason: string | null;
   isConnecting: boolean;
   isEnvironmentUnavailable: boolean;
+  unavailableReason?: ComposerSendUnavailableReason | null;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
   /**
@@ -156,6 +174,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   sendDisabledReason,
   isConnecting,
   isEnvironmentUnavailable,
+  unavailableReason = null,
   isPreparingWorktree,
   hasSendableContent,
   canSendEmptyResume = false,
@@ -558,9 +577,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   }
 
   const isEmptyResumeAction = !hasSendableContent && canSendEmptyResume;
+  const unavailableLabel = formatSendUnavailableLabel(unavailableReason, isEnvironmentUnavailable);
+  const isSendVisuallyUnavailable = unavailableLabel !== null;
   const emptyResumeTooltip =
     isEmptyResumeAction &&
-    !isEnvironmentUnavailable &&
+    !isSendVisuallyUnavailable &&
     !sendDisabledReason &&
     pushToTalkStatus === null &&
     !isConnecting &&
@@ -581,12 +602,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // The one gold square in the composer: every other control is a
           // circle, so the send button reads as the primary action on shape
           // alone, before colour. Flat, no scale or inset shine.
-          // Always solid gold: the per-channel stage art used to paint this
-          // square (a dark nightly sky in artwork mode), which read as a dead
-          // control. Channel identity lives in the sidebar header instead.
-          // Ready to send: a soft glow says "go" without moving anything. It is
-          // mixed from --gold-500, so it takes the theme's accent like the fill.
-          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] bg-gold-500 text-(--gold-500-foreground) transition-[background-color,box-shadow] duration-200 enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:pointer-events-none disabled:text-(--gold-500-foreground)/45 sm:h-8 sm:w-8",
+          // When sending cannot succeed (no provider, no project, or
+          // disconnected), mute the button visually instead of advertising a
+          // glowing active CTA, while keeping it clickable to explain why.
+          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] transition-[background-color,box-shadow,color] duration-200 disabled:pointer-events-none sm:h-8 sm:w-8",
+          isSendVisuallyUnavailable
+            ? "cursor-not-allowed border border-border bg-muted text-muted-foreground hover:bg-muted/80 disabled:opacity-60"
+            : "bg-gold-500 text-(--gold-500-foreground) enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:text-(--gold-500-foreground)/45",
         )}
         {...pointerFocusProps}
         // Reconnecting and disconnected deliberately do NOT disable this. A
@@ -603,10 +625,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           pushToTalkStatus !== null ||
           (!hasSendableContent && !canSendEmptyResume)
         }
-        title={emptyResumeTooltip}
+        aria-disabled={isSendVisuallyUnavailable ? true : undefined}
+        title={unavailableLabel ?? sendDisabledReason ?? emptyResumeTooltip}
         aria-label={
-          isEnvironmentUnavailable
-            ? "Environment disconnected"
+          unavailableLabel
+            ? unavailableLabel
             : sendDisabledReason
               ? sendDisabledReason
               : pushToTalkStatus !== null

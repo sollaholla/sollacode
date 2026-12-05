@@ -495,4 +495,23 @@ describe("composer push-to-talk action", () => {
       "Transcribing voice message (Ctrl+D)",
     );
   });
+
+  it("renders truthful muted state and aria-label when no provider or project is available", () => {
+    const noProviderMarkup = renderActions({
+      isEnvironmentUnavailable: true,
+      unavailableReason: "no-provider",
+    });
+    expect(noProviderMarkup).toContain('aria-label="No provider available"');
+    expect(noProviderMarkup).toContain('aria-disabled="true"');
+    expect(noProviderMarkup).toContain("bg-muted");
+    expect(noProviderMarkup).not.toContain("bg-gold-500");
+
+    const projectRequiredMarkup = renderActions({
+      isEnvironmentUnavailable: true,
+      unavailableReason: "project-required",
+    });
+    expect(projectRequiredMarkup).toContain('aria-label="Select a project"');
+    expect(projectRequiredMarkup).toContain('aria-disabled="true"');
+    expect(projectRequiredMarkup).not.toContain("bg-gold-500");
+  });
 });

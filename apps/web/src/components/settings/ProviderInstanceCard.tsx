@@ -663,10 +663,11 @@ export function ProviderInstanceCard({
           {instanceId}
         </code>
       ) : null}
-      <span className="sr-only">{statusLabel}</span>
-      {statusKey !== "ready" ? (
+      {statusKey === "ready" ? (
+        <span className="sr-only">{statusLabel}</span>
+      ) : (
         <span className="shrink-0 text-[11px] text-muted-foreground">{statusLabel}</span>
-      ) : null}
+      )}
       {driverOption?.badgeLabel ? (
         <Badge variant="warning" size="sm" className="shrink-0">
           {driverOption.badgeLabel}
@@ -678,19 +679,19 @@ export function ProviderInstanceCard({
   const titleTailNode = (
     <>
       {headerAction ? (
-        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
           {headerAction}
         </span>
       ) : null}
       {onDelete ? (
-        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
           <Tooltip>
             <TooltipTrigger
               render={
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  className="size-5 rounded-sm p-0 text-muted-foreground hover:text-destructive"
+                  className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive"
                   onClick={() => setRemoveAccountConfirmOpen(true)}
                   aria-label={`Remove ${displayName} account`}
                 >
@@ -706,7 +707,7 @@ export function ProviderInstanceCard({
   );
 
   const authRowNode = (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[13px] leading-[1.45] text-muted-foreground/80">
+    <p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[13px] leading-[1.45] text-muted-foreground">
       {hasAuthenticatedEmail ? (
         <>
           <span>Authenticated as</span>

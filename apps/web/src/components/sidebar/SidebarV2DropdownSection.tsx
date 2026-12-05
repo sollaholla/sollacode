@@ -66,8 +66,8 @@ export function SidebarV2DropdownSection(props: {
   readonly pinnedCollapsedContent?: ReactNode;
 }) {
   const scrollable = props.scrollable ?? true;
-  const labelTone = props.quiet ? "text-muted-foreground/50" : "text-sidebar-muted-foreground/80";
-  const chevronTone = props.quiet ? "text-muted-foreground/50" : "text-sidebar-muted-foreground/65";
+  const labelTone = props.quiet ? "text-muted-foreground" : "text-sidebar-muted-foreground";
+  const chevronTone = props.quiet ? "text-muted-foreground" : "text-sidebar-muted-foreground";
 
   return (
     <section
@@ -90,7 +90,7 @@ export function SidebarV2DropdownSection(props: {
           onClick={props.onToggle}
           aria-expanded={props.expanded}
           data-testid={props.toggleTestId}
-          className="group/splitter flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          className="group/splitter flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             className={cn(
@@ -100,7 +100,7 @@ export function SidebarV2DropdownSection(props: {
           >
             <span>{props.expanded ? props.label : `${props.label} (${props.count})`}</span>
             {props.expanded ? (
-              <span className="text-[11px] font-normal tabular-nums opacity-60">{props.count}</span>
+              <span className="text-[11px] font-normal tabular-nums">{props.count}</span>
             ) : null}
           </span>
           <span className="h-px flex-1 bg-sidebar-border/60" />

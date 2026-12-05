@@ -3227,7 +3227,9 @@ export function ConnectionsSettings() {
               description={
                 isLocalBackendRemotelyReachable
                   ? "Open your phone or another computer, scan the QR code, and Solla Code connects automatically. No access code is required."
-                  : "Turn on Network access in Advanced connection settings first. Tailscale is optional on the same private network."
+                  : desktopBridge
+                    ? "Turn on Network access in Advanced connection settings first. Tailscale is optional on the same private network."
+                    : "This backend is only reachable on this machine. Restart it with a non-loopback host to enable QR pairing from other devices."
               }
               control={
                 <QuickConnectDevice

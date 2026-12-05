@@ -73,7 +73,7 @@ export const MobileTopBar = memo(function MobileTopBar({
         onSettingsHome ? (
           <button
             aria-label="Close settings"
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
             onClick={closeSettings}
             type="button"
           >
@@ -83,7 +83,7 @@ export const MobileTopBar = memo(function MobileTopBar({
         ) : (
           <button
             aria-label={`Back to ${backTarget.label}`}
-            className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-sm font-medium text-gold-600 outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover dark:text-gold-400"
+            className="inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-md px-2 text-sm font-medium text-gold-600 outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover dark:text-gold-400"
             onClick={() => void navigate({ to: backTarget.to, replace: true })}
             type="button"
           >
@@ -94,6 +94,7 @@ export const MobileTopBar = memo(function MobileTopBar({
       ) : (
         <SidebarTrigger
           aria-label="Open navigation"
+          className="size-11"
           {...(onSettings ? { closedIcon: <MenuIcon /> } : {})}
         />
       )}
@@ -105,15 +106,15 @@ export const MobileTopBar = memo(function MobileTopBar({
               aria-hidden
             />
           ) : null}
-          <span className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+          <h1 className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
             {onSettingsHome ? "Settings" : (activeSettingsSection?.label ?? "Settings")}
-          </span>
+          </h1>
         </div>
       ) : (
         <div className="flex shrink-0 items-center gap-0.5">
           <Link
             aria-label={`${APP_BASE_NAME} home`}
-            className="inline-flex h-8 min-w-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md outline-hidden ring-ring focus-visible:ring-2"
             to="/"
           >
             <img
@@ -133,7 +134,7 @@ export const MobileTopBar = memo(function MobileTopBar({
         {onSettings && !onSettingsHome ? (
           <button
             aria-label="Close settings"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
             onClick={closeSettings}
             type="button"
           >

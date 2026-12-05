@@ -73,6 +73,7 @@ import type { DiffThemeName } from "../lib/diffRendering";
 import { fnv1a32 } from "../lib/diffRendering";
 import { LRUCache } from "../lib/lruCache";
 import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
+import { adjustShikiHtmlContrast } from "../lib/diffTokenContrast";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useTheme } from "../hooks/useTheme";
 import { getClientSettings } from "../hooks/useSettings";
@@ -906,17 +907,24 @@ interface SuspenseShikiCodeBlockProps {
   className: string | undefined;
   code: string;
   themeName: DiffThemeName;
+  resolvedTheme: "light" | "dark";
   isStreaming: boolean;
 }
+
+const SHIKI_CODE_SURFACE_HEX = {
+  light: "#f4f4f5",
+  dark: "#151517",
+} as const;
 
 function SuspenseShikiCodeBlock({
   className,
   code,
   themeName,
+  resolvedTheme,
   isStreaming,
 }: SuspenseShikiCodeBlockProps) {
   const language = extractFenceLanguage(className);
-  const cacheKey = createHighlightCacheKey(code, language, themeName);
+  const cacheKey = `${createHighlightCacheKey(code, language, themeName)}:${resolvedTheme}`;
   const cachedHighlightedHtml = !isStreaming ? highlightedCodeCache.get(cacheKey) : null;
 
   if (cachedHighlightedHtml != null) {
@@ -933,6 +941,7 @@ function SuspenseShikiCodeBlock({
       code={code}
       language={language}
       themeName={themeName}
+      resolvedTheme={resolvedTheme}
       cacheKey={cacheKey}
       isStreaming={isStreaming}
     />
@@ -943,6 +952,7 @@ interface UncachedShikiCodeBlockProps {
   code: string;
   language: string;
   themeName: DiffThemeName;
+  resolvedTheme: "light" | "dark";
   cacheKey: string;
   isStreaming: boolean;
 }
@@ -951,13 +961,15 @@ function UncachedShikiCodeBlock({
   code,
   language,
   themeName,
+  resolvedTheme,
   cacheKey,
   isStreaming,
 }: UncachedShikiCodeBlockProps) {
   const highlighter = use(getSyntaxHighlighterPromise(language, themeName));
   const highlightedHtml = useMemo(() => {
+    let rawHtml: string;
     try {
-      return highlighter.codeToHtml(code, { lang: language, theme: themeName });
+      rawHtml = highlighter.codeToHtml(code, { lang: language, theme: themeName });
     } catch (error) {
       // Log highlighting failures for debugging while falling back to plain text
       console.warn(
@@ -965,9 +977,10 @@ function UncachedShikiCodeBlock({
         error instanceof Error ? error.message : error,
       );
       // If highlighting fails for this language, render as plain text
-      return highlighter.codeToHtml(code, { lang: "text", theme: themeName });
+      rawHtml = highlighter.codeToHtml(code, { lang: "text", theme: themeName });
     }
-  }, [code, highlighter, language, themeName]);
+    return adjustShikiHtmlContrast(rawHtml, SHIKI_CODE_SURFACE_HEX[resolvedTheme]);
+  }, [code, highlighter, language, resolvedTheme, themeName]);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -2544,6 +2557,7 @@ function ChatMarkdown({
                   className={codeBlock.className}
                   code={codeBlock.code}
                   themeName={diffThemeName}
+                  resolvedTheme={resolvedTheme}
                   isStreaming={isStreaming}
                 />
               </Suspense>

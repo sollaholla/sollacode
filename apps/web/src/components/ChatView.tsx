@@ -11493,9 +11493,21 @@ function ChatViewContent(props: ChatViewContentProps) {
         </Suspense>
       );
     }
+    const fileSurfaceLoadingFallback = (
+      <div
+        role="status"
+        aria-label="Loading file"
+        className="flex min-h-0 flex-1 flex-col gap-3 bg-background p-5"
+      >
+        <div className="h-3.5 w-2/5 rounded bg-muted" />
+        <div className="h-3 w-4/5 rounded bg-muted/80" />
+        <div className="h-3 w-3/4 rounded bg-muted/80" />
+        <div className="h-3 w-1/2 rounded bg-muted/60" />
+      </div>
+    );
     if (surface.kind === "host-file") {
       return (
-        <Suspense fallback={null}>
+        <Suspense fallback={fileSurfaceLoadingFallback}>
           <RenderErrorBoundary
             fallback={
               <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
@@ -11520,7 +11532,7 @@ function ChatViewContent(props: ChatViewContentProps) {
       activeWorkspaceRoot
     ) {
       return (
-        <Suspense fallback={null}>
+        <Suspense fallback={fileSurfaceLoadingFallback}>
           <RenderErrorBoundary
             fallback={
               <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">

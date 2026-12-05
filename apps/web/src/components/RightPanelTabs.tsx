@@ -40,6 +40,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type ReactNode,
@@ -863,6 +864,7 @@ function SortableTab(props: {
   onCloseSurface: (surface: RightPanelSurface) => void;
   onTabMouseDown: (event: ReactMouseEvent) => void;
   onTabAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
+  onTabKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>, surface: RightPanelSurface) => void;
   /** Opens the tab's menu at a viewport point: a right-click, or a finger held on a phone. */
   onTabContextMenu: (point: { x: number; y: number }, surface: RightPanelSurface) => void;
   renaming: boolean;
@@ -948,8 +950,9 @@ function SortableTab(props: {
             render={
               <button
                 type="button"
+                id={`right-panel-tab-${props.surface.id}`}
                 ref={setActivatorNodeRef}
-                className="flex min-w-0 flex-1 items-center gap-1.5"
+                className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   if (props.dragSuppressedRef.current) {
                     props.dragSuppressedRef.current = false;
@@ -957,8 +960,21 @@ function SortableTab(props: {
                   }
                   props.onActivate(props.surface);
                 }}
+                onKeyDown={(event) => {
+                  props.onTabKeyDown(event, props.surface);
+                  if (!event.defaultPrevented && props.reorderable) {
+                    listeners?.onKeyDown?.(event);
+                  }
+                }}
                 {...(props.reorderable ? attributes : {})}
-                {...listeners}
+                {...(props.reorderable
+                  ? Object.fromEntries(
+                      Object.entries(listeners ?? {}).filter(([key]) => key !== "onKeyDown"),
+                    )
+                  : {})}
+                role="tab"
+                aria-selected={props.active}
+                tabIndex={props.active ? 0 : -1}
               >
                 <SurfaceIcon
                   surface={props.surface}
@@ -1001,7 +1017,7 @@ function SortableTab(props: {
         // Always visible: a close control that appears only on hover cannot be
         // aimed at, and touch has no hover at all. An unsaved file keeps its
         // dot until hovered, like an editor tab.
-        className="relative flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground group-data-[active-tab=true]:text-muted-foreground"
+        className="relative flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
         aria-label={`Close ${props.title}`}
         onClick={() => props.onCloseSurface(props.surface)}
       >
@@ -1171,6 +1187,33 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
     },
     [props],
   );
+  const handleTabKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLButtonElement>, surface: RightPanelSurface) => {
+      if (props.surfaces.length <= 1) return;
+      const currentIndex = props.surfaces.findIndex((entry) => entry.id === surface.id);
+      if (currentIndex < 0) return;
+      let targetIndex: number | null = null;
+      if (event.key === "ArrowRight") {
+        targetIndex = (currentIndex + 1) % props.surfaces.length;
+      } else if (event.key === "ArrowLeft") {
+        targetIndex = (currentIndex - 1 + props.surfaces.length) % props.surfaces.length;
+      } else if (event.key === "Home") {
+        targetIndex = 0;
+      } else if (event.key === "End") {
+        targetIndex = props.surfaces.length - 1;
+      }
+      if (targetIndex === null) return;
+      const nextSurface = props.surfaces[targetIndex];
+      if (!nextSurface) return;
+      event.preventDefault();
+      props.onActivate(nextSurface);
+      const nextTab = document.getElementById(`right-panel-tab-${nextSurface.id}`);
+      if (nextTab instanceof HTMLElement) {
+        nextTab.focus();
+      }
+    },
+    [props],
+  );
   const handleRenameSurface = useCallback(
     (surface: RightPanelSurface, title: string) => {
       props.onRenameSurface(surface, title);
@@ -1242,58 +1285,65 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
           data-right-panel-tab-list
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">
-            <DndContext
-              sensors={tabSensors}
-              collisionDetection={closestCenter}
-              modifiers={[restrictToHorizontalAxis, restrictToFirstScrollableAncestor]}
-              onDragStart={handleTabDragStart}
-              onDragEnd={handleTabDragEnd}
-              onDragCancel={handleTabDragCancel}
+            <div
+              role="tablist"
+              aria-label="Open workspace tabs"
+              className="flex h-full items-center gap-1"
             >
-              <SortableContext
-                items={props.surfaces.map((surface) => surface.id)}
-                strategy={horizontalListSortingStrategy}
+              <DndContext
+                sensors={tabSensors}
+                collisionDetection={closestCenter}
+                modifiers={[restrictToHorizontalAxis, restrictToFirstScrollableAncestor]}
+                onDragStart={handleTabDragStart}
+                onDragEnd={handleTabDragEnd}
+                onDragCancel={handleTabDragCancel}
               >
-                {props.surfaces.map((surface) => (
-                  <SortableTab
-                    key={surface.id}
-                    surface={surface}
-                    reorderable={canReorderTabs}
-                    active={surface.id === props.activeSurfaceId}
-                    secondaryActive={
-                      props.mode === "inline" &&
-                      props.secondarySurfaceId != null &&
-                      surface.id === props.secondarySurfaceId
-                    }
-                    entering={enteringTabIds.has(surface.id)}
-                    pending={props.pendingSurfaceIds.has(surface.id)}
-                    title={resolveRightPanelSurfaceTitle(
-                      surface,
-                      props.previewSessions,
-                      props.terminalLabelsById,
-                    )}
-                    sideChatStatus={
-                      surface.kind === "side-chat"
-                        ? (props.sideChatStatusByThreadId.get(surface.resourceId) ?? null)
-                        : null
-                    }
-                    sessions={props.previewSessions}
-                    previewControllerByTabId={props.previewControllerByTabId}
-                    floatingPreviewTabIds={props.floatingPreviewTabIds}
-                    theme={resolvedTheme}
-                    dragSuppressedRef={dragSuppressedRef}
-                    onActivate={props.onActivate}
-                    onCloseSurface={props.onCloseSurface}
-                    onTabMouseDown={handleTabMouseDown}
-                    onTabAuxClick={handleTabAuxClick}
-                    onTabContextMenu={handleTabContextMenu}
-                    renaming={surface.id === renamingSurfaceId}
-                    onRename={handleRenameSurface}
-                    onCancelRename={() => setRenamingSurfaceId(null)}
-                  />
-                ))}
-              </SortableContext>
-            </DndContext>
+                <SortableContext
+                  items={props.surfaces.map((surface) => surface.id)}
+                  strategy={horizontalListSortingStrategy}
+                >
+                  {props.surfaces.map((surface) => (
+                    <SortableTab
+                      key={surface.id}
+                      surface={surface}
+                      reorderable={canReorderTabs}
+                      active={surface.id === props.activeSurfaceId}
+                      secondaryActive={
+                        props.mode === "inline" &&
+                        props.secondarySurfaceId != null &&
+                        surface.id === props.secondarySurfaceId
+                      }
+                      entering={enteringTabIds.has(surface.id)}
+                      pending={props.pendingSurfaceIds.has(surface.id)}
+                      title={resolveRightPanelSurfaceTitle(
+                        surface,
+                        props.previewSessions,
+                        props.terminalLabelsById,
+                      )}
+                      sideChatStatus={
+                        surface.kind === "side-chat"
+                          ? (props.sideChatStatusByThreadId.get(surface.resourceId) ?? null)
+                          : null
+                      }
+                      sessions={props.previewSessions}
+                      previewControllerByTabId={props.previewControllerByTabId}
+                      floatingPreviewTabIds={props.floatingPreviewTabIds}
+                      theme={resolvedTheme}
+                      dragSuppressedRef={dragSuppressedRef}
+                      onActivate={props.onActivate}
+                      onCloseSurface={props.onCloseSurface}
+                      onTabMouseDown={handleTabMouseDown}
+                      onTabAuxClick={handleTabAuxClick}
+                      onTabKeyDown={handleTabKeyDown}
+                      onTabContextMenu={handleTabContextMenu}
+                      renaming={surface.id === renamingSurfaceId}
+                      onRename={handleRenameSurface}
+                      onCancelRename={() => setRenamingSurfaceId(null)}
+                    />
+                  ))}
+                </SortableContext>
+              </DndContext>
+            </div>
             {props.surfaces.length > 0 ? (
               <Menu>
                 <MenuTrigger
@@ -1577,6 +1627,10 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         {props.layoutControls}
       </div>
       <div
+        role={props.activeSurfaceId !== null ? "tabpanel" : undefined}
+        aria-labelledby={
+          props.activeSurfaceId !== null ? `right-panel-tab-${props.activeSurfaceId}` : undefined
+        }
         className={cn(
           "flex min-h-0 flex-1 flex-col",
           props.mode === "sheet" &&
