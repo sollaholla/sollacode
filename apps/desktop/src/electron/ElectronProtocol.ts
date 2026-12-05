@@ -194,6 +194,25 @@ function withRemoteAssetCachePolicy(response: Response, requestUrl: URL): Respon
   });
 }
 
+/** Untrusted user/workspace files directly or via relay that must never inherit app CSP. */
+const UNTRUSTED_FILE_PROXY_PATH_PATTERN = /^(?:\/api\/relay\/[^/]+)?\/api\/(?:assets|view)\//u;
+
+function withUntrustedFileSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  const existingCsp = headers.get("Content-Security-Policy");
+  const contentType = (headers.get("Content-Type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const isPdf = contentType === "application/pdf";
+  if (!existingCsp || (!isPdf && !hasSandboxDirective(existingCsp))) {
+    headers.set("Content-Security-Policy", FALLBACK_SANDBOX_CSP);
+  }
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 /** Signed asset links, at the root or under the relay of the host that reaches them. */
 const REMOTE_ASSET_PATH_PATTERN = /^(?:\/api\/relay\/[^/]+)?\/api\/assets\//u;
 const REMOTE_ARTIFACT_ROOT_PATTERN =
@@ -531,14 +550,12 @@ async function proxyRequest(
     request.method === "GET" || request.method === "HEAD"
       ? await fetchWithTransientRetry(proxyFetch, targetUrl.toString(), init)
       : await proxyFetch(targetUrl.toString(), init);
-  // Untrusted user/workspace files served under `/api/assets/*` or `/api/view/*`
-  // must preserve their upstream sandbox CSP (or fail closed into a strict
-  // sandbox) and never inherit the privileged Electron renderer CSP.
-  if (
-    requestUrl.pathname.startsWith("/api/assets/") ||
-    requestUrl.pathname.startsWith("/api/view/")
-  ) {
-    return withPreservedOrDefaultContentSecurityPolicy(response, FALLBACK_SANDBOX_CSP);
+  // Untrusted user/workspace files served under `/api/assets/*`, `/api/view/*`,
+  // or `/api/relay/<env>/api/(assets|view)/*` must preserve a sandboxed
+  // upstream CSP (or fail closed into a strict sandbox) and never inherit the
+  // privileged Electron renderer CSP.
+  if (UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(requestUrl.pathname)) {
+    return withUntrustedFileSecurityHeaders(response);
   }
   return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);
 }

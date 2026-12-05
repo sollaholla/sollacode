@@ -48,6 +48,10 @@ function buildMobileGlbViewerHtml(isDark: boolean): string {
 <html>
 <head>
 <meta charset="utf-8" />
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   html,body,#c{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:${bg};color:${fg};font-family:-apple-system,system-ui,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
@@ -584,7 +588,8 @@ export function WorkspaceFileGlbPreview(props: {
       <WebView
         ref={webViewRef}
         source={{ html }}
-        originWhitelist={["*"]}
+        originWhitelist={["about:blank"]}
+        onShouldStartLoadWithRequest={(request) => request.url === "about:blank"}
         javaScriptEnabled
         scrollEnabled={false}
         bounces={false}

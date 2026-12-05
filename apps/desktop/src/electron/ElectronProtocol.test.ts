@@ -777,4 +777,66 @@ describe("ElectronProtocol", () => {
         assert.equal(remoteBlockedRes.status, 403);
       }).pipe(Effect.provide(ElectronProtocol.layer)),
   );
+
+  it.effect(
+    "enforces fallback sandbox CSP on relayed /api/relay/*/api/assets and /api/relay/*/api/view responses",
+    () =>
+      Effect.gen(function* () {
+        let handler: ((request: Request) => Promise<Response>) | undefined;
+        handleMock.mockImplementation((_scheme, nextHandler) => {
+          handler = nextHandler;
+        });
+        netFetchMock.mockImplementation((url: string) => {
+          if (url.includes("/api/relay/remote-env/api/assets/")) {
+            // Simulate an older or stripped upstream omitting CSP entirely.
+            return Promise.resolve(
+              new Response("<html><script>alert(1)</script></html>", {
+                headers: { "content-type": "text/html" },
+              }),
+            );
+          }
+          if (url.includes("/api/relay/remote-env/api/view/")) {
+            // Simulate a non-sandboxed CSP returned for non-PDF text content.
+            return Promise.resolve(
+              new Response("plain text", {
+                headers: {
+                  "content-type": "text/plain",
+                  "content-security-policy": "default-src 'self'",
+                },
+              }),
+            );
+          }
+          return Promise.resolve(new Response("ok", { status: 200 }));
+        });
+
+        const [relayedAssetRes, relayedViewRes] = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const protocol = yield* ElectronProtocol.ElectronProtocol;
+            yield* protocol.registerDesktopProtocol({
+              scheme: "sollacode",
+              targetOrigin: new URL("http://127.0.0.1:3773/"),
+              backendOrigin: new URL("http://127.0.0.1:3773/"),
+            });
+            const relayedAsset = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/relay/remote-env/api/assets/t.s/a.html")),
+            );
+            const relayedView = yield* Effect.promise(() =>
+              handler!(new Request("sollacode://app/api/relay/remote-env/api/view/notes.txt")),
+            );
+            return [relayedAsset, relayedView] as const;
+          }),
+        );
+
+        assert.equal(
+          relayedAssetRes.headers.get("content-security-policy"),
+          "default-src 'none'; sandbox",
+        );
+        assert.equal(relayedAssetRes.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(
+          relayedViewRes.headers.get("content-security-policy"),
+          "default-src 'none'; sandbox",
+        );
+        assert.equal(relayedViewRes.headers.get("x-content-type-options"), "nosniff");
+      }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
 });
