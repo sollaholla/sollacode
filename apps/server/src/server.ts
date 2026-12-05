@@ -156,6 +156,7 @@ import * as HostVitalsMonitor from "./hostVitals/HostVitalsMonitor.ts";
 import * as AppUpdateService from "./appUpdate/AppUpdateService.ts";
 import * as DeviceManager from "./devices/DeviceManager.ts";
 import * as SimulatorAutoView from "./devices/SimulatorAutoView.ts";
+import * as AntigravityOrphans from "./provider/antigravityOrphans.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import { relayRouteLayer } from "./relay/relayRoute.ts";
 import { remoteConsultRouteLayer } from "./mcp/toolkits/consult/remoteRoute.ts";
@@ -554,6 +555,8 @@ const AgentCallRuntimeLive = Layer.mergeAll(
   PreviewDownloadAttention.layer,
   // A simulator an agent starts opens in that chat's Simulator panel.
   SimulatorAutoView.layer,
+  // AGY sign-in terminals a previous run left behind overwrite the account.
+  AntigravityOrphans.layer,
   // A chat started with project_chat reports back to the chat that started it.
   SpawnedChatNotices.layer,
 ).pipe(

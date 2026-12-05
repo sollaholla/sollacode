@@ -14,7 +14,12 @@ import { TestClock } from "effect/testing";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/unstable/http/HttpClient";
 import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
-import { PtyAdapter, type PtyProcess, type PtySpawnInput } from "../terminal/PtyAdapter.ts";
+import {
+  PtyAdapter,
+  type PtyExitEvent,
+  type PtyProcess,
+  type PtySpawnInput,
+} from "../terminal/PtyAdapter.ts";
 import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
 import {
   readAntigravityVerificationUrl,
@@ -22,6 +27,7 @@ import {
   antigravityAuthScreen,
   parseAntigravityAuthStatus,
   readAntigravityAuthStatus,
+  terminateAuthPty,
 } from "./antigravityAccountAuth.ts";
 
 const encodeString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
@@ -137,7 +143,11 @@ describe("Antigravity native account switching", () => {
       const reopened = yield* Deferred.make<void>();
       let count = 0;
       let emit: (data: string) => void = () => {};
-      const kill = vi.fn();
+      // A killed CLI reports its exit to whoever still listens.
+      const exitListeners = new Set<(event: PtyExitEvent) => void>();
+      const kill = vi.fn(() => {
+        for (const listener of Array.from(exitListeners)) listener({ exitCode: 0, signal: 15 });
+      });
       const writes: string[] = [];
       const run = makeAntigravityAccountAuth({ binaryPath: "agy", environment: {}, cwd: "." })
         .switchAccount({
@@ -160,7 +170,10 @@ describe("Antigravity native account switching", () => {
                   emit = callback;
                   return () => {};
                 },
-                onExit: () => () => {},
+                onExit: (callback) => {
+                  exitListeners.add(callback);
+                  return () => exitListeners.delete(callback);
+                },
               });
             },
           }),
@@ -231,17 +244,26 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       const progress: Array<{ authUrl?: string; waitingForCode?: boolean }> = [];
       const disposeData = vi.fn();
       const disposeExit = vi.fn();
+      const exitListeners = new Set<(event: PtyExitEvent) => void>();
       let logPath = "";
       const hostBrowser = scenario === "host-browser";
       const child: PtyProcess = {
         pid: 123,
         resize: vi.fn(),
-        kill: vi.fn(),
+        kill: vi.fn(() => {
+          for (const listener of Array.from(exitListeners)) listener({ exitCode: 0, signal: 15 });
+        }),
         onData: (cb) => {
           emit = cb;
           return disposeData;
         },
-        onExit: () => disposeExit,
+        onExit: (cb) => {
+          exitListeners.add(cb);
+          return () => {
+            exitListeners.delete(cb);
+            disposeExit();
+          };
+        },
         write: vi.fn((data: string) => {
           if (data === "/logout\r")
             emit("Select login method:\n> 1. Google OAuth\n2. Use a Google Cloud project");
@@ -345,7 +367,9 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       }
       expect(child.kill).toHaveBeenCalledTimes(1);
       expect(disposeData).toHaveBeenCalledTimes(1);
-      expect(disposeExit).toHaveBeenCalledTimes(1);
+      // The flow's own listener and the teardown's exit watch are both released.
+      expect(disposeExit).toHaveBeenCalledTimes(2);
+      expect(exitListeners.size).toBe(0);
       expect(progress.map((entry) => entry.authUrl ?? "").join(" ")).not.toContain(
         "private-fixture-code",
       );
@@ -478,3 +502,48 @@ it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY_AUTH !== "1")(
     }).pipe(Effect.provide(NodeServices.layer)),
   20_000,
 );
+
+describe("terminateAuthPty", () => {
+  const fakeChild = (exitsOn: ReadonlySet<string>) => {
+    const signals: string[] = [];
+    let exited = false;
+    return {
+      signals,
+      hasExited: () => exited,
+      child: {
+        kill: (signal?: string) => {
+          signals.push(signal ?? "SIGHUP");
+          if (signal !== undefined && exitsOn.has(signal)) exited = true;
+        },
+      },
+    };
+  };
+
+  it.effect("stops at SIGTERM when the CLI exits", () =>
+    Effect.gen(function* () {
+      const pty = fakeChild(new Set(["SIGTERM"]));
+      const fiber = yield* Effect.forkChild(terminateAuthPty(pty.child, pty.hasExited));
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(fiber);
+      expect(pty.signals).toEqual(["SIGTERM"]);
+    }),
+  );
+
+  it.effect("kills a CLI that ignores SIGTERM", () =>
+    Effect.gen(function* () {
+      const pty = fakeChild(new Set(["SIGKILL"]));
+      const fiber = yield* Effect.forkChild(terminateAuthPty(pty.child, pty.hasExited));
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(fiber);
+      expect(pty.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    }),
+  );
+
+  it.effect("leaves an already-exited CLI alone", () =>
+    Effect.gen(function* () {
+      const pty = fakeChild(new Set());
+      yield* terminateAuthPty(pty.child, () => true);
+      expect(pty.signals).toEqual([]);
+    }),
+  );
+});

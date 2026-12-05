@@ -113,6 +113,38 @@ const removeTempDirectoryBestEffort = (
     }
   }).pipe(Effect.ignore);
 
+const AUTH_PTY_TERMINATE_GRACE_MS = 2_000;
+
+/**
+ * Ends the sign-in terminal for certain. A plain `kill()` sends SIGHUP, and an
+ * AGY left mid-sign-in has survived it: six such processes were found alive
+ * four days later, parented to launchd. Each still held the old Google login
+ * and wrote its refreshed token back into the keychain, so every Switch user
+ * was undone within the hour. SIGTERM, then SIGKILL if it is still there.
+ */
+export const terminateAuthPty = (
+  child: { readonly kill: (signal?: string) => void },
+  hasExited: () => boolean,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (hasExited()) return;
+    /** False when the process was already gone. */
+    const signal = (name: string): boolean => {
+      try {
+        child.kill(name);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!signal("SIGTERM")) return;
+    for (let waited = 0; waited < AUTH_PTY_TERMINATE_GRACE_MS; waited += 100) {
+      if (hasExited()) return;
+      yield* Effect.sleep("100 millis");
+    }
+    if (!hasExited()) signal("SIGKILL");
+  });
+
 /** Keep native diagnostics in a disposable file and expose only verified account identity. */
 export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(function* (config: {
   binaryPath: string;
@@ -262,14 +294,12 @@ export function makeAntigravityAccountAuth(config: {
       cols,
       rows,
     });
+    let ptyExited = false;
+    const disposeExitWatch = child.onExit(() => {
+      ptyExited = true;
+    });
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        try {
-          child.kill();
-        } catch {
-          /* Already exited. */
-        }
-      }),
+      terminateAuthPty(child, () => ptyExited).pipe(Effect.ensuring(Effect.sync(disposeExitWatch))),
     );
     const done = yield* Deferred.make<void, Error>();
     const authPrompt = yield* Deferred.make<void, Error>();
