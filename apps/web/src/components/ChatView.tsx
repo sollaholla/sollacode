@@ -478,6 +478,12 @@ import {
 } from "../sideChat";
 import { useStartupResumeStore } from "../startupResumeStore";
 import { useStartupAutoResumeStalled } from "./chat/useChatViewTimers";
+import {
+  chatActionErrorMessage,
+  forEachWithConcurrency,
+  formatOutgoingPrompt,
+} from "./chat/chatViewHelpers";
+import { useProviderTasks } from "./chat/useProviderTasks";
 import { ProviderAccountSwitchConfirmation } from "./chat/ProviderAccountSwitchConfirmation";
 import { ProviderApiKeyAccountDialog } from "./settings/ProviderApiKeyAccounts";
 import {
@@ -705,23 +711,6 @@ type SideChatSurface = Extract<RightPanelSurface, { kind: "side-chat" }>;
 /** How many side chats one close archives at a time. */
 const SIDE_CHAT_ARCHIVE_CONCURRENCY = 4;
 
-/** Runs `run` over `items`, at most `limit` at once. */
-async function forEachWithConcurrency<T>(
-  items: readonly T[],
-  limit: number,
-  run: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const item = items[next]!;
-      next += 1;
-      await run(item);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-}
-
 const observedAuthoritativeThreadSettings = new Map<string, string>();
 const timelineThreadScrollMemory = new Map<string, TimelineThreadScrollMemory>();
 const PreviewPanel = lazy(() =>
@@ -741,18 +730,6 @@ type EnvironmentUnavailableState = {
 };
 
 type ThreadPlanCatalogEntry = Pick<Thread, "id" | "proposedPlans">;
-
-function formatOutgoingPrompt(params: {
-  provider: ProviderDriverKind;
-  model: string | null;
-  models: ReadonlyArray<ServerProvider["models"][number]>;
-  effort: string | null;
-  text: string;
-}): string {
-  const caps = getProviderModelCapabilities(params.models, params.model, params.provider);
-  const promptEffort = resolvePromptInjectedEffort(caps, params.effort);
-  return applyClaudePromptEffortPrefix(params.text, promptEffort);
-}
 const EMPTY_OVERVIEW_SIDE_CHATS: ReadonlyArray<ThreadShell> = [];
 const EMPTY_OVERVIEW_TERMINALS: ReadonlyArray<ChatOverviewTerminalEntry> = [];
 const SCRIPT_TERMINAL_COLS = 120;
@@ -826,10 +803,6 @@ type LoadedThreadHistory = {
   readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
   readonly window: OrchestrationThreadHistoryWindow | null;
 };
-
-function chatActionErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "An error occurred.";
-}
 
 const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
   settings.askFewerQuestions;
@@ -3345,56 +3318,11 @@ function ChatViewContent(props: ChatViewContentProps) {
       return retained.length === existing.length ? existing : retained;
     });
   }, [pendingUserInputs]);
-  // Staleness is a function of elapsed time, not of new events — without a
-  // ticking clock a task whose runtime died would keep reporting "Running"
-  // until some unrelated activity happened to arrive.
-  const [providerTaskNowMs, setProviderTaskNowMs] = useState(() => Date.now());
-  // Filter before rendering so dismissing a task removes the row and updates
-  // the dock count in one state transition.
-  const providerTaskDismissals = useProviderTaskDismissalStore((state) => state.dismissals);
-  const dismissProviderTasks = useProviderTaskDismissalStore((state) => state.dismissTasks);
-  // A stopped session has no process left to run anything, so its tasks are
-  // not "running" no matter what the last activity said. Only `stopped` counts
-  // here: an interrupted or idle session still has a live runtime, and real
-  // background work does survive a turn interrupt.
-  const providerSessionEnded = activeThread?.session?.status === "stopped";
-  const providerSessionEndedAt = providerSessionEnded
-    ? activeThread?.session?.updatedAt
-    : undefined;
-  const providerTasks = useMemo(
-    () =>
-      applyProviderTaskDismissals(
-        deriveProviderTasks(threadActivities, {
-          nowMs: providerTaskNowMs,
-          providerSessionEnded,
-          ...(providerSessionEndedAt ? { providerSessionEndedAt } : {}),
-        }),
-        providerTaskDismissals,
-      ),
-    [
-      providerTaskDismissals,
-      providerTaskNowMs,
-      providerSessionEnded,
-      providerSessionEndedAt,
-      threadActivities,
-    ],
-  );
-  // Time only ages tasks out or downgrades them, so an empty task list stays
-  // empty until an activity, the session or a dismissal changes it; the clock
-  // runs only while there are rows. It used to tick on every open thread,
-  // re-rendering the whole chat view once a minute.
-  const providerTaskClockRunning = providerTasks.length > 0;
-  // A layout effect, so the catch-up lands before paint: this view is reused
-  // across thread switches, and rows derived from a clock stopped hours ago
-  // (a finished task past retention, "Running" for one gone stale) would
-  // otherwise flash for a frame.
-  useLayoutEffect(() => {
-    if (!providerTaskClockRunning) return;
-    // Catch up first: the clock may have been stopped for a while.
-    setProviderTaskNowMs((nowMs) => (Date.now() - nowMs < 1_000 ? nowMs : Date.now()));
-    const timer = setInterval(() => setProviderTaskNowMs(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, [providerTaskClockRunning]);
+  const { providerTasks, dismissProviderTasks } = useProviderTasks({
+    activities: threadActivities,
+    sessionStatus: activeThread?.session?.status,
+    sessionUpdatedAt: activeThread?.session?.updatedAt,
+  });
   const onStopProviderTask = useCallback(
     (taskId: string) => {
       if (!activeThreadId) return;

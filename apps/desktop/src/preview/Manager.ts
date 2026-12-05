@@ -204,473 +204,85 @@ export {
   shouldReclaimGuestKeyForApp,
   USER_INPUT_DEFERRAL_MS,
 } from "./userInputDeferral.ts";
+import {
+  AGENT_CURSOR_CLICK_LEAD_MS,
+  AGENT_CURSOR_MOVE_MS,
+  AGENT_DRAG_DEFAULT_STEPS,
+  AGENT_DRAG_STEP_MS,
+  AGENT_INPUT_WINDOW_MS,
+  APP_FOCUS_MARKER_ATTRIBUTE,
+  AUTOMATION_FOREGROUND_IDLE_MS,
+  AUTOMATION_FOREGROUND_LEASE_ID,
+  AUTOMATION_SNAPSHOT_COMMAND_TIMEOUT_MS,
+  AUTOMATION_SNAPSHOT_JPEG_QUALITY,
+  AUTOMATION_SNAPSHOT_PRESENTATION_TIMEOUT,
+  AUTOMATION_SNAPSHOT_RETRIES,
+  AUTOMATION_SNAPSHOT_RETRY_MS,
+  AUTOMATION_SNAPSHOT_SCREENCAST_TIMEOUT,
+  AUTOMATION_SNAPSHOT_STAGE_TIMEOUT,
+  BLANK_POPUP_REVEAL_MS,
+  CODE_CREDENTIAL_INPUT_TYPES,
+  DEFAULT_ZOOM_FACTOR,
+  DIAGNOSTIC_BUFFER_LIMIT,
+  DRAG_BUTTON_CODE,
+  DRAG_BUTTON_MASK,
+  FILLED_SECRET_MASK,
+  GUEST_CLICK_SURFACE_SETTLE_MS,
+  HELD_FILE_CHOOSER_TTL_MS,
+  MAX_ARTIFACT_SITE_SLUG_LENGTH,
+  MAX_AUTOMATION_SCREENSHOT_WIDTH,
+  MAX_EVALUATION_BYTES,
+  MAX_INTERACTIVE_ELEMENTS,
+  MAX_SELECT_OPTIONS,
+  MAX_VISIBLE_TEXT_LENGTH,
+  PICTURE_IN_PICTURE_ASPECT_RATIO_EPSILON,
+  PICTURE_IN_PICTURE_INITIAL_HEIGHT,
+  PICTURE_IN_PICTURE_INITIAL_WIDTH,
+  PICTURE_IN_PICTURE_MIN_HEIGHT,
+  PICTURE_IN_PICTURE_MIN_WIDTH,
+  RECORDING_FRAME_INTERVAL_MS,
+  RECORDING_JPEG_QUALITY,
+  USER_INPUT_DEFERRAL_POLL_MS,
+  USERNAME_CREDENTIAL_INPUT_TYPES,
+  ZOOM_EPSILON,
+  ZOOM_LEVELS,
+  blankPopupDestination,
+  describeNavigationLoadFailure,
+  describeScreenshotFailure,
+  guestWindowOpenTarget,
+  interpolateDragMoves,
+  isDesktopPreviewVideoSource,
+  isPopupOauthCallbackNavigation,
+  isSameAutomationSnapshotPage,
+  passkeyLeaseId,
+  redactFilledSecrets,
+  splitFrameLocator,
+  type AutomationInputOptions,
+  type AutomationSnapshotPage,
+  type EditTargetRule,
+  type NavigationAttempt,
+  type PreviewNavStatus,
+  type PreviewTabState,
+  type StageSnapshotSurface,
+} from "./previewManagerHelpers.ts";
 
-const isDesktopPreviewVideoSource = Schema.is(DesktopPreviewVideoSourceSchema);
-
-export type PreviewNavStatus =
-  | { kind: "Idle" }
-  | { kind: "Loading"; url: string; title: string }
-  | { kind: "Success"; url: string; title: string }
-  | {
-      kind: "LoadFailed";
-      url: string;
-      title: string;
-      code: number;
-      description: string;
-    };
-
-export interface PreviewTabState {
-  tabId: string;
-  lastInteractionAt?: string;
-  webContentsId: number | null;
-  snapshotStageId: string | null;
-  navStatus: PreviewNavStatus;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  zoomFactor: number;
-  pictureInPicture: boolean;
-  colorScheme: DesktopPreviewColorScheme;
-  controller: "human" | "agent" | "none" | "waiting-for-user";
-  /** Sticky between an agent's actions — see `markAgentWorkingTab`. */
-  agentActive: boolean;
-  /** Finished downloads this tab started, newest first. */
-  downloads: ReadonlyArray<PreviewDownload>;
-  /** Downloads held on this tab until the user allows or denies the site. */
-  pendingDownloadApprovals: ReadonlyArray<PreviewDownloadApproval>;
-  accountPrompts: ReadonlyArray<PreviewAccountPrompt>;
-  /** Whether the page is making sound right now (Chromium's audible state). */
-  audible?: boolean;
-  /** Whether detached DevTools is currently open for this tab. */
-  devToolsOpen?: boolean;
-  /** Bounded live console entries captured for this tab (newest last). */
-  consoleEntries?: ReadonlyArray<PreviewAutomationConsoleEntry>;
-  /** Bounded live network entries captured for this tab (newest last). */
-  networkEntries?: ReadonlyArray<PreviewAutomationNetworkEntry>;
-  updatedAt: string;
-}
-
-/** Discrete zoom levels mirroring Chrome's preset list. */
-const ZOOM_LEVELS: ReadonlyArray<number> = [
-  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
-];
-
-/**
- * A short, actionable reason a screenshot could not be produced.
- *
- * The caller is usually an agent deciding whether to retry. "The page did not
- * load" tells it to fix the page; a stack trace tells it nothing and invites
- * another attempt.
- */
-export function describeScreenshotFailure(cause: unknown): string {
-  void cause;
-  return "The screenshot could not be captured; the rest of this snapshot is complete.";
-}
-
-interface AutomationSnapshotPage {
-  /** Main-frame generation owned by this live guest, not page-provided data. */
-  readonly navigationGeneration: number;
-  /** Same generation sampled after the page evaluation completes. */
-  readonly navigationGenerationAfterRead: number;
-  readonly url: string;
-  readonly title: string;
-  readonly loading: boolean;
-  readonly visibleText: string;
-  readonly documentKind?: "page" | "pdf";
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly interactiveElements: PreviewAutomationSnapshot["interactiveElements"];
-  /** Stable page-shell landmarks used only to bracket image/DOM consistency. */
-  readonly structuralElements?: ReadonlyArray<{
-    readonly tag: string;
-    readonly role: string | null;
-    readonly selector: string;
-  }>;
-}
-
-interface NavigationAttempt {
-  readonly sequence: number;
-  readonly url: string;
-  readonly webContentsId: number | null;
-  readonly mainFrameStarted: boolean;
-  readonly mainFrameCommitted: boolean;
-}
-
-type StageSnapshotSurface = <A, E, R>(
-  capture: Effect.Effect<A, E, R>,
-) => Effect.Effect<
-  A,
-  E | PreviewOperationError | PreviewTabNotFoundError | PreviewWebContentsNotFoundError,
-  R
->;
-
-function describeNavigationLoadFailure(cause: unknown): {
-  readonly code: number;
-  readonly description: string;
-} {
-  const parts: string[] = [];
-  let current: unknown = cause;
-  for (let depth = 0; depth < 5 && current !== null && current !== undefined; depth += 1) {
-    parts.push(current instanceof Error ? current.message : String(current));
-    current =
-      typeof current === "object" && current !== null && "cause" in current
-        ? (current as { readonly cause: unknown }).cause
-        : null;
-  }
-  const detail = parts.join(" ");
-  const parsedCode = Number(detail.match(/\((-?\d+)\)/)?.[1]);
-  return {
-    code: Number.isFinite(parsedCode) ? parsedCode : -2,
-    description: detail.match(/\bERR_[A-Z0-9_]+\b/)?.[0] ?? "ERR_FAILED",
-  };
-}
-
-/**
- * OAuth authorization codes are one-time values. When an auth child crosses
- * back from the provider to its callback, prepare a fresh compiled-script
- * cache before that first callback request instead of trying to repair a
- * blank page by reloading an already-consumed code.
- */
-export function isPopupOauthCallbackNavigation(currentUrl: string, nextUrl: string): boolean {
-  try {
-    const current = new URL(currentUrl);
-    const next = new URL(nextUrl);
-    return (
-      current.protocol === "https:" &&
-      next.protocol === "https:" &&
-      current.origin !== next.origin &&
-      next.searchParams.has("code") &&
-      next.searchParams.has("state")
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** A path segment that starts a sign-in, such as `/auth/google` or `/login`. */
-const SIGN_IN_PATH_SEGMENT =
-  /^(oauth2?|openid(-connect)?|authorize|authenticate|auth|login|signin|sign-in|sso|saml2?)([._-].*)?$/i;
-
-/** HTML's boolean window feature: bare or "yes"/"true"/non-zero means on. */
-const windowFeatureIsOn = (value: string | undefined): boolean => {
-  if (value === undefined || value === "" || value === "yes" || value === "true") return true;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed !== 0;
+export {
+  BLANK_POPUP_REVEAL_MS,
+  CODE_CREDENTIAL_INPUT_TYPES,
+  GUEST_CLICK_SURFACE_SETTLE_MS,
+  USERNAME_CREDENTIAL_INPUT_TYPES,
+  blankPopupDestination,
+  describeScreenshotFailure,
+  guestWindowOpenTarget,
+  interpolateDragMoves,
+  isPopupOauthCallbackNavigation,
+  redactFilledSecrets,
+  splitFrameLocator,
+  type AutomationInputOptions,
+  type PreviewNavStatus,
+  type PreviewTabState,
 };
 
-/**
- * Decides whether a guest's window-open request becomes a real child window or
- * a sibling preview tab. A child keeps the WindowProxy that sign-in SDKs
- * message and close, but it floats outside the preview panel, so the user
- * watches a stale page while the agent works somewhere else. Everything a
- * browser would show as a tab therefore becomes a tab:
- *
- * - `noopener`/`noreferrer` hand the page `null`; there is no handle to keep.
- * - A click on a `target="_blank"` link (the preload reports its URL).
- * - A featureless scripted open of a same-origin page, the way single-page
- *   apps open a record "in a new tab", unless its path starts a sign-in.
- *
- * Sized or named windows, POST bodies, `new-window` dispositions, and
- * featureless opens of another origin (an OAuth provider) stay real children.
- *
- * A featureless open of a blank page is a `blank-handoff`: the page keeps the
- * handle to fill in later, usually `window.open()` and then setting its
- * location once a signed link arrives. It gets a real but hidden window, and
- * the address it is sent to decides the rest (see `blankPopupDestination`).
- */
-export function guestWindowOpenTarget(request: {
-  readonly url: string;
-  readonly openerUrl: string;
-  readonly disposition: string;
-  readonly features: string;
-  readonly frameName: string;
-  readonly hasPostBody: boolean;
-  readonly requestedDirectTab: boolean;
-}): "child-window" | "preview-tab" | "blank-handoff" {
-  // The renderer's asynchronous tab path cannot replay a POST body.
-  if (request.hasPostBody) return "child-window";
-  const features = request.features
-    .split(",")
-    .map((entry) => {
-      const [name = "", value] = entry.split("=", 2);
-      return { name: name.trim().toLowerCase(), value: value?.trim().toLowerCase() };
-    })
-    .filter((feature) => feature.name.length > 0);
-  const dropsOpener = features.some(
-    (feature) =>
-      (feature.name === "noopener" || feature.name === "noreferrer") &&
-      windowFeatureIsOn(feature.value),
-  );
-  if (dropsOpener || request.requestedDirectTab) return "preview-tab";
-  const frameName = request.frameName.trim().toLowerCase();
-  const popupFeatures = features.filter(
-    (feature) => feature.name !== "noopener" && feature.name !== "noreferrer",
-  );
-  if (
-    popupFeatures.length > 0 ||
-    (frameName.length > 0 && frameName !== "_blank") ||
-    request.disposition === "new-window"
-  ) {
-    return "child-window";
-  }
-  const url = request.url.trim();
-  if (url === "" || url === "about:blank") return "blank-handoff";
-  if (request.disposition !== "foreground-tab") return "preview-tab";
-  try {
-    const opener = new URL(request.openerUrl);
-    const next = new URL(request.url);
-    const samePageOrigin =
-      (next.protocol === "https:" || next.protocol === "http:") && next.origin === opener.origin;
-    const startsSignIn = next.pathname
-      .split("/")
-      .some((segment) => SIGN_IN_PATH_SEGMENT.test(segment));
-    return samePageOrigin && !startsSignIn ? "preview-tab" : "child-window";
-  } catch {
-    return "child-window";
-  }
-}
-
-/** How long a hidden blank window may wait for an address before it is shown as it is. */
-export const BLANK_POPUP_REVEAL_MS = 8_000;
-
-/**
- * Where a hidden blank window goes once its page sends it somewhere. A web
- * page becomes a preview tab, so it stays in the panel instead of floating
- * over the app. A sign-in page, or anything that is not a web address, is
- * revealed as a real window: sign-in SDKs message and close it through the
- * handle the page kept.
- */
-export function blankPopupDestination(url: string): "preview-tab" | "window" {
-  try {
-    const next = new URL(url);
-    if (next.protocol !== "https:" && next.protocol !== "http:") return "window";
-    const startsSignIn = next.pathname
-      .split("/")
-      .some((segment) => SIGN_IN_PATH_SEGMENT.test(segment));
-    const oauthRequest =
-      next.searchParams.has("redirect_uri") ||
-      next.searchParams.has("response_type") ||
-      next.searchParams.has("client_id");
-    return startsSignIn || oauthRequest ? "window" : "preview-tab";
-  } catch {
-    return "window";
-  }
-}
-
-/**
- * A screenshot and its semantic metadata are one observation. If the live
- * guest changes while Chromium is producing the image, pairing the old pixels
- * with the new DOM is worse than returning no image at all: authentication
- * shells can otherwise look authoritative after the signed-in page has won.
- */
-function isSameAutomationSnapshotPage(
-  before: AutomationSnapshotPage,
-  after: AutomationSnapshotPage,
-): boolean {
-  if (before.loading || after.loading) return false;
-  if (
-    before.navigationGeneration !== before.navigationGenerationAfterRead ||
-    after.navigationGeneration !== after.navigationGenerationAfterRead ||
-    before.navigationGeneration !== after.navigationGeneration ||
-    before.url !== after.url ||
-    before.title !== after.title ||
-    before.visibleText !== after.visibleText ||
-    before.documentKind !== after.documentKind ||
-    before.viewportWidth !== after.viewportWidth ||
-    before.viewportHeight !== after.viewportHeight
-  ) {
-    return false;
-  }
-  const normalizeSelector = (selector: string) =>
-    // Feed rows are frequently inserted while a frame is captured. The shell
-    // is still the same when only an nth-of-type index shifts.
-    selector.replace(/:nth-of-type\(\d+\)/g, ":nth-of-type(*)");
-  const semanticSignature = (page: AutomationSnapshotPage) => ({
-    interactive: page.interactiveElements
-      .map(({ tag, role, name, selector, x, y, width, height }) =>
-        JSON.stringify({
-          tag,
-          role,
-          name,
-          selector: normalizeSelector(selector),
-          x,
-          y,
-          width,
-          height,
-        }),
-      )
-      .sort(),
-    structural: (page.structuralElements ?? [])
-      .map(({ tag, role, selector }) =>
-        JSON.stringify({ tag, role, selector: normalizeSelector(selector) }),
-      )
-      .sort(),
-  });
-  return JSON.stringify(semanticSignature(before)) === JSON.stringify(semanticSignature(after));
-}
-
-const FILLED_SECRET_MASK = "••••••••";
-
-/**
- * Masks every saved password filled into a tab wherever it appears in a value
- * read back from that tab: raw, JSON-escaped, or percent/form-encoded (a GET
- * login URL). Strings, array items, and object keys and values are rewritten;
- * everything else is returned as is.
- */
-export function redactFilledSecrets<A>(value: A, secrets: ReadonlySet<string> | undefined): A {
-  if (secrets === undefined || secrets.size === 0) return value;
-  const forms = new Set<string>();
-  for (const secret of secrets) {
-    const encoded = encodeURIComponent(secret);
-    for (const form of [
-      secret,
-      JSON.stringify(secret).slice(1, -1),
-      encoded,
-      encoded.replaceAll("%20", "+"),
-    ]) {
-      if (form.length > 0) forms.add(form);
-    }
-  }
-  const ordered = [...forms].toSorted((left, right) => right.length - left.length);
-  const redactString = (text: string) =>
-    ordered.reduce((current, form) => current.replaceAll(form, FILLED_SECRET_MASK), text);
-  const redact = (current: unknown): unknown => {
-    if (typeof current === "string") return redactString(current);
-    if (Array.isArray(current)) return current.map(redact);
-    if (current !== null && typeof current === "object") {
-      return Object.fromEntries(
-        Object.entries(current).map(([key, entry]) => [redactString(key), redact(entry)]),
-      );
-    }
-    return current;
-  };
-  return redact(value) as A;
-}
-
-const DEFAULT_ZOOM_FACTOR = 1.0;
-const ZOOM_EPSILON = 0.001;
-const MAX_EVALUATION_BYTES = 64_000;
-const MAX_VISIBLE_TEXT_LENGTH = 20_000;
-const MAX_INTERACTIVE_ELEMENTS = 200;
-/** Bounds a country or timezone list, which run to hundreds of options. */
-const MAX_SELECT_OPTIONS = 200;
-const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1024;
-const AUTOMATION_SNAPSHOT_JPEG_QUALITY = 78;
-const RECORDING_FRAME_INTERVAL_MS = Math.ceil(1_000 / 12);
-const RECORDING_JPEG_QUALITY = 80;
-const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
-const PICTURE_IN_PICTURE_INITIAL_HEIGHT = 320;
-const PICTURE_IN_PICTURE_MIN_WIDTH = 240;
-const PICTURE_IN_PICTURE_MIN_HEIGHT = 160;
-const PICTURE_IN_PICTURE_ASPECT_RATIO_EPSILON = 0.002;
-const DIAGNOSTIC_BUFFER_LIMIT = 200;
-const MAX_ARTIFACT_SITE_SLUG_LENGTH = 80;
-/** Caller-side deadline for focus-taking input; the wait for the user must end before it. */
-export interface AutomationInputOptions {
-  readonly expiresAt?: number | undefined;
-  readonly remoteUserInput?: true | undefined;
-}
-/** Re-check cadence while deferring. */
-const USER_INPUT_DEFERRAL_POLL_MS = 200;
-const APP_FOCUS_MARKER_ATTRIBUTE = "data-t3-last-user-focus";
-
-/**
- * How long after a dispatched agent action its guest input still counts as the
- * agent's. Covers the whole event burst of one action — a click's three mouse
- * events, a drag's interpolated moves — plus the guest's dispatch latency.
- */
-const AGENT_INPUT_WINDOW_MS = 1_500;
-/** How long a picker a page opened for the agent stays fillable without a locator. */
-const HELD_FILE_CHOOSER_TTL_MS = 5 * 60_000;
-
-/**
- * How long after the user clicks into a guest a `visible-surface` release is
- * treated as the click's own echo. Focusing the `<webview>` blurs the host
- * document, and the renderer briefly reports the panel as not presented
- * (release, release, re-acquire within a few ms). Taking the keyboard back on
- * that release sent the first typed character to the composer.
- */
-export const GUEST_CLICK_SURFACE_SETTLE_MS = 1_000;
-
-/**
- * Keep the whole browser fleet foreground-equivalent while preview MCP is in
- * use. The lease is renewed by every request and expires only after a full
- * minute without another preview request.
- */
-const AUTOMATION_FOREGROUND_IDLE_MS = 60_000;
-const AUTOMATION_FOREGROUND_LEASE_ID = "automation:foreground";
-const passkeyLeaseId = (webContentsId: number) => `passkeys:${webContentsId}`;
-
-/** Playwright's frameLocator form, `iframe#pay >> internal:control=enter-frame >> #pin`, split per frame. */
-export const splitFrameLocator = (locator: string): string[] =>
-  locator.split(/\s*>>\s*(?:internal:)?control=enter-frame\s*>>\s*/);
-
-/** Input types a PIN or code may fill: sites show those in plain view too. */
-export const CODE_CREDENTIAL_INPUT_TYPES = ["password", "text", "tel", "number", "search"] as const;
-/** Where a protected username may go: the boxes sites ask for an account name in. */
-export const USERNAME_CREDENTIAL_INPUT_TYPES = ["text", "email"] as const;
-
-/** What a typing target must be: anything editable, or a field a credential kind may fill. */
-type EditTargetRule = "any" | PreviewCredentialKind;
-
-/**
- * Between announcing a click point and clicking it. Clients glide the cursor
- * there over at most `AGENT_CURSOR_GLIDE_MAX_MS` (180 ms, client-runtime
- * `preview/agentCursorMotion`), so this plus the click lead has to outlast
- * that or the page reacts before the cursor arrives.
- */
-const AGENT_CURSOR_MOVE_MS = 160;
-const AGENT_CURSOR_CLICK_LEAD_MS = 40;
-/** Per-step pause during a drag stroke so per-frame sampling captures the path. */
-const AGENT_DRAG_STEP_MS = 16;
-/** Interpolated moves inserted between consecutive drag path vertices by default. */
-const AGENT_DRAG_DEFAULT_STEPS = 8;
-
-/** CDP `button` change code carried on expectAgentInput pointer signals. */
-const DRAG_BUTTON_CODE: Record<"left" | "middle" | "right", number> = {
-  left: 0,
-  middle: 1,
-  right: 2,
-};
-
-/** CDP `buttons` bitmask so held moves read as a drag rather than a hover. */
-const DRAG_BUTTON_MASK: Record<"left" | "middle" | "right", number> = {
-  left: 1,
-  right: 2,
-  middle: 4,
-};
-
-/**
- * Expand ordered path vertices into the sequence of move targets that follow
- * the initial press point. Between each pair of consecutive vertices it inserts
- * `steps` evenly spaced points, the last of which lands exactly on the next
- * vertex, so a canvas that samples pointermove per frame receives a continuous
- * stroke rather than a single jump.
- */
-export const interpolateDragMoves = (
-  points: ReadonlyArray<{ readonly x: number; readonly y: number }>,
-  steps: number,
-): Array<{ x: number; y: number }> => {
-  const stepCount = Math.max(1, Math.trunc(steps));
-  const moves: Array<{ x: number; y: number }> = [];
-  for (let index = 1; index < points.length; index += 1) {
-    const start = points[index - 1]!;
-    const end = points[index]!;
-    for (let step = 1; step <= stepCount; step += 1) {
-      const t = step / stepCount;
-      moves.push({
-        x: start.x + (end.x - start.x) * t,
-        y: start.y + (end.y - start.y) * t,
-      });
-    }
-  }
-  return moves;
-};
-const AUTOMATION_SNAPSHOT_RETRY_MS = 50;
-const AUTOMATION_SNAPSHOT_RETRIES = 2;
-const AUTOMATION_SNAPSHOT_COMMAND_TIMEOUT_MS = 1_000;
-const AUTOMATION_SNAPSHOT_STAGE_TIMEOUT = "1 second";
-const AUTOMATION_SNAPSHOT_PRESENTATION_TIMEOUT = "1 second";
-const AUTOMATION_SNAPSHOT_SCREENCAST_TIMEOUT = "2 seconds";
 const previewActivityLeasesCurrent = Metric.gauge("t3_preview_activity_leases_current", {
   description: "Current desktop preview activity leases grouped by consumer type.",
 });
