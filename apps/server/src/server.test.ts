@@ -2232,7 +2232,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  for (const desktopOrigin of ["t3code://app", "t3code-dev://app"]) {
+  for (const desktopOrigin of ["sollacode://app", "t3code://app", "t3code-dev://app"]) {
     it.effect(`allows credentialed preflights from ${desktopOrigin} in development`, () =>
       Effect.gen(function* () {
         yield* buildAppUnderTest({
@@ -5934,6 +5934,127 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       );
       assert.equal(again.relativeUrl, relativeUrl);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("serves resized thumbnails with revisioned caching for thread-file raster images", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const outside = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-thread-file-thumb-",
+      });
+      const imagePath = path.join(outside, "capture.png");
+      const original = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+      const thumbnail = new Uint8Array([255, 216, 255, 224, 9, 8]);
+      yield* fileSystem.writeFile(imagePath, original);
+      const activityId = EventId.make("activity-thread-file-thumb");
+      const requested: Array<readonly [string, number | undefined]> = [];
+
+      yield* buildAppUnderTest({
+        layers: {
+          imageThumbnails: {
+            thumbnail: (source, maxPx) =>
+              Effect.sync(() => {
+                requested.push([source, maxPx]);
+                return thumbnail;
+              }),
+            favicon: () => Effect.succeed(null),
+          },
+          projectionSnapshotQuery: {
+            getThreadShellById: (threadId) =>
+              Effect.succeed(
+                threadId === defaultThreadId
+                  ? Option.some(makeDefaultOrchestrationThreadShell({ id: defaultThreadId }))
+                  : Option.none(),
+              ),
+            getThreadAssetSource: (threadId, source) =>
+              Effect.succeed({
+                activity:
+                  threadId === defaultThreadId && source.activityId === activityId
+                    ? {
+                        id: activityId,
+                        kind: "tool.completed",
+                        tone: "tool",
+                        summary: "Saved capture",
+                        payload: { itemType: "file_read", input: { file_path: imagePath } },
+                        turnId: null,
+                        createdAt: "2026-11-01T00:00:00.000Z",
+                      }
+                    : null,
+                message: null,
+              }),
+          },
+        },
+      });
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const { relativeUrl } = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.assetsCreateUrl]({
+            resource: {
+              _tag: "thread-file",
+              threadId: defaultThreadId,
+              path: imagePath,
+              sourceActivityId: activityId,
+            },
+          }),
+        ),
+      );
+      const thumbUrl = new URL(relativeUrl, "http://localhost");
+      thumbUrl.searchParams.set("solla_revision", "msg-1");
+      thumbUrl.searchParams.set("thumbnail", "1");
+
+      const small = yield* HttpClient.get(`${thumbUrl.pathname}${thumbUrl.search}`);
+      assert.equal(small.status, 200);
+      assert.equal(small.headers["content-type"], "image/jpeg");
+      assert.equal(small.headers["cache-control"], "private, max-age=3600, immutable");
+      assert.deepEqual(new Uint8Array(yield* small.arrayBuffer), thumbnail);
+      assert.deepEqual(requested, [[yield* fileSystem.realPath(imagePath), 320]]);
+
+      const notModified = yield* HttpClient.get(`${thumbUrl.pathname}${thumbUrl.search}`, {
+        headers: { "if-none-match": small.headers["etag"] ?? "" },
+      });
+      assert.equal(notModified.status, 304);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "honours HTTP byte ranges on static /assets/*.mp4 files for iOS Safari AVFoundation",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const staticDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-static-range-",
+        });
+        const assetsDir = path.join(staticDir, "assets");
+        yield* fileSystem.makeDirectory(assetsDir, { recursive: true });
+        const mp4Bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]);
+        yield* fileSystem.writeFile(path.join(assetsDir, "orion-test.mp4"), mp4Bytes);
+
+        yield* buildAppUnderTest({
+          config: { staticDir },
+        });
+
+        const probe = yield* HttpClient.get("/assets/orion-test.mp4", {
+          headers: { range: "bytes=0-1" },
+        });
+        assert.equal(probe.status, 206);
+        assert.equal(probe.headers["accept-ranges"], "bytes");
+        assert.equal(probe.headers["content-range"], `bytes 0-1/${mp4Bytes.byteLength}`);
+        assert.equal(probe.headers["content-type"], "video/mp4");
+        assert.deepEqual(new Uint8Array(yield* probe.arrayBuffer), mp4Bytes.subarray(0, 2));
+
+        const full = yield* HttpClient.get("/assets/orion-test.mp4");
+        assert.equal(full.status, 200);
+        assert.equal(full.headers["accept-ranges"], "bytes");
+        assert.deepEqual(new Uint8Array(yield* full.arrayBuffer), mp4Bytes);
+
+        const badRange = yield* HttpClient.get("/assets/orion-test.mp4", {
+          headers: { range: "bytes=999-1000" },
+        });
+        assert.equal(badRange.status, 416);
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect("serves a project favicon cacheably, as its small copy when there is one", () =>

@@ -117,6 +117,20 @@ describe("iOS web page lifecycle diagnostics", () => {
     ]);
   });
 
+  it("ignores benign Safari ResizeObserver loop errors while recording real script errors", () => {
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    );
+    dispose();
+
+    dispose = installWebPageLifecycle(window, "0.1.1012");
+    const report = decodeReport(String(fetchReport.mock.calls[1]?.[1]?.body));
+    expect(report.previous?.events.map((event) => event.kind)).toEqual(["visible"]);
+  });
+
   it("reports browser and script traversals when the page leaves and returns from cache", () => {
     const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 4 } });
     vi.stubGlobal("navigation", navigation);

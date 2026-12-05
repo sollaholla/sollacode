@@ -209,6 +209,7 @@ function PreloadImage({ item, itemKey, onUnavailable }: ItemProps) {
         src={viewerImageSources(item.src).src}
         alt=""
         aria-hidden
+        decoding="async"
         className="hidden"
         onError={() => onUnavailable(itemKey)}
       />
@@ -231,6 +232,7 @@ function PreloadAssetImage({
       src={viewerImageSources(src).src}
       alt=""
       aria-hidden
+      decoding="async"
       className="hidden"
       onError={() => fail(src)}
     />
@@ -375,8 +377,15 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       <SparklesIcon className="size-4" />
     </Button>
   ) : null;
+  // On full-screen mobile, preload only the next neighbour rather than both
+  // directions simultaneously so iOS WebKit doesn't decode three screen-sized
+  // backing bitmaps in parallel on dialog open.
   const neighbours =
-    count > 1 ? [visible[(index + 1) % count], visible[(index - 1 + count) % count]] : [];
+    count > 1
+      ? fullScreenMobile
+        ? [visible[(index + 1) % count]]
+        : [visible[(index + 1) % count], visible[(index - 1 + count) % count]]
+      : [];
   const preloads = (
     <>
       {neighbours.map((neighbour) =>

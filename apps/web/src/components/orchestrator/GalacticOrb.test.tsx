@@ -37,6 +37,23 @@ it("keeps the same clip and speed through every change of voice state", async ()
     await render("idle", false);
     expect(container.querySelector("video")).toBe(clip);
     expect(pause).toHaveBeenCalledTimes(1);
+
+    await render("user", true);
+    expect(play).toHaveBeenCalledTimes(2);
+    let visibility: DocumentVisibilityState = "hidden";
+    const visSpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(pause).toHaveBeenCalledTimes(2);
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(play).toHaveBeenCalledTimes(3);
+    visSpy.mockRestore();
   } finally {
     await act(async () => root.unmount());
   }

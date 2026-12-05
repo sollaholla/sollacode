@@ -28,9 +28,11 @@ import {
   resolveDevRedirectUrl,
   wantsAssetThumbnail,
 } from "./http.ts";
-import { isSecureHttpRequest } from "./auth/http.ts";
+import { createAuthFailureRateLimiter, isSecureHttpRequest } from "./auth/http.ts";
 import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "./fileView.ts";
-import { enforceMutatingRouteSecurity } from "./httpSecurity.ts";
+import { enforceMutatingRouteSecurity, isLoopbackRemoteAddress } from "./httpSecurity.ts";
+import { boundedRpcJsonLayer } from "./ws.ts";
+import { RpcSerialization } from "effect/unstable/rpc";
 
 describe("direct file previews", () => {
   it.effect("refuses executables and limits text even when the file grew after stat", () =>
@@ -515,10 +517,18 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
         const desktopOrigin = HttpServerRequest.fromWeb(
           new Request("http://127.0.0.1:13773/api/orchestrator/realtime-token", {
             method: "POST",
-            headers: { origin: "t3code://app" },
+            headers: { origin: "sollacode://app" },
           }),
         );
         yield* enforceMutatingRouteSecurity(desktopOrigin, cookieSession);
+
+        const legacyDesktopOrigin = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1:13773/api/orchestrator/realtime-token", {
+            method: "POST",
+            headers: { origin: "t3code://app" },
+          }),
+        );
+        yield* enforceMutatingRouteSecurity(legacyDesktopOrigin, cookieSession);
 
         const bearerJson = HttpServerRequest.fromWeb(
           new Request("http://127.0.0.1:13773/api/spark/threads/t1/messages", {
@@ -531,5 +541,67 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
           requireJsonContentType: true,
         });
       }),
+  );
+
+  it("sandboxes non-artifact workspace HTML assets without allow-same-origin", () => {
+    const htmlUrl = new URL("https://host.example/api/assets/payload.sig/preview/index.html");
+    const headers = assetResponseHeaders({
+      url: htmlUrl,
+      path: "/workspace/preview/index.html",
+    });
+    expect(headers["Content-Security-Policy"]).toContain("sandbox allow-scripts");
+    expect(headers["Content-Security-Policy"]).not.toContain("allow-same-origin");
+    expect(headers["Content-Security-Policy"]).toContain("connect-src 'none'");
+    expect(headers["Content-Security-Policy"]).toContain(
+      "script-src https://host.example/api/assets/payload.sig/ 'unsafe-inline'",
+    );
+    expect(headers["Cache-Control"]).toBe(MUTABLE_ASSET_CACHE_CONTROL);
+    expect(headers["Referrer-Policy"]).toBe("no-referrer");
+  });
+
+  it("accepts sollacode://app and ignores forged forwarded headers from untrusted peers", () => {
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "sollacode://app",
+        secFetchSiteHeader: undefined,
+        requestUrl: new URL("http://127.0.0.1:13773/ws"),
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedCookieWebSocketOrigin({
+        originHeader: "https://evil.example",
+        secFetchSiteHeader: "same-site",
+        requestUrl: new URL("http://127.0.0.1:13773/ws"),
+        forwardedHost: "evil.example",
+        forwardedProto: "https",
+        trustForwardedHeaders: false,
+      }),
+    ).toBe(false);
+    expect(isLoopbackRemoteAddress("127.0.0.1")).toBe(true);
+    expect(isLoopbackRemoteAddress("::1")).toBe(true);
+    expect(isLoopbackRemoteAddress("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackRemoteAddress("198.51.100.7")).toBe(false);
+  });
+
+  it("throttles only repeated auth failures per peer and recovers after the window", () => {
+    const limiter = createAuthFailureRateLimiter({ windowMs: 10_000, maxFailures: 3 });
+    expect(limiter.retryAfterSeconds("198.51.100.9", 1_000)).toBeNull();
+    limiter.recordFailure("198.51.100.9", 1_000);
+    limiter.recordFailure("198.51.100.9", 2_000);
+    expect(limiter.retryAfterSeconds("198.51.100.9", 2_500)).toBeNull();
+    limiter.recordFailure("198.51.100.9", 3_000);
+    expect(limiter.retryAfterSeconds("198.51.100.9", 3_500)).toBe(8);
+    expect(limiter.retryAfterSeconds("198.51.100.10", 3_500)).toBeNull();
+    expect(limiter.retryAfterSeconds("198.51.100.9", 11_001)).toBeNull();
+  });
+
+  it.effect("rejects WebSocket RPC JSON frames exceeding 32 MiB before parsing", () =>
+    Effect.gen(function* () {
+      const serialization = yield* RpcSerialization.RpcSerialization;
+      const parser = serialization.makeUnsafe();
+      expect(parser.decode('{"ok":true}')).toEqual([{ ok: true }]);
+      const oversized = new Uint8Array(32 * 1024 * 1024 + 1);
+      expect(() => parser.decode(oversized)).toThrow(/exceeded/);
+    }).pipe(Effect.provide(boundedRpcJsonLayer)),
   );
 });

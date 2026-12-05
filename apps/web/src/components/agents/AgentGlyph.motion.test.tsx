@@ -216,3 +216,37 @@ it("plays the moving galaxy clip for working and speaking moods while visible an
     container.remove();
   }
 });
+
+it("avoids mounting <video> decoders on iOS WebKit so tiny avatars stay on WebP stills", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const originalUa = navigator.userAgent;
+  Object.defineProperty(navigator, "userAgent", {
+    configurable: true,
+    value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15",
+  });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  document.body.append(container);
+  try {
+    await act(async () => {
+      root.render(<AgentGlyph agentId="agent-0" online live mood="working" />);
+    });
+    expect(container.querySelector("video")).toBeNull();
+    expect(container.querySelectorAll("img")).toHaveLength(3);
+  } finally {
+    await act(async () => root.unmount());
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: originalUa,
+    });
+    container.remove();
+  }
+});

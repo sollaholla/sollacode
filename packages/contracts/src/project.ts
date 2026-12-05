@@ -345,10 +345,12 @@ export class ProjectReadFileError extends Schema.TaggedErrorClass<ProjectReadFil
   }
 }
 
+export const PROJECT_WRITE_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
-  contents: Schema.String,
+  contents: Schema.String.check(Schema.isMaxLength(PROJECT_WRITE_FILE_MAX_BYTES)),
   expectedMtimeMs: Schema.optional(Schema.Number),
   createOnly: Schema.optional(Schema.Boolean),
 });

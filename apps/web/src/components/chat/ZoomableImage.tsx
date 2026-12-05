@@ -79,6 +79,7 @@ function useProgressiveSrc(props: {
     loader.src = src;
     return () => {
       current = false;
+      loader.src = "";
     };
   }, [originalSrc, showingPlaceholder, src]);
   const [originalFailed, setOriginalFailed] = useState(false);
@@ -97,6 +98,7 @@ function useProgressiveSrc(props: {
     loader.src = originalSrc;
     return () => {
       current = false;
+      loader.src = "";
     };
   }, [originalSrc, originalWanted, src]);
   return { shown, originalFailed };

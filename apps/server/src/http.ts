@@ -138,43 +138,71 @@ export function assetCacheControlForUrl(url: URL): string {
 }
 
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-export function artifactResponseHeaders(url: URL): Record<string, string> {
+const SANDBOXED_ASSET_PERMISSIONS_POLICY =
+  "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=()";
+
+function sandboxedHtmlAssetContentSecurityPolicy(url: URL): string {
   const suffix = url.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);
-  const token = suffix.slice(0, suffix.indexOf("/"));
+  const separatorIndex = suffix.indexOf("/");
+  const token = separatorIndex >= 0 ? suffix.slice(0, separatorIndex) : "";
   // A sandbox without allow-same-origin has an opaque origin, so `self` is not
   // a reliable source for sibling scripts and styles. Authorize only this
-  // signed revision capability instead; relative bundle files still load,
-  // while arbitrary same-origin app/API resources remain unreachable.
-  const revisionSource = /^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/u.test(token)
+  // signed capability prefix instead; relative files still load, while
+  // arbitrary same-origin app/API resources remain unreachable.
+  const capabilitySource = /^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/u.test(token)
     ? `${url.origin}${ASSET_ROUTE_PREFIX}/${token}/`
     : "'none'";
-  const contentSecurityPolicy = [
+  return [
     "default-src 'none'",
     "base-uri 'none'",
     "connect-src 'none'",
-    `font-src ${revisionSource} data:`,
+    `font-src ${capabilitySource} data:`,
     "form-action 'none'",
     "frame-src 'none'",
-    `img-src ${revisionSource} data: blob:`,
+    `img-src ${capabilitySource} data: blob:`,
     "manifest-src 'none'",
-    // Video and audio play from the revision's own files, and from clips a
+    // Video and audio play from the bundle's own files, and from clips a
     // page builds in memory (blob:) or inlines (data:).
-    `media-src ${revisionSource} data: blob:`,
+    `media-src ${capabilitySource} data: blob:`,
     "object-src 'none'",
-    `script-src ${revisionSource} 'unsafe-inline'`,
-    `style-src ${revisionSource} 'unsafe-inline'`,
+    `script-src ${capabilitySource} 'unsafe-inline'`,
+    `style-src ${capabilitySource} 'unsafe-inline'`,
     "worker-src 'none'",
     "sandbox allow-scripts",
   ].join("; ");
+}
+
+export function artifactResponseHeaders(url: URL): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "private, max-age=3600, immutable",
-    "Content-Security-Policy": contentSecurityPolicy,
-    "Permissions-Policy":
-      "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=()",
+    "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(url),
+    "Permissions-Policy": SANDBOXED_ASSET_PERMISSIONS_POLICY,
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
   };
+}
+
+/**
+ * An HTML or XHTML workspace file served from `/api/assets/` would otherwise
+ * execute arbitrary JavaScript same-origin with Solla Code (allowing session
+ * cookie theft and `/ws` RCE). Always isolate HTML assets in an opaque-origin
+ * CSP sandbox.
+ */
+function isHtmlAsset(path: string | undefined, contentType: string | undefined): boolean {
+  if (path !== undefined) {
+    const lower = path.toLowerCase();
+    if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")) {
+      return true;
+    }
+  }
+  if (contentType !== undefined) {
+    const lower = contentType.toLowerCase();
+    if (lower.includes("text/html") || lower.includes("application/xhtml+xml")) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -274,7 +302,13 @@ export function assetResponseHeaders(input: {
     "X-Content-Type-Options": "nosniff",
     ...(isSvgAsset(input.path, input.contentType)
       ? { "Content-Security-Policy": SVG_CONTENT_SECURITY_POLICY }
-      : {}),
+      : isHtmlAsset(input.path, input.contentType)
+        ? {
+            "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(input.url),
+            "Permissions-Policy": SANDBOXED_ASSET_PERMISSIONS_POLICY,
+            "Referrer-Policy": "no-referrer",
+          }
+        : {}),
   };
 }
 
@@ -674,10 +708,13 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
         Effect.flatMap(
           Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.NonEmptyString })),
         ),
+        Effect.mapError(
+          () => new OrchestratorLiveError({ status: 400, detail: "A session id is required." }),
+        ),
       );
       yield* service.release(input.sessionId);
       return HttpServerResponse.empty({ status: 204 });
-    }),
+    }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),
 );
 
@@ -1116,19 +1153,58 @@ export const assetRouteLayer = HttpRouter.add(
       });
     }
     if (asset.kind === "file" && asset.fileViewer) {
-      const info = yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fileSystem) => fileSystem.stat(asset.path)),
-        Effect.orElseSucceed(() => null),
-      );
-      return info === null
-        ? HttpServerResponse.text("Not Found", { status: 404, headers: FILE_VIEW_PAGE_HEADERS })
-        : yield* fileViewFileResponse({
-            request,
-            targetPath: asset.path,
-            size: Number(info.size),
-            mode: info.mode,
-            allowCrossOrigin: true,
+      const fileSystem = yield* FileSystem.FileSystem;
+      const info = yield* fileSystem.stat(asset.path).pipe(Effect.orElseSucceed(() => null));
+      if (info === null) {
+        return HttpServerResponse.text("Not Found", {
+          status: 404,
+          headers: FILE_VIEW_PAGE_HEADERS,
+        });
+      }
+      // Honour thumbnail requests and revisioned caching for thread-file raster
+      // images instead of falling straight through to fileViewFileResponse,
+      // which otherwise served unresized multi-MB PNGs with `no-store` for
+      // mobile tiles and gallery preloads.
+      const thumbnailSize = wantsAssetThumbnail(url.value, asset)
+        ? assetThumbnailSize(url.value)
+        : null;
+      if (thumbnailSize !== null) {
+        const fileEtag = assetFileEtag(info);
+        const thumbnailEtag = assetThumbnailEtag(fileEtag, thumbnailSize);
+        if (request.headers.range === undefined) {
+          const held = heldAssetEtag(request.headers["if-none-match"], [thumbnailEtag, fileEtag]);
+          if (held !== null) {
+            return HttpServerResponse.empty({
+              status: 304,
+              headers: {
+                ...assetResponseHeaders({ url: url.value, contentType: "image/jpeg" }),
+                "Access-Control-Allow-Origin": "*",
+                etag: held,
+              },
+            });
+          }
+        }
+        const thumbnails = yield* ImageThumbnails.ImageThumbnails;
+        const thumbnail = yield* thumbnails.thumbnail(asset.path, thumbnailSize);
+        if (thumbnail !== null) {
+          return HttpServerResponse.uint8Array(thumbnail, {
+            status: 200,
+            headers: {
+              ...assetResponseHeaders({ url: url.value, contentType: "image/jpeg" }),
+              "Access-Control-Allow-Origin": "*",
+              etag: thumbnailEtag,
+            },
+            contentType: "image/jpeg",
           });
+        }
+      }
+      return yield* fileViewFileResponse({
+        request,
+        targetPath: asset.path,
+        size: Number(info.size),
+        mode: info.mode,
+        allowCrossOrigin: true,
+      });
     }
     const fileSystem = yield* FileSystem.FileSystem;
     // A client that already holds this picture asks whether it changed. Saying
@@ -1832,10 +1908,23 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     }
 
     const contentType = Mime.getType(filePath) ?? "application/octet-stream";
+    const fileSize = Number(fileInfo.size);
+    const range =
+      request.headers.range !== undefined && Number.isSafeInteger(fileSize)
+        ? resolveByteRange(request.headers.range, fileSize)
+        : null;
+    if (range === "unsatisfiable") {
+      return HttpServerResponse.text("Range Not Satisfiable", {
+        status: 416,
+        headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes */${fileSize}` },
+      });
+    }
     // The build writes a Brotli copy beside each hashed asset (see
     // apps/web/buildPerformance.ts); about 20% smaller than gzip, which
     // matters most on a phone's cellular link right after a release.
+    // Skip pre-compressed variants when servicing an HTTP Range probe.
     if (
+      range === null &&
       staticRelativePath.startsWith(`assets${path.sep}`) &&
       acceptsEncoding(request.headers["accept-encoding"], "br")
     ) {
@@ -1860,11 +1949,39 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     // back each time, a 280 KB favicon.ico included.
     const cacheControl = staticCacheControlForPath(staticRelativePath);
     const etag = cacheControl === STATIC_FILE_CACHE_CONTROL ? assetFileEtag(fileInfo) : null;
-    if (etag !== null && heldAssetEtag(request.headers["if-none-match"], [etag]) !== null) {
+    if (
+      range === null &&
+      etag !== null &&
+      heldAssetEtag(request.headers["if-none-match"], [etag]) !== null
+    ) {
       return HttpServerResponse.empty({
         status: 304,
         headers: { "Cache-Control": cacheControl, etag },
       });
+    }
+    // Honour HTTP byte ranges (`206 Partial Content`) on static media such as
+    // `/assets/*.mp4`: iOS Safari AVFoundation sends `Range: bytes=0-1` and
+    // aborts/re-downloads the full file if the server answers `200 OK`.
+    if (range !== null) {
+      return yield* HttpServerResponse.file(filePath, {
+        status: 206,
+        offset: range.offset,
+        bytesToRead: range.bytesToRead,
+        headers: {
+          "Accept-Ranges": "bytes",
+          "Content-Range": `bytes ${range.offset}-${range.offset + range.bytesToRead - 1}/${fileSize}`,
+          "Cache-Control": cacheControl,
+          "X-Content-Type-Options": "nosniff",
+          ...(etag === null ? {} : { etag }),
+        },
+      }).pipe(
+        Effect.map((response) =>
+          HttpServerResponse.setHeader(response, "content-type", contentType),
+        ),
+        Effect.orElseSucceed(() =>
+          HttpServerResponse.text("Internal Server Error", { status: 500 }),
+        ),
+      );
     }
     const data = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
     if (!data) {
@@ -1875,6 +1992,7 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       status: 200,
       contentType,
       headers: {
+        "Accept-Ranges": "bytes",
         "Cache-Control": cacheControl,
         "X-Content-Type-Options": "nosniff",
         ...(etag === null ? {} : { etag }),

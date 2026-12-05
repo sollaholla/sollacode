@@ -7,7 +7,11 @@ import type { AuthenticatedSession } from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
 
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
-export const DESKTOP_RENDERER_ORIGINS: ReadonlyArray<string> = ["t3code://app", "t3code-dev://app"];
+export const DESKTOP_RENDERER_ORIGINS: ReadonlyArray<string> = [
+  "sollacode://app",
+  "t3code://app",
+  "t3code-dev://app",
+];
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const CORS_SAFELISTED_MEDIA_TYPES = new Set([
   "text/plain",
@@ -21,6 +25,53 @@ export function isLoopbackHostname(hostname: string): boolean {
     .toLowerCase()
     .replace(/^\[|\]$/g, "");
   return LOOPBACK_HOSTNAMES.has(normalized);
+}
+
+/**
+ * Checks whether a TCP peer IP address is loopback (`127.0.0.0/8`, `::1`, or
+ * IPv4-mapped `::ffff:127.0.0.0/8`). Local reverse proxies such as Tailscale
+ * Serve and the Vite dev proxy always connect from loopback.
+ */
+export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null): boolean {
+  if (!remoteAddress) return false;
+  const normalized = remoteAddress
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (normalized === "::1" || normalized === "127.0.0.1") return true;
+  if (normalized.startsWith("127.")) return true;
+  if (normalized.startsWith("::ffff:127.")) return true;
+  return false;
+}
+
+/**
+ * Extracts the direct TCP peer IP from an `HttpServerRequest` when running
+ * behind a real socket, or `undefined` for synthetic in-memory Web Requests.
+ */
+export function getDirectRemoteAddress(
+  request: HttpServerRequest.HttpServerRequest,
+): string | undefined {
+  if (Option.isSome(request.remoteAddress) && request.remoteAddress.value.trim().length > 0) {
+    return request.remoteAddress.value.trim();
+  }
+  const source = request.source as
+    | { readonly socket?: { readonly remoteAddress?: unknown } }
+    | undefined;
+  return typeof source?.socket?.remoteAddress === "string" &&
+    source.socket.remoteAddress.trim().length > 0
+    ? source.socket.remoteAddress.trim()
+    : undefined;
+}
+
+/**
+ * `X-Forwarded-Host` and `X-Forwarded-Proto` are trusted only when the direct
+ * peer is a local loopback proxy (Tailscale Serve, Vite dev proxy, or a local
+ * reverse proxy) or when no TCP peer exists (synthetic in-memory test request).
+ * Non-loopback LAN/remote peers cannot forge forwarded headers.
+ */
+export function isTrustedForwardedProxy(request: HttpServerRequest.HttpServerRequest): boolean {
+  const remoteAddress = getDirectRemoteAddress(request);
+  return remoteAddress === undefined || isLoopbackRemoteAddress(remoteAddress);
 }
 
 export function isSafeHttpMethod(method: string): boolean {
@@ -66,6 +117,7 @@ export function isAllowedCookieBrowserOrigin(input: {
   readonly requestUrl: URL;
   readonly forwardedHost?: string | undefined;
   readonly forwardedProto?: string | undefined;
+  readonly trustForwardedHeaders?: boolean | undefined;
   readonly devUrl?: URL | undefined;
 }): boolean {
   const secFetchSite = input.secFetchSiteHeader?.trim().toLowerCase();
@@ -104,7 +156,8 @@ export function isAllowedCookieBrowserOrigin(input: {
   if (matchesTargetOrigin(input.requestUrl)) return true;
   if (input.devUrl && matchesTargetOrigin(input.devUrl)) return true;
 
-  const forwardedHost = input.forwardedHost?.split(",")[0]?.trim();
+  const forwardedHost =
+    input.trustForwardedHeaders === false ? undefined : input.forwardedHost?.split(",")[0]?.trim();
   if (forwardedHost) {
     const rawProto = input.forwardedProto?.split(",")[0]?.trim().toLowerCase();
     const proto =
@@ -162,14 +215,16 @@ export const enforceMutatingRouteSecurity = (
       const devUrl =
         options?.devUrl ?? (Option.isSome(configOption) ? configOption.value.devUrl : undefined);
       const requestUrl = resolveRequestUrl(request);
+      const trustForwardedHeaders = isTrustedForwardedProxy(request);
       if (
         requestUrl === null ||
         !isAllowedCookieBrowserOrigin({
           originHeader: request.headers.origin,
           secFetchSiteHeader: request.headers["sec-fetch-site"],
           requestUrl,
-          forwardedHost: request.headers["x-forwarded-host"],
-          forwardedProto: request.headers["x-forwarded-proto"],
+          forwardedHost: trustForwardedHeaders ? request.headers["x-forwarded-host"] : undefined,
+          forwardedProto: trustForwardedHeaders ? request.headers["x-forwarded-proto"] : undefined,
+          trustForwardedHeaders,
           devUrl,
         })
       ) {

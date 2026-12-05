@@ -38,6 +38,35 @@ const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
 
 /**
+ * iOS WebKit allocates a heavyweight CoreMedia/AVPlayer hardware H.264 decoder
+ * surface for every mounted `<video>` element and can jetsam-terminate the tab
+ * when multiple 28px agent avatars toggle working/idle. On iOS, `AgentGlyph`
+ * falls back seamlessly to its compositor-only WebP glass layers + turn motion.
+ */
+function isIosWebKit(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /\b(?:iPhone|iPad|iPod)\b/u.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+/**
+ * Releases a detached `<video>` element's media pipeline so Safari/WebKit
+ * immediately reclaims its AVPlayer decoder and IOSurface buffers.
+ */
+function releaseVideoDecoder(clip: HTMLVideoElement | null): void {
+  if (!clip) return;
+  try {
+    clip.pause();
+    clip.removeAttribute("src");
+    clip.load();
+  } catch {
+    // Minimal test DOM implementations may omit media reload hooks.
+  }
+}
+
+/**
  * Decorative identity; the adjacent agent name and presence label supply
  * accessible text. Stacked images, so at rest every move is a transform on the
  * compositor and nothing repaints. While `live`, working, or talking, the
@@ -56,7 +85,8 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
 }) {
   const { agentId, online, avatarColor } = props;
   const mood = props.mood ?? "idle";
-  const playClip = online && (props.live === true || isAgentAvatarMovingMood(mood));
+  const playClip =
+    online && !isIosWebKit() && (props.live === true || isAgentAvatarMovingMood(mood));
   const rootRef = useRef<HTMLSpanElement>(null);
   const deepRef = useRef<HTMLImageElement>(null);
   const dustRef = useRef<HTMLImageElement>(null);
@@ -154,6 +184,14 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
     };
   }, [agentId, avatarColor, playClip, online, play]);
 
+  useEffect(() => {
+    if (!playClip) return;
+    const clip = clipRef.current;
+    return () => {
+      releaseVideoDecoder(clip);
+    };
+  }, [playClip]);
+
   const image = "pointer-events-none absolute inset-0 size-full select-none object-contain";
   return (
     <span
@@ -199,7 +237,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
             muted
             loop
             playsInline
-            preload="auto"
+            preload="metadata"
             className="pointer-events-none absolute inset-0 size-full rounded-full object-cover"
           />
         ) : null}

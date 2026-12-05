@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeOs from "node:os";
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -53,6 +55,7 @@ import {
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -594,6 +597,19 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             resource: input.resource,
           });
         }
+        const config = yield* ServerConfig.ServerConfig;
+        if (
+          isHardDeniedSensitiveHostPath(canonicalFile.value, {
+            stateDir: config.stateDir,
+            baseDir: config.baseDir,
+            homeDir: NodeOs.homedir(),
+          })
+        ) {
+          return yield* new AssetThreadFileRefusedError({
+            resource: input.resource,
+            reason: "sensitive-path",
+          });
+        }
         const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile.value)).pipe(
           Effect.mapError(
             (cause) =>
@@ -722,6 +738,19 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       if (Option.isNone(canonicalFile)) {
         return yield* new AssetWorkspaceAssetNotFoundError({
           resource: input.resource,
+        });
+      }
+      const config = yield* ServerConfig.ServerConfig;
+      if (
+        isHardDeniedSensitiveHostPath(canonicalFile.value, {
+          stateDir: config.stateDir,
+          baseDir: config.baseDir,
+          homeDir: NodeOs.homedir(),
+        })
+      ) {
+        return yield* new AssetThreadFileRefusedError({
+          resource: input.resource,
+          reason: "sensitive-path",
         });
       }
       const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile.value)).pipe(
@@ -1045,6 +1074,16 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const path = yield* Path.Path;
   if (claims.kind === "thread-file-exact") {
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
+    const config = yield* ServerConfig.ServerConfig;
+    if (
+      isHardDeniedSensitiveHostPath(claims.canonicalFile, {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir: NodeOs.homedir(),
+      })
+    ) {
+      return null;
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     const info = yield* fileSystem
       .stat(claims.canonicalFile)
@@ -1080,6 +1119,16 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     if (canonicalTarget !== claims.canonicalDir && !canonicalTarget.startsWith(rootPrefix)) {
       return null;
     }
+    const config = yield* ServerConfig.ServerConfig;
+    if (
+      isHardDeniedSensitiveHostPath(canonicalTarget, {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir: NodeOs.homedir(),
+      })
+    ) {
+      return null;
+    }
     const info = yield* fileSystem.stat(canonicalTarget).pipe(Effect.orElseSucceed(() => null));
     if (info?.type === "File") {
       return { kind: "file", path: canonicalTarget, fileViewer: true } satisfies ResolvedAsset;
@@ -1097,6 +1146,16 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
   if (claims.kind === "external-image-exact") {
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
+    const config = yield* ServerConfig.ServerConfig;
+    if (
+      isHardDeniedSensitiveHostPath(claims.canonicalFile, {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir: NodeOs.homedir(),
+      })
+    ) {
+      return null;
+    }
     const extension = path.extname(claims.canonicalFile).toLowerCase();
     const validity = yield* workspaceRasterImageValidity(claims.canonicalFile, extension).pipe(
       Effect.tapError((cause) =>

@@ -582,6 +582,45 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("refuses sensitive host paths via thread-file and thread-dir-tree traversal", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const outside = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-thread-sensitive-",
+      });
+      const userdataDir = path.join(outside, ".t3", "userdata");
+      yield* fileSystem.makeDirectory(userdataDir, { recursive: true });
+      const secretFile = path.join(userdataDir, "secrets");
+      yield* fileSystem.writeFileString(secretFile, "super-secret");
+      const okFile = path.join(outside, "notes.txt");
+      yield* fileSystem.writeFileString(okFile, "hello");
+
+      const directErr = yield* issueAssetUrl({
+        resource: { _tag: "thread-file", threadId: ThreadId.make("thread-1"), path: secretFile },
+        threadNamesFile: true,
+      }).pipe(Effect.flip);
+      expect(directErr).toMatchObject({
+        _tag: "AssetThreadFileRefusedError",
+        reason: "sensitive-path",
+      });
+
+      const treeIssued = yield* issueAssetUrl({
+        resource: { _tag: "thread-file", threadId: ThreadId.make("thread-1"), path: outside },
+        threadNamesFile: true,
+      });
+      const suffix = treeIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const token = suffix.slice(0, sep);
+      const rootSegment = suffix.slice(sep + 1);
+      expect(yield* resolveAsset(token, `${rootSegment}/notes.txt`)).toMatchObject({
+        kind: "file",
+        fileViewer: true,
+      });
+      expect(yield* resolveAsset(token, `${rootSegment}/.t3/userdata/secrets`)).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("serves valid image bytes for an exact dynamic Read path under the OS temp root", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

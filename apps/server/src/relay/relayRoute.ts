@@ -26,7 +26,11 @@ import {
   failEnvironmentInternal,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
-import { enforceMutatingRouteSecurity, isAllowedCookieBrowserOrigin } from "../httpSecurity.ts";
+import {
+  enforceMutatingRouteSecurity,
+  isAllowedCookieBrowserOrigin,
+  isTrustedForwardedProxy,
+} from "../httpSecurity.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
 
 /**
@@ -511,13 +515,15 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   if (request.headers.origin !== undefined || request.headers.cookie !== undefined) {
     const configOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     const devUrl = Option.isSome(configOption) ? configOption.value.devUrl : undefined;
+    const trustForwardedHeaders = isTrustedForwardedProxy(request);
     if (
       !isAllowedCookieBrowserOrigin({
         originHeader: request.headers.origin,
         secFetchSiteHeader: request.headers["sec-fetch-site"],
         requestUrl: url,
-        forwardedHost: request.headers["x-forwarded-host"],
-        forwardedProto: request.headers["x-forwarded-proto"],
+        forwardedHost: trustForwardedHeaders ? request.headers["x-forwarded-host"] : undefined,
+        forwardedProto: trustForwardedHeaders ? request.headers["x-forwarded-proto"] : undefined,
+        trustForwardedHeaders,
         devUrl,
       })
     ) {

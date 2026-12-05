@@ -11,17 +11,18 @@ import * as NodeFSP from "node:fs/promises";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
 
-import type {
-  ProjectCreateDirectoryInput,
-  ProjectCreateDirectoryResult,
-  ProjectDeleteEntryInput,
-  ProjectDeleteEntryResult,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ProjectRenameEntryInput,
-  ProjectRenameEntryResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
+import {
+  PROJECT_WRITE_FILE_MAX_BYTES,
+  type ProjectCreateDirectoryInput,
+  type ProjectCreateDirectoryResult,
+  type ProjectDeleteEntryInput,
+  type ProjectDeleteEntryResult,
+  type ProjectReadFileInput,
+  type ProjectReadFileResult,
+  type ProjectRenameEntryInput,
+  type ProjectRenameEntryResult,
+  type ProjectWriteFileInput,
+  type ProjectWriteFileResult,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -520,6 +521,19 @@ export const make = Effect.gen(function* () {
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
+    const contentByteLength = Buffer.byteLength(input.contents, "utf8");
+    if (contentByteLength > PROJECT_WRITE_FILE_MAX_BYTES) {
+      return yield* new WorkspaceFileSystemOperationError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedPath: input.relativePath,
+        operationPath: input.relativePath,
+        operation: "write-file",
+        cause: new Error(
+          `Workspace file write exceeds maximum size of ${PROJECT_WRITE_FILE_MAX_BYTES} bytes.`,
+        ),
+      });
+    }
     const target = yield* workspacePaths.resolveRelativePathWithinRoot({
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,

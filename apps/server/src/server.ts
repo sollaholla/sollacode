@@ -247,11 +247,20 @@ const HttpServerLive = Layer.unwrap(
         Effect.promise(() => import("@effect/platform-node/NodeHttpServer")),
         Effect.promise(() => import("node:http")),
       ]);
-      return NodeHttpServer.layer(() => answerRequestsWhileStarting(NodeHttp.createServer()), {
-        host: config.host ?? "127.0.0.1",
-        port: config.port,
-        gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
-      });
+      return NodeHttpServer.layer(
+        () => {
+          const httpServer = NodeHttp.createServer();
+          // Bound slow-header attacks without cutting off long-lived SSE or
+          // WebSocket streams.
+          httpServer.headersTimeout = 30_000;
+          return answerRequestsWhileStarting(httpServer);
+        },
+        {
+          host: config.host ?? "127.0.0.1",
+          port: config.port,
+          gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
+        },
+      );
     }
   }),
 );

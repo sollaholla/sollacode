@@ -164,10 +164,13 @@ export class AssetThreadFileRefusedError extends Schema.TaggedErrorClass<AssetTh
   "AssetThreadFileRefusedError",
   {
     resource: AssetResource,
-    reason: Schema.Literals(["not-named", "not-a-file"]),
+    reason: Schema.Literals(["not-named", "not-a-file", "sensitive-path"]),
   },
 ) {
   override get message(): string {
+    if (this.reason === "sensitive-path") {
+      return "Sensitive host files cannot be opened from chat links.";
+    }
     return this.reason === "not-a-file"
       ? "Only a file can be opened from this link, not a folder."
       : "This file link couldn't be verified against the chat's messages or tool activity.";

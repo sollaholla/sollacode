@@ -4,6 +4,7 @@ import {
   type EnvironmentAuthInvalidError,
   type EnvironmentInternalError,
   type EnvironmentOperationForbiddenError,
+  type EnvironmentRateLimitedError,
   type EnvironmentRequestInvalidError,
   type EnvironmentResourceNotFoundError,
   type EnvironmentScopeRequiredError,
@@ -70,6 +71,7 @@ export class RemoteEnvironmentAuthTimeoutError extends Data.TaggedError(
 export type RemoteEnvironmentRequestError =
   | EnvironmentRequestInvalidError
   | EnvironmentAuthInvalidError
+  | EnvironmentRateLimitedError
   | EnvironmentScopeRequiredError
   | EnvironmentOperationForbiddenError
   | EnvironmentResourceNotFoundError

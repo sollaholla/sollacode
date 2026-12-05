@@ -55,15 +55,40 @@ export function GalacticOrb({
     ...style,
   } as CSSProperties;
 
-  // Only `animated` touches the clip. It changes when a session starts or ends;
-  // anything following speech would change many times a minute and show as a jump.
+  // Only `animated` (plus page visibility / reduced motion) touches the clip.
+  // It changes when a session starts or ends; anything following speech would
+  // change many times a minute and show as a jump.
   useEffect(() => {
     const clip = clipRef.current;
     if (!clip) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (animated && !reduced) void clip.play().catch(() => undefined);
-    else clip.pause();
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => {
+      const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+      if (animated && !hidden && !preference.matches) void clip.play().catch(() => undefined);
+      else clip.pause();
+    };
+    sync();
+    preference.addEventListener?.("change", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      preference.removeEventListener?.("change", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [animated]);
+
+  useEffect(() => {
+    const clip = clipRef.current;
+    return () => {
+      if (!clip) return;
+      try {
+        clip.pause();
+        clip.removeAttribute("src");
+        clip.load();
+      } catch {
+        // Minimal test DOM implementations may omit media reload hooks.
+      }
+    };
+  }, []);
 
   return (
     <div

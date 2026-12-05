@@ -113,6 +113,7 @@ import {
   HttpServerResponse,
 } from "effect/unstable/http";
 import { isAllowedCookieWebSocketOrigin } from "./http.ts";
+import { isTrustedForwardedProxy } from "./httpSecurity.ts";
 import { type Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
@@ -4502,6 +4503,35 @@ const makeWsRpcHandlers = (
     );
   });
 
+const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Bounds incoming WebSocket RPC frame size at 32 MiB before JSON parsing
+ * (comfortably covering multi-image turn attachments while preventing 100 MiB
+ * `ws` default frame allocations from causing server OOM spikes).
+ */
+export const boundedRpcJsonLayer = Layer.succeed(RpcSerialization.RpcSerialization, {
+  ...RpcSerialization.json,
+  makeUnsafe() {
+    const parser = RpcSerialization.json.makeUnsafe();
+    return {
+      encode: parser.encode,
+      decode(data) {
+        const size =
+          typeof data === "string"
+            ? data.length * 4 > WS_RPC_MAX_PAYLOAD_BYTES
+              ? Buffer.byteLength(data, "utf8")
+              : data.length
+            : data.byteLength;
+        if (size > WS_RPC_MAX_PAYLOAD_BYTES) {
+          throw new Error(`WebSocket RPC payload exceeded ${WS_RPC_MAX_PAYLOAD_BYTES} bytes.`);
+        }
+        return parser.decode(data);
+      },
+    };
+  },
+});
+
 const makeWsRpcLayer = (...args: Parameters<typeof makeWsRpcHandlers>) =>
   Layer.effectContext(makeWsRpcHandlers(...args));
 
@@ -4546,14 +4576,18 @@ export const websocketRpcRouteLayer = Layer.unwrap(
       );
       if (session.method === "browser-session-cookie") {
         const requestUrl = HttpServerRequest.toURL(request);
+        const trustForwardedHeaders = isTrustedForwardedProxy(request);
         if (
           Option.isNone(requestUrl) ||
           !isAllowedCookieWebSocketOrigin({
             originHeader: request.headers.origin,
             secFetchSiteHeader: request.headers["sec-fetch-site"],
             requestUrl: requestUrl.value,
-            forwardedHost: request.headers["x-forwarded-host"],
-            forwardedProto: request.headers["x-forwarded-proto"],
+            forwardedHost: trustForwardedHeaders ? request.headers["x-forwarded-host"] : undefined,
+            forwardedProto: trustForwardedHeaders
+              ? request.headers["x-forwarded-proto"]
+              : undefined,
+            trustForwardedHeaders,
             devUrl: serverConfig.devUrl,
           })
         ) {
@@ -4571,7 +4605,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         remoteFrameRelay,
         previewMediaBroker,
       ).pipe(
-        Layer.provideMerge(RpcSerialization.layerJson),
+        Layer.provideMerge(boundedRpcJsonLayer),
         Layer.provide(ProviderMaintenanceRunner.layer),
         Layer.provide(
           Layer.succeed(ProviderAccountSwitch.ProviderAccountSwitch, providerAccountSwitch),

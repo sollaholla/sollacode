@@ -571,5 +571,18 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(gitDelete).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
       }),
     );
+
+    it.effect("rejects writes exceeding the maximum file size ceiling", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const oversized = "a".repeat(10 * 1024 * 1024 + 1);
+        const error = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "huge.txt", contents: oversized })
+          .pipe(Effect.flip);
+        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+        expect(error.message).toContain("write-file");
+      }),
+    );
   });
 });

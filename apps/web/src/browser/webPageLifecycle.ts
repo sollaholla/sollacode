@@ -132,7 +132,15 @@ export function installWebPageLifecycle(target: Window, version: string): () => 
   const onModuleError = () => record("module-error");
   const onScriptError = (event: Event) => {
     const tagName = (event.target as Element | null)?.tagName;
-    if ("message" in event || tagName === "SCRIPT") record("script-error");
+    if ("message" in event) {
+      const message = typeof event.message === "string" ? event.message : "";
+      // Safari dispatches benign ResizeObserver loop notifications as window
+      // error events; ignore them so `script-error` reflects real runtime bugs.
+      if (message.startsWith("ResizeObserver loop")) return;
+      record("script-error");
+      return;
+    }
+    if (tagName === "SCRIPT") record("script-error");
   };
   const onRejection = () => record("unhandled-rejection");
   const onOffline = () => record("offline");
