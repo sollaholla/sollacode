@@ -1763,7 +1763,7 @@ export default function GitActionsControl({
               </span>
             </ToolbarControl>
           )}
-          <ToolbarControlSeparator className="hidden @3xl/header-actions:block" />
+          <ToolbarControlSeparator />
           <Menu
             onOpenChange={(open) => {
               if (open) {

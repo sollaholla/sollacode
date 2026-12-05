@@ -1256,8 +1256,8 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 <PauseIcon className="size-3.5" role="img" aria-label="Paused for provider usage" />
               </span>
             ) : null}
-            <span className="relative z-10 ml-auto flex min-h-6 min-w-8 shrink-0 items-center justify-end">
-              <span className="pointer-events-none inline-flex justify-end tabular-nums text-muted-foreground transition-opacity group-hover/v2-row:opacity-0">
+            <span className="group/v2-status-slot relative z-10 ml-auto flex min-h-6 min-w-8 shrink-0 items-center justify-end">
+              <span className="pointer-events-none inline-flex justify-end tabular-nums text-muted-foreground transition-opacity group-focus-within/v2-status-slot:opacity-0 group-hover/v2-row:opacity-0">
                 {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                   // Snoozed rows show when they come BACK, not when they were
                   // last touched — the return ticket is the row's whole story.
@@ -1527,7 +1527,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     buttons; without it the invisible label eats their clicks. */}
                 <span
                   className={cn(
-                    "pointer-events-none self-center justify-self-end tabular-nums text-muted-foreground transition-opacity group-focus-within/v2-status-slot:absolute group-focus-within/v2-status-slot:right-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
+                    "pointer-events-none self-center justify-self-end tabular-nums text-muted-foreground transition-opacity group-focus-within/v2-status-slot:absolute group-focus-within/v2-status-slot:right-0 group-focus-within/v2-status-slot:opacity-0 group-hover/v2-row:absolute group-hover/v2-row:right-0 group-hover/v2-row:opacity-0",
                     snoozeMenuOpen && "absolute right-0 opacity-0",
                   )}
                 >
@@ -3553,14 +3553,14 @@ export default function SidebarV2() {
                       project.environmentId !== primaryEnvironmentId ? (
                         <ServerIcon
                           aria-hidden
-                          className="size-3.5 shrink-0 text-muted-foreground/70"
+                          className="size-3.5 shrink-0 text-muted-foreground"
                         />
                       ) : null}
                       <button
                         type="button"
                         aria-label={`Project actions for ${project.displayName}`}
                         title={`Project actions for ${project.displayName}`}
-                        className="ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/55 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => {
                           void handleProjectActions(event, project);
@@ -4003,7 +4003,7 @@ export default function SidebarV2() {
               })()}
             </TooltipProvider>
             {totalThreadCount === 0 ? (
-              <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
+              <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground">
                 {projects.length === 0 ? (
                   <>
                     <span>No projects yet</span>

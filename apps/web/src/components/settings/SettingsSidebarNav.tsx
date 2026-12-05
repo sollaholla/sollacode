@@ -387,7 +387,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
               placeholder="Search settings"
               aria-label="Search settings"
               data-testid="settings-search-input"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+              className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 ? (
               <button

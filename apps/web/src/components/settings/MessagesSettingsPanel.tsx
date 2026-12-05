@@ -542,7 +542,7 @@ function ThreadPreview(props: {
             aria-hidden
             className={cn(
               "size-2 rounded-full",
-              state.tone === "live" && "bg-emerald-400 motion-safe:animate-pulse",
+              state.tone === "live" && "bg-emerald-400",
               state.tone === "warn" && "bg-[var(--gold-500)]",
               state.tone === "off" && "bg-muted-foreground/40",
             )}

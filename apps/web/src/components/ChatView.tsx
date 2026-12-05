@@ -2234,6 +2234,14 @@ function ChatViewContent(props: ChatViewContentProps) {
   const previewPanelOpen =
     visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
   const rightPanelOpen = rightPanelState.isOpen;
+  const prevShouldUsePlanSidebarSheetRef = useRef(shouldUsePlanSidebarSheet);
+  useEffect(() => {
+    const enteredSheetMode = !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
+    prevShouldUsePlanSidebarSheetRef.current = shouldUsePlanSidebarSheet;
+    if (enteredSheetMode && rightPanelOpen && activeThreadRef) {
+      useRightPanelStore.getState().close(activeThreadRef);
+    }
+  }, [activeThreadRef, rightPanelOpen, shouldUsePlanSidebarSheet]);
   const visibleRightPanelOpen = !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;

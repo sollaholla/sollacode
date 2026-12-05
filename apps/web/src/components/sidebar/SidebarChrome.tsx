@@ -56,10 +56,26 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             "[:hover,[data-pressed]]:bg-white/15 focus-visible:ring-white/90 focus-visible:ring-offset-gold-700 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!",
         )}
       />
+      <Link
+        aria-label="Solla Code home"
+        className={cn(
+          "relative z-10 ml-1.5 flex h-8 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2 md:hidden",
+          backdropVariant ? "text-white" : "text-sidebar-foreground",
+        )}
+        to="/"
+      >
+        <img
+          alt=""
+          aria-hidden
+          className="size-5 shrink-0 object-contain"
+          src="/solla-code-mark-96.png"
+        />
+        <span className="truncate text-sm font-semibold tracking-tight">Solla Code</span>
+      </Link>
       <SidebarBrand />
       <NotificationBell
         className={cn(
-          "max-md:hidden",
+          "max-md:ml-auto",
           backdropVariant &&
             "text-white/90 hover:bg-white/15 hover:text-white data-popup-open:bg-white/15 data-popup-open:text-white focus-visible:outline-white/90 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!",
         )}

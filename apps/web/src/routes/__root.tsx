@@ -41,7 +41,7 @@ import {
   selectProjectGroupingSettings,
 } from "../logicalProject";
 import { useUiStateStore } from "../uiStateStore";
-import { syncBrowserChromeTheme } from "../hooks/useTheme";
+import { syncBrowserChromeTheme, useTheme } from "../hooks/useTheme";
 import { configureClientTracing } from "../observability/clientTracing";
 import {
   isPrimaryEnvironmentRequestError,
@@ -161,6 +161,9 @@ export const Route = createRootRoute({
 });
 
 function RootRouteView() {
+  // Keep OS prefers-color-scheme and cross-tab theme listeners active across
+  // every route (including Settings pages that do not mount ChatView).
+  useTheme();
   const pathname = useLocation({ select: (location) => location.pathname });
   useRememberSettingsReturn();
   useServiceWorkerNavigation();

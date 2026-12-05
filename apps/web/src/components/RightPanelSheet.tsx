@@ -1,6 +1,7 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { RIGHT_PANEL_SHEET_CLASS_NAME } from "../rightPanelLayout";
+import { useOptionalSidebar } from "./ui/sidebar";
 import { Sheet, SheetPopup, SheetTitle } from "./ui/sheet";
 
 export function RightPanelSheet(props: {
@@ -9,6 +10,22 @@ export function RightPanelSheet(props: {
   onClose: () => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
+  const sidebar = useOptionalSidebar();
+  const openMobile = sidebar?.openMobile ?? false;
+  const prevOpenMobileRef = useRef(openMobile);
+  const onCloseRef = useRef(props.onClose);
+  onCloseRef.current = props.onClose;
+
+  // Never stack two full-screen mobile sheets: opening the navigation drawer
+  // dismisses the workspace panel sheet first.
+  useEffect(() => {
+    const openedSidebar = !prevOpenMobileRef.current && openMobile;
+    prevOpenMobileRef.current = openMobile;
+    if (openedSidebar && props.open) {
+      onCloseRef.current();
+    }
+  }, [openMobile, props.open]);
+
   return (
     <Sheet
       open={props.open}

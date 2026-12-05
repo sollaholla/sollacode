@@ -784,8 +784,13 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
               )
                 ? persistedActiveSurfaceId
                 : null;
-              const isOpen =
-                typeof validThreadState?.isOpen === "boolean"
+              const isNarrowMobileViewport =
+                typeof window !== "undefined" &&
+                typeof window.matchMedia === "function" &&
+                window.matchMedia("(max-width: 767px)").matches;
+              const isOpen = isNarrowMobileViewport
+                ? false
+                : typeof validThreadState?.isOpen === "boolean"
                   ? validThreadState.isOpen
                   : activeSurfaceId !== null;
               const persistedSecondarySurfaceId =

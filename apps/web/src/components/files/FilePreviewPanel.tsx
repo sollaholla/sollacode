@@ -2089,11 +2089,16 @@ export default function FilePreviewPanel({
           <ScrollArea
             ref={breadcrumbRef}
             hideScrollbars
-            scrollFade
+            scrollFade={breadcrumbs.length > 2}
             className="min-w-0 flex-1 rounded-none"
             data-file-breadcrumbs
           >
-            <div className="flex h-full w-max min-w-full items-center text-xs">
+            <div
+              className={cn(
+                "flex h-full min-w-0 items-center text-xs",
+                breadcrumbs.length > 2 ? "w-max min-w-full" : "w-full",
+              )}
+            >
               {breadcrumbs.length > 2 ? (
                 <div
                   className="flex shrink-0 items-center text-muted-foreground @sm/file-toolbar:hidden"
@@ -2103,18 +2108,20 @@ export default function FilePreviewPanel({
                     .join(" / ")}
                 >
                   <span>…</span>
-                  <ChevronRight className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
+                  <ChevronRight className="mx-1 size-3.5 shrink-0 text-muted-foreground" />
                 </div>
               ) : null}
               {breadcrumbs.map((crumb, index) => {
                 const collapseOnNarrow = breadcrumbs.length > 2 && index < breadcrumbs.length - 2;
                 const firstVisibleOnNarrow =
                   breadcrumbs.length > 2 && index === breadcrumbs.length - 2;
+                const allowShrink = breadcrumbs.length <= 2 && crumb.kind !== "file";
                 return (
                   <div
                     key={crumb.path || "project"}
                     className={cn(
-                      "min-w-0 shrink-0 items-center",
+                      "min-w-0 items-center",
+                      allowShrink ? "shrink" : "shrink-0",
                       collapseOnNarrow ? "hidden @sm/file-toolbar:flex" : "flex",
                     )}
                     data-current-file-crumb={crumb.kind === "file"}
@@ -2122,14 +2129,14 @@ export default function FilePreviewPanel({
                     {index > 0 ? (
                       <ChevronRight
                         className={cn(
-                          "mx-1 size-3.5 shrink-0 text-muted-foreground/60",
+                          "mx-1 size-3.5 shrink-0 text-muted-foreground",
                           firstVisibleOnNarrow && "hidden @sm/file-toolbar:inline-block",
                         )}
                       />
                     ) : null}
                     <span
                       className={cn(
-                        "max-w-40 truncate",
+                        allowShrink ? "truncate" : "max-w-40 truncate",
                         crumb.kind === "file"
                           ? "font-medium text-foreground"
                           : "text-muted-foreground",

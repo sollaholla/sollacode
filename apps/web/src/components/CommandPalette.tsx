@@ -1009,7 +1009,7 @@ function OpenCommandPaletteDialog(props: {
   const remoteProjectMarker = useCallback(
     (project: { environmentId: string }) =>
       primaryEnvironmentId !== null && project.environmentId !== primaryEnvironmentId ? (
-        <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
+        <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       ) : null,
     [primaryEnvironmentId],
   );
@@ -2681,7 +2681,7 @@ function OpenCommandPaletteDialog(props: {
             {remoteProjectContext.icon}
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-foreground text-sm">{remoteProjectContext.title}</span>
-              <span className="truncate text-muted-foreground/85 text-xs">
+              <span className="truncate text-muted-foreground text-xs">
                 {remoteProjectContext.description}
               </span>
             </span>

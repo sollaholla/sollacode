@@ -507,7 +507,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                     props.iconOnly && "size-8 justify-center px-0",
                     props.planSidebarOpen
                       ? "bg-gold-500/10 text-gold-600 dark:text-gold-400 hover:bg-gold-500/15 hover:text-gold-300"
-                      : "text-muted-foreground/70 hover:text-foreground/80",
+                      : "text-muted-foreground hover:text-foreground/90",
                   )}
                   type="button"
                   onClick={props.onTogglePlanSidebar}
@@ -607,7 +607,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         />
       ) : null}
       {props.isPreparingWorktree ? (
-        <span className="text-muted-foreground/70 text-xs">Preparing worktree...</span>
+        <span className="text-muted-foreground text-xs">Preparing worktree...</span>
       ) : null}
       <ProviderAccountSwitcher
         providers={props.providers}
@@ -3917,7 +3917,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       "min-w-0 flex-1 truncate bg-transparent py-1.5 text-left text-sm",
                       activePendingProgress?.customAnswer
                         ? "text-foreground"
-                        : "text-muted-foreground/60",
+                        : "text-muted-foreground",
                       !activePendingProgress?.activeQuestion?.multiSelect && "px-3 py-2",
                     )}
                     onPointerDown={(event) => event.preventDefault()}
@@ -4177,7 +4177,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               />
                             </button>
                           ) : (
-                            <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] text-muted-foreground/70">
+                            <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] text-muted-foreground">
                               {image.name}
                             </div>
                           )}
@@ -4428,16 +4428,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         : "No provider available on this environment"
                     }
                     className={cn(
-                      "shrink-0 gap-2 text-muted-foreground/70",
-                      composerFooterLayoutMode === "full" ? "px-2 sm:px-3" : "size-8 px-0",
+                      "shrink-0 gap-1.5 text-muted-foreground",
+                      composerFooterLayoutMode === "full" ? "px-2 sm:px-3" : "px-2",
                     )}
                   >
-                    <CircleAlertIcon className="size-4" />
-                    {composerFooterLayoutMode === "full"
-                      ? activeThreadProviderDisplayName
-                        ? `${activeThreadProviderDisplayName} unavailable on this environment`
-                        : "No provider available on this environment"
-                      : null}
+                    <CircleAlertIcon className="size-4 shrink-0" />
+                    <span className="truncate text-xs">
+                      {composerFooterLayoutMode === "full"
+                        ? activeThreadProviderDisplayName
+                          ? `${activeThreadProviderDisplayName} unavailable on this environment`
+                          : "No provider available on this environment"
+                        : activeThreadProviderDisplayName
+                          ? `${activeThreadProviderDisplayName} · Off`
+                          : "No provider"}
+                    </span>
                   </Button>
                 ) : (
                   <ProviderModelPicker

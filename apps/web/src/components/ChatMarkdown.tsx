@@ -997,9 +997,12 @@ interface SuspenseShikiCodeBlockProps {
   isStreaming: boolean;
 }
 
+// Match the actual painted code-block surface (`dark:bg-input/32` ≈ `#1a1a1c`,
+// slightly padded to `#1c1c20`) so `adjustShikiHtmlContrast` lifts comments and
+// muted punctuation safely above 4.5:1 AA contrast.
 const SHIKI_CODE_SURFACE_HEX = {
   light: "#f4f4f5",
-  dark: "#151517",
+  dark: "#1c1c20",
 } as const;
 
 function SuspenseShikiCodeBlock({
