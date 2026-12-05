@@ -55,6 +55,7 @@ import {
   antigravityAuthRetryDelayMs,
   buildAntigravityAcpArgs,
   buildAntigravityElicitationContent,
+  ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
   classifyAntigravityAssistantChunk,
   findAcpConfigOption,
   isAntigravityUnauthenticatedErrorText,
@@ -207,6 +208,12 @@ interface ActiveTurn {
   lastStopReason: string | undefined;
   lastError: ProviderAdapterRequestError | undefined;
   assistantUsageError: string | null;
+  /**
+   * agy's "network issue" notice, held back from the transcript. Settling with
+   * it fails the turn as a retryable upstream failure; text after it means the
+   * CLI carried on, and the notice is dropped.
+   */
+  assistantNetworkError: string | null;
   textReceived: boolean;
   /** True only when assistant text arrived after the most recent thought/tool step. */
   textSinceLastTool: boolean;
@@ -1590,6 +1597,18 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     if (turn.settled) return;
     if (turn.assistantUsageError !== null && !turn.interrupted) {
       outcome = { kind: "failed", failure: error("run", turn.assistantUsageError.trim()) };
+    } else if (turn.assistantNetworkError !== null && outcome.kind === "completed") {
+      // Retried silently on the transient-upstream backoff, which resumes the
+      // started turn with a recovery nudge rather than resending the request.
+      outcome = {
+        kind: "failed",
+        failure: new ProviderAdapterRequestError({
+          provider: ANTIGRAVITY_DRIVER_KIND,
+          method: "run",
+          detail: `Antigravity: ${turn.assistantNetworkError}`,
+          failureKind: "retryable-upstream",
+        }),
+      };
     }
     turn.settled = true;
     Deferred.doneUnsafe(turn.allPromptsDone, Exit.void);
@@ -1647,15 +1666,23 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
 
     if (outcome.kind === "failed") {
       closeActiveAssistantSegment(context, turn);
+      const failureKind =
+        outcome.failure.failureKind === "retryable-upstream"
+          ? outcome.failure.failureKind
+          : undefined;
       emit({
         ...base(context.session.threadId, turn.id),
         type: "runtime.error",
-        payload: { message: outcome.failure.detail },
+        payload: { message: outcome.failure.detail, ...(failureKind ? { failureKind } : {}) },
       });
       emit({
         ...base(context.session.threadId, turn.id),
         type: "turn.completed",
-        payload: { state: "failed", errorMessage: outcome.failure.detail },
+        payload: {
+          state: "failed",
+          errorMessage: outcome.failure.detail,
+          ...(failureKind ? { failureKind } : {}),
+        },
       });
       if (proc) yield* maybeStopIdlePoller(proc);
       return;
@@ -1761,6 +1788,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
         lastStopReason: undefined,
         lastError: undefined,
         assistantUsageError: null,
+        assistantNetworkError: null,
         textReceived: false,
         textSinceLastTool: false,
         toolCallsSeen: 0,
@@ -2278,6 +2306,10 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
         turn.assistantUsageError = (turn.assistantUsageError + text).slice(0, 512);
         return;
       }
+      if (turn.assistantNetworkError !== null) {
+        if (text.trim().length === 0) return;
+        turn.assistantNetworkError = null;
+      }
       if (turn.suppressingAuthErrorSegment) {
         turn.transientAuthFailure = `${turn.transientAuthFailure ?? ""}${text}`;
         if (turn.synthetic && turn.promptsInFlight === 0) {
@@ -2304,6 +2336,13 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
         if (turn.synthetic && turn.promptsInFlight === 0) {
           yield* scheduleReactiveTurnSettle(context, proc, turn, "planner_end");
         }
+        return;
+      }
+      // A reactive wakeup turn has no recovery obligation to retry it, so
+      // there the notice stays visible as before.
+      if (classification === "network-error" && !turn.synthetic) {
+        turn.assistantWarningBuffer = "";
+        turn.assistantNetworkError = ANTIGRAVITY_NETWORK_ERROR_MESSAGE;
         return;
       }
       if (classification === "auth-error") {

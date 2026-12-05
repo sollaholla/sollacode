@@ -26,6 +26,7 @@ import { describe, expect } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import {
   ANTIGRAVITY_AUTH_CONTINUATION_PROMPT,
+  ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
   antigravityAuthExhaustedMessage,
 } from "../antigravityAcp.ts";
 import { PROVIDER_OVERLOAD_RETRY_REASON_PREFIX } from "../providerOverloadRetry.ts";
@@ -512,6 +513,19 @@ rl.on('line', (line) => {
       'quota-reached': ['\\n⚠ Individual quota', ' reached. Please upgrade your subscription to increase your limits.', ' Resets in 64h58m45s.\\n'],
       'third-party-quota': ['\\n⚠ Third-', 'party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits.', ' Resets in 4h8m5s.\\n'],
     };
+    if (mode === 'network-issue' || mode === 'network-issue-recovered') {
+      const chunks = ['Work before the notice. ', '\\n⚠ There was a network', ' issue connecting to the server, please try again.', '\\n'];
+      if (mode === 'network-issue-recovered') chunks.push('Carried on after the notice.');
+      for (const text of chunks) {
+        update(state.sessionId, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+        });
+      }
+      send({ id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
     if (Object.hasOwn(usageWarnings, mode)) {
       const warning = usageWarnings[mode];
       for (const text of ['Work before the warning. ', ...warning]) {
@@ -4742,6 +4756,65 @@ it.live.each([
         .map((event) => event.payload.delta)
         .join(""),
     ).toBe("Work before the warning. ");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("fails the turn as a retryable upstream failure on agy's network notice", () =>
+  Effect.gen(function* () {
+    const { adapter } = yield* setup("network-issue");
+    const { events, first } = yield* observe(adapter);
+    yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    yield* adapter.sendTurn({
+      threadId,
+      input: "Send a response",
+      messageId: MessageId.make("network-1"),
+    });
+    yield* Deferred.await(first);
+
+    const detail = `Antigravity: ${ANTIGRAVITY_NETWORK_ERROR_MESSAGE}`;
+    expect(
+      events.filter((event) => event.type === "runtime.error").map((event) => event.payload),
+    ).toEqual([{ message: detail, failureKind: "retryable-upstream" }]);
+    expect(
+      events.filter((event) => event.type === "turn.completed").map((event) => event.payload),
+    ).toEqual([
+      expect.objectContaining({
+        state: "failed",
+        errorMessage: detail,
+        failureKind: "retryable-upstream",
+      }),
+    ]);
+    expect(
+      events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event.payload.delta)
+        .join(""),
+    ).toBe("Work before the notice. ");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("drops agy's network notice when the turn carries on after it", () =>
+  Effect.gen(function* () {
+    const { adapter } = yield* setup("network-issue-recovered");
+    const { events, first } = yield* observe(adapter);
+    yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+    yield* adapter.sendTurn({
+      threadId,
+      input: "Send a response",
+      messageId: MessageId.make("network-2"),
+    });
+    yield* Deferred.await(first);
+
+    expect(events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(
+      events.filter((event) => event.type === "turn.completed").map((event) => event.payload.state),
+    ).toEqual(["completed"]);
+    expect(
+      events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event.payload.delta)
+        .join(""),
+    ).toBe("Work before the notice. Carried on after the notice.");
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

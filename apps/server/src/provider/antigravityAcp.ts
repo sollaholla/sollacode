@@ -989,6 +989,13 @@ export function isAntigravityUnauthenticatedErrorText(text: string): boolean {
 
 export const ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE =
   "Your AI credits balance is too low to continue.";
+/**
+ * agy prints this, behind its warning marker, when a model request fails in
+ * transit and it gives up on the turn. It is a transient upstream failure, not
+ * a reply: shown as one, it read as the agent's answer and nothing retried.
+ */
+export const ANTIGRAVITY_NETWORK_ERROR_MESSAGE =
+  "There was a network issue connecting to the server, please try again.";
 const ANTIGRAVITY_QUOTA_PREFIXES = ANTIGRAVITY_QUOTA_WARNINGS.map((warning) =>
   warning.toLowerCase(),
 );
@@ -996,7 +1003,7 @@ const ANTIGRAVITY_QUOTA_PREFIXES = ANTIGRAVITY_QUOTA_WARNINGS.map((warning) =>
 /** Recognizes CLI errors sent through ACP assistant text, including split warnings. */
 export function classifyAntigravityAssistantChunk(
   bufferedText: string,
-): "auth-error" | "usage-error" | "prefix" | "none" {
+): "auth-error" | "usage-error" | "network-error" | "prefix" | "none" {
   const trimmed = bufferedText.trimStart();
   if (trimmed.length === 0) return "none";
 
@@ -1016,6 +1023,12 @@ export function classifyAntigravityAssistantChunk(
       return "usage-error";
     }
     if (ANTIGRAVITY_INSUFFICIENT_CREDITS_MESSAGE.startsWith(stripped)) {
+      return "prefix";
+    }
+    if (stripped.trimEnd() === ANTIGRAVITY_NETWORK_ERROR_MESSAGE) {
+      return "network-error";
+    }
+    if (ANTIGRAVITY_NETWORK_ERROR_MESSAGE.startsWith(stripped)) {
       return "prefix";
     }
   }

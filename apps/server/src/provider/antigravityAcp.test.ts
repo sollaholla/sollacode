@@ -9,6 +9,7 @@ import {
   antigravityAuthRetryDelayMs,
   buildAntigravityAcpArgs,
   buildAntigravityElicitationContent,
+  ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
   classifyAntigravityAssistantChunk,
   isAntigravityUnauthenticatedErrorText,
   normalizeAntigravityAcpToolCall,
@@ -250,6 +251,19 @@ describe("antigravityAcp helpers", () => {
     });
     expect(normalized.itemType).toBe("file_change");
     expect(normalized.data.content).toEqual(parsed?.diffBlocks);
+  });
+
+  it("recognizes agy's network notice only behind its warning marker", () => {
+    const notice = `\n⚠ ${ANTIGRAVITY_NETWORK_ERROR_MESSAGE}`;
+    for (let length = notice.indexOf("⚠") + 1; length < notice.length; length++) {
+      expect(classifyAntigravityAssistantChunk(notice.slice(0, length))).toBe("prefix");
+    }
+    expect(classifyAntigravityAssistantChunk(notice)).toBe("network-error");
+    expect(classifyAntigravityAssistantChunk(`${notice}\n`)).toBe("network-error");
+    expect(classifyAntigravityAssistantChunk(ANTIGRAVITY_NETWORK_ERROR_MESSAGE)).toBe("none");
+    expect(
+      classifyAntigravityAssistantChunk("⚠ There was a network issue in the test fixture."),
+    ).toBe("none");
   });
 
   it("holds split native credits warnings without turning normal prose into errors", () => {
