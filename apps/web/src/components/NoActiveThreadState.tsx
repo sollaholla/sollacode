@@ -2,7 +2,10 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { isElectron } from "../env";
 import { cn } from "~/lib/utils";
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "~/workspaceTitlebar";
 import { Spinner } from "./ui/spinner";
 import { Link } from "@tanstack/react-router";
 import { SearchIcon } from "lucide-react";
@@ -31,7 +34,9 @@ export function NoActiveThreadState() {
           className={cn(
             "border-b border-border px-3 transition-[padding-left] duration-200 ease-out motion-reduce:transition-none sm:px-5",
             isElectron ? "workspace-topbar drag-region" : "workspace-topbar",
-            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+            isElectron
+              ? COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS
+              : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
           )}
         >
           {isElectron ? (

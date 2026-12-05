@@ -93,8 +93,10 @@ export function ComposerEmojiPicker(props: {
         aria-hidden={!quickDrawerOpen}
         inert={!quickDrawerOpen}
         className={cn(
-          "grid transition-[grid-template-columns,opacity] duration-200 ease-out motion-reduce:transition-none",
-          quickDrawerOpen ? "grid-cols-[1fr] opacity-100" : "grid-cols-[0fr] opacity-0",
+          "grid transition-[grid-template-columns,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
+          quickDrawerOpen
+            ? "visible grid-cols-[1fr] opacity-100"
+            : "invisible grid-cols-[0fr] opacity-0",
         )}
       >
         <div className="flex min-w-0 items-center overflow-hidden">
@@ -102,7 +104,7 @@ export function ComposerEmojiPicker(props: {
             <button
               key={emoji}
               type="button"
-              className="flex size-6 items-center justify-center rounded text-sm leading-none hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label={`Insert ${emoji}`}
               title={`Insert ${emoji}`}
@@ -121,7 +123,7 @@ export function ComposerEmojiPicker(props: {
             }}
           >
             <PopoverTrigger
-              className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label="Open searchable emoji picker"
               title="More emoji"

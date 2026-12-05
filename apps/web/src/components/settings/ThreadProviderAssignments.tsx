@@ -206,7 +206,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       >
         <TooltipTrigger
           render={
-            <PopoverTrigger className="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
+            <PopoverTrigger className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
           }
         >
           <span ref={labelRef} className="min-w-0 truncate">
@@ -219,7 +219,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       <PopoverPopup align="start" className="w-72">
         <p className="mb-2 [overflow-wrap:anywhere] text-sm font-medium">{title}</p>
         <Link
-          className="text-xs text-primary hover:underline"
+          className="inline-flex min-h-6 items-center text-xs text-primary hover:underline"
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(row.environmentId, row.id))}
         >
@@ -740,7 +740,7 @@ export function ThreadProviderAssignments() {
                       ariaLabel="Reveal account identity"
                       revealTooltip="Reveal account identity"
                       hideTooltip="Hide account identity"
-                      className="mt-1 block max-w-full truncate"
+                      className="mt-0.5 max-w-full truncate"
                     />
                   </TableCell>
                   <TableCell>

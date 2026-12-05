@@ -283,7 +283,7 @@ export function AgentStackSidebarEntry() {
             // aria-controls at an id that is not in the document is worse than omitting it.
             aria-controls={expanded ? AGENT_SECTION_BODY_ID : undefined}
             data-testid="agents-section-toggle"
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
+            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
           >
             <span className="min-w-0 truncate">Agents</span>
             <ChevronDownIcon

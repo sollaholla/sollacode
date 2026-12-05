@@ -3610,7 +3610,7 @@ export default function SidebarV2() {
               aria-expanded={threadsSectionExpanded}
               aria-controls={THREADS_SECTION_BODY_ID}
               data-testid="sidebar-v2-threads-section-toggle"
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
+              className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
             >
               <span className="min-w-0 truncate">
                 {threadsSectionExpanded ? "Threads" : `Threads (${totalThreadCount})`}

@@ -334,7 +334,10 @@ import {
   type NativeSpeechDictationSession,
 } from "~/speechDictation";
 
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "~/workspaceTitlebar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { prependWaitingOnYouReply } from "@t3tools/shared/agentAttentionFollowUp";
 import { prioritizeNotificationRequest } from "@t3tools/client-runtime/state/thread-notifications";
@@ -11587,7 +11590,9 @@ function ChatViewContent(props: ChatViewContentProps) {
                         "wco:[--chat-header-pad-right:var(--workspace-native-controls-inset)]",
                     )
                   : "workspace-topbar pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[var(--chat-header-pad-right)] [--chat-header-pad-right:calc(env(safe-area-inset-right)+0.75rem)] sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:[--chat-header-pad-right:calc(env(safe-area-inset-right)+1.25rem)]",
-                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+                isElectron
+                  ? COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS
+                  : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
               )}
             >
               {!visibleRightPanelOpen ? panelLayoutControls : null}

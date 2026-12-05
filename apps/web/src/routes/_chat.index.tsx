@@ -26,7 +26,7 @@ import { useProviderSignInRequestStore } from "../providerSignInRequestStore";
 import { markStartupChatMounted } from "../startupSplash";
 import { APP_DISPLAY_NAME } from "~/branding";
 import { cn } from "~/lib/utils";
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "~/workspaceTitlebar";
 
 /** Only someone new ever sees this, so nobody else downloads it. */
 const WelcomeFlow = lazy(() =>
@@ -193,7 +193,7 @@ function HostedStaticOnboardingState() {
         <header
           className={cn(
             "workspace-topbar border-b border-border px-3 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none sm:px-5",
-            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+            COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
           )}
         >
           <div className="flex items-center gap-2">
