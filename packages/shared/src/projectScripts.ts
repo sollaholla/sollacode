@@ -1,4 +1,5 @@
-import { isAgentsProjectId, MAX_SCRIPT_ID_LENGTH, type ProjectScript } from "@t3tools/contracts";
+import { isAgentsProjectId } from "./vmAgents.ts";
+import { MAX_SCRIPT_ID_LENGTH, type ProjectScript } from "@t3tools/contracts";
 
 interface ProjectScriptRuntimeEnvInput {
   project: {

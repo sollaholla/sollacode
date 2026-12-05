@@ -1,12 +1,7 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  type EnvironmentId,
-  type ProjectId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ProjectId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { DraftThreadEnvMode } from "../composerDraftStore";
 
 interface ThreadContextLike {

@@ -1,3 +1,4 @@
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import { searchComposerResources } from "@t3tools/shared/composerReferenceSearch";
 import { threadArtifactEnvironment } from "../../state/threadArtifacts";
 import { previewEnvironment } from "../../state/preview";
@@ -9,7 +10,7 @@ import {
   isBuiltInProject,
   isStorageCleanupProject,
 } from "@t3tools/client-runtime/state/project-statistics";
-import { DEFAULT_SERVER_SETTINGS, isOrchestratorProjectId } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
 import {
   modelAccessPoliciesAllow,
   threadModelPolicyChain,

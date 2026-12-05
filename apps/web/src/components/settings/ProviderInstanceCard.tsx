@@ -1,5 +1,6 @@
 "use client";
 
+import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
 import {
   ArrowUpCircleIcon,
   ChevronDownIcon,
@@ -15,7 +16,6 @@ import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  isProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,

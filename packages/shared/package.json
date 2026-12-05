@@ -495,6 +495,18 @@
     "./previewAutomation": {
       "types": "./src/previewAutomation.ts",
       "import": "./src/previewAutomation.ts"
+    },
+    "./relayedEnvironments": {
+      "types": "./src/relayedEnvironments.ts",
+      "import": "./src/relayedEnvironments.ts"
+    },
+    "./vmAgents": {
+      "types": "./src/vmAgents.ts",
+      "import": "./src/vmAgents.ts"
+    },
+    "./orchestratorIds": {
+      "types": "./src/orchestratorIds.ts",
+      "import": "./src/orchestratorIds.ts"
     }
   },
   "scripts": {

@@ -394,6 +394,21 @@ export function WorkspaceFileGlbPreview(props: {
 
   const html = useMemo(() => buildMobileGlbViewerHtml(isDark), [isDark]);
 
+  // Reset the boot handshake and pushed-bytes cache whenever the theme changes
+  // (remounting the WebView) or we leave the ready phase so the freshly loaded
+  // WebView always receives the GLB payload after posting "boot".
+  useEffect(() => {
+    setWebViewBooted(false);
+    pushedBytesRef.current = null;
+  }, [isDark]);
+
+  useEffect(() => {
+    if (phase.kind !== "ready") {
+      setWebViewBooted(false);
+      pushedBytesRef.current = null;
+    }
+  }, [phase.kind]);
+
   useEffect(() => {
     if (props.uri === null) {
       setPhase({ kind: "waiting-url" });
@@ -586,6 +601,7 @@ export function WorkspaceFileGlbPreview(props: {
   return (
     <View className="relative flex-1 bg-sheet">
       <WebView
+        key={isDark ? "dark" : "light"}
         ref={webViewRef}
         source={{ html }}
         originWhitelist={["about:blank"]}

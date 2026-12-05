@@ -1,11 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
   ApprovalRequestId,
   CommandId,
-  defaultInstanceIdForDriver,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,

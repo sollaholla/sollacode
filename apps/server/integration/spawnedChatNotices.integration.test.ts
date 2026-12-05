@@ -11,10 +11,10 @@
  * The rule it relies on (a queued continuation reads as working) is covered
  * in `spawnedChats.test.ts` and `SpawnedChatNotices.test.ts`.
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   ApprovalRequestId,
   CommandId,
-  defaultInstanceIdForDriver,
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   EventId,

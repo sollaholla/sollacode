@@ -1,10 +1,10 @@
+import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
 import {
   type EnvironmentId,
   ProjectId,
   type ModelSelection,
   type OrchestrationThreadPendingWork,
   type ProviderDriverKind,
-  isProviderDriverKind,
   type ServerProvider,
   type ScopedProjectRef,
   type ScopedThreadRef,

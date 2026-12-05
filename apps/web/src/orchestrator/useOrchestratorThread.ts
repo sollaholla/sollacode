@@ -1,9 +1,6 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { useMemo } from "react";
-import {
-  isOrchestratorThreadId,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 

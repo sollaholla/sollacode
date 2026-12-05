@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId, type ThreadId } from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { type ThreadId } from "@t3tools/contracts";
 import { findSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
 import { Tool } from "effect/unstable/ai";

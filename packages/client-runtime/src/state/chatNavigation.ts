@@ -1,5 +1,5 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
-  isAgentsProjectId,
   type EnvironmentId,
   type ProjectId,
   type ScopedThreadRef,

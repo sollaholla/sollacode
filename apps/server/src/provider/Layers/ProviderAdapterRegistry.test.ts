@@ -1,8 +1,5 @@
-import {
-  defaultInstanceIdForDriver,
-  ProviderDriverKind,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
+import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { it, assert, vi } from "@effect/vitest";
 
 import * as Effect from "effect/Effect";

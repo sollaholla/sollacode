@@ -1,3 +1,4 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { ThreadProviderAssignments } from "./ThreadProviderAssignments";
 import { AgentNameSettings } from "../agents/AgentNameSettings";
 import { WebPushSettings } from "./WebPushSettings";
@@ -18,7 +19,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ARCHIVED_THREAD_DELETE_BATCH_SIZE,
-  defaultInstanceIdForDriver,
   type BackgroundActivityProfile,
   type BackgroundActivitySettings,
   type ClaudeIdleCompactionMode,

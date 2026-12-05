@@ -22,8 +22,8 @@
  *
  * @module ProviderRegistryLive
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   ProviderDriverKind,
   ProviderUsageResetError,
   type ProviderInstanceId,

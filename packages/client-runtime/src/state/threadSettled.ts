@@ -1,9 +1,6 @@
-import {
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  type OrchestrationThreadShell,
-} from "@t3tools/contracts";
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { type OrchestrationThreadShell } from "@t3tools/contracts";
 
 export type ChangeRequestStateLike = "open" | "closed" | "merged";
 

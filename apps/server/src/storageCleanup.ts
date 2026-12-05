@@ -1,11 +1,12 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
-  CommandId,
-  MessageId,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
   isOrchestratorProjectId,
   isOrchestratorThreadId,
   isQuickChatProjectId,
+} from "@t3tools/shared/orchestratorIds";
+import {
+  CommandId,
+  MessageId,
   type OrchestrationCommand,
   type OrchestrationShellSnapshot,
   type OrchestrationThreadShell,

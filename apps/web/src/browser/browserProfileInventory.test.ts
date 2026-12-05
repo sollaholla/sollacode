@@ -1,4 +1,5 @@
-import { AGENTS_PROJECT_ID, EnvironmentId, ThreadId, isAgentsProjectId } from "@t3tools/contracts";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { AGENTS_PROJECT_ID, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { buildBrowserProfileInventory } from "./browserProfileInventory";

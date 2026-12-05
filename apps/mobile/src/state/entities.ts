@@ -1,3 +1,5 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -11,7 +13,6 @@ import type {
 } from "@t3tools/contracts";
 import { Atom } from "effect/unstable/reactivity";
 import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
-import { isAgentsProjectId, isQuickChatProjectId } from "@t3tools/contracts";
 import { useMemo } from "react";
 
 import { appAtomRegistry } from "./atom-registry";

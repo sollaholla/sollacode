@@ -1,3 +1,4 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   parseUserInputResponseMessage,
   userInputQuestionExcerpt,
@@ -30,7 +31,6 @@ import {
 } from "./SenderThreadAvatar";
 import {
   EventId,
-  isOrchestratorThreadId,
   type EnvironmentId,
   type MessageId,
   type OrchestrationThreadActivityContent,

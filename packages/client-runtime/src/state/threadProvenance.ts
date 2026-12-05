@@ -1,8 +1,7 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  parseRemoteThreadId,
   type EnvironmentId,
   type OrchestrationThreadShell,
   type ScopedThreadRef,

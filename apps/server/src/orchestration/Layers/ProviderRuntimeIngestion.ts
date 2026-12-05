@@ -1,8 +1,8 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   ApprovalRequestId,
   type AssistantDeliveryMode,
   CommandId,
-  defaultInstanceIdForDriver,
   EventId,
   MessageId,
   type OrchestrationEvent,

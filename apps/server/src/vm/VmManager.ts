@@ -8,6 +8,7 @@
  * logins. What remains here is identity plus registry streaming; the "Vm"
  * naming survives in ids and tables for continuity.
  */
+import { toVmAgentHandle } from "@t3tools/shared/vmAgents";
 import {
   ThreadId,
   VmAgent,
@@ -20,7 +21,6 @@ import {
   VmAgentNotFoundError,
   VmAgentStreamEvent,
   VmId,
-  toVmAgentHandle,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";

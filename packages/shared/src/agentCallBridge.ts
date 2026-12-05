@@ -17,3 +17,7 @@ export function agentCallTransferTarget(detail: string | null | undefined): stri
   const vmAgentId = detail.slice(TRANSFER_DETAIL_PREFIX.length).trim();
   return vmAgentId.length > 0 ? vmAgentId : null;
 }
+
+/** Web route a notification or the phone app opens to answer or join a call. */
+export const agentCallRoutePath = (environmentId: string, callId: string): string =>
+  `/call/${encodeURIComponent(environmentId)}/${encodeURIComponent(callId)}`;

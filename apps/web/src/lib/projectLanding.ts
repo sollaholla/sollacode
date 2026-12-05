@@ -1,9 +1,5 @@
-import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
-  isQuickChatProjectId,
-} from "@t3tools/contracts";
-
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId, isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 
 type LandingProject = Parameters<typeof sortScopedProjectsForSidebar>[0][number];

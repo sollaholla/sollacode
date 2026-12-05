@@ -1,8 +1,5 @@
-import {
-  isQuickChatProjectId,
-  QUICK_CHAT_PROJECT_NAME,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
+import { QUICK_CHAT_PROJECT_NAME, type ScopedProjectRef } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { FolderPlusIcon, MessageSquareIcon } from "lucide-react";
 import { useCallback, useMemo } from "react";

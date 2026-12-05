@@ -1,4 +1,5 @@
-import { isOrchestratorThreadId, type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
 
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 

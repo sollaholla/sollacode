@@ -1,5 +1,6 @@
 "use client";
 
+import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
@@ -16,7 +17,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  isQuickChatProjectId,
   QUICK_CHAT_PROJECT_NAME,
   type DesktopWslState,
   type EnvironmentId,

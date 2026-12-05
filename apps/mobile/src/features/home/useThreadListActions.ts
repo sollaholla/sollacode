@@ -1,6 +1,7 @@
+import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSettle } from "@t3tools/client-runtime/state/thread-settled";
-import { isAgentBuilderThreadId, isOrchestratorThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { useCallback, useRef } from "react";

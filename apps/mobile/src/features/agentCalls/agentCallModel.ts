@@ -11,13 +11,12 @@
 import {
   AGENT_CALL_NATIVE_MESSAGE_TYPE,
   AGENT_CALL_RING_SECONDS,
-  agentCallRoutePath,
   type AgentCall,
   type AgentCallNativeMessage,
   type AgentCallStatus,
 } from "@t3tools/contracts";
 import type { AgentCallEngine } from "@t3tools/shared/agentCallVoice";
-import { agentCallTransferTarget } from "@t3tools/shared/agentCallBridge";
+import { agentCallTransferTarget, agentCallRoutePath } from "@t3tools/shared/agentCallBridge";
 
 /** How long "Call ended" stays on screen after a call this phone held ends. */
 export const AGENT_CALL_ENDED_LINGER_MS = 1_500;

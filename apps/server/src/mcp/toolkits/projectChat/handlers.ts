@@ -1,9 +1,9 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import {
   CommandId,
   MessageId,
   ThreadId,
-  isAgentsProjectId,
-  isOrchestratorProjectId,
   type OrchestrationThreadShell,
   type ProviderInteractionMode,
   type RuntimeMode,

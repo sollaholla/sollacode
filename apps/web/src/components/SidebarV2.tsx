@@ -1,3 +1,4 @@
+import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { autoAnimate } from "@formkit/auto-animate";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -22,7 +23,6 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
-  isQuickChatProjectId,
   type EnvironmentId,
   type ScopedThreadRef,
   type SidebarProjectGroupingMode,

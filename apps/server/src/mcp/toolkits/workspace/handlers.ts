@@ -1,9 +1,9 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   CommandId,
   EventId,
-  isOrchestratorThreadId,
   MessageId,
-  parseRemoteThreadId,
   THREAD_MODEL_SWITCHED_ACTIVITY_KIND,
   ThreadId,
   type ModelSelection,

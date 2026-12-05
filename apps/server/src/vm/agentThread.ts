@@ -6,6 +6,7 @@
  * require the orchestration engine + server config in context; the ws handler,
  * which already has both, runs them alongside the VM lifecycle.
  */
+import { toVmAgentHandle } from "@t3tools/shared/vmAgents";
 import {
   AGENT_BUILDER_THREAD_ID,
   AGENT_BUILDER_THREAD_TITLE,
@@ -18,7 +19,6 @@ import {
   type ModelSelection,
   ProviderInstanceId,
   ThreadId,
-  toVmAgentHandle,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";

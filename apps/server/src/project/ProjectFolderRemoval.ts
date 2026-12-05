@@ -1,11 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId, isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
-  isQuickChatProjectId,
   type ProjectFolderRemovalCheck,
   type ProjectRemoveWithFolderResult,
 } from "@t3tools/contracts";

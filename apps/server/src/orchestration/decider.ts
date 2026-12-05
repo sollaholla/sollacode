@@ -1,3 +1,9 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import {
+  isOrchestratorProjectId,
+  isQuickChatProjectId,
+  isOrchestratorThreadId,
+} from "@t3tools/shared/orchestratorIds";
 import {
   MESSAGE_ERASED_ACTIVITY_KIND,
   messageErasedActivityId,
@@ -10,11 +16,6 @@ import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 import {
   AGENT_BUILDER_THREAD_ID,
   EventId,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorProjectId,
-  isQuickChatProjectId,
-  isOrchestratorThreadId,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationReadModel,

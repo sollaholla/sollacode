@@ -1,8 +1,29 @@
-import {
-  isProviderDriverKind,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+
+const isProviderDriverKindValue = Schema.is(ProviderDriverKind);
+
+export const isProviderDriverKind = (value: unknown): value is ProviderDriverKind =>
+  isProviderDriverKindValue(value);
+
+/**
+ * Construct the canonical `ProviderInstanceId` used as a back-compat default
+ * for a built-in driver. The legacy single-instance-per-driver world used
+ * the driver kind itself as the instance id; preserving that mapping keeps
+ * existing persisted threads, bindings, and cache files routable across the
+ * migration without rewriting their stored selection payloads.
+ */
+export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
+  ProviderInstanceId.make(driver);
+
+/**
+ * Treat the optional `availability` as "available" when absent. This is
+ * the rule legacy producers (which omit the field) and new producers
+ * (which set it explicitly) agree on so consumers never have to thread
+ * `?? "available"` defaults through their code paths.
+ */
+export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
+  snapshot.availability !== "unavailable";
 
 const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<ProviderDriverKind> = [
   ProviderDriverKind.make("codex"),

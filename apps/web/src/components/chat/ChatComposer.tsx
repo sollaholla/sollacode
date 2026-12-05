@@ -1,3 +1,4 @@
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import {
   canDropComposerFiles,
   fileFromComposerImageDrop,
@@ -27,7 +28,6 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
-  isOrchestratorProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,

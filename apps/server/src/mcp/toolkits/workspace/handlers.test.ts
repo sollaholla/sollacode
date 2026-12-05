@@ -1,9 +1,9 @@
+import { makeRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATOR_CALLER_ID } from "@t3tools/shared/orchestratorCaller";
 import {
   EnvironmentId,
-  makeRemoteThreadId,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderDriverKind,

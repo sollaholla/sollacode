@@ -1,3 +1,4 @@
+import { makeRemoteThreadId, parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -5,8 +6,6 @@ import {
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderInstanceId,
-  makeRemoteThreadId,
-  parseRemoteThreadId,
   ThreadId,
   TurnId,
   type RelayedEnvironmentSource,

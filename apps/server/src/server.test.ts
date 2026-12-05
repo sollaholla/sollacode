@@ -57,7 +57,6 @@ import {
 } from "@t3tools/shared/dpop";
 import { assert, it } from "@effect/vitest";
 import { assertFailure, assertInclude, assertTrue } from "@effect/vitest/utils";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -365,11 +364,12 @@ const makeBrowserOtlpPayload = (spanName: string) =>
       yield* Effect.promise(() => runtime.dispose());
     }
 
-    const request = yield* Effect.raceFirst(
-      Effect.promise(() => collector.firstRequest).pipe(Effect.orDie),
-      Effect.sleep(Duration.seconds(1)).pipe(
-        Effect.andThen(Effect.die(new Error("Timed out waiting for OTLP trace export"))),
-      ),
+    const request = yield* Effect.promise(() => collector.firstRequest).pipe(
+      Effect.orDie,
+      Effect.timeoutOrElse({
+        duration: "1 second",
+        orElse: () => Effect.die(new Error("Timed out waiting for OTLP trace export")),
+      }),
     );
     // @effect-diagnostics-next-line preferSchemaOverJson:off
     return JSON.parse(request.body) as OtlpTracer.TraceData;
@@ -5432,6 +5432,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("completes websocket rpc git.pull before background git status refresh finishes", () =>
     Effect.gen(function* () {
+      const releaseRemoteStatus = yield* Deferred.make<void>();
       yield* buildAppUnderTest({
         layers: {
           gitVcsDriver: {
@@ -5456,7 +5457,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 workingTree: { files: [], insertions: 0, deletions: 0 },
               }),
             remoteStatus: () =>
-              Effect.sleep(Duration.seconds(2)).pipe(
+              Deferred.await(releaseRemoteStatus).pipe(
                 Effect.as({
                   hasUpstream: true,
                   aheadCount: 0,
@@ -5469,14 +5470,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
 
       const wsUrl = yield* getWsServerUrl("/ws");
-      const startedAt = yield* Clock.currentTimeMillis;
       const result = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) => client[WS_METHODS.vcsPull]({ cwd: "/tmp/repo" })),
-      );
-      const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
+      ).pipe(Effect.ensuring(Deferred.succeed(releaseRemoteStatus, undefined)));
 
       assert.equal(result.status, "pulled");
-      assertTrue(elapsedMs < 1_000);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -5484,6 +5482,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     "completes websocket rpc git.runStackedAction before background git status refresh finishes",
     () =>
       Effect.gen(function* () {
+        const releaseRemoteStatus = yield* Deferred.make<void>();
         yield* buildAppUnderTest({
           layers: {
             vcsDriver: {
@@ -5503,7 +5502,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   workingTree: { files: [], insertions: 0, deletions: 0 },
                 }),
               remoteStatus: () =>
-                Effect.sleep(Duration.seconds(2)).pipe(
+                Deferred.await(releaseRemoteStatus).pipe(
                   Effect.as({
                     hasUpstream: true,
                     aheadCount: 0,
@@ -5539,7 +5538,6 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         });
 
         const wsUrl = yield* getWsServerUrl("/ws");
-        const startedAt = yield* Clock.currentTimeMillis;
         yield* Effect.scoped(
           withWsRpcClient(wsUrl, (client) =>
             client[WS_METHODS.gitRunStackedAction]({
@@ -5548,10 +5546,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               action: "commit",
             }).pipe(Stream.runCollect),
           ),
-        );
-        const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
-
-        assertTrue(elapsedMs < 1_000);
+        ).pipe(Effect.ensuring(Deferred.succeed(releaseRemoteStatus, undefined)));
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -5560,6 +5555,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     () =>
       Effect.gen(function* () {
         const localRefreshStarted = yield* Deferred.make<void>();
+        const releaseRemoteStatus = yield* Deferred.make<void>();
 
         yield* buildAppUnderTest({
           layers: {
@@ -5585,7 +5581,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                   ),
                 ),
               remoteStatus: () =>
-                Effect.sleep(Duration.seconds(2)).pipe(
+                Deferred.await(releaseRemoteStatus).pipe(
                   Effect.as({
                     hasUpstream: true,
                     aheadCount: 0,
@@ -5631,7 +5627,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           ),
         );
 
-        yield* Deferred.await(localRefreshStarted);
+        yield* Deferred.await(localRefreshStarted).pipe(
+          Effect.ensuring(Deferred.succeed(releaseRemoteStatus, undefined)),
+        );
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -6365,6 +6363,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     Effect.gen(function* () {
       const thread = makeDefaultOrchestrationReadModel().threads[0]!;
       const liveEvents = yield* PubSub.unbounded<OrchestrationEvent>();
+      const liveSubscribed = yield* Deferred.make<void>();
       const messageEvent = {
         sequence: 2,
         eventId: EventId.make("event-message"),
@@ -6391,12 +6390,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       yield* buildAppUnderTest({
         layers: {
           orchestrationEngine: {
-            streamDomainEvents: Stream.fromPubSub(liveEvents),
+            streamDomainEvents: Stream.unwrap(
+              Effect.gen(function* () {
+                const sub = yield* PubSub.subscribe(liveEvents);
+                yield* Deferred.succeed(liveSubscribed, undefined);
+                return Stream.fromSubscription(sub);
+              }),
+            ),
           },
           projectionSnapshotQuery: {
             getThreadDetailSnapshot: () =>
               Effect.gen(function* () {
-                yield* Effect.sleep("25 millis");
+                yield* Deferred.await(liveSubscribed);
                 yield* PubSub.publish(liveEvents, messageEvent);
                 return Option.some({ snapshotSequence: 1, thread });
               }),

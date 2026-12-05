@@ -31,7 +31,6 @@ import {
   ThreadId,
   TurnId,
 } from "@t3tools/contracts";
-import * as Duration from "effect/Duration";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -907,6 +906,7 @@ describe("ProviderCommandReactor", () => {
 
     const unsupported = () => Effect.die(new Error("Unsupported provider call in test")) as never;
     const replayStoredTranscript = vi.fn(() => Effect.succeed(1));
+    const listSessions = vi.fn(() => Effect.succeed(runtimeSessions));
     const service: ProviderServiceShape = {
       replayStoredTranscript,
       startSession: startSession as ProviderServiceShape["startSession"],
@@ -921,7 +921,7 @@ describe("ProviderCommandReactor", () => {
         input?.discardSessionHistoryEffect?.(discardInput) ?? Effect.succeed(false),
       compactIdleSession: () => Effect.succeed(false),
       forkSessionBinding,
-      listSessions: () => Effect.succeed(runtimeSessions),
+      listSessions: listSessions as ProviderServiceShape["listSessions"],
       getCapabilities: (instanceId) =>
         input?.getCapabilitiesEffect?.(instanceId) ??
         Effect.succeed({
@@ -1136,6 +1136,7 @@ describe("ProviderCommandReactor", () => {
       respondToRequest,
       respondToUserInput,
       stopSession,
+      listSessions,
       forkSessionBinding,
       renameBranch,
       refreshStatus,
@@ -7993,12 +7994,14 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
     );
+    const listCallsBefore = harness.listSessions.mock.calls.length;
     const outcome = Effect.runPromise(
       handlers.get("active-turn-recovery")!({ ...obligation, attempt: 1 }),
     );
     if (providerRunsTurn) {
-      // The new turn's start lands, then the turn ends normally.
-      await Effect.runPromise(Effect.sleep("400 millis"));
+      // Wait for the supervision loop to consult liveProviderRunsTurn against
+      // the leftover "interrupted" row, then project the new turn running -> ready.
+      await waitFor(() => harness.listSessions.mock.calls.length > listCallsBefore);
       await Effect.runPromise(setProjectedSession("running", at(3), "send-now-running"));
       await Effect.runPromise(setProjectedSession("ready", at(4), "send-now-ready"));
     }
@@ -9326,14 +9329,35 @@ describe("ProviderCommandReactor", () => {
   it("keeps a silent-shell session alive while runtime observations stay fresh", async () => {
     const blockingTurnId = asTurnId("turn-quiet-tool");
     const harness = await createHarness({
-      providerSilenceRestartMs: 750,
-      providerMidTurnSilenceRestartMs: 750,
+      providerSilenceRestartMs: 250,
+      providerMidTurnSilenceRestartMs: 250,
       startSessionEffect: (session) =>
         Effect.succeed({ ...session, status: "running" as const, activeTurnId: blockingTurnId }),
     });
     const threadId = ThreadId.make("thread-1");
     const messageId = asMessageId("user-message-quiet-tool");
     const sourceTurnId = activeTurnWorkSourceId(messageId);
+
+    // Intercept the watchdog's runtimeLivenessAt query: refresh liveness for the
+    // first two silence windows so the watchdog stays its hand deterministically
+    // without blind wall-clock sleeps, then let liveness expire on window three.
+    const realRuntimeLivenessAt = harness.threadWorkScheduler.runtimeLivenessAt.bind(
+      harness.threadWorkScheduler,
+    );
+    let keepAlive = true;
+    let livenessConsultations = 0;
+    vi.spyOn(harness.threadWorkScheduler, "runtimeLivenessAt").mockImplementation((id) =>
+      Effect.gen(function* () {
+        if (id === threadId && keepAlive) {
+          livenessConsultations += 1;
+          yield* harness.threadWorkScheduler.observeRuntime({
+            threadId,
+            phase: "tool-running",
+          });
+        }
+        return yield* realRuntimeLivenessAt(id);
+      }),
+    );
 
     await Effect.runPromise(
       harness.engine.dispatch({
@@ -9359,29 +9383,16 @@ describe("ProviderCommandReactor", () => {
           .pipe(Effect.map(Option.getOrUndefined)),
       );
 
-    // Pump liveness the way ingestion does for tool_progress heartbeats. The
-    // observation only registers once the scheduler owns work for the thread.
-    let pumping = true;
-    const pump = (async () => {
-      while (pumping) {
-        await Effect.runPromise(
-          harness.threadWorkScheduler.observeRuntime({ threadId, phase: "tool-running" }),
-        );
-        await Effect.runPromise(Effect.sleep(Duration.millis(100)));
-      }
-    })();
-
-    // Several full silence windows: the watchdog must not misfire while the
-    // heartbeats keep arriving.
-    await Effect.runPromise(Effect.sleep(Duration.millis(2_500)));
+    // Wait across two full silence windows: the watchdog queries runtime
+    // liveness twice and must not misfire while heartbeats remain fresh.
+    await waitFor(() => livenessConsultations >= 2, 10_000);
     expect(harness.stopSession).not.toHaveBeenCalled();
     const live = await readObligation();
     expect(live?.state === "claimed" || live?.state === "executing").toBe(true);
 
     // Cut the heartbeats: now the feed is genuinely dead and the watchdog
     // must restart the session exactly as before.
-    pumping = false;
-    await pump;
+    keepAlive = false;
     await waitFor(async () => {
       const work = await readObligation();
       return work?.state === "sleeping" || work?.state === "cancelled";
@@ -9781,7 +9792,7 @@ describe("ProviderCommandReactor", () => {
   // stays parked and delivers at the natural turn boundary, exactly the
   // pre-probe behavior.
   it("leaves a live turn alone when a steer fails transiently", async () => {
-    const harness = await createHarness({ staleSteerReconcileGraceMs: 60 });
+    const harness = await createHarness({ staleSteerReconcileGraceMs: 10 });
     const threadId = ThreadId.make("thread-1");
     const hostTurnId = asTurnId("turn-live-steer-host");
 
@@ -9879,12 +9890,14 @@ describe("ProviderCommandReactor", () => {
     });
 
     const steerMessageId = "message-live-steer-follow-up";
+    const listCallsBefore = harness.listSessions.mock.calls.length;
     await dispatchTurn("cmd-live-steer-follow-up", steerMessageId, "2026-01-01T00:00:03.000Z");
     await waitFor(() => sendTurnCalls >= 2);
 
-    // Wait well past the grace: the probe must observe the live session still
-    // running the steered turn and reconcile nothing.
-    await Effect.runPromise(Effect.sleep(300));
+    // Wait for the post-grace reconciliation probe to inspect live sessions and
+    // confirm the steered turn is still active, reconciling nothing.
+    await waitFor(() => harness.listSessions.mock.calls.length > listCallsBefore);
+    await harness.drain();
 
     const model = await harness.readModel();
     const thread = model.threads.find((candidate) => candidate.id === threadId);

@@ -12,9 +12,9 @@
  *
  * @module providerInstances
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
   PROVIDER_DISPLAY_NAMES,
   type ModelSelection,
   ProviderDriverKind,

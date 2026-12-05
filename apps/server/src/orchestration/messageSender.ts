@@ -1,4 +1,4 @@
-import { parseRemoteThreadId } from "@t3tools/contracts";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { hasChatSender } from "@t3tools/shared/senderIntroduction";
 
 /**

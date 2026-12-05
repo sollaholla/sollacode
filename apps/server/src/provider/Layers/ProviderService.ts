@@ -1,3 +1,5 @@
+import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
 import { automaticMessageChip } from "@t3tools/shared/automaticMessages";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -25,8 +27,6 @@ import { voiceNoteProviderInput } from "../voiceNoteInput.ts";
 import * as NodeCrypto from "node:crypto";
 
 import {
-  isAgentBuilderThreadId,
-  isOrchestratorThreadId,
   type MessageId,
   EventId,
   ModelSelection,

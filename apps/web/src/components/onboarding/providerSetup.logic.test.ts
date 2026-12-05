@@ -1,8 +1,5 @@
-import {
-  defaultInstanceIdForDriver,
-  ProviderDriverKind,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
+import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 

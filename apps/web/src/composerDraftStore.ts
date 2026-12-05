@@ -1,8 +1,8 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { base64ToBytes } from "@t3tools/shared/base64";
 import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
   type EnvironmentId,
   ModelSelection,
   ProjectId,

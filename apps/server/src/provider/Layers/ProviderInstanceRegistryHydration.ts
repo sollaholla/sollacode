@@ -41,8 +41,8 @@
  *
  * @module provider/Layers/ProviderInstanceRegistryHydration
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
   ServerSettings,

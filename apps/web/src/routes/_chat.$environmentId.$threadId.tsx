@@ -1,6 +1,6 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { resolveChatNavigation } from "@t3tools/client-runtime/state/chat-navigation";
-import { isAgentsProjectId } from "@t3tools/contracts";
 import { CHAT_LOAD_INDICATOR_DELAY_MS } from "@t3tools/shared/chatLoadOverlay";
 import { Suspense, useEffect, useMemo, useState } from "react";
 

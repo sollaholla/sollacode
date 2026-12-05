@@ -20,7 +20,6 @@ import { XAI_REALTIME_VOICES } from "./orchestratorVoice.ts";
  */
 export const AGENTS_PROJECT_ID = ProjectId.make("solla-agents");
 export const AGENTS_PROJECT_NAME = "Agents";
-export const isAgentsProjectId = (projectId: string): boolean => projectId === AGENTS_PROJECT_ID;
 
 /**
  * Reserved id prefix for Agent Builder chats.
@@ -31,8 +30,6 @@ export const isAgentsProjectId = (projectId: string): boolean => projectId === A
  * table changes are needed to mark one.
  */
 export const AGENT_BUILDER_THREAD_PREFIX = "agent-builder:";
-export const isAgentBuilderThreadId = (threadId: string): boolean =>
-  threadId.startsWith(AGENT_BUILDER_THREAD_PREFIX);
 
 /**
  * The singleton Agent Builder chat.
@@ -79,15 +76,6 @@ export const VmAgentHandle = TrimmedNonEmptyString.check(Schema.isMaxLength(64))
   Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/),
 );
 export type VmAgentHandle = typeof VmAgentHandle.Type;
-
-/** Derive the mention handle from a display name. Shared by client and server. */
-export const toVmAgentHandle = (name: string): string =>
-  name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
 
 export const VmAgentStatus = Schema.Literals([
   "provisioning",

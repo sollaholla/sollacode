@@ -1,4 +1,5 @@
-import { isAgentsProjectId, type PreviewBrowserProfile, type ThreadId } from "@t3tools/contracts";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { type PreviewBrowserProfile, type ThreadId } from "@t3tools/contracts";
 
 export interface HostedBrowserProfileBinding {
   readonly profile: PreviewBrowserProfile;

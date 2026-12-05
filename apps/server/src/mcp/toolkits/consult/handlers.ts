@@ -1,17 +1,14 @@
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId, isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { makeRemoteThreadId, parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import {
   CommandId,
   type EnvironmentId,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorProjectId,
-  isOrchestratorThreadId,
-  makeRemoteThreadId,
   MessageId,
   ORCHESTRATOR_THREAD_TITLE,
   type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
-  parseRemoteThreadId,
   type RelayedEnvironmentSource,
   ThreadId,
   type TurnId,

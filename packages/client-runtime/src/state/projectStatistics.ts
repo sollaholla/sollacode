@@ -1,7 +1,6 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId, isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
-  isQuickChatProjectId,
   type EnvironmentId,
   type OrchestrationAdeInjectionSource,
   type OrchestrationAgentStatistics,

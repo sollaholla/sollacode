@@ -1,3 +1,4 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { PROJECT_STORAGE_CLEANUP_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import {
   ChatAttachment,
@@ -35,7 +36,6 @@ import {
   ProjectId,
   ThreadId,
   ThreadTurnStartRequestedPayload,
-  isOrchestratorThreadId,
 } from "@t3tools/contracts";
 import { describeSollaToolCall, recognizeSollaToolCall } from "@t3tools/shared/sollaToolCall";
 import {

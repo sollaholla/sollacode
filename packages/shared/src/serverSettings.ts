@@ -1,6 +1,5 @@
+import { isProviderDriverKind, isProviderAvailable } from "./providerDriver.ts";
 import {
-  isProviderDriverKind,
-  isProviderAvailable,
   type ModelSelection,
   type ProviderDriverKind,
   type ServerProvider,

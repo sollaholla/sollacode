@@ -1,3 +1,5 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   isSideChatSessionPreparing,
   isThreadUsageLocked,
@@ -5,11 +7,7 @@ import {
   liveBackgroundTasks,
 } from "@t3tools/client-runtime/state/thread-activity";
 import * as React from "react";
-import {
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  type ContextMenuItem,
-} from "@t3tools/contracts";
+import { type ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { SidebarInboxThreadStatus } from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import {

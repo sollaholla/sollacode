@@ -1,3 +1,5 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/userMessagePresentation";
 import { callReplyDraft } from "@t3tools/shared/agentCallReply";
@@ -14,7 +16,6 @@ import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statisti
 import { flattenComposerReferenceLinks } from "@t3tools/shared/composerReferences";
 import { appendImageFeedback } from "@t3tools/client-runtime/state/image-markup";
 import type { ImageMarkupAction } from "./chat/ChatImageMarkup";
-import { isAgentsProjectId } from "@t3tools/contracts";
 import { collectThreadFileReferencesByTurnId } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   canResumeFailedThreadSession,
@@ -53,7 +54,6 @@ import {
   type ApprovalRequestId,
   CommandId,
   DEFAULT_MODEL,
-  defaultInstanceIdForDriver,
   type DiscoveredLocalServer,
   type EnvironmentId,
   type PreviewSessionSnapshot,

@@ -1,11 +1,6 @@
-import {
-  AGENT_BUILDER_THREAD_ID,
-  CommandId,
-  isAgentBuilderThreadId,
-  isAgentsProjectId,
-  isOrchestratorThreadId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { AGENT_BUILDER_THREAD_ID, CommandId, ThreadId } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";

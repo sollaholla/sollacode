@@ -1,7 +1,7 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
-  defaultInstanceIdForDriver,
   ProviderDriverKind,
   type ModelCapabilities,
   type ProviderInstanceId,

@@ -1,7 +1,7 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import {
   CommandId,
   EventId,
-  isAgentsProjectId,
   PROJECT_ACTION_SAVED_ACTIVITY_KIND,
   type ProjectScript,
 } from "@t3tools/contracts";

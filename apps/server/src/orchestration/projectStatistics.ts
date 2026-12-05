@@ -1,7 +1,7 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import * as DateTime from "effect/DateTime";
 import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,

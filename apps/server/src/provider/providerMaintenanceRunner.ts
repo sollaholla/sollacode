@@ -1,5 +1,5 @@
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   ProviderDriverKind,
   ServerProviderUpdateError,
   type ProviderInstanceConfig,

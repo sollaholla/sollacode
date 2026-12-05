@@ -1,8 +1,8 @@
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
-  isAgentsProjectId,
-  isOrchestratorProjectId,
   type EnvironmentId,
   type ProviderAccountSwitchState,
   type ProviderDriverKind,

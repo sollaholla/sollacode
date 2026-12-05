@@ -32,8 +32,8 @@
  *
  * @module provider/Layers/ProviderInstanceRegistryLive
  */
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import {
-  defaultInstanceIdForDriver,
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,

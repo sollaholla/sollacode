@@ -1,5 +1,5 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { useAtomValue } from "@effect/atom-react";
-import { isOrchestratorThreadId } from "@t3tools/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createTaskCompletionTrackerState,
