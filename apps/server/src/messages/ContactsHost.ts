@@ -400,21 +400,30 @@ function run(argv) {
           for (var p = 0; p < phones.length; p++) {
             if (matchHandles.indexOf(normalize(phones[p].value())) !== -1) { hit = true; break; }
           }
-        } catch (e) {}
+        } catch (e) {
+          // JXA throws AppleEvent -1728 when a contact has no phones collection.
+          void e;
+        }
         if (!hit) {
           try {
             var emails = person.emails();
             for (var em = 0; em < emails.length; em++) {
               if (matchHandles.indexOf(normalize(emails[em].value())) !== -1) { hit = true; break; }
             }
-          } catch (e) {}
+          } catch (e) {
+            // JXA throws when a contact has no emails collection.
+            void e;
+          }
         }
       }
       if (!hit && payload.action === "update" && matchName.length > 0) {
         try {
           var fullName = String(person.name() || "").trim().toLowerCase();
           if (fullName === matchName) hit = true;
-        } catch (e) {}
+        } catch (e) {
+          // JXA throws when a contact record lacks a name property.
+          void e;
+        }
       }
       if (hit) { target = person; break; }
     }
@@ -448,7 +457,10 @@ function run(argv) {
     var existingPhones = [];
     try {
       existingPhones = target.phones().map(function(ph) { return normalize(ph.value()); });
-    } catch (e) {}
+    } catch (e) {
+      // Newly created JXA contacts may not expose phones() before the first push.
+      void e;
+    }
     for (var pi = 0; pi < fields.phones.length; pi++) {
       var phone = fields.phones[pi];
       if (!phone || !phone.value) continue;
@@ -464,7 +476,10 @@ function run(argv) {
     var existingEmails = [];
     try {
       existingEmails = target.emails().map(function(em) { return normalize(em.value()); });
-    } catch (e) {}
+    } catch (e) {
+      // Newly created JXA contacts may not expose emails() before the first push.
+      void e;
+    }
     for (var ei = 0; ei < fields.emails.length; ei++) {
       var email = fields.emails[ei];
       if (!email || !email.value) continue;
@@ -505,7 +520,12 @@ function run(argv) {
   if (fields.note) noteParts.push(fields.note);
   if (noteParts.length > 0) {
     var existingNote = "";
-    try { existingNote = String(target.note() || "").trim(); } catch (e) {}
+    try {
+      existingNote = String(target.note() || "").trim();
+    } catch (e) {
+      // Contacts records without a note throw on note() in JXA.
+      void e;
+    }
     var additions = noteParts.filter(function(part) {
       return existingNote.toLowerCase().indexOf(part.toLowerCase()) === -1;
     });
@@ -517,7 +537,12 @@ function run(argv) {
 
   Contacts.save();
   var finalName = "";
-  try { finalName = String(target.name() || "").trim(); } catch (e) {}
+  try {
+    finalName = String(target.name() || "").trim();
+  } catch (e) {
+    // Fall back to payload.displayName when Contacts omits name().
+    void e;
+  }
   return JSON.stringify({
     action: actualAction,
     displayName: finalName || payload.displayName || "Contact",

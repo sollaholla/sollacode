@@ -35,6 +35,7 @@ import Migration0098 from "./Migrations/098_RemoteMessagesContacts.ts";
 import Migration0099 from "./Migrations/099_RemoteMessagesAttachments.ts";
 import Migration0100 from "./Migrations/100_RepairStringifiedModelOptions.ts";
 import Migration0101 from "./Migrations/101_SearchAndEventIndexes.ts";
+import Migration0102 from "./Migrations/102_ProjectionTurnsAssistantMessageIndex.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -228,6 +229,7 @@ export const migrationEntries = [
   [99, "RemoteMessagesAttachments", Migration0099],
   [100, "RepairStringifiedModelOptions", Migration0100],
   [101, "SearchAndEventIndexes", Migration0101],
+  [102, "ProjectionTurnsAssistantMessageIndex", Migration0102],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

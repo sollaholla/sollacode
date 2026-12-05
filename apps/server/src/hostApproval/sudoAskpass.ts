@@ -91,6 +91,9 @@ export function isLoopbackRemoteAddress(address: string | undefined): boolean {
 function readRequestRemoteAddress(
   request: HttpServerRequest.HttpServerRequest,
 ): string | undefined {
+  if (Option.isSome(request.remoteAddress) && request.remoteAddress.value.length > 0) {
+    return request.remoteAddress.value;
+  }
   const source = request.source as
     | { readonly socket?: { readonly remoteAddress?: unknown } }
     | undefined;
@@ -166,7 +169,7 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
         if (
           Option.isNone(url) ||
           !isLoopbackAskpassUrl(url.value) ||
-          (remoteAddress !== undefined && !isLoopbackRemoteAddress(remoteAddress))
+          !isLoopbackRemoteAddress(remoteAddress)
         ) {
           return HttpServerResponse.text("Forbidden", { status: 403 });
         }

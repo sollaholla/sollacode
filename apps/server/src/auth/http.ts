@@ -39,6 +39,7 @@ import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
+import { enforceMutatingRouteSecurity } from "../httpSecurity.ts";
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -184,6 +185,11 @@ export const environmentAuthenticatedAuthLayer = Layer.effect(
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("internal_error", error),
+          ),
+        );
+        yield* enforceMutatingRouteSecurity(request, session).pipe(
+          Effect.catchTag("HttpRequestSecurityError", () =>
+            failEnvironmentAuthInvalid("invalid_credential"),
           ),
         );
         return yield* httpEffect.pipe(

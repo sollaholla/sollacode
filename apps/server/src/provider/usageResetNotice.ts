@@ -1,12 +1,14 @@
 import { AuthOrchestrationOperateScope, ProviderDriverKind } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   HttpBody,
   HttpClient,
   HttpClientRequest,
+  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -36,15 +38,25 @@ export type UsageResetNotice = typeof UsageResetNotice.Type;
 const decodeNotice = Schema.decodeUnknownEffect(UsageResetNotice);
 
 const NOTICE_TIMEOUT = Duration.seconds(10);
+const USAGE_RESET_NOTICE_MAX_BODY_BYTES = 64 * 1024;
 
 /** Where a connected computer tells this one that it used a usage reset. */
 export const usageResetNoticeRouteLayer = HttpRouter.add(
   "POST",
   USAGE_RESET_NOTICE_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      requireJsonContentType: true,
+    });
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const notice = yield* request.json.pipe(Effect.flatMap(decodeNotice), Effect.option);
+    const notice = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(USAGE_RESET_NOTICE_MAX_BODY_BYTES),
+      ),
+      Effect.flatMap(decodeNotice),
+      Effect.option,
+    );
     if (Option.isNone(notice)) {
       return HttpServerResponse.text("That is not a usage reset notice.", { status: 400 });
     }
@@ -56,6 +68,7 @@ export const usageResetNoticeRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
   ),
 );

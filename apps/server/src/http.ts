@@ -109,79 +109,19 @@ import {
   browserApiCorsAllowedMethods,
   browserApiCorsExposedHeaders,
 } from "./httpCors.ts";
+import {
+  DESKTOP_RENDERER_ORIGINS,
+  enforceMutatingRouteSecurity,
+  isAllowedCookieBrowserOrigin,
+  isLoopbackHostname,
+} from "./httpSecurity.ts";
 import { isHtmlContentType, withArtifactBaseStyle } from "./artifacts/artifactHtml.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const JSON_CONTROL_ROUTE_MAX_BODY_BYTES = 512 * 1024;
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
-const DESKTOP_RENDERER_ORIGINS = ["t3code://app", "t3code-dev://app"];
 
-/**
- * Validates that a cookie-authenticated WebSocket upgrade originates from the
- * app's own origin (or its configured Vite dev origin / reverse-proxy origin),
- * blocking Cross-Site WebSocket Hijacking (CSWSH) from other localhost ports or
- * external websites without interfering with desktop/mobile/CLI token clients.
- */
-export function isAllowedCookieWebSocketOrigin(input: {
-  readonly originHeader: string | undefined;
-  readonly secFetchSiteHeader: string | undefined;
-  readonly requestUrl: URL;
-  readonly forwardedHost?: string | undefined;
-  readonly forwardedProto?: string | undefined;
-  readonly devUrl?: URL | undefined;
-}): boolean {
-  const secFetchSite = input.secFetchSiteHeader?.trim().toLowerCase();
-  if (secFetchSite === "cross-site") return false;
-
-  const rawOrigin = input.originHeader?.trim();
-  if (!rawOrigin) {
-    // Non-browser clients omit both headers; a browser cross-site/same-site
-    // upgrade without an Origin header is rejected if Sec-Fetch-Site isn't same-origin.
-    return secFetchSite === undefined || secFetchSite === "same-origin";
-  }
-
-  let origin: URL;
-  try {
-    origin = new URL(rawOrigin);
-  } catch {
-    return false;
-  }
-
-  if (DESKTOP_RENDERER_ORIGINS.includes(`${origin.protocol}//${origin.host}`)) {
-    return true;
-  }
-
-  const matchesTargetOrigin = (target: URL): boolean => {
-    if (origin.origin === target.origin) return true;
-    const sameProtocol = origin.protocol === target.protocol;
-    const samePort = origin.port === target.port;
-    return (
-      sameProtocol &&
-      samePort &&
-      isLoopbackHostname(origin.hostname) &&
-      isLoopbackHostname(target.hostname)
-    );
-  };
-
-  if (matchesTargetOrigin(input.requestUrl)) return true;
-  if (input.devUrl && matchesTargetOrigin(input.devUrl)) return true;
-
-  const forwardedHost = input.forwardedHost?.split(",")[0]?.trim();
-  if (forwardedHost) {
-    const rawProto = input.forwardedProto?.split(",")[0]?.trim().toLowerCase();
-    const proto =
-      rawProto === "https" || rawProto === "http" ? `${rawProto}:` : input.requestUrl.protocol;
-    try {
-      const forwardedUrl = new URL(`${proto}//${forwardedHost}`);
-      if (matchesTargetOrigin(forwardedUrl)) return true;
-    } catch {
-      // Ignore malformed forwarded headers.
-    }
-  }
-
-  return false;
-}
+export { isAllowedCookieBrowserOrigin as isAllowedCookieWebSocketOrigin, isLoopbackHostname };
 const GZIP_MIN_BYTES = 1024;
 export const MUTABLE_ASSET_CACHE_CONTROL = "private, no-store, max-age=0";
 // As long as a link stays the same (see `issuedAt` in AssetAccess). It was five
@@ -460,14 +400,6 @@ export const browserApiCorsLayer = Layer.unwrap(
   }),
 );
 
-export function isLoopbackHostname(hostname: string): boolean {
-  const normalizedHostname = hostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[(.*)\]$/, "$1");
-  return LOOPBACK_HOSTNAMES.has(normalizedHostname);
-}
-
 export function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   const redirectUrl = new URL(devUrl.toString());
   redirectUrl.pathname = requestUrl.pathname;
@@ -482,6 +414,7 @@ export const authenticateRawRouteWithScope = (
     | typeof AuthOrchestrationOperateScope
     | typeof AuthTerminalOperateScope
     | typeof AuthVmOperateScope,
+  options?: { readonly requireJsonContentType?: boolean | undefined },
 ) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -494,6 +427,7 @@ export const authenticateRawRouteWithScope = (
         failEnvironmentInternal("internal_error", error),
       ),
     );
+    yield* enforceMutatingRouteSecurity(request, session, options);
     if (!session.scopes.includes(scope)) {
       return yield* failEnvironmentScopeRequired(scope);
     }
@@ -524,7 +458,9 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
   "POST",
   OTLP_TRACES_PROXY_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      requireJsonContentType: true,
+    });
     const request = yield* HttpServerRequest.HttpServerRequest;
     const config = yield* ServerConfig.ServerConfig;
     const otlpTracesUrl = config.otlpTracesUrl;
@@ -582,6 +518,7 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
   ),
 );
@@ -595,11 +532,10 @@ export const webPageLifecycleRouteLayer = HttpRouter.add(
   "POST",
   WEB_PAGE_LIFECYCLE_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+      requireJsonContentType: true,
+    });
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if (request.headers["content-type"]?.split(";", 1)[0]?.trim() !== "application/json") {
-      return HttpServerResponse.empty({ status: 415 });
-    }
     const report = yield* request.json.pipe(
       Effect.provideService(
         HttpIncomingMessage.MaxBodySize,
@@ -619,6 +555,7 @@ export const webPageLifecycleRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
   ),
 );
@@ -662,7 +599,9 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
     "POST",
     ORCHESTRATOR_LIVE_SESSION_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -692,7 +631,9 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
     "POST",
     ORCHESTRATOR_LIVE_DELEGATION_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -720,7 +661,9 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
     "POST",
     `${ORCHESTRATOR_LIVE_SESSION_PATH}/release`,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -766,7 +709,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_SESSION_PATH,
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -800,7 +745,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_GROK_SESSION_PATH,
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -830,7 +777,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_DELEGATION_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const input = yield* request.json.pipe(
@@ -859,7 +808,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_SESSION_RELEASE_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const input = yield* agentCallSessionRef;
       yield* service.release(input.sessionId);
@@ -870,7 +821,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_LOOKUP_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const voice = yield* VoiceLookups;
       const request = yield* HttpServerRequest.HttpServerRequest;
@@ -893,7 +846,9 @@ export const agentCallRouteLayer = Layer.mergeAll(
     "POST",
     AGENT_CALL_SESSION_HEARTBEAT_PATH,
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const service = yield* AgentCallLive;
       const input = yield* agentCallSessionRef;
       yield* service.heartbeat(input.sessionId);
@@ -981,6 +936,7 @@ export const orchestratorRealtimeTokenRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
       ServerSettingsError: (error) =>
         Effect.logWarning("orchestrator settings unavailable", { cause: error }).pipe(
           Effect.as(HttpServerResponse.text("Settings unavailable.", { status: 500 })),
@@ -1004,7 +960,9 @@ export const orchestratorLookupRouteLayer = HttpRouter.add(
   "POST",
   ORCHESTRATOR_LOOKUP_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      requireJsonContentType: true,
+    });
     const voice = yield* VoiceLookups;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const input = yield* request.json.pipe(
@@ -1025,7 +983,9 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
   "POST",
   ORCHESTRATOR_RUN_COMMAND_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthTerminalOperateScope);
+    yield* authenticateRawRouteWithScope(AuthTerminalOperateScope, {
+      requireJsonContentType: true,
+    });
     const settingsService = yield* ServerSettings.ServerSettingsService;
     const settings = yield* settingsService.getSettings;
     if (!settings.orchestrator.enabled) {
@@ -1104,6 +1064,7 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
       ServerSettingsError: (error) =>
         Effect.logWarning("orchestrator settings unavailable", { cause: error }).pipe(
           Effect.as(HttpServerResponse.text("Settings unavailable.", { status: 500 })),
@@ -1609,7 +1570,10 @@ export const fileViewRouteLayer = HttpRouter.add(
 
     const canonicalTarget = yield* fileSystem
       .realPath(targetPath)
-      .pipe(Effect.orElseSucceed(() => path.resolve(targetPath)));
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalTarget === null) {
+      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+    }
     const homeDir = NodeOS.homedir();
     if (
       isHardDeniedSensitiveHostPath(canonicalTarget, {
@@ -1823,6 +1787,20 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     }
 
     const fileInfo = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+    if (fileInfo && fileInfo.type === "File") {
+      const [realStaticRoot, realFilePath] = yield* Effect.all([
+        fileSystem.realPath(staticRoot).pipe(Effect.orElseSucceed(() => null)),
+        fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => null)),
+      ]);
+      if (
+        realStaticRoot === null ||
+        realFilePath === null ||
+        !isPathWithinCanonicalRoot(realFilePath, realStaticRoot)
+      ) {
+        return HttpServerResponse.text("Forbidden", { status: 403 });
+      }
+      filePath = realFilePath;
+    }
     if (!fileInfo || fileInfo.type !== "File") {
       // A missing browser asset must remain a real 404. Falling through to the
       // SPA shell returns text/html for a retired JavaScript URL, so Safari

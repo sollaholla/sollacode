@@ -1,12 +1,17 @@
 import { AuthStandardClientScopes, EnvironmentId, MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   HttpBody,
   HttpClient,
   HttpClientRequest,
+  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -15,11 +20,13 @@ import {
 import * as Socket from "effect/unstable/socket/Socket";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
 import {
   failEnvironmentAuthInvalid,
   failEnvironmentInternal,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
+import { enforceMutatingRouteSecurity, isAllowedCookieBrowserOrigin } from "../httpSecurity.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
 
 /**
@@ -151,6 +158,73 @@ export function relayUpstreamUrl(
   return url.toString();
 }
 
+/** Maximum request body size accepted by the relay HTTP proxy (32 MiB). */
+const RELAY_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+/** Bounded per-direction queue capacity for piped relay WebSockets. */
+const RELAY_SOCKET_QUEUE_CAPACITY = 256;
+/** One-time WS tickets observed from authenticated `/api/auth/websocket-ticket` relay calls. */
+const RELAY_WS_TICKET_TTL_MS = 120_000;
+const RELAY_WS_TICKET_MAX_ENTRIES = 1_024;
+const RELAY_ACTIVE_ENV_TTL_MS = 12 * 60 * 60 * 1_000;
+const RELAY_MEDIA_DIAL_WINDOW_MS = 60_000;
+const RELAY_MEDIA_MAX_DIALS_PER_WINDOW = 20;
+
+const issuedRelayWsTickets = new Map<string, number>();
+const activeRelayEnvironments = new Map<string, number>();
+const mediaDialTimestamps = new Map<string, Array<number>>();
+
+function recordActiveRelayEnvironment(environmentId: string, now: number): void {
+  activeRelayEnvironments.set(environmentId, now + RELAY_ACTIVE_ENV_TTL_MS);
+  if (activeRelayEnvironments.size > 128) {
+    for (const [id, expiresAt] of activeRelayEnvironments) {
+      if (expiresAt <= now) activeRelayEnvironments.delete(id);
+    }
+  }
+}
+
+function recordIssuedRelayWsTicket(environmentId: string, ticket: string, now: number): void {
+  if (ticket.length === 0) return;
+  for (const [key, expiresAt] of issuedRelayWsTickets) {
+    if (expiresAt <= now) issuedRelayWsTickets.delete(key);
+  }
+  while (issuedRelayWsTickets.size >= RELAY_WS_TICKET_MAX_ENTRIES) {
+    const oldest = issuedRelayWsTickets.keys().next().value;
+    if (oldest === undefined) break;
+    issuedRelayWsTickets.delete(oldest);
+  }
+  issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, now + RELAY_WS_TICKET_TTL_MS);
+}
+
+function consumeIssuedRelayWsTicket(environmentId: string, ticket: string, now: number): boolean {
+  const key = `${environmentId}\0${ticket}`;
+  const expiresAt = issuedRelayWsTickets.get(key);
+  if (expiresAt === undefined) return false;
+  issuedRelayWsTickets.delete(key);
+  return expiresAt > now;
+}
+
+function allowRelayMediaDial(environmentId: string, now: number): boolean {
+  const activeUntil = activeRelayEnvironments.get(environmentId);
+  if (activeUntil === undefined || activeUntil <= now) return false;
+  const cutoff = now - RELAY_MEDIA_DIAL_WINDOW_MS;
+  const recent = (mediaDialTimestamps.get(environmentId) ?? []).filter((t) => t > cutoff);
+  if (recent.length >= RELAY_MEDIA_MAX_DIALS_PER_WINDOW) {
+    mediaDialTimestamps.set(environmentId, recent);
+    return false;
+  }
+  recent.push(now);
+  mediaDialTimestamps.set(environmentId, recent);
+  return true;
+}
+
+const decodeRelayWsTicketJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ ticket: Schema.String })),
+);
+
+class RelayBodyStreamError extends Data.TaggedError("RelayBodyStreamError")<{
+  readonly cause: unknown;
+}> {}
+
 /**
  * Relayed requests act with the host's standard grants on the other machine,
  * so only a caller holding all of them here may use the route; anything less
@@ -168,8 +242,10 @@ const authenticateRelayCaller = Effect.fn("relay.authenticateCaller")(function* 
       failEnvironmentInternal("internal_error", error),
     ),
   );
+  yield* enforceMutatingRouteSecurity(request, session, { rejectSimpleContentTypes: true });
   const missing = AuthStandardClientScopes.find((scope) => !session.scopes.includes(scope));
   if (missing !== undefined) return yield* failEnvironmentScopeRequired(missing);
+  return session;
 });
 
 const decodeRenewedCredential = Schema.decodeUnknownEffect(
@@ -208,7 +284,10 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const relays = yield* RelayedEnvironments;
   const httpClient = yield* HttpClient.HttpClient;
   const isPublic = relayPathIsPublic(path);
-  if (!isPublic) yield* authenticateRelayCaller(request);
+  if (!isPublic) {
+    yield* authenticateRelayCaller(request);
+    recordActiveRelayEnvironment(environmentId, yield* Clock.currentTimeMillis);
+  }
   const source = yield* relays.get(environmentId);
   if (Option.isNone(source)) {
     return HttpServerResponse.text("This machine is not shared here anymore.", { status: 404 });
@@ -218,14 +297,25 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const body =
     request.method === "GET" || request.method === "HEAD"
       ? null
-      : new Uint8Array(yield* request.arrayBuffer);
+      : yield* request.arrayBuffer.pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            FileSystem.Size(RELAY_MAX_REQUEST_BODY_BYTES),
+          ),
+          Effect.map((buf) => new Uint8Array(buf)),
+          Effect.option,
+        );
+  if (body !== null && Option.isNone(body)) {
+    return HttpServerResponse.text("Request payload too large.", { status: 413 });
+  }
+  const bodyBytes = body === null ? null : body.value;
   const send = (bearerToken: string | null) =>
     httpClient.execute(
       HttpClientRequest.make(request.method)(upstreamUrl, {
         headers: relayRequestHeaders(request.headers, bearerToken),
-        ...(body === null
+        ...(bodyBytes === null
           ? {}
-          : { body: HttpBody.uint8Array(body, request.headers["content-type"]) }),
+          : { body: HttpBody.uint8Array(bodyBytes, request.headers["content-type"]) }),
       }),
     );
 
@@ -249,14 +339,102 @@ const relayHttp = Effect.fn("relay.http")(function* (
     return HttpServerResponse.empty({ status: response.status, headers });
   }
   if (relayBuffersForCompression(response.status, response.headers)) {
-    const body = new Uint8Array(yield* response.arrayBuffer);
-    return HttpServerResponse.uint8Array(body, { status: response.status, headers });
+    const bufferedOrStream = yield* readBoundedRelayBody(response.stream, RELAY_COMPRESS_MAX_BYTES);
+    if (bufferedOrStream.kind === "buffered") {
+      if (!isPublic && path === "/api/auth/websocket-ticket") {
+        const parsed = decodeRelayWsTicketJson(new TextDecoder().decode(bufferedOrStream.bytes));
+        if (Option.isSome(parsed) && parsed.value.ticket.length > 0) {
+          recordIssuedRelayWsTicket(
+            environmentId,
+            parsed.value.ticket,
+            yield* Clock.currentTimeMillis,
+          );
+        }
+      }
+      return HttpServerResponse.uint8Array(bufferedOrStream.bytes, {
+        status: response.status,
+        headers,
+      });
+    }
+    return HttpServerResponse.stream(bufferedOrStream.stream, {
+      status: response.status,
+      headers,
+    });
   }
   return HttpServerResponse.stream(response.stream, { status: response.status, headers });
 });
 
 /** Larger answers stream through as they are rather than wait in memory. */
 const RELAY_COMPRESS_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Buffers an upstream stream up to `maxBytes` so small JSON answers can be
+ * gzip-compressed, and switches to passthrough streaming if a chunked response
+ * exceeds `maxBytes` so upstream responses can never exhaust host memory.
+ */
+export function readBoundedRelayBody<E>(
+  stream: Stream.Stream<Uint8Array, E>,
+  maxBytes: number,
+): Effect.Effect<
+  | { readonly kind: "buffered"; readonly bytes: Uint8Array }
+  | { readonly kind: "stream"; readonly stream: Stream.Stream<Uint8Array, RelayBodyStreamError> },
+  RelayBodyStreamError
+> {
+  return Effect.tryPromise({
+    try: async () => {
+      const readable = Stream.toReadableStream(stream);
+      const reader = readable.getReader();
+      const chunks: Array<Uint8Array> = [];
+      let total = 0;
+      try {
+        while (true) {
+          const next = await reader.read();
+          if (next.done) {
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            return { kind: "buffered" as const, bytes: merged };
+          }
+          chunks.push(next.value);
+          total += next.value.byteLength;
+          if (total > maxBytes) {
+            const passthrough = new ReadableStream<Uint8Array>({
+              start(controller) {
+                for (const chunk of chunks) controller.enqueue(chunk);
+                chunks.length = 0;
+              },
+              async pull(controller) {
+                const step = await reader.read();
+                if (step.done) {
+                  controller.close();
+                } else {
+                  controller.enqueue(step.value);
+                }
+              },
+              async cancel(reason) {
+                await reader.cancel(reason);
+              },
+            });
+            return {
+              kind: "stream" as const,
+              stream: Stream.fromReadableStream({
+                evaluate: () => passthrough,
+                onError: (cause) => new RelayBodyStreamError({ cause }),
+              }),
+            };
+          }
+        }
+      } catch (error) {
+        await reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
+    },
+    catch: (cause) => new RelayBodyStreamError({ cause }),
+  });
+}
 
 /**
  * Whether a relayed answer is read whole so this host's gzip middleware can
@@ -287,8 +465,8 @@ export const pipeSockets = (left: Socket.Socket, right: Socket.Socket) =>
     Effect.gen(function* () {
       const writeLeft = yield* left.writer;
       const writeRight = yield* right.writer;
-      const toLeft = yield* Queue.unbounded<string | Uint8Array>();
-      const toRight = yield* Queue.unbounded<string | Uint8Array>();
+      const toLeft = yield* Queue.bounded<string | Uint8Array>(RELAY_SOCKET_QUEUE_CAPACITY);
+      const toRight = yield* Queue.bounded<string | Uint8Array>(RELAY_SOCKET_QUEUE_CAPACITY);
       yield* Queue.take(toRight).pipe(
         Effect.flatMap(writeRight),
         Effect.forever,
@@ -302,12 +480,8 @@ export const pipeSockets = (left: Socket.Socket, right: Socket.Socket) =>
         Effect.forkScoped,
       );
       yield* Effect.raceFirst(
-        left.runRaw((data) => {
-          Queue.offerUnsafe(toRight, data);
-        }),
-        right.runRaw((data) => {
-          Queue.offerUnsafe(toLeft, data);
-        }),
+        left.runRaw((data) => Queue.offer(toRight, data)),
+        right.runRaw((data) => Queue.offer(toLeft, data)),
       ).pipe(Effect.ignore);
     }),
   );
@@ -330,8 +504,38 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
 ) {
   const relays = yield* RelayedEnvironments;
   const ticketParam = RELAYED_SOCKET_TICKETS[path];
-  if (ticketParam === undefined || !url.searchParams.get(ticketParam)) {
+  const ticket = ticketParam === undefined ? null : url.searchParams.get(ticketParam);
+  if (ticketParam === undefined || !ticket) {
     return HttpServerResponse.text("A websocket ticket is required.", { status: 401 });
+  }
+  if (request.headers.origin !== undefined || request.headers.cookie !== undefined) {
+    const configOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const devUrl = Option.isSome(configOption) ? configOption.value.devUrl : undefined;
+    if (
+      !isAllowedCookieBrowserOrigin({
+        originHeader: request.headers.origin,
+        secFetchSiteHeader: request.headers["sec-fetch-site"],
+        requestUrl: url,
+        forwardedHost: request.headers["x-forwarded-host"],
+        forwardedProto: request.headers["x-forwarded-proto"],
+        devUrl,
+      })
+    ) {
+      return HttpServerResponse.text("Cross-origin websocket rejected.", { status: 403 });
+    }
+  }
+  const callerAuthenticated = yield* authenticateRelayCaller(request).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+  const now = yield* Clock.currentTimeMillis;
+  const authorized =
+    callerAuthenticated ||
+    (path === "/ws"
+      ? consumeIssuedRelayWsTicket(environmentId, ticket, now)
+      : allowRelayMediaDial(environmentId, now));
+  if (!authorized) {
+    return HttpServerResponse.text("Relay websocket authorization required.", { status: 401 });
   }
   const source = yield* relays.get(environmentId);
   if (Option.isNone(source)) {
@@ -371,6 +575,7 @@ export const relayRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
     Effect.catch((cause) =>
       Effect.logWarning("Relayed request failed.", { cause }).pipe(

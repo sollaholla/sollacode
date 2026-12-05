@@ -3,8 +3,13 @@
  * Spark got from pairing; reads need `orchestration:read`, sending and
  * answering `orchestration:operate`, and calls `vm:operate`.
  */
-import { Effect, Layer, Option, Schema, Stream } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import { Effect, FileSystem, Layer, Option, Schema, Stream } from "effect";
+import {
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/unstable/http";
 import * as HttpServerRespondable from "effect/unstable/http/HttpServerRespondable";
 import {
   AuthOrchestrationOperateScope,
@@ -36,6 +41,7 @@ import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import { authenticateRawRouteWithScope } from "../http.ts";
+import type { HttpRequestSecurityError } from "../httpSecurity.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { SparkPush } from "./SparkPush.ts";
 import { replyToAgentCall } from "../vm/AgentCallReply.ts";
@@ -54,6 +60,9 @@ const json = (body: unknown) =>
 
 const badRequest = (message: string) => HttpServerResponse.jsonUnsafe({ message }, { status: 400 });
 
+/** Generous cap for Spark JSON requests including base64 photo uploads (up to 2 MB each). */
+const SPARK_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
 /** Spark's own errors are written for the person; anything else stays generic. */
 const respondToFailure = <R>(
   effect: Effect.Effect<
@@ -61,6 +70,7 @@ const respondToFailure = <R>(
     | EnvironmentAuthInvalidError
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
+    | HttpRequestSecurityError
     | SparkError,
     R
   >,
@@ -70,6 +80,7 @@ const respondToFailure = <R>(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
       SparkError: (error) =>
         Effect.succeed(HttpServerResponse.jsonUnsafe({ message: error.message }, { status: 409 })),
     }),
@@ -79,6 +90,7 @@ const body = <A, I>(schema: Schema.Codec<A, I>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     return yield* request.json.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(SPARK_MAX_BODY_BYTES)),
       Effect.flatMap(Schema.decodeUnknownEffect(schema)),
       Effect.option,
     );
@@ -126,6 +138,7 @@ const route = <R>(
     | EnvironmentAuthInvalidError
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
+    | HttpRequestSecurityError
     | SparkError,
     R
   >,
@@ -156,7 +169,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/summary-settings",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkSummarySettingsPatch);
       if (input._tag === "None") return badRequest("Those summary settings are out of range.");
       const updated = yield* (yield* ServerSettingsService)
@@ -197,7 +212,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/messages",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkSendInput);
       if (input._tag === "None") {
         return badRequest("That message couldn't be read. Photos must be under 2 MB each.");
@@ -327,7 +344,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/respond",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkRespondInput);
       if (input._tag === "None") return badRequest("That answer isn't complete.");
       yield* (yield* SparkService).respond(yield* threadIdParam, input.value);
@@ -346,7 +365,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/hold",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkHoldInput);
       if (input._tag === "None") return badRequest("That hold isn't complete.");
       yield* (yield* SparkInbox).hold(yield* threadIdParam, input.value);
@@ -374,7 +395,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/team",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkTeamPostInput);
       if (input._tag === "None") return badRequest("Mention at least one agent with @.");
       return json(
@@ -420,7 +443,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/device",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(SparkDeviceRegisterInput);
       if (input._tag === "None") return badRequest("This phone sent an unreadable registration.");
       return json(yield* (yield* SparkPush).register(session.sessionId, input.value));
@@ -449,7 +474,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(Schema.Struct({ ...PlaceCallInput.fields, ...DeviceLabel.fields }));
       if (input._tag === "None") return badRequest("Pick an agent to call.");
       const label = input.value.label?.trim();
@@ -464,7 +491,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/decline",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(CallRef);
       if (input._tag === "None") return badRequest("Which call?");
       yield* (yield* SparkService).declineCall(input.value.callId);
@@ -475,7 +504,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/reply",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(AgentCallReplyInput);
       if (input._tag === "None") return badRequest("Write a reply.");
       return yield* replyToAgentCall(input.value).pipe(
@@ -490,7 +521,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/calls/end",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       const input = yield* body(CallRef);
       if (input._tag === "None") return badRequest("Which call?");
       yield* (yield* SparkService).endCall(input.value.callId);

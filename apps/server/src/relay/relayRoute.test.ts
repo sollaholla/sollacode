@@ -23,6 +23,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import {
   parseRelayPath,
+  readBoundedRelayBody,
   relayBuffersForCompression,
   relayPathIsPublic,
   relayRequestHeaders,
@@ -357,18 +358,58 @@ describe("relay route", () => {
     }
   });
 
-  it("treats the media channel as a socket, not a page to forward", async () => {
+  it("treats the media channel as a socket, not a page to forward, and rejects unauthenticated dials", async () => {
     const { app, call, upstream } = relayFixture(() => new Response("{}", { status: 400 }));
     const upgrade = { connection: "Upgrade", upgrade: "websocket" };
     try {
       // A browser tab's video rides /ws/media with its own one-time ticket.
       expect((await call("windows-env/ws/media", { headers: upgrade })).status).toBe(401);
-      expect((await call("someone-else/ws/media?ticket=t", { headers: upgrade })).status).toBe(404);
+      // Forged tickets from unauthenticated callers are rejected before dialing upstream.
+      expect(
+        (await call("windows-env/ws?wsTicket=forged-ticket", { headers: upgrade })).status,
+      ).toBe(401);
+      expect(
+        (
+          await call("someone-else/ws/media?ticket=t", {
+            headers: { ...upgrade, authorization: "Bearer caller" },
+          })
+        ).status,
+      ).toBe(404);
       expect(upstream).toEqual([]);
     } finally {
       await app.dispose();
     }
   });
+
+  effectIt.effect(
+    "streams chunked responses without unbounded buffering once they exceed maxBytes",
+    () =>
+      Effect.gen(function* () {
+        const small = yield* readBoundedRelayBody(
+          Stream.make(new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])),
+          16,
+        );
+        expect(small.kind).toBe("buffered");
+        if (small.kind === "buffered") {
+          expect(Array.from(small.bytes)).toEqual([1, 2, 3, 4, 5]);
+        }
+
+        const large = yield* readBoundedRelayBody(
+          Stream.make(
+            new Uint8Array(6).fill(1),
+            new Uint8Array(6).fill(2),
+            new Uint8Array(4).fill(3),
+          ),
+          10,
+        );
+        expect(large.kind).toBe("stream");
+        if (large.kind === "stream") {
+          const chunks = yield* Stream.runCollect(large.stream);
+          const totalBytes = Array.from(chunks).reduce((sum, c) => sum + c.byteLength, 0);
+          expect(totalBytes).toBe(16);
+        }
+      }),
+  );
 
   it("answers 404 for a machine the host does not share", async () => {
     const { app, call } = relayFixture(() => new Response("{}"));

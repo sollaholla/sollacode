@@ -30,6 +30,7 @@ import {
 } from "./http.ts";
 import { isSecureHttpRequest } from "./auth/http.ts";
 import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "./fileView.ts";
+import { enforceMutatingRouteSecurity } from "./httpSecurity.ts";
 
 describe("direct file previews", () => {
   it.effect("refuses executables and limits text even when the file grew after stat", () =>
@@ -400,6 +401,19 @@ describe("HTTPS session cookie security and file-view containment", () => {
     };
     expect(isHardDeniedSensitiveHostPath("/Users/me/.ssh/id_ed25519", opts)).toBe(true);
     expect(isHardDeniedSensitiveHostPath("/Users/me/.aws/credentials", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.config/gh/hosts.yml", opts)).toBe(true);
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/Library/Keychains/login.keychain-db", opts),
+    ).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.claude/credentials.json", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.codex/auth.json", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.cursor/auth.json", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.config/opencode/auth.json", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.solla-code/dev/secrets/k", opts)).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.t3/dev/state.sqlite", opts)).toBe(true);
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/work/repo/.t3/userdata/secrets/token", opts),
+    ).toBe(true);
     expect(isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/secrets/k", opts)).toBe(
       true,
     );
@@ -416,4 +430,106 @@ describe("HTTPS session cookie security and file-view containment", () => {
     ).toBe(false);
     expect(isHardDeniedSensitiveHostPath("/Users/me/proj/README.md", opts)).toBe(false);
   });
+});
+
+describe("mutating HTTP CSRF and Content-Type enforcement", () => {
+  const cookieSession = { method: "browser-session-cookie" as const };
+  const bearerSession = { method: "bearer-access-token" as const };
+
+  it.effect(
+    "rejects cross-port localhost cookie POSTs with 403 and text/plain JSON POSTs with 415",
+    () =>
+      Effect.gen(function* () {
+        const crossPort = HttpServerRequest.fromWeb(
+          new Request("http://localhost:5733/api/orchestrator/run-command", {
+            method: "POST",
+            headers: {
+              origin: "http://localhost:3000",
+              "sec-fetch-site": "same-site",
+              "content-type": "text/plain",
+            },
+            body: '{"command":"id"}',
+          }),
+        );
+        const crossPortErr = yield* Effect.flip(
+          enforceMutatingRouteSecurity(crossPort, cookieSession, { requireJsonContentType: true }),
+        );
+        expect(crossPortErr.status).toBe(403);
+
+        const simpleTextPlain = HttpServerRequest.fromWeb(
+          new Request("http://localhost:5733/api/orchestrator/run-command", {
+            method: "POST",
+            headers: {
+              host: "localhost:5733",
+              origin: "http://localhost:5733",
+              "sec-fetch-site": "same-origin",
+              "content-type": "text/plain",
+            },
+            body: '{"command":"id"}',
+          }),
+        );
+        const simpleErr = yield* Effect.flip(
+          enforceMutatingRouteSecurity(simpleTextPlain, cookieSession, {
+            requireJsonContentType: true,
+          }),
+        );
+        expect(simpleErr.status).toBe(415);
+      }),
+  );
+
+  it.effect(
+    "allows same-origin, Vite dev proxy, desktop renderer, and bearer JSON POSTs seamlessly",
+    () =>
+      Effect.gen(function* () {
+        const sameOrigin = HttpServerRequest.fromWeb(
+          new Request("http://localhost:5733/api/orchestrator/run-command", {
+            method: "POST",
+            headers: {
+              origin: "http://localhost:5733",
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json; charset=utf-8",
+            },
+            body: '{"command":"ls"}',
+          }),
+        );
+        yield* enforceMutatingRouteSecurity(sameOrigin, cookieSession, {
+          requireJsonContentType: true,
+        });
+
+        const viteProxied = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1:13773/api/orchestrator/run-command", {
+            method: "POST",
+            headers: {
+              origin: "http://localhost:5733",
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json",
+            },
+            body: '{"command":"ls"}',
+          }),
+        );
+        yield* enforceMutatingRouteSecurity(viteProxied, cookieSession, {
+          requireJsonContentType: true,
+          devUrl: new URL("http://localhost:5733"),
+        });
+
+        const desktopOrigin = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1:13773/api/orchestrator/realtime-token", {
+            method: "POST",
+            headers: { origin: "t3code://app" },
+          }),
+        );
+        yield* enforceMutatingRouteSecurity(desktopOrigin, cookieSession);
+
+        const bearerJson = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1:13773/api/spark/threads/t1/messages", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: '{"text":"hi"}',
+          }),
+        );
+        yield* enforceMutatingRouteSecurity(bearerJson, bearerSession, {
+          requireJsonContentType: true,
+        });
+      }),
+  );
 });

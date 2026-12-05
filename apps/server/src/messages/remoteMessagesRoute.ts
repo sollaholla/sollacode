@@ -205,7 +205,9 @@ export const remoteMessagesRouteLayer = HttpRouter.add(
   "POST",
   REMOTE_MESSAGES_PATH,
   Effect.gen(function* () {
-    const auth = yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+    const auth = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+      requireJsonContentType: true,
+    });
     if (!auth.scopes.includes(AuthOrchestrationOperateScope)) {
       return HttpServerResponse.text("This connection cannot operate agent chats.", {
         status: 403,
@@ -232,6 +234,7 @@ export const remoteMessagesRouteLayer = HttpRouter.add(
       EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
     }),
   ),
 );

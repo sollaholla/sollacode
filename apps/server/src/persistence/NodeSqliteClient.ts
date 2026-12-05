@@ -159,19 +159,27 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
         Exit.isSuccess(exit) ? (options.prepareCacheTTL ?? Duration.minutes(10)) : Duration.zero,
     });
 
+    const bindParams = (params: ReadonlyArray<unknown>): ReadonlyArray<NodeSqlite.SQLInputValue> =>
+      params as ReadonlyArray<NodeSqlite.SQLInputValue>;
+
     const runStatement = (
       statement: NodeSqlite.StatementSync,
       params: ReadonlyArray<unknown>,
       raw: boolean,
     ) =>
-      Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
+      Effect.withFiber<ReadonlyArray<Record<string, unknown>>, SqlError>((fiber) => {
         try {
           statement.setReadBigInts(Boolean(Context.get(fiber.context, Client.SafeIntegers)));
+          const bound = bindParams(params);
           if (hasRows(statement)) {
-            return Effect.succeed(statement.all(...(params as any)));
+            return Effect.succeed(
+              statement.all(...bound) as ReadonlyArray<Record<string, unknown>>,
+            );
           }
-          const result = statement.run(...(params as any));
-          return Effect.succeed(raw ? (result as unknown as ReadonlyArray<any>) : []);
+          const result = statement.run(...bound);
+          return Effect.succeed(
+            raw ? (result as unknown as ReadonlyArray<Record<string, unknown>>) : [],
+          );
         } catch (cause) {
           return Effect.fail(
             new SqlError({
@@ -196,14 +204,13 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
         (statement) =>
           Effect.try({
             try: () => {
+              const bound = bindParams(params);
               if (hasRows(statement)) {
                 statement.setReturnArrays(true);
                 // Safe to cast to array after we've setReturnArrays(true)
-                return statement.all(...(params as any)) as unknown as ReadonlyArray<
-                  ReadonlyArray<unknown>
-                >;
+                return statement.all(...bound) as unknown as ReadonlyArray<ReadonlyArray<unknown>>;
               }
-              statement.run(...(params as any));
+              statement.run(...bound);
               return [];
             },
             catch: (cause) =>

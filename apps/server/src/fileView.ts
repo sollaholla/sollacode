@@ -366,7 +366,15 @@ const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
   ".pypirc",
   ".docker/config.json",
   ".git-credentials",
+  ".config/gh",
+  ".config/opencode",
+  ".claude",
+  ".codex",
+  ".cursor",
+  "Library/Keychains",
 ] as const;
+
+const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)(?:\/|$)/iu;
 
 const SENSITIVE_STATE_DIR_ENTRIES = [
   "secrets",
@@ -428,11 +436,20 @@ export function isHardDeniedSensitiveHostPath(
   for (const systemPath of SENSITIVE_SYSTEM_PATHS) {
     if (isPathWithinCanonicalRoot(normalizedTarget, systemPath)) return true;
   }
+  const nestedStateMatch = SENSITIVE_NESTED_STATE_DIR_RE.exec(normalizedTarget);
+  if (nestedStateMatch !== null) {
+    const stateRootEnd = nestedStateMatch.index + nestedStateMatch[0].replace(/\/$/u, "").length;
+    if (matchesSensitiveStateDirEntry(normalizedTarget, normalizedTarget.slice(0, stateRootEnd))) {
+      return true;
+    }
+  }
   if (options.homeDir !== undefined && options.homeDir.length > 0) {
     const home = normalizeContainmentPath(options.homeDir);
     if (
       matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/userdata`) ||
-      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/userdata`)
+      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/dev`) ||
+      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/userdata`) ||
+      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/dev`)
     ) {
       return true;
     }
