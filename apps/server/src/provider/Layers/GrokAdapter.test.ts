@@ -950,9 +950,17 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       const adapter = yield* makeTestAdapter(wrapperPath);
 
       const runtimeEvents: ProviderRuntimeEvent[] = [];
+      const turnStarted = yield* Deferred.make<void>();
+      const turnCompleted = yield* Deferred.make<void>();
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           runtimeEvents.push(event);
+          if (event.type === "turn.started" && String(event.threadId) === String(threadId)) {
+            yield* Deferred.succeed(turnStarted, undefined);
+          }
+          if (event.type === "turn.completed" && String(event.threadId) === String(threadId)) {
+            yield* Deferred.succeed(turnCompleted, undefined);
+          }
         }),
       ).pipe(Effect.forkChild);
 
@@ -965,7 +973,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       });
 
       yield* Effect.gen(function* () {
-        yield* Effect.sleep("500 millis");
+        yield* Deferred.await(turnStarted);
         yield* adapter.interruptTurn(threadId);
       }).pipe(Effect.forkChild({ startImmediately: true }));
 
@@ -974,9 +982,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         input: "hang forever",
         attachments: [],
       });
-      for (let yieldAttempt = 0; yieldAttempt < 8; yieldAttempt += 1) {
-        yield* Effect.yieldNow;
-      }
+      yield* Deferred.await(turnCompleted);
 
       const cancelledEvents = runtimeEvents.filter(
         (event): event is Extract<ProviderRuntimeEvent, { type: "turn.completed" }> =>

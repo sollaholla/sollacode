@@ -28,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { TURN_USAGE_ACTIVITY_KIND } from "@t3tools/shared/turnUsage";
@@ -2462,7 +2463,8 @@ const make = Effect.gen(function* () {
       }
 
       const museAssistantSnapshot =
-        event.provider === "muse" &&
+        getProviderOrchestrationCapabilities(event.provider)
+          .replacesStreamedAssistantWithSnapshots &&
         (event.type === "item.updated" || event.type === "item.completed") &&
         event.payload.itemType === "assistant_message" &&
         event.itemId !== undefined &&

@@ -1,14 +1,19 @@
 import {
   EnvironmentId,
+  EventId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
+  type OrchestrationThreadActivity,
   type ServerConfig,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "./models.ts";
 import {
+  derivePendingApprovals,
+  derivePendingUserInputs,
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   classifyThreadPause,
@@ -763,5 +768,70 @@ describe("tool output display helpers", () => {
         content: "1. **Not rendered as markdown for generic tool stdout**",
       }),
     ).toBe(false);
+  });
+});
+
+describe("shared pending approvals and user inputs", () => {
+  const question = {
+    id: "q1",
+    header: "Choice",
+    question: "Proceed?",
+    options: [{ label: "Yes", description: "Continue" }],
+    multiSelect: false,
+  };
+
+  it("prioritizes live current-turn user inputs ahead of stale prior-turn questions", () => {
+    const activities: ReadonlyArray<OrchestrationThreadActivity> = [
+      {
+        id: EventId.make("evt-old"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Asked",
+        createdAt: "2026-12-05T10:00:00.000Z",
+        turnId: TurnId.make("turn-1"),
+        sequence: 1,
+        payload: { requestId: "req-stale", questions: [question] },
+      },
+      {
+        id: EventId.make("evt-live"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Asked",
+        createdAt: "2026-12-05T10:05:00.000Z",
+        turnId: TurnId.make("turn-2"),
+        sequence: 2,
+        payload: { requestId: "req-live", questions: [question] },
+      },
+    ];
+
+    expect(derivePendingUserInputs(activities).map((entry) => entry.requestId)).toEqual([
+      "req-stale",
+      "req-live",
+    ]);
+    expect(
+      derivePendingUserInputs(activities, TurnId.make("turn-2")).map((entry) => entry.requestId),
+    ).toEqual(["req-live", "req-stale"]);
+  });
+
+  it("derives dynamic_tool_call approvals consistently for both web and mobile", () => {
+    const activities: ReadonlyArray<OrchestrationThreadActivity> = [
+      {
+        id: EventId.make("evt-app"),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Approval",
+        createdAt: "2026-12-05T10:00:00.000Z",
+        turnId: TurnId.make("turn-1"),
+        sequence: 1,
+        payload: { requestId: "req-1", requestType: "dynamic_tool_call" },
+      },
+    ];
+    expect(derivePendingApprovals(activities)).toEqual([
+      {
+        requestId: "req-1",
+        requestKind: "command",
+        createdAt: "2026-12-05T10:00:00.000Z",
+      },
+    ]);
   });
 });

@@ -1,17 +1,24 @@
 import { isClaudeNoResponseLine } from "@t3tools/shared/resumePrompt";
-import { isStaleUserInputFailureDetail } from "@t3tools/shared/userQuestionPrompt";
 import {
   collectWorkLogImages,
   type WorkLogImage,
 } from "@t3tools/client-runtime/state/work-log-images";
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
 import {
+  buildPendingUserInputAnswers,
+  derivePendingApprovals,
+  derivePendingUserInputs,
   describeRunningBackgroundTasks,
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   isPausedProviderFailureActivity,
   isProviderInterruptionErrorActivity,
+  requestKindFromRequestType,
+  setPendingUserInputCustomAnswer,
   withoutRedundantAutoAnswerResolutions,
+  type PendingApproval,
+  type PendingUserInput,
+  type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/thread-activity";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
@@ -20,28 +27,14 @@ import {
   toolResultImageAttachmentId,
   readImageToolOutputPath,
 } from "@t3tools/shared/filePreview";
-import {
-  ApprovalRequestId,
-  isToolLifecycleItemType,
-  SHIP_IT_CTA_ACTIVITY_KIND,
-} from "@t3tools/contracts";
+import { isToolLifecycleItemType, SHIP_IT_CTA_ACTIVITY_KIND } from "@t3tools/contracts";
 import type {
   OrchestrationLatestTurn,
   OrchestrationThread,
   OrchestrationThreadActivity,
   ToolLifecycleItemType,
   TurnId,
-  UserInputQuestion,
 } from "@t3tools/contracts";
-import { parseCredentialRequest, type CredentialRequest } from "@t3tools/shared/credentialRequest";
-import {
-  parseContactChangeRequest,
-  type ContactChangeRequest,
-} from "@t3tools/shared/contactChangeRequest";
-import {
-  parseResponseApprovalPrompt,
-  type ResponseApprovalPrompt,
-} from "@t3tools/shared/responseApprovalPrompt";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
 import {
@@ -73,29 +66,15 @@ import {
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 
-export interface PendingApproval {
-  readonly requestId: ApprovalRequestId;
-  readonly requestKind: "command" | "file-read" | "file-change";
-  readonly createdAt: string;
-  readonly detail?: string;
-}
-
-export interface PendingUserInput {
-  readonly requestId: ApprovalRequestId;
-  readonly createdAt: string;
-  readonly questions: ReadonlyArray<UserInputQuestion>;
-  /** Set when an agent asked the person to sign in: the card collects it instead. */
-  readonly credentialRequest?: CredentialRequest;
-  /** Set when an agent recommended adding or updating a contact in Contacts. */
-  readonly contactChangeRequest?: ContactChangeRequest;
-  /** Set when a settled response asked the person a question needing approval/reply. */
-  readonly responseApproval?: ResponseApprovalPrompt;
-}
-
-export interface PendingUserInputDraftAnswer {
-  readonly selectedOptionLabel?: string;
-  readonly customAnswer?: string;
-}
+export {
+  buildPendingUserInputAnswers,
+  derivePendingApprovals,
+  derivePendingUserInputs,
+  setPendingUserInputCustomAnswer,
+  type PendingApproval,
+  type PendingUserInput,
+  type PendingUserInputDraftAnswer,
+};
 
 export interface ThreadFeedFilePreview {
   readonly fileName: string;
@@ -285,106 +264,6 @@ export type ThreadFeedLatestTurn = Pick<
   OrchestrationLatestTurn,
   "turnId" | "state" | "startedAt" | "completedAt"
 >;
-
-function requestKindFromRequestType(requestType: unknown): PendingApproval["requestKind"] | null {
-  switch (requestType) {
-    case "command_execution_approval":
-    case "exec_command_approval":
-      return "command";
-    case "file_read_approval":
-      return "file-read";
-    case "file_change_approval":
-    case "apply_patch_approval":
-      return "file-change";
-    default:
-      return null;
-  }
-}
-
-function isStalePendingRequestFailureDetail(detail: string | undefined): boolean {
-  const normalized = detail?.toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-  return (
-    normalized.includes("stale pending approval request") ||
-    normalized.includes("stale pending user-input request") ||
-    normalized.includes("unknown pending approval request") ||
-    normalized.includes("unknown pending codex approval request") ||
-    normalized.includes("unknown pending permission request") ||
-    normalized.includes("unknown pending user-input request") ||
-    normalized.includes("unknown pending user input request") ||
-    normalized.includes("unknown pending codex user input request")
-  );
-}
-
-function parseApprovalRequestId(value: unknown): ApprovalRequestId | null {
-  return typeof value === "string" && value.length > 0 ? ApprovalRequestId.make(value) : null;
-}
-
-function parseUserInputQuestions(
-  payload: Record<string, unknown> | null,
-): ReadonlyArray<UserInputQuestion> | null {
-  const questions = payload?.questions;
-  if (!Array.isArray(questions)) {
-    return null;
-  }
-
-  const parsed = questions
-    .map<UserInputQuestion | null>((entry) => {
-      if (!entry || typeof entry !== "object") return null;
-      const question = entry as Record<string, unknown>;
-      if (
-        typeof question.id !== "string" ||
-        typeof question.header !== "string" ||
-        typeof question.question !== "string" ||
-        !Array.isArray(question.options)
-      ) {
-        return null;
-      }
-      const options = question.options
-        .map<UserInputQuestion["options"][number] | null>((option) => {
-          if (!option || typeof option !== "object") return null;
-          const record = option as Record<string, unknown>;
-          if (typeof record.label !== "string" || typeof record.description !== "string") {
-            return null;
-          }
-          return {
-            label: record.label,
-            description: record.description,
-          };
-        })
-        .filter((option): option is UserInputQuestion["options"][number] => option !== null);
-      return {
-        id: question.id,
-        header: question.header,
-        question: question.question,
-        options,
-        multiSelect: question.multiSelect === true,
-      };
-    })
-    .filter((question): question is UserInputQuestion => question !== null);
-
-  return parsed.length > 0 ? parsed : null;
-}
-
-function normalizeDraftAnswer(value: string | undefined): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function resolvePendingUserInputAnswer(
-  draft: PendingUserInputDraftAnswer | undefined,
-): string | null {
-  const customAnswer = normalizeDraftAnswer(draft?.customAnswer);
-  if (customAnswer) {
-    return customAnswer;
-  }
-  return normalizeDraftAnswer(draft?.selectedOptionLabel);
-}
 
 function deriveWorkLogEntries(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
@@ -1761,132 +1640,6 @@ function appendPresentedFeedEntry(
     expanded,
     onlyToolActivities: activities.every((activity) => activity.toolLike),
   });
-}
-
-export function derivePendingApprovals(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): PendingApproval[] {
-  const openByRequestId = new Map<ApprovalRequestId, PendingApproval>();
-  const ordered = Arr.sort(activities, activityOrder);
-
-  for (const activity of ordered) {
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    const requestId = parseApprovalRequestId(payload?.requestId);
-    const requestKind =
-      payload?.requestKind === "command" ||
-      payload?.requestKind === "file-read" ||
-      payload?.requestKind === "file-change"
-        ? payload.requestKind
-        : requestKindFromRequestType(payload?.requestType);
-    const detail = typeof payload?.detail === "string" ? payload.detail : undefined;
-
-    if (activity.kind === "approval.requested" && requestId && requestKind) {
-      openByRequestId.set(requestId, {
-        requestId,
-        requestKind,
-        createdAt: activity.createdAt,
-        ...(detail ? { detail } : {}),
-      });
-      continue;
-    }
-
-    if (activity.kind === "approval.resolved" && requestId) {
-      openByRequestId.delete(requestId);
-      continue;
-    }
-
-    if (
-      activity.kind === "provider.approval.respond.failed" &&
-      requestId &&
-      isStalePendingRequestFailureDetail(detail)
-    ) {
-      openByRequestId.delete(requestId);
-    }
-  }
-
-  return Arr.sortWith([...openByRequestId.values()], (s) => new Date(s.createdAt), Order.Date);
-}
-
-export function derivePendingUserInputs(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): PendingUserInput[] {
-  const openByRequestId = new Map<ApprovalRequestId, PendingUserInput>();
-  const ordered = Arr.sort(activities, activityOrder);
-
-  for (const activity of ordered) {
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    const requestId = parseApprovalRequestId(payload?.requestId);
-    const detail = typeof payload?.detail === "string" ? payload.detail : undefined;
-
-    if (activity.kind === "user-input.requested" && requestId) {
-      const questions = parseUserInputQuestions(payload);
-      if (!questions) {
-        continue;
-      }
-      const credentialRequest = parseCredentialRequest(payload);
-      const contactChangeRequest = parseContactChangeRequest(payload);
-      const responseApproval = parseResponseApprovalPrompt(payload);
-      openByRequestId.set(requestId, {
-        requestId,
-        createdAt: activity.createdAt,
-        questions,
-        ...(credentialRequest ? { credentialRequest } : {}),
-        ...(contactChangeRequest ? { contactChangeRequest } : {}),
-        ...(responseApproval ? { responseApproval } : {}),
-      });
-      continue;
-    }
-
-    if (activity.kind === "user-input.resolved" && requestId) {
-      openByRequestId.delete(requestId);
-      continue;
-    }
-
-    if (
-      activity.kind === "provider.user-input.respond.failed" &&
-      requestId &&
-      isStaleUserInputFailureDetail(detail)
-    ) {
-      openByRequestId.delete(requestId);
-    }
-  }
-
-  return Arr.sortWith(openByRequestId.values(), (s) => new Date(s.createdAt), Order.Date);
-}
-
-export function setPendingUserInputCustomAnswer(
-  draft: PendingUserInputDraftAnswer | undefined,
-  customAnswer: string,
-): PendingUserInputDraftAnswer {
-  const selectedOptionLabel =
-    customAnswer.trim().length > 0 ? undefined : draft?.selectedOptionLabel;
-  return {
-    customAnswer,
-    ...(selectedOptionLabel ? { selectedOptionLabel } : {}),
-  };
-}
-
-export function buildPendingUserInputAnswers(
-  questions: ReadonlyArray<UserInputQuestion>,
-  draftAnswers: Record<string, PendingUserInputDraftAnswer>,
-): Record<string, string> | null {
-  const answers: Record<string, string> = {};
-
-  for (const question of questions) {
-    const answer = resolvePendingUserInputAnswer(draftAnswers[question.id]);
-    if (!answer) {
-      return null;
-    }
-    answers[question.id] = answer;
-  }
-
-  return answers;
 }
 
 export function buildThreadFeed(

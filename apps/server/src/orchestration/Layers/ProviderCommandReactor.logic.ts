@@ -8,6 +8,7 @@ import {
   formatUserInputResponseQuestion,
   USER_INPUT_RESPONSE_PREFIX,
 } from "@t3tools/shared/userMessagePresentation";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import {
   MessageId,
   ModelSelection,
@@ -950,8 +951,8 @@ export const needsMuseTranscriptReplay = (
   const turn = thread.latestTurn;
   const completedAt = turn?.completedAt ? Date.parse(turn.completedAt) : Number.NaN;
   return (
-    session?.providerName === "muse" &&
-    session.providerInstanceId === thread.modelSelection.instanceId &&
+    getProviderOrchestrationCapabilities(session?.providerName).supportsTranscriptReplayRecovery &&
+    session?.providerInstanceId === thread.modelSelection.instanceId &&
     (session.status === "ready" || session.status === "stopped") &&
     session.activeTurnId === null &&
     session.lastError === null &&

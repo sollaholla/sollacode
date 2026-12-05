@@ -23,6 +23,7 @@ import {
   projectScriptRuntimeEnv,
 } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -242,8 +243,9 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     });
 
     const handleRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
-      // Claude runs `projectCheckHooks` directly inside its native Stop hook.
-      if (event.provider === "claudeAgent") return Effect.void;
+      if (getProviderOrchestrationCapabilities(event.provider).runsNativeProjectCheckHooks) {
+        return Effect.void;
+      }
 
       if (
         (event.type === "item.started" ||

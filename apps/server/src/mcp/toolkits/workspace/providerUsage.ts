@@ -25,6 +25,7 @@ import type {
   ProviderUsageSummary,
   ProviderUsageWindowSummary,
 } from "./types.ts";
+import { providerReportsAccountLimitReached } from "../../../provider/providerCapabilities.ts";
 
 /**
  * Agent-facing reading of the same account usage the usage bar shows.
@@ -105,17 +106,6 @@ function hasFallbackBalance(windows: ReadonlyArray<ProviderUsageWindow>, nowMs: 
     const amount = Number(detail.replace(/[^0-9.]/g, ""));
     return Number.isFinite(amount) && amount > 0;
   });
-}
-
-/** Codex says outright when a limit has been reached, before any window reads 100%. */
-function codexReportsLimitReached(raw: unknown): boolean {
-  const envelope = asRecord(raw);
-  const snapshot = asRecord(envelope?.rateLimits) ?? envelope;
-  if (!snapshot) return false;
-  const reached = snapshot.rateLimitReachedType;
-  return (
-    (typeof reached === "string" && reached.length > 0) || snapshot.spendControlReached === true
-  );
 }
 
 function providerAccountLabel(provider: ServerProvider): string | null {
@@ -202,7 +192,7 @@ export function summarizeProviderUsage(
     everyScopeExhausted ||
     (!fallbackBalance &&
       (exhaustedAccountWindows.length > 0 ||
-        (driver === "codex" && codexReportsLimitReached(provider.accountUsage))));
+        providerReportsAccountLimitReached(driver, provider.accountUsage)));
 
   const highest = (rows: ReadonlyArray<ProviderUsageWindow>) =>
     rows.reduce<number | null>(

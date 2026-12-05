@@ -1,5 +1,6 @@
 import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresentation";
 import { resolveThreadModelPolicies, modelPolicyError } from "../modelAccessPolicy.ts";
+import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
 import { providerTextOf, providerTextOfMessages } from "../messageSender.ts";
 import {
   clearMessagesPermissionNotice,
@@ -1008,7 +1009,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         (requestedModelSelection.instanceId !== currentInstanceId ||
           (requestedModelSelection.model !== activeModel &&
             sessionModelSwitchMode === "unsupported") ||
-          (preferredProvider === "claudeAgent" &&
+          (getProviderOrchestrationCapabilities(preferredProvider)
+            .restartsSessionOnModelSelectionChange &&
             !Equal.equals(providerSessionModelSelections.get(threadId), requestedModelSelection)));
       const switchingProviderDuringActiveTurn =
         activeThreadSession !== null &&
@@ -1106,7 +1108,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
         if (
           options?.recoverResumeTimeout !== true ||
-          preferredProvider !== "codex" ||
+          !getProviderOrchestrationCapabilities(preferredProvider).recoversLocalResumeTimeout ||
           !isLocalProviderResumeTimeout(resumed.cause)
         ) {
           return yield* Effect.failCause(resumed.cause);
@@ -1177,7 +1179,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         const shouldRestartForModelChange = modelChanged && sessionModelSwitch === "unsupported";
         const previousModelSelection = providerSessionModelSelections.get(threadId);
         const shouldRestartForModelSelectionChange =
-          preferredProvider === "claudeAgent" &&
+          getProviderOrchestrationCapabilities(preferredProvider)
+            .restartsSessionOnModelSelectionChange &&
           requestedModelSelection !== undefined &&
           !Equal.equals(previousModelSelection, requestedModelSelection);
 
@@ -1222,9 +1225,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           resumeCursor !== undefined ? { resumeCursor } : undefined,
         );
         if (
-          activeSession?.provider === "codex" &&
-          (restartedSession.createdAt !== activeSession.createdAt ||
-            restartedSession.providerInstanceId !== activeSession.providerInstanceId)
+          getProviderOrchestrationCapabilities(activeSession?.provider)
+            .tracksRestartedSessionIdentity &&
+          (restartedSession.createdAt !== activeSession?.createdAt ||
+            restartedSession.providerInstanceId !== activeSession?.providerInstanceId)
         ) {
           // startSession preserves the old owner when preparing its replacement
           // fails. Only the successful, different generation ends its children.
@@ -1977,7 +1981,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         held && !removedIds.has(input.message.id) && !coveredIds.has(input.message.id);
       const undeliveredPredecessors = held
         ? []
-        : carryInstanceId === "claudeAgent"
+        : getProviderOrchestrationCapabilities(carryInstanceId).emitsMessageDeliveryActivities
           ? yield* collectUndeliveredPredecessors(input.thread, input.message)
           : [];
       const outgoingText =
@@ -3094,7 +3098,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           : (yield* providerService.listSessions().pipe(Effect.orElseSucceed(() => []))).find(
               (session) =>
                 session.threadId === input.threadId &&
-                session.provider === "codex" &&
+                getProviderOrchestrationCapabilities(session.provider)
+                  .tracksRestartedSessionIdentity &&
                 session.status !== "closed" &&
                 (input.expectedSession === undefined ||
                   (session.providerInstanceId === input.expectedSession.providerInstanceId &&
@@ -7157,7 +7162,11 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         });
         return;
       }
-      if (thread.session?.providerName === "claudeAgent" && emittedAgentStop(assistantText)) {
+      if (
+        getProviderOrchestrationCapabilities(thread.session?.providerName)
+          .supportsStopMonitorsOnAgentStop &&
+        emittedAgentStop(assistantText)
+      ) {
         yield* stopOpenClaudeMonitorsOnAgentStop({
           threadId: event.payload.threadId,
           turnId: event.payload.turnId,
@@ -7659,7 +7668,8 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           const binding = yield* providerSessionDirectory.getBinding(candidate.id);
           if (
             Option.isNone(binding) ||
-            binding.value.provider !== "muse" ||
+            !getProviderOrchestrationCapabilities(binding.value.provider)
+              .supportsTranscriptReplayRecovery ||
             binding.value.providerInstanceId !== current.value.modelSelection.instanceId ||
             binding.value.resumeCursor == null
           )

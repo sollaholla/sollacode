@@ -22,6 +22,7 @@ import {
 } from "@t3tools/shared/providerUsageWindows";
 import { hasChatSender } from "@t3tools/shared/senderIntroduction";
 import { parseSpawnedChatNoticeMessageId } from "@t3tools/shared/spawnedChats";
+import { providerReportsAccountLimitReached } from "../provider/providerCapabilities.ts";
 
 import { contextRecoveryReminder } from "../provider/contextRecovery.ts";
 import {
@@ -262,17 +263,6 @@ function isSubstantiveHandoffMessage(message: OrchestrationMessage): boolean {
   return true;
 }
 
-/** Codex reports limit/spend-control exhaustion directly before a window reads 100%. */
-function codexReportsLimitReached(raw: unknown): boolean {
-  const envelope = asRecord(raw);
-  const snapshot = asRecord(envelope?.rateLimits) ?? envelope;
-  if (!snapshot) return false;
-  const reached = snapshot.rateLimitReachedType;
-  return (
-    (typeof reached === "string" && reached.length > 0) || snapshot.spendControlReached === true
-  );
-}
-
 /**
  * True when an outgoing-provider-authored handoff prompt is substantive and
  * usable rather than empty, trivially short, or a refusal/auth notice.
@@ -338,7 +328,7 @@ export function canOutgoingProviderGenerateHandoff(
     return { eligible: false, reason: "provider_no_access" };
   }
   if (provider.accountUsage !== undefined && provider.accountUsage !== null) {
-    if (provider.driver === "codex" && codexReportsLimitReached(provider.accountUsage)) {
+    if (providerReportsAccountLimitReached(provider.driver, provider.accountUsage)) {
       return { eligible: false, reason: "provider_out_of_usage" };
     }
     const windows = accountUsageWindowsForDriver(

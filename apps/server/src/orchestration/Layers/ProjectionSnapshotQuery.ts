@@ -4121,58 +4121,18 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       // Driven from the thread list so each lookup seeks the
       // (thread_id, kind) index: one row per turn that reported usage.
       const usage = yield* sql<ProjectStatisticsUsageRow>`
-        SELECT
-          activities.thread_id AS "threadId",
-          COALESCE(
-            json_extract(activities.payload_json, '$.providerInstanceId'),
-            json_extract(activities.payload_json, '$.provider')
-          ) AS "providerInstanceId",
-          json_extract(activities.payload_json, '$.provider') AS "provider",
-          substr(activities.created_at, 1, 10) AS "day",
-          CASE
-            WHEN json_type(activities.payload_json, '$.automatedKind') = 'text' THEN 1
-            WHEN turns.pending_message_id LIKE 'vm-task:%'
-              OR turns.pending_message_id LIKE 'project-check:%'
-              OR turns.pending_message_id LIKE 'browser-tab-cleanup:%'
-              OR turns.pending_message_id LIKE 'blocker-resolved:%'
-              OR turns.pending_message_id LIKE 'action-approval-response:%'
-              OR turns.pending_message_id LIKE 'tab-control-taken:%'
-              OR turns.pending_message_id LIKE 'tab-control-returned:%'
-              OR turns.pending_message_id LIKE 'spawned-chat-%'
-              OR user_msg.text LIKE 'Continue working until the task is complete%'
-              OR user_msg.text LIKE 'Your last turn was interrupted%'
-              OR user_msg.text = 'Continue'
-            THEN 1
-            ELSE 0
-          END AS "isAutomated",
-          COUNT(*) AS "turns",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.inputTokens'), 0))
-            AS "inputTokens",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.cachedInputTokens'), 0))
-            AS "cachedInputTokens",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.cacheWriteTokens'), 0))
-            AS "cacheWriteTokens",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.outputTokens'), 0))
-            AS "outputTokens",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.reasoningTokens'), 0))
-            AS "reasoningTokens",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.costUsd'), 0)) AS "costUsd",
-          SUM(CASE
-            WHEN json_type(activities.payload_json, '$.adeInjection.totalTokens') IN ('integer', 'real')
-            THEN 1 ELSE 0
-          END) AS "adeMeasuredTurns",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.adeInjection.sessionPolicies'), 0))
-            AS "adeSessionPolicies",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.adeInjection.agentAndSideChatContext'), 0))
-            AS "adeAgentContext",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.adeInjection.hostToolsHints'), 0))
-            AS "adeHostTools",
-          SUM(COALESCE(json_extract(activities.payload_json, '$.adeInjection.automatedPrompts'), 0))
-            AS "adeAutomatedPrompts",
-          SUM(CASE
-            WHEN json_type(activities.payload_json, '$.adeInjection.totalTokens') IS NULL
-              AND (
-                json_type(activities.payload_json, '$.automatedKind') = 'text'
+        WITH classified_usage AS (
+          SELECT
+            activities.thread_id AS thread_id,
+            COALESCE(
+              json_extract(activities.payload_json, '$.providerInstanceId'),
+              json_extract(activities.payload_json, '$.provider')
+            ) AS provider_instance_id,
+            json_extract(activities.payload_json, '$.provider') AS provider,
+            substr(activities.created_at, 1, 10) AS day,
+            CASE
+              WHEN json_type(activities.payload_json, '$.automatedKind') = 'text'
+                OR user_msg.input_origin = 'agent-loop'
                 OR turns.pending_message_id LIKE 'vm-task:%'
                 OR turns.pending_message_id LIKE 'project-check:%'
                 OR turns.pending_message_id LIKE 'browser-tab-cleanup:%'
@@ -4184,23 +4144,57 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                 OR user_msg.text LIKE 'Continue working until the task is complete%'
                 OR user_msg.text LIKE 'Your last turn was interrupted%'
                 OR user_msg.text = 'Continue'
-              )
-            THEN COALESCE(length(user_msg.text), 0)
+              THEN 1
+              ELSE 0
+            END AS is_automated,
+            activities.payload_json AS payload_json,
+            user_msg.text AS user_msg_text
+          FROM projection_threads AS threads
+          JOIN projection_thread_activities AS activities
+            ON activities.thread_id = threads.thread_id
+            AND activities.kind = ${TURN_USAGE_ACTIVITY_KIND}
+          LEFT JOIN projection_turns AS turns
+            ON turns.thread_id = activities.thread_id
+            AND turns.turn_id = activities.turn_id
+          LEFT JOIN projection_thread_messages AS user_msg
+            ON user_msg.message_id = turns.pending_message_id
+          WHERE threads.deleted_at IS NULL
+            AND json_valid(activities.payload_json)
+            AND json_type(activities.payload_json, '$.provider') = 'text'
+        )
+        SELECT
+          thread_id AS "threadId",
+          provider_instance_id AS "providerInstanceId",
+          provider AS "provider",
+          day AS "day",
+          is_automated AS "isAutomated",
+          COUNT(*) AS "turns",
+          SUM(COALESCE(json_extract(payload_json, '$.inputTokens'), 0)) AS "inputTokens",
+          SUM(COALESCE(json_extract(payload_json, '$.cachedInputTokens'), 0)) AS "cachedInputTokens",
+          SUM(COALESCE(json_extract(payload_json, '$.cacheWriteTokens'), 0)) AS "cacheWriteTokens",
+          SUM(COALESCE(json_extract(payload_json, '$.outputTokens'), 0)) AS "outputTokens",
+          SUM(COALESCE(json_extract(payload_json, '$.reasoningTokens'), 0)) AS "reasoningTokens",
+          SUM(COALESCE(json_extract(payload_json, '$.costUsd'), 0)) AS "costUsd",
+          SUM(CASE
+            WHEN json_type(payload_json, '$.adeInjection.totalTokens') IN ('integer', 'real')
+            THEN 1 ELSE 0
+          END) AS "adeMeasuredTurns",
+          SUM(COALESCE(json_extract(payload_json, '$.adeInjection.sessionPolicies'), 0))
+            AS "adeSessionPolicies",
+          SUM(COALESCE(json_extract(payload_json, '$.adeInjection.agentAndSideChatContext'), 0))
+            AS "adeAgentContext",
+          SUM(COALESCE(json_extract(payload_json, '$.adeInjection.hostToolsHints'), 0))
+            AS "adeHostTools",
+          SUM(COALESCE(json_extract(payload_json, '$.adeInjection.automatedPrompts'), 0))
+            AS "adeAutomatedPrompts",
+          SUM(CASE
+            WHEN json_type(payload_json, '$.adeInjection.totalTokens') IS NULL
+              AND is_automated = 1
+            THEN COALESCE(length(user_msg_text), 0)
             ELSE 0
           END) AS "unmeasuredAutomatedChars"
-        FROM projection_threads AS threads
-        JOIN projection_thread_activities AS activities
-          ON activities.thread_id = threads.thread_id
-          AND activities.kind = ${TURN_USAGE_ACTIVITY_KIND}
-        LEFT JOIN projection_turns AS turns
-          ON turns.thread_id = activities.thread_id
-          AND turns.turn_id = activities.turn_id
-        LEFT JOIN projection_thread_messages AS user_msg
-          ON user_msg.message_id = turns.pending_message_id
-        WHERE threads.deleted_at IS NULL
-          AND json_valid(activities.payload_json)
-          AND json_type(activities.payload_json, '$.provider') = 'text'
-        GROUP BY activities.thread_id, "providerInstanceId", "provider", "day", "isAutomated"
+        FROM classified_usage
+        GROUP BY thread_id, provider_instance_id, provider, day, is_automated
       `;
       const unmeasuredTurns = yield* sql<ProjectStatisticsUnmeasuredTurnRow>`
         SELECT

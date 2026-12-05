@@ -1,31 +1,25 @@
 import { isClaudeNoResponseLine } from "@t3tools/shared/resumePrompt";
-import { isStaleUserInputFailureDetail } from "@t3tools/shared/userQuestionPrompt";
-import { parseCredentialRequest, type CredentialRequest } from "@t3tools/shared/credentialRequest";
 import {
-  parseContactChangeRequest,
-  type ContactChangeRequest,
-} from "@t3tools/shared/contactChangeRequest";
-import {
-  parseResponseApprovalPrompt,
-  type ResponseApprovalPrompt,
-} from "@t3tools/shared/responseApprovalPrompt";
-import {
+  compareActivitiesByOrder,
+  derivePendingApprovals,
+  derivePendingUserInputs,
   isReasoningStatusPlaceholder,
   isRoutineMusePollingNotice,
   isPausedProviderFailureActivity,
   isProviderInterruptionErrorActivity,
+  requestKindFromRequestType,
   withoutRedundantAutoAnswerResolutions,
+  type PendingApproval,
+  type PendingUserInput,
 } from "@t3tools/client-runtime/state/thread-activity";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
-  ApprovalRequestId,
   isToolLifecycleItemType,
   type OrchestrationLatestTurn,
   type OrchestrationThreadActivity,
   ProviderDriverKind,
   SHIP_IT_CTA_ACTIVITY_KIND,
   type ToolLifecycleItemType,
-  type UserInputQuestion,
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -240,26 +234,12 @@ const mergedWorkLogEntryByPair = new WeakMap<
 // whole detail text, and the timeline asks it of every work row per render.
 const toolFailureByWorkLogEntry = new WeakMap<WorkLogEntry, boolean>();
 
-export interface PendingApproval {
-  requestId: ApprovalRequestId;
-  requestKind: "command" | "file-read" | "file-change";
-  createdAt: string;
-  detail?: string;
-}
-
-export interface PendingUserInput {
-  requestId: ApprovalRequestId;
-  createdAt: string;
-  questions: ReadonlyArray<UserInputQuestion>;
-  /** The turn that raised it; null when the activity carried none. */
-  turnId: TurnId | null;
-  /** Set when an agent asked the person to sign in: the card collects it instead. */
-  credentialRequest?: CredentialRequest;
-  /** Set when an agent recommended adding or updating a contact in Contacts. */
-  contactChangeRequest?: ContactChangeRequest;
-  /** Set when a settled response asked the person a question needing approval/reply. */
-  responseApproval?: ResponseApprovalPrompt;
-}
+export {
+  derivePendingApprovals,
+  derivePendingUserInputs,
+  type PendingApproval,
+  type PendingUserInput,
+};
 
 /**
  * The agent's progress checklist (TodoWrite, Claude Tasks, Codex update_plan,
@@ -503,231 +483,6 @@ export function deriveActiveWorkStartedAt(
     return latestTurn?.startedAt ?? sendStartedAt;
   }
   return sendStartedAt;
-}
-
-function requestKindFromRequestType(requestType: unknown): PendingApproval["requestKind"] | null {
-  switch (requestType) {
-    case "command_execution_approval":
-    case "exec_command_approval":
-    case "dynamic_tool_call":
-      return "command";
-    case "file_read_approval":
-      return "file-read";
-    case "file_change_approval":
-    case "apply_patch_approval":
-      return "file-change";
-    default:
-      return null;
-  }
-}
-
-function isStalePendingRequestFailureDetail(detail: string | undefined): boolean {
-  const normalized = detail?.toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-  return (
-    normalized.includes("stale pending approval request") ||
-    normalized.includes("stale pending user-input request") ||
-    normalized.includes("unknown pending approval request") ||
-    normalized.includes("unknown pending codex approval request") ||
-    normalized.includes("unknown pending permission request") ||
-    normalized.includes("unknown pending user-input request") ||
-    normalized.includes("unknown pending user input request") ||
-    normalized.includes("unknown pending codex user input request")
-  );
-}
-
-export function derivePendingApprovals(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): PendingApproval[] {
-  const openByRequestId = new Map<ApprovalRequestId, PendingApproval>();
-  const ordered = activities
-    .filter(
-      (activity) =>
-        activity.kind === "approval.requested" ||
-        activity.kind === "approval.resolved" ||
-        activity.kind === "provider.approval.respond.failed",
-    )
-    .toSorted(compareActivitiesByOrder);
-
-  for (const activity of ordered) {
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    const requestId =
-      payload && typeof payload.requestId === "string"
-        ? ApprovalRequestId.make(payload.requestId)
-        : null;
-    const requestKind =
-      payload &&
-      (payload.requestKind === "command" ||
-        payload.requestKind === "file-read" ||
-        payload.requestKind === "file-change")
-        ? payload.requestKind
-        : payload
-          ? requestKindFromRequestType(payload.requestType)
-          : null;
-    const detail = payload && typeof payload.detail === "string" ? payload.detail : undefined;
-
-    if (activity.kind === "approval.requested" && requestId && requestKind) {
-      openByRequestId.set(requestId, {
-        requestId,
-        requestKind,
-        createdAt: activity.createdAt,
-        ...(detail ? { detail } : {}),
-      });
-      continue;
-    }
-
-    if (activity.kind === "approval.resolved" && requestId) {
-      openByRequestId.delete(requestId);
-      continue;
-    }
-
-    if (
-      activity.kind === "provider.approval.respond.failed" &&
-      requestId &&
-      isStalePendingRequestFailureDetail(detail)
-    ) {
-      openByRequestId.delete(requestId);
-      continue;
-    }
-  }
-
-  return [...openByRequestId.values()].toSorted((left, right) =>
-    left.createdAt.localeCompare(right.createdAt),
-  );
-}
-
-function parseUserInputQuestions(
-  payload: Record<string, unknown> | null,
-): ReadonlyArray<UserInputQuestion> | null {
-  const questions = payload?.questions;
-  if (!Array.isArray(questions)) {
-    return null;
-  }
-  const parsed = questions
-    .map<UserInputQuestion | null>((entry) => {
-      if (!entry || typeof entry !== "object") return null;
-      const question = entry as Record<string, unknown>;
-      if (
-        typeof question.id !== "string" ||
-        typeof question.header !== "string" ||
-        typeof question.question !== "string" ||
-        !Array.isArray(question.options)
-      ) {
-        return null;
-      }
-      const options = question.options
-        .map<UserInputQuestion["options"][number] | null>((option) => {
-          if (!option || typeof option !== "object") return null;
-          const optionRecord = option as Record<string, unknown>;
-          if (
-            typeof optionRecord.label !== "string" ||
-            typeof optionRecord.description !== "string"
-          ) {
-            return null;
-          }
-          return {
-            label: optionRecord.label,
-            description: optionRecord.description,
-          };
-        })
-        .filter((option): option is UserInputQuestion["options"][number] => option !== null);
-      return {
-        id: question.id,
-        header: question.header,
-        question: question.question,
-        options,
-        multiSelect: question.multiSelect === true,
-      };
-    })
-    .filter((question): question is UserInputQuestion => question !== null);
-  return parsed.length > 0 ? parsed : null;
-}
-
-/**
- * Questions still waiting on the person, oldest first.
- *
- * A question outlives the turn that asked it: after a restart, an interrupt or
- * a follow-up message, the provider callback is gone, but the server delivers
- * the answer as the person's next message (ProviderCommandReactor's
- * deliverUnroutableUserInputAnswers). So every unresolved question stays
- * answerable, matching the sidebar's "Input" state and the phone. Hiding the
- * ones from earlier turns left a thread marked as asking with nowhere to answer.
- */
-export function derivePendingUserInputs(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-  /**
-   * The turn in play. Its questions come first: the agent is waiting on them,
-   * and answering an older one starts a new message that could end that wait.
-   */
-  currentTurnId?: TurnId | null,
-): PendingUserInput[] {
-  const openByRequestId = new Map<ApprovalRequestId, PendingUserInput>();
-  const ordered = activities
-    .filter(
-      (activity) =>
-        activity.kind === "user-input.requested" ||
-        activity.kind === "user-input.resolved" ||
-        activity.kind === "provider.user-input.respond.failed",
-    )
-    .toSorted(compareActivitiesByOrder);
-
-  for (const activity of ordered) {
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as Record<string, unknown>)
-        : null;
-    const requestId =
-      payload && typeof payload.requestId === "string"
-        ? ApprovalRequestId.make(payload.requestId)
-        : null;
-    const detail = payload && typeof payload.detail === "string" ? payload.detail : undefined;
-
-    if (activity.kind === "user-input.requested" && requestId) {
-      const questions = parseUserInputQuestions(payload);
-      if (!questions) {
-        continue;
-      }
-      const credentialRequest = parseCredentialRequest(payload);
-      const contactChangeRequest = parseContactChangeRequest(payload);
-      const responseApproval = parseResponseApprovalPrompt(payload);
-      openByRequestId.set(requestId, {
-        requestId,
-        createdAt: activity.createdAt,
-        questions,
-        turnId: activity.turnId ?? null,
-        ...(credentialRequest ? { credentialRequest } : {}),
-        ...(contactChangeRequest ? { contactChangeRequest } : {}),
-        ...(responseApproval ? { responseApproval } : {}),
-      });
-      continue;
-    }
-
-    if (activity.kind === "user-input.resolved" && requestId) {
-      openByRequestId.delete(requestId);
-      continue;
-    }
-
-    if (
-      activity.kind === "provider.user-input.respond.failed" &&
-      requestId &&
-      isStaleUserInputFailureDetail(detail)
-    ) {
-      openByRequestId.delete(requestId);
-    }
-  }
-
-  const isCurrent = (pending: PendingUserInput) =>
-    currentTurnId != null && pending.turnId === currentTurnId;
-  return [...openByRequestId.values()].toSorted(
-    (left, right) =>
-      Number(isCurrent(right)) - Number(isCurrent(left)) ||
-      left.createdAt.localeCompare(right.createdAt),
-  );
 }
 
 export function deriveTaskListState(
@@ -1938,47 +1693,6 @@ function extractChangedFiles(payload: Record<string, unknown> | null): string[] 
  * they would have inside the full list, and a long thread has far fewer of any
  * one kind than activities overall.
  */
-function compareActivitiesByOrder(
-  left: OrchestrationThreadActivity,
-  right: OrchestrationThreadActivity,
-): number {
-  if (left.sequence !== undefined && right.sequence !== undefined) {
-    if (left.sequence !== right.sequence) {
-      return left.sequence - right.sequence;
-    }
-  } else if (left.sequence !== undefined) {
-    return 1;
-  } else if (right.sequence !== undefined) {
-    return -1;
-  }
-
-  const createdAtComparison = left.createdAt.localeCompare(right.createdAt);
-  if (createdAtComparison !== 0) {
-    return createdAtComparison;
-  }
-
-  const lifecycleRankComparison =
-    compareActivityLifecycleRank(left.kind) - compareActivityLifecycleRank(right.kind);
-  if (lifecycleRankComparison !== 0) {
-    return lifecycleRankComparison;
-  }
-
-  return left.id.localeCompare(right.id);
-}
-
-function compareActivityLifecycleRank(kind: string): number {
-  if (kind.endsWith(".started") || kind === "tool.started") {
-    return 0;
-  }
-  if (kind.endsWith(".progress") || kind.endsWith(".updated")) {
-    return 1;
-  }
-  if (kind.endsWith(".completed") || kind.endsWith(".resolved")) {
-    return 2;
-  }
-  return 1;
-}
-
 export function deriveTimelineEntries(
   messages: ReadonlyArray<ChatMessage>,
   proposedPlans: ReadonlyArray<ProposedPlan>,
