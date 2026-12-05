@@ -4,6 +4,13 @@ import { cn } from "~/lib/utils";
 import { Button } from "./button";
 import { GroupSeparator } from "./group";
 
+/**
+ * For a header control whose label is `sr-only` below the header's `3xl`
+ * container width: square, like the panel toggle, until the label shows.
+ */
+export const TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL =
+  "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0";
+
 /** Compact header actions share the agent glyph's rounded, outlined surface. */
 export function ToolbarControl({
   className,

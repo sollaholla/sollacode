@@ -26,6 +26,7 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { cn } from "~/lib/utils";
 import { RemoteConnectionControl } from "../remoteControl/RemoteConnectionControl";
+import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
 
 interface ChatHeaderProps {
@@ -201,20 +202,14 @@ export const ChatHeader = memo(function ChatHeader({
           <Tooltip>
             <TooltipTrigger
               render={
-                <button
-                  type="button"
+                <ToolbarControl
+                  className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
                   aria-label={
                     mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"
                   }
                   onClick={() =>
                     onMainSurfaceChange(mainSurface === "terminal" ? "chat" : "terminal")
                   }
-                  className={cn(
-                    "inline-flex cursor-pointer items-center rounded-md p-1 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
-                    mainSurface === "terminal"
-                      ? "text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
                 />
               }
             >
@@ -240,6 +235,14 @@ export const ChatHeader = memo(function ChatHeader({
                   workingLabel="Terminals working"
                 />
               )}
+              {/* Names the surface the button switches to, like every sibling
+                  control's label: shown once the header is wide enough. */}
+              <span
+                aria-hidden
+                className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+              >
+                {mainSurface === "terminal" ? "Chat" : "Terminal"}
+              </span>
             </TooltipTrigger>
             <TooltipPopup side="bottom">
               {mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"}
@@ -278,7 +281,11 @@ export const ChatHeader = memo(function ChatHeader({
         )}
         {/* Last, so it ends the header row on a wide layout. Below `md` the
             phone top bar above carries it at the very top right instead. */}
-        <HostVitalsChip environmentId={activeThreadEnvironmentId} className="max-md:hidden" />
+        <HostVitalsChip
+          environmentId={activeThreadEnvironmentId}
+          toolbar
+          className="max-md:hidden"
+        />
       </div>
     </div>
   );

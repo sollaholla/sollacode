@@ -27,6 +27,7 @@ import { useEnvironment } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
+import { ToolbarControl } from "../ui/toolbar-control";
 import {
   Popover,
   PopoverDescription,
@@ -51,10 +52,13 @@ export function StorageCleanupPopover({
   environmentId,
   storage,
   className,
+  toolbar = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly storage: NonNullable<HostVitals["storage"]>;
   readonly className?: string;
+  /** Render as an outlined header control, matching its toolbar neighbours. */
+  readonly toolbar?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const request = useRef<CleanupRequest | null>(null);
@@ -198,10 +202,14 @@ export function StorageCleanupPopover({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         aria-label={`Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`}
-        className={cn(
-          "inline-flex min-h-8 items-center gap-1 rounded-md px-1 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
-          className,
-        )}
+        {...(toolbar
+          ? { render: <ToolbarControl className={className} /> }
+          : {
+              className: cn(
+                "inline-flex min-h-8 items-center gap-1 rounded-md px-1 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
+                className,
+              ),
+            })}
       >
         {askingChats ? (
           <LoaderCircleIcon

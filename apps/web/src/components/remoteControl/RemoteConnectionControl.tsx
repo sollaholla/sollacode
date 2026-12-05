@@ -14,7 +14,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { ToolbarControl } from "../ui/toolbar-control";
+import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RemoteControlViewerDialog } from "./RemoteControlViewerDialog";
@@ -110,10 +110,7 @@ export function RemoteConnectionControl(props: {
           render={
             <ToolbarControl
               // Square like the panel toggle beside it until the label shows.
-              className={cn(
-                "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0",
-                props.className,
-              )}
+              className={cn(TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, props.className)}
               aria-label={label}
               disabled={isConnecting}
               onClick={() => void connectAndOpen()}

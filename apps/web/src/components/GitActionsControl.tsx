@@ -65,7 +65,11 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Group } from "~/components/ui/group";
-import { ToolbarControl, ToolbarControlSeparator } from "~/components/ui/toolbar-control";
+import {
+  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+  ToolbarControl,
+  ToolbarControlSeparator,
+} from "~/components/ui/toolbar-control";
 import { Input } from "~/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
@@ -1684,6 +1688,7 @@ export default function GitActionsControl({
       {!isRepo ? (
         <>
           <ToolbarControl
+            className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
             disabled={initAction.isPending}
             onClick={() => setGitInitDialogOpen(true)}
           >
@@ -1727,7 +1732,10 @@ export default function GitActionsControl({
                 render={
                   <ToolbarControl
                     aria-disabled="true"
-                    className="cursor-not-allowed rounded-e-none border-e-0 opacity-64 before:rounded-e-none"
+                    className={cn(
+                      TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                      "cursor-not-allowed rounded-e-none border-e-0 opacity-64 before:rounded-e-none",
+                    )}
                   />
                 }
               >
@@ -1745,6 +1753,7 @@ export default function GitActionsControl({
             </Popover>
           ) : (
             <ToolbarControl
+              className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
               disabled={isGitActionRunning || quickAction.disabled}
               onClick={runQuickAction}
             >
