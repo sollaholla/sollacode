@@ -62,6 +62,31 @@ const PackageJsonPrettyJson = fromJsonStringPretty(PackageJsonSchema);
 const decodePackageJson = Schema.decodeUnknownEffect(PackageJsonPrettyJson);
 const encodePackageJson = Schema.encodeEffect(PackageJsonPrettyJson);
 
+/**
+ * Orders `major.minor.patch` versions numerically; a prerelease suffix sorts
+ * before its release. Unparseable input compares equal, so it is overwritten
+ * as before.
+ */
+export function compareReleaseVersions(left: string, right: string): number {
+  const parse = (value: string) => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(-.+)?$/u.exec(value.trim());
+    return match
+      ? { parts: [Number(match[1]), Number(match[2]), Number(match[3])], pre: match[4] ?? null }
+      : null;
+  };
+  const a = parse(left);
+  const b = parse(right);
+  if (a === null || b === null) return 0;
+  for (let index = 0; index < 3; index++) {
+    const delta = a.parts[index]! - b.parts[index]!;
+    if (delta !== 0) return Math.sign(delta);
+  }
+  if (a.pre === b.pre) return 0;
+  if (a.pre === null) return 1;
+  if (b.pre === null) return -1;
+  return a.pre < b.pre ? -1 : 1;
+}
+
 export const updateReleasePackageVersions = Effect.fn("updateReleasePackageVersions")(function* (
   version: string,
   options: UpdateReleasePackageVersionsOptions = {},
@@ -94,6 +119,14 @@ export const updateReleasePackageVersions = Effect.fn("updateReleasePackageVersi
       ),
     );
     if (packageJson.version === version) {
+      continue;
+    }
+    // Releases can overlap: a later tag may already have moved main past
+    // this one by the time this run commits its bump. Never move it back.
+    if (
+      typeof packageJson.version === "string" &&
+      compareReleaseVersions(packageJson.version, version) > 0
+    ) {
       continue;
     }
 

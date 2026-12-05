@@ -13,6 +13,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 
 import {
+  compareReleaseVersions,
   ReleaseGitHubOutputConfigurationError,
   ReleaseGitHubOutputWriteError,
   ReleasePackageManifestError,
@@ -107,6 +108,32 @@ it.layer(ScriptTestLayer)("update-release-package-versions", (it) => {
       assert.deepStrictEqual(result, { changed: false });
     }),
   );
+
+  it.effect("never moves main back when a later release already bumped it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "update-release-package-versions-ahead-",
+      });
+
+      yield* writePackageJsonFixtures(baseDir, "0.1.1007");
+
+      const result = yield* updateReleasePackageVersions("0.1.1005", { rootDir: baseDir });
+
+      assert.deepStrictEqual(result, { changed: false });
+      for (const version of (yield* readReleaseVersions(baseDir)).values()) {
+        assert.strictEqual(version, "0.1.1007");
+      }
+    }),
+  );
+
+  it("orders release versions numerically", () => {
+    assert.isAbove(compareReleaseVersions("0.1.1007", "0.1.999"), 0);
+    assert.isBelow(compareReleaseVersions("0.1.1005", "0.1.1006"), 0);
+    assert.strictEqual(compareReleaseVersions("v1.2.3", "1.2.3"), 0);
+    assert.isBelow(compareReleaseVersions("1.2.3-beta.1", "1.2.3"), 0);
+    assert.strictEqual(compareReleaseVersions("next", "1.2.3"), 0);
+  });
 
   it.effect("preserves manifest read context and the filesystem cause", () =>
     Effect.gen(function* () {
