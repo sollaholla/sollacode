@@ -90,7 +90,12 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { LocalCommentAnnotation } from "./LocalCommentAnnotation";
 import { projectFileCacheKey, projectFileEditorCacheKey } from "./fileContentRevision";
 import { fileBreadcrumbs } from "./filePath";
-import { isMarkdownPreviewFile, setMarkdownTaskChecked } from "./filePreviewMode";
+import {
+  DEFAULT_RENDER_MARKDOWN,
+  isMarkdownPreviewFile,
+  RENDER_MARKDOWN_STORAGE_KEY,
+  setMarkdownTaskChecked,
+} from "./filePreviewMode";
 import {
   FileSaveCoordinator,
   type FileSaveFailureClassification,
@@ -132,7 +137,6 @@ interface FilePreviewPanelProps {
 }
 
 const FILE_EXPLORER_STORAGE_KEY = "t3code.fileExplorerOpen";
-const RENDER_MARKDOWN_STORAGE_KEY = "t3code.renderMarkdown";
 const FILE_SAVE_DEBOUNCE_MS = 500;
 const FILE_LINK_REVEAL_ATTRIBUTE = "data-file-link-reveal";
 const FILE_LINK_REVEAL_UNSAFE_CSS = `
@@ -1704,7 +1708,7 @@ export default function FilePreviewPanel({
   // it on the panel meant a thread switch dropped it and forced source back.
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
     RENDER_MARKDOWN_STORAGE_KEY,
-    false,
+    DEFAULT_RENDER_MARKDOWN,
     Schema.Boolean,
   );
   // Paired with the path on purpose: each file surface counts its reveals from

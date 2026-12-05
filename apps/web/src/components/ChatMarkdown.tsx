@@ -127,6 +127,7 @@ import {
   canOpenFileViewerTab,
   resolveLinkedFilePrimaryAction,
   resolveLocalFileFallback,
+  canPreviewHostFileNatively,
 } from "./chat/linkedFileBehavior";
 import { revealInFileExplorerLabel } from "./preview/fileExplorerLabel";
 import type { ExecutableInspection } from "@t3tools/contracts";
@@ -2090,6 +2091,18 @@ function ChatMarkdown({
   );
   const openMarkdownHostFileInPreview = useCallback(
     (filePath: string, panelThreadRef?: ScopedThreadRef) => {
+      // Readable files open in the panel's own viewer, which reads them over
+      // the signed link: no browser tab pointed at the host, and it works the
+      // same from a phone or another computer.
+      if (threadRef && canPreviewHostFileNatively(filePath)) {
+        useRightPanelStore.getState().openHostFile(panelThreadRef ?? threadRef, filePath, {
+          threadId: threadRef.threadId,
+          activityId: sourceActivityId ?? null,
+        });
+        return Promise.resolve(
+          AsyncResult.success<void, BrowserPreviewUnavailableError>(undefined),
+        );
+      }
       if (!threadRef || preparedConnection._tag === "None") {
         return Promise.resolve(
           AsyncResult.failure<void, BrowserPreviewUnavailableError>(
@@ -2289,7 +2302,10 @@ function ChatMarkdown({
           inspectBeforeOpen={inspectBeforeOpen}
           onOpenImage={onOpenImage}
           onOpenHostInPreview={
-            threadRef && isPreviewSupportedInRuntime() ? openMarkdownHostFileInPreview : undefined
+            threadRef &&
+            (isPreviewSupportedInRuntime() || canPreviewHostFileNatively(fileLinkMeta.filePath))
+              ? openMarkdownHostFileInPreview
+              : undefined
           }
           onOpenFromHost={threadRef ? openFileFromHost : undefined}
           onOpenInBrowser={

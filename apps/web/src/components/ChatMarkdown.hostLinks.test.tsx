@@ -10,6 +10,7 @@ import { filesystemEnvironment } from "../state/filesystem";
 import { shellEnvironment } from "../state/shell";
 import { hostPathExistenceStore } from "../hostPathExistence";
 import ChatMarkdown from "./ChatMarkdown";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 
 const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
@@ -123,7 +124,7 @@ it("requires exact confirmation before launching a chat-linked executable on the
 });
 
 it.each([false, true])(
-  "opens a tool-only file in the preview with its activity ID (older host: %s)",
+  "opens a tool-only text file in its own panel tab with its activity ID (older host: %s)",
   async (olderHost) => {
     if (olderHost) {
       mocks.inspectExecutable.mockResolvedValue(
@@ -150,31 +151,71 @@ it.each([false, true])(
       const link = container.querySelector("a");
       expect(link).not.toBeNull();
       await act(async () => link!.click());
-      expect(mocks.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
-        environmentId: threadRef.environmentId,
-        input: {
-          resource: {
-            _tag: "thread-file",
-            threadId: threadRef.threadId,
-            path: "D:/work/Sample.cs",
-            sourceActivityId,
-          },
-        },
+      // The panel's own viewer reads the file; no browser tab on the host.
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef),
+      ).toEqual({
+        id: "host-file:D:/work/Sample.cs",
+        kind: "host-file",
+        path: "D:/work/Sample.cs",
+        sourceThreadId: threadRef.threadId,
+        sourceActivityId,
       });
-      expect(mocks.openPreview).toHaveBeenCalledExactlyOnceWith({
-        environmentId: threadRef.environmentId,
-        input: {
-          threadId: threadRef.threadId,
-          url: "https://host.example/asset",
-        },
-      });
+      expect(mocks.openPreview).not.toHaveBeenCalled();
       expect(mocks.openExternal).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       container.remove();
+      useRightPanelStore.getState().removeThread(threadRef);
     }
   },
 );
+
+it("still opens a tool-only HTML page in the browser preview, which renders it", async () => {
+  Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
+  const threadRef = { environmentId: "host-1", threadId: "thread-1" } as ScopedThreadRef;
+  const sourceActivityId = EventId.make("read-file");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <ChatMarkdown
+          text="[page.html](<D:/work/page.html>)"
+          cwd="D:/another-workspace"
+          threadRef={threadRef}
+          sourceActivityId={sourceActivityId}
+        />,
+      ),
+    );
+    const link = container.querySelector("a");
+    expect(link).not.toBeNull();
+    await act(async () => link!.click());
+    expect(mocks.createAssetUrl).toHaveBeenCalledExactlyOnceWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        resource: {
+          _tag: "thread-file",
+          threadId: threadRef.threadId,
+          path: "D:/work/page.html",
+          sourceActivityId,
+        },
+      },
+    });
+    expect(mocks.openPreview).toHaveBeenCalledExactlyOnceWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        url: "https://host.example/asset",
+      },
+    });
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

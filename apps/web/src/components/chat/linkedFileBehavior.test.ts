@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canPreviewHostFileNatively,
   resolveLinkedFileAbsolutePath,
   canOpenFileViewerTab,
   resolveLinkedFilePrimaryAction,
@@ -322,5 +323,34 @@ describe("a file outside the workspace on a device that cannot reveal it", () =>
     expect(check("https://windows.ts.net/api/view/C%3A/a.pdf")).toBe(false);
     expect(check(relayed, true)).toBe(false);
     expect(check(null)).toBe(false);
+  });
+});
+
+describe("canPreviewHostFileNatively", () => {
+  it.each([
+    "/Users/dev/notes/todo.txt",
+    "/Users/dev/notes/plan.md",
+    "/tmp/report.json",
+    "/tmp/build.log:12",
+    "/Users/dev/Pictures/shot.png",
+    "/Users/dev/Movies/clip.mp4",
+    "/Users/dev/Music/take.mp3",
+    "/Users/dev/Documents/spec.pdf",
+    "/srv/app/Dockerfile",
+    "C:\\Users\\dev\\notes.txt",
+  ])("opens %s in the panel's own viewer", (path) => {
+    expect(canPreviewHostFileNatively(path)).toBe(true);
+  });
+
+  it.each([
+    "/Users/dev/site/index.html",
+    "/Users/dev/models/scene.glb",
+    "/Users/dev/Downloads/archive.zip",
+    "/Users/dev/Documents/report.docx",
+    "/Users/dev/projects/",
+    "/Users/dev/projects/build-output",
+    "",
+  ])("keeps %s on its existing route", (path) => {
+    expect(canPreviewHostFileNatively(path)).toBe(false);
   });
 });

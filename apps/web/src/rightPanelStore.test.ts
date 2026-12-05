@@ -46,6 +46,70 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("opens a file outside the project as one native tab per path", () => {
+    useRightPanelStore
+      .getState()
+      .openHostFile(refA, "/tmp/notes.md", { threadId: "side-chat-1", activityId: "activity-1" });
+    useRightPanelStore.getState().openHostFile(refA, "/tmp/notes.md", { threadId: "side-chat-1" });
+    useRightPanelStore.getState().openHostFile(refA, "/tmp/shot.png", { threadId: "thread-A" });
+
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(true);
+    expect(state.activeSurfaceId).toBe("host-file:/tmp/shot.png");
+    expect(state.surfaces).toEqual([
+      {
+        id: "host-file:/tmp/notes.md",
+        kind: "host-file",
+        path: "/tmp/notes.md",
+        sourceThreadId: "side-chat-1",
+        sourceActivityId: null,
+      },
+      {
+        id: "host-file:/tmp/shot.png",
+        kind: "host-file",
+        path: "/tmp/shot.png",
+        sourceThreadId: "thread-A",
+        sourceActivityId: null,
+      },
+    ]);
+  });
+
+  it("keeps a valid saved host-file tab and drops a malformed one", () => {
+    expect(
+      migratePersistedRightPanelState({
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "host-file:/tmp/a.txt",
+            surfaces: [
+              {
+                id: "host-file:/tmp/a.txt",
+                kind: "host-file",
+                path: "/tmp/a.txt",
+                sourceThreadId: "thread-A",
+              },
+              {
+                id: "host-file:/tmp/b.txt",
+                kind: "host-file",
+                path: "/tmp/other.txt",
+                sourceThreadId: "thread-A",
+              },
+              { id: "host-file:/tmp/c.txt", kind: "host-file", path: "/tmp/c.txt" },
+            ],
+          },
+        },
+      }).byThreadKey["env-1:thread-A"]?.surfaces,
+    ).toEqual([
+      {
+        id: "host-file:/tmp/a.txt",
+        kind: "host-file",
+        path: "/tmp/a.txt",
+        sourceThreadId: "thread-A",
+        sourceActivityId: null,
+      },
+    ]);
+  });
+
   it("drops the legacy singleton terminal surface during migration", () => {
     expect(
       migratePersistedRightPanelState({

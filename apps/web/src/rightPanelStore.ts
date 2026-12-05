@@ -19,6 +19,7 @@ export const RIGHT_PANEL_KINDS = [
   "diff",
   "files",
   "file",
+  "host-file",
   "code",
   "preview",
   "simulator",
@@ -68,6 +69,22 @@ type RightPanelSurfaceDescriptor =
       relativePath: string;
       revealLine: number | null;
       revealRequestId: number;
+    }
+  | {
+      /**
+       * A file outside the project, read from its host through a signed
+       * thread-file link (images, video, audio, PDF, text and Markdown).
+       */
+      id: `host-file:${string}`;
+      kind: "host-file";
+      path: string;
+      /**
+       * The thread whose assistant named the file. The host signs the link
+       * only for that thread, and a side chat's link opens in its main chat's
+       * panel, so this is not always the panel's own thread.
+       */
+      sourceThreadId: string;
+      sourceActivityId: string | null;
     }
   | { id: "plan"; kind: "plan" };
 
@@ -126,7 +143,7 @@ interface RightPanelStoreState {
   openedEmptyThisSession: Readonly<Record<string, true>>;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat" | "artifact">,
+    kind: Exclude<RightPanelKind, "file" | "host-file" | "terminal" | "side-chat" | "artifact">,
   ) => void;
   /**
    * Opens the panel without adding a surface. The agents & tasks section lives
@@ -152,6 +169,12 @@ interface RightPanelStoreState {
   ) => void;
   resetSimulatorToPicker: (ref: ScopedThreadRef, surfaceId: string) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+  /** Open a file outside the project in its own native viewer tab. */
+  openHostFile: (
+    ref: ScopedThreadRef,
+    path: string,
+    source: { readonly threadId: string; readonly activityId?: string | null },
+  ) => void;
   /**
    * Point an open file tab at another path, keeping its place and reveal line.
    * For a tab whose path turned out to be written from a subfolder: the tab is
@@ -220,7 +243,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "side-chat" | "artifact">,
+    kind: Exclude<RightPanelKind, "file" | "host-file" | "terminal" | "side-chat" | "artifact">,
   ) => void;
   removeThread: (ref: ScopedThreadRef) => void;
 }
@@ -247,7 +270,7 @@ export function resolveRightPanelThreadFocus(
 const singletonSurface = (
   kind: Exclude<
     RightPanelKind,
-    "file" | "preview" | "simulator" | "terminal" | "side-chat" | "artifact"
+    "file" | "host-file" | "preview" | "simulator" | "terminal" | "side-chat" | "artifact"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -635,6 +658,26 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                             : 0;
                         return [{ ...surface, revealLine, revealRequestId }];
                       }
+                      if (surface.kind === "host-file") {
+                        if (
+                          typeof surface.path !== "string" ||
+                          surface.path.length === 0 ||
+                          surface.id !== `host-file:${surface.path}` ||
+                          typeof surface.sourceThreadId !== "string" ||
+                          surface.sourceThreadId.length === 0
+                        ) {
+                          return [];
+                        }
+                        return [
+                          {
+                            ...surface,
+                            sourceActivityId:
+                              typeof surface.sourceActivityId === "string"
+                                ? surface.sourceActivityId
+                                : null,
+                          },
+                        ];
+                      }
                       if (surface.kind === "side-chat") {
                         if (
                           !("resourceId" in surface) ||
@@ -979,6 +1022,31 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                     entry.id === surface.id ? surface : entry,
                   )
                 : [...withoutStandaloneExplorer, surface],
+            };
+          }),
+        })),
+      openHostFile: (ref, path, source) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
+            const surfaceId = `host-file:${path}` as const;
+            const existing = current.surfaces.find((surface) => surface.id === surfaceId);
+            const surface: RightPanelSurface = {
+              id: surfaceId,
+              kind: "host-file",
+              path,
+              sourceThreadId: source.threadId,
+              sourceActivityId: source.activityId ?? null,
+              ...(existing?.customTitle ? { customTitle: existing.customTitle } : {}),
+            };
+            const keepInSecondary =
+              current.secondarySurfaceId === surfaceId && current.activeSurfaceId !== null;
+            return {
+              ...current,
+              isOpen: true,
+              activeSurfaceId: keepInSecondary ? current.activeSurfaceId : surfaceId,
+              surfaces: existing
+                ? current.surfaces.map((entry) => (entry.id === surfaceId ? surface : entry))
+                : [...current.surfaces, surface],
             };
           }),
         })),

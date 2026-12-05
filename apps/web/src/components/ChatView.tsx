@@ -729,6 +729,7 @@ const PreviewPanel = lazy(() =>
 );
 const DiffPanel = lazy(() => import("./DiffPanel"));
 const FilePreviewPanel = lazy(() => import("./files/FilePreviewPanel"));
+const HostFilePreview = lazy(() => import("./files/HostFilePreview"));
 const CodeSurface = lazy(() => import("./code/CodeSurface"));
 const SimulatorSurface = lazy(() => import("./simulator/SimulatorSurface"));
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
@@ -11497,6 +11498,27 @@ function ChatViewContent(props: ChatViewContentProps) {
                     : closePreviewPanel
                   : undefined
               }
+            />
+          </RenderErrorBoundary>
+        </Suspense>
+      );
+    }
+    if (surface.kind === "host-file") {
+      return (
+        <Suspense fallback={null}>
+          <RenderErrorBoundary
+            fallback={
+              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+                Couldn’t show this file. Close the tab and open it again.
+              </div>
+            }
+          >
+            <HostFilePreview
+              key={`${pane}:${surface.id}`}
+              threadRef={activeThreadRef}
+              path={surface.path}
+              sourceThreadId={surface.sourceThreadId}
+              sourceActivityId={surface.sourceActivityId}
             />
           </RenderErrorBoundary>
         </Suspense>

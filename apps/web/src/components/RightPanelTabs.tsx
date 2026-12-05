@@ -590,6 +590,8 @@ export function resolveRightPanelSurfaceTitle(
       return "Files";
     case "file":
       return surface.relativePath.slice(surface.relativePath.lastIndexOf("/") + 1);
+    case "host-file":
+      return surface.path.split(/[\\/]/u).at(-1) || surface.path;
     case "plan":
       return "Plan";
     case "artifact":
@@ -764,9 +766,10 @@ function SurfaceIcon({
     case "files":
       return <Files className="size-3.5 shrink-0" />;
     case "file":
+    case "host-file":
       return (
         <PierreEntryIcon
-          pathValue={surface.relativePath}
+          pathValue={surface.kind === "file" ? surface.relativePath : surface.path}
           kind="file"
           theme={theme}
           className="size-3.5"

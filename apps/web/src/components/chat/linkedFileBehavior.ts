@@ -1,4 +1,14 @@
+import {
+  isWorkspaceAudioPreviewPath,
+  isWorkspaceBrowserPreviewPath,
+  isWorkspaceImagePreviewPath,
+  isWorkspaceModelPreviewPath,
+  isWorkspacePdfPreviewPath,
+  isWorkspaceVideoPreviewPath,
+} from "@t3tools/shared/filePreview";
+
 import { resolveMarkdownFileLinkTarget } from "../../markdown-links";
+import { detectCodeLanguage } from "../code/languageRegistry";
 import { resolvePathLinkTarget } from "../../terminal-links";
 
 const REVEAL_IN_FILE_EXPLORER_EXTENSIONS = new Set([
@@ -73,6 +83,41 @@ export function shouldRevealLinkedFileByDefault(filePath: string): boolean {
   const extensionIndex = basename.lastIndexOf(".");
   if (extensionIndex < 0 || extensionIndex === basename.length - 1) return false;
   return REVEAL_IN_FILE_EXPLORER_EXTENSIONS.has(basename.slice(extensionIndex + 1));
+}
+
+/**
+ * Whether a file outside the project opens in the panel's own viewer
+ * (HostFilePreview) instead of a browser tab pointed at the host. That viewer
+ * reads the file through its signed link, so it works the same on a phone or
+ * another computer. Media and anything text-like qualify; HTML keeps the
+ * browser, which renders it, and folders, 3D models, archives, office
+ * documents and programs keep their existing routes.
+ */
+export function canPreviewHostFileNatively(filePath: string): boolean {
+  const path = filePath
+    .split(/[?#]/, 1)[0]!
+    .replace(/:\d+(?::\d+)?$/, "")
+    .trim();
+  if (path.length === 0 || /[\\/]$/.test(path)) return false;
+  if (
+    isWorkspaceImagePreviewPath(path) ||
+    isWorkspaceVideoPreviewPath(path) ||
+    isWorkspaceAudioPreviewPath(path) ||
+    isWorkspacePdfPreviewPath(path)
+  ) {
+    return true;
+  }
+  if (
+    isWorkspaceBrowserPreviewPath(path) ||
+    isWorkspaceModelPreviewPath(path) ||
+    shouldRevealLinkedFileByDefault(path)
+  ) {
+    return false;
+  }
+  const basename = path.split(/[\\/]/).at(-1) ?? "";
+  // No extension usually means a folder; known names (Makefile, Dockerfile,
+  // LICENSE-style dotfiles) are files the code viewer recognises.
+  return /\.[^.]+$/.test(basename) || detectCodeLanguage(path).id !== "plaintext";
 }
 
 export type LinkedFilePrimaryAction =
