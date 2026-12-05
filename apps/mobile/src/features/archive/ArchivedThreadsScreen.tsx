@@ -479,7 +479,12 @@ function ArchiveError(props: { readonly message: string; readonly onRetry: () =>
         Could not load every archive
       </Text>
       <Text className="mt-1 text-sm text-foreground-muted">{props.message}</Text>
-      <Pressable className="mt-3 self-start active:opacity-60" onPress={props.onRetry}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Try again"
+        className="mt-3 self-start active:opacity-60"
+        onPress={props.onRetry}
+      >
         <Text className="text-sm font-t3-bold text-danger-foreground">Try again</Text>
       </Pressable>
     </View>

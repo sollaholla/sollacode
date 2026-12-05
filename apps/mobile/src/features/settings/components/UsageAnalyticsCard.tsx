@@ -197,6 +197,7 @@ function MobileStorageUsageBar(props: {
                 <Pressable
                   key={item.key}
                   accessibilityRole="button"
+                  accessibilityLabel={`${item.label}, ${formatTokenCount(item.tokens)}, ${formatPercent(item.fraction)}`}
                   accessibilityState={{ selected: item.selected }}
                   onPress={item.onPress}
                   className="w-1/2 active:opacity-70"

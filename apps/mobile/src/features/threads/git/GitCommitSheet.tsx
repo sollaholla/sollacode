@@ -102,6 +102,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
             <View className="flex-row items-center gap-2">
               {!allSelected && isEditingFiles ? (
                 <Pressable
+                  accessibilityRole="button"
                   className="bg-subtle rounded-full px-3 py-2"
                   onPress={() => setExcludedFiles(new Set())}
                 >
@@ -109,6 +110,7 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                 </Pressable>
               ) : null}
               <Pressable
+                accessibilityRole="button"
                 className="bg-subtle rounded-full px-3 py-2"
                 onPress={() => setIsEditingFiles((current) => !current)}
               >
@@ -147,6 +149,8 @@ export function GitCommitSheet(_props: GitCommitSheetProps) {
                 return (
                   <Pressable
                     key={file.path}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: included }}
                     className={cn(
                       "rounded-[18px] border px-4 py-3",
                       included ? "border-border" : "border-border-subtle",

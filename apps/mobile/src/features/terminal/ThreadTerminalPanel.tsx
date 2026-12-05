@@ -198,6 +198,9 @@ export const ThreadTerminalPanel = memo(function ThreadTerminalPanel(
             </Text>
           ) : null}
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close terminal panel"
+            hitSlop={6}
             className="h-8 w-8 items-center justify-center rounded-[8px] bg-white/10"
             onPress={props.onClose}
           >

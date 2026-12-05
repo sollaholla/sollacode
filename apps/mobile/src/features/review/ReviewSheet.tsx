@@ -127,6 +127,8 @@ function ReviewSelectionActionBar(props: {
     >
       {props.onOpenComment ? (
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add review comment"
           className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-full bg-blue-600 px-5"
           onPress={props.onOpenComment}
         >
@@ -139,6 +141,8 @@ function ReviewSelectionActionBar(props: {
       )}
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Clear line selection"
         className="h-12 w-12 items-center justify-center rounded-full bg-blue-600"
         onPress={props.onClear}
       >

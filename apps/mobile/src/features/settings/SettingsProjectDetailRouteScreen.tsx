@@ -363,6 +363,9 @@ function TokenUsage(props: {
               {series.map((entry, index) => (
                 <Pressable
                   key={entry.day}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${entry.day}: ${entry.tokens.toLocaleString()} tokens`}
+                  accessibilityState={{ selected: selected === index }}
                   className="h-full flex-1 justify-end"
                   onPress={() => setSelected((current) => (current === index ? null : index))}
                 >

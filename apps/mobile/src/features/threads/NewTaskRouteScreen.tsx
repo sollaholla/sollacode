@@ -256,6 +256,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               return (
                 <Pressable
                   key={item.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.title}
                   disabled={reservedDestinationProject !== null}
                   onPress={() => void selectProject(item)}
                   className={cn(

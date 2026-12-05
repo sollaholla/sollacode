@@ -102,6 +102,7 @@ function CredentialRequestCard(props: PendingUserInputCardProps) {
         {question.options.map((option) => (
           <Pressable
             key={option.label}
+            accessibilityRole="button"
             disabled={isResponding}
             className="min-h-11 justify-center rounded-full border border-neutral-200 bg-white px-3 py-2.5 dark:border-white/6 dark:bg-neutral-950/70"
             onPress={() => void props.onSubmit({ [question.id]: option.label })}
@@ -144,6 +145,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
         {sensitiveFields.length > 0 ? (
           revealed ? (
             <Pressable
+              accessibilityRole="button"
               onPress={() => {
                 setRevealed(false);
                 setConfirmingReveal(false);
@@ -156,6 +158,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
             </Pressable>
           ) : (
             <Pressable
+              accessibilityRole="button"
               onPress={triggerRevealPrompt}
               className="rounded-full border border-neutral-300 px-2.5 py-1 dark:border-white/12"
             >
@@ -191,6 +194,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           </Text>
           <View className="flex-row gap-2">
             <Pressable
+              accessibilityRole="button"
               onPress={() => {
                 setRevealed(true);
                 setConfirmingReveal(false);
@@ -200,6 +204,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
               <Text className="font-t3-bold text-xs text-neutral-950">Reveal</Text>
             </Pressable>
             <Pressable
+              accessibilityRole="button"
               onPress={() => setConfirmingReveal(false)}
               className="min-h-9 flex-1 items-center justify-center rounded-xl border border-neutral-300 bg-white px-3 py-1.5 dark:border-white/10 dark:bg-neutral-950/70"
             >
@@ -216,6 +221,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           {sensitiveFields.map((field) => (
             <Pressable
               key={field.key}
+              accessibilityRole="button"
               disabled={revealed}
               onPress={triggerRevealPrompt}
               className="flex-row items-start justify-between gap-3 py-1"
@@ -261,6 +267,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
 
       <View className="flex-row gap-2.5">
         <Pressable
+          accessibilityRole="button"
           disabled={isResponding}
           onPress={() =>
             void props.onSubmit({
@@ -274,6 +281,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="button"
           disabled={isResponding}
           onPress={() => void props.onSubmit({ [question.id]: CONTACT_CHANGE_APPROVE_CHOICE })}
           className="min-h-11 flex-1 items-center justify-center rounded-2xl bg-amber-500 px-3 py-2.5"
@@ -321,6 +329,7 @@ function ResponseApprovalCard(props: PendingUserInputCardProps) {
       />
       <View className="flex-row gap-2.5">
         <Pressable
+          accessibilityRole="button"
           disabled={isResponding}
           onPress={() =>
             void props.onSubmit({
@@ -334,6 +343,7 @@ function ResponseApprovalCard(props: PendingUserInputCardProps) {
           </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="button"
           disabled={isResponding || (waitingOnYou && trimmedReply.length === 0)}
           onPress={() =>
             void props.onSubmit({
@@ -426,6 +436,8 @@ function QuestionCard(props: PendingUserInputCardProps) {
                     return (
                       <Pressable
                         key={option.label}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
                         disabled={isResponding}
                         className={cn(
                           "min-h-11 justify-center rounded-full border px-3 py-2.5 ",
@@ -482,6 +494,7 @@ function QuestionCard(props: PendingUserInputCardProps) {
       </ScrollView>
       {autoAnswer && !isResponding ? <AgentModeAutoAnswerCountdown countdown={autoAnswer} /> : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
           props.answers ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",

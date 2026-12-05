@@ -1148,7 +1148,13 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           {!isExpanded && props.draftAttachments.length > 0 ? (
             <View className="flex-row gap-1 pl-1">
               {props.draftAttachments.slice(0, 3).map((image) => (
-                <Pressable key={image.id} onPress={() => onPressImage(image.previewUri)}>
+                <Pressable
+                  key={image.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Preview attached image ${image.name ?? ""}`.trim()}
+                  hitSlop={7}
+                  onPress={() => onPressImage(image.previewUri)}
+                >
                   <Image
                     source={{ uri: image.previewUri }}
                     className="size-[30px] rounded-lg bg-subtle"

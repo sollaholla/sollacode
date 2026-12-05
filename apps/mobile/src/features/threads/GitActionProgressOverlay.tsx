@@ -55,7 +55,11 @@ export function GitActionProgressOverlay(props: {
       style={{ top: insets.top + 48 }}
       pointerEvents="box-none"
     >
-      <Pressable onPress={handlePress}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={progress.label ?? "Git action in progress"}
+        onPress={handlePress}
+      >
         <OverlayContent progress={progress} />
       </Pressable>
     </Animated.View>

@@ -53,6 +53,8 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
             }}
           >
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Preview attachment ${image.name ?? "image"}`}
               onPress={props.onPressImage ? () => props.onPressImage!(image.previewUri) : undefined}
             >
               <Image
@@ -67,12 +69,14 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
               />
             </Pressable>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Remove attachment ${image.name ?? "image"}`}
               className="absolute h-[22px] w-[22px] items-center justify-center rounded-[11px] bg-black/55"
               style={{
                 top: removeButtonPlacement === "gutter" ? 0 : 4,
                 right: removeButtonPlacement === "gutter" ? 0 : 4,
               }}
-              hitSlop={6}
+              hitSlop={11}
               onPress={() => props.onRemove(image.id)}
             >
               <SymbolView

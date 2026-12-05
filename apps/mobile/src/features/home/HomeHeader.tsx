@@ -255,6 +255,7 @@ function AndroidHomeHeader(props: HomeHeaderProps) {
             />
             {props.searchQuery.length > 0 ? (
               <Pressable
+                accessibilityRole="button"
                 accessibilityLabel="Clear search"
                 hitSlop={10}
                 onPress={() => props.onSearchQueryChange("")}

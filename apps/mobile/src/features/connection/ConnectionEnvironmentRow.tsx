@@ -4,12 +4,13 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { useThemeColor } from "../../lib/useThemeColor";
 
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
+import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
@@ -36,6 +37,15 @@ export function ConnectionEnvironmentRow(props: {
 }) {
   const [label, setLabel] = useState(props.environment.environmentLabel);
   const [url, setUrl] = useState(props.environment.displayUrl);
+  const [urlVisible, setUrlVisible] = useState(false);
+
+  // Resync editable draft fields whenever the row collapses/expands or the
+  // backing environment updates externally so stale edits never linger.
+  useEffect(() => {
+    setLabel(props.environment.environmentLabel);
+    setUrl(props.environment.displayUrl);
+    setUrlVisible(false);
+  }, [props.expanded, props.environment.environmentLabel, props.environment.displayUrl]);
 
   const mutedColor = useThemeColor("--color-icon-subtle");
   const primaryFg = useThemeColor("--color-primary-foreground");
@@ -65,7 +75,10 @@ export function ConnectionEnvironmentRow(props: {
   return (
     <Animated.View layout={LinearTransition.duration(250)} className="bg-card">
       <Pressable
-        className="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
+        accessibilityRole="button"
+        accessibilityLabel={`${props.environment.environmentLabel} connection details`}
+        accessibilityState={{ expanded: props.expanded }}
+        className="min-h-[44px] flex-row items-center gap-3 px-4 py-3.5 active:opacity-70"
         onPress={props.onToggle}
       >
         <ConnectionStatusDot
@@ -78,9 +91,11 @@ export function ConnectionEnvironmentRow(props: {
           <Text className="text-base font-t3-bold leading-snug text-foreground" numberOfLines={1}>
             {props.environment.environmentLabel}
           </Text>
-          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            {props.environment.displayUrl}
-          </Text>
+          <RedactedSensitiveText
+            value={props.environment.displayUrl}
+            accessibilityLabel={`Toggle server address visibility for ${props.environment.environmentLabel}`}
+            stopPropagation
+          />
           {statusLabel ? (
             <Text
               className={cn(
@@ -147,9 +162,10 @@ export function ConnectionEnvironmentRow(props: {
                   Label
                 </Text>
                 <TextInput
+                  accessibilityLabel="Environment label"
                   autoCapitalize="words"
                   autoCorrect={false}
-                  placeholder="My MacBook"
+                  placeholder="Studio Mac"
                   value={label}
                   onChangeText={setLabel}
                   className="rounded-[14px] border border-input-border bg-input px-4 py-3 text-base text-foreground"
@@ -157,14 +173,42 @@ export function ConnectionEnvironmentRow(props: {
               </View>
 
               <View className="gap-1.5">
-                <Text className="text-2xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-                  URL
-                </Text>
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-2xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
+                    URL
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={urlVisible ? "Hide server URL" : "Reveal server URL"}
+                    hitSlop={8}
+                    onPress={() => {
+                      if (urlVisible) {
+                        setUrlVisible(false);
+                        return;
+                      }
+                      Alert.alert(
+                        "Reveal server URL?",
+                        "Make sure nobody else can see your screen before revealing the server address.",
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          { text: "Reveal", onPress: () => setUrlVisible(true) },
+                        ],
+                      );
+                    }}
+                    className="min-h-[28px] justify-center px-1 active:opacity-70"
+                  >
+                    <Text className="text-xs font-t3-medium text-foreground-muted">
+                      {urlVisible ? "Hide" : "Reveal"}
+                    </Text>
+                  </Pressable>
+                </View>
                 <TextInput
+                  accessibilityLabel="Server URL"
                   autoCapitalize="none"
                   autoCorrect={false}
                   keyboardType="url"
-                  placeholder="192.168.1.100:8080"
+                  secureTextEntry={!urlVisible}
+                  placeholder="https://studio.example.ts.net"
                   value={url}
                   onChangeText={setUrl}
                   className="rounded-[14px] border border-input-border bg-input px-4 py-3 text-base text-foreground"
@@ -176,7 +220,9 @@ export function ConnectionEnvironmentRow(props: {
           <View className="flex-row justify-end gap-2">
             {props.environment.isRelayManaged || props.environment.sharedThrough !== null ? null : (
               <Pressable
-                className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
+                accessibilityRole="button"
+                accessibilityLabel={`Save ${props.environment.environmentLabel}`}
+                className="min-h-[44px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                 onPress={handleSave}
               >
                 <SymbolView name="checkmark" size={13} tintColor={primaryFg} type="monochrome" />
@@ -188,7 +234,9 @@ export function ConnectionEnvironmentRow(props: {
 
             {props.environment.isRelayManaged || props.environment.sharedThrough !== null ? null : (
               <Pressable
-                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70"
+                accessibilityRole="button"
+                accessibilityLabel={`Reconnect ${props.environment.environmentLabel}`}
+                className="h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-input-border bg-input active:opacity-70"
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               >
                 <SymbolView
@@ -202,7 +250,9 @@ export function ConnectionEnvironmentRow(props: {
 
             {props.environment.sharedThrough !== null ? null : (
               <Pressable
-                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${props.environment.environmentLabel}`}
+                className="h-[44px] w-[44px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
                 onPress={() => props.onRemove(props.environment.environmentId)}
               >
                 <SymbolView name="trash" size={14} tintColor={dangerFg} type="monochrome" />

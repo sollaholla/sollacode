@@ -158,6 +158,7 @@ function ListRow(props: {
 
   return (
     <Pressable
+      accessibilityRole="button"
       disabled={props.disabled}
       onPress={props.onPress}
       className={cn(
@@ -204,6 +205,8 @@ function PrimaryActionButton(props: {
 
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
       disabled={props.disabled}
       onPress={props.onPress}
       className="h-12 items-center justify-center rounded-full bg-primary active:opacity-70 disabled:opacity-45"
@@ -358,6 +361,8 @@ function EmptyEnvironmentState() {
         Start or reconnect an environment before adding a project.
       </Text>
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Add environment"
         onPress={() => navigation.dispatch(StackActions.replace("ConnectionsNew"))}
         className="mt-1 rounded-full bg-primary px-4 py-2.5 active:opacity-70"
       >

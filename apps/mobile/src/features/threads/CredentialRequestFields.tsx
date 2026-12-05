@@ -164,6 +164,7 @@ function UsernameFields(
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
           canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
@@ -262,6 +263,7 @@ function SecretFields(
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
           canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
@@ -314,6 +316,7 @@ export function PasskeyRequestAction(props: {
         </Text>
       ) : null}
       <Pressable
+        accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
           busy || props.disabled ? "bg-neutral-200 dark:bg-neutral-700/60" : "bg-blue-500",

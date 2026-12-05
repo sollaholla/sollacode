@@ -191,7 +191,9 @@ export function EditableSourceFileSurface({
         style={{ paddingBottom: isKeyboardVisible ? 6 : Math.max(8, safeAreaInsets.bottom) }}
       >
         <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Undo edit"
+          hitSlop={6}
           disabled={undoState.undoStack.length === 0 || saving}
           onPress={handleUndo}
           className="mr-1 h-9 w-9 items-center justify-center rounded-lg border border-border bg-sheet"
@@ -205,7 +207,9 @@ export function EditableSourceFileSurface({
           />
         </Pressable>
         <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Redo edit"
+          hitSlop={6}
           disabled={undoState.redoStack.length === 0 || saving}
           onPress={handleRedo}
           className="mr-2 h-9 px-2.5 items-center justify-center rounded-lg border border-border bg-sheet"
@@ -223,7 +227,9 @@ export function EditableSourceFileSurface({
           {MOBILE_CODE_QUICK_SNIPPETS.map((item) => (
             <Pressable
               key={item.label}
+              accessibilityRole="button"
               accessibilityLabel={item.accessibilityLabel}
+              hitSlop={4}
               disabled={saving}
               onPress={() => handleInsertSnippet(item.insert)}
               className="h-9 min-w-9 items-center justify-center rounded-lg border border-border bg-sheet px-2.5"

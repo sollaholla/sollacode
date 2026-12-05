@@ -589,6 +589,8 @@ function NotFoundScreen() {
         Route not found
       </Text>
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Return home"
         style={returnHomeButtonStyle}
         onPress={() => navigation.dispatch(StackActions.replace("Home"))}
       >

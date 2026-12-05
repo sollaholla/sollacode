@@ -23,6 +23,7 @@ export function SheetActionButton(props: {
 
   return (
     <Pressable
+      accessibilityRole="button"
       className={cn(
         "min-h-[48px] flex-1 flex-row items-center justify-center gap-2 rounded-[18px] px-4 py-3 disabled:opacity-[0.45]",
         tone === "primary"
@@ -76,6 +77,7 @@ export function SheetListRow(props: {
 
   return (
     <Pressable
+      accessibilityRole="button"
       className="flex-row items-center gap-3 px-1 py-3 disabled:opacity-[0.45]"
       disabled={props.disabled}
       onPress={props.onPress}

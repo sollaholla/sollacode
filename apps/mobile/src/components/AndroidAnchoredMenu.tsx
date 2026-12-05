@@ -202,6 +202,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         <Pressable
           ref={anchorRef}
           accessibilityRole="button"
+          accessibilityLabel={props.title ?? "Open menu"}
           className={props.className}
           collapsable={false}
           style={props.style}
@@ -253,6 +254,8 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                     // Muted parent title as the submenu header; tapping it
                     // steps back, but it reads as a label, not a button.
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Back to ${parent.title}`}
                       className="px-3.5 pb-1 pt-2.5"
                       onPress={() => setPath((current) => current.slice(0, -1))}
                     >
@@ -277,6 +280,9 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                     return (
                       <Pressable
                         key={action.id ?? `${index}-${action.title}`}
+                        accessibilityRole="menuitem"
+                        accessibilityLabel={action.title}
+                        accessibilityState={{ disabled }}
                         android_ripple={{ color: rippleColor }}
                         disabled={disabled}
                         className={cn(

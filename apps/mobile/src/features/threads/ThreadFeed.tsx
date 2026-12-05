@@ -309,6 +309,8 @@ function MessageAttachmentImage(props: {
   const cacheKey = `${props.environmentId}:attachment:${props.attachment.id}:wide`;
   return (
     <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={`Open image ${name}`}
       activeOpacity={0.7}
       onPress={() => {
         props.imageGallery.open(
@@ -1334,6 +1336,7 @@ function EditMessageModal(props: {
           <View className="flex-row items-center justify-between">
             <Text className="font-t3-semibold text-base text-foreground">Edit message</Text>
             <Pressable
+              accessibilityRole="button"
               disabled={sending}
               onPress={props.onClose}
               className="px-2 py-1 active:opacity-60"
@@ -1356,6 +1359,7 @@ function EditMessageModal(props: {
             textAlignVertical="top"
           />
           <Pressable
+            accessibilityRole="button"
             disabled={!canSend}
             onPress={() => void handleSend()}
             className="min-h-11 items-center justify-center rounded-2xl bg-amber-500 px-4 py-2.5 active:opacity-80"
@@ -2277,11 +2281,13 @@ function MessageRepliesSheet(props: {
       onRequestClose={props.onClose}
     >
       <Pressable
+        accessibilityRole="button"
         accessibilityLabel="Close replies"
         className="flex-1 justify-end bg-black/40"
         onPress={props.onClose}
       >
         <Pressable
+          accessible={false}
           className="max-h-[75%] rounded-t-3xl bg-sheet px-4 pt-3"
           style={{ paddingBottom: insets.bottom + 12 }}
           onPress={() => {}}
@@ -3518,6 +3524,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         {openFileFailure !== null || fileInspectionFailure !== null ? (
           <Pressable
             accessibilityRole="alert"
+            accessibilityLabel="Dismiss file error notice"
             onPress={() => {
               setFileInspectionFailure(null);
               dismissOpenFileFailure();
