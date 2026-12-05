@@ -54,7 +54,7 @@ function SelectButton({ className, size, variant, render, children, ...props }: 
           {children}
         </span>
         {variant === "ghost" ? (
-          <ChevronDownIcon className="-me-1 size-3 opacity-50" />
+          <ChevronDownIcon className="size-3 shrink-0 opacity-70" />
         ) : (
           <ChevronsUpDownIcon className={selectTriggerIconClassName} />
         )}
@@ -88,8 +88,8 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon data-slot="select-icon">
-        {icon ?? <ChevronDownIcon className="-me-1 size-3 opacity-50" />}
+      <SelectPrimitive.Icon data-slot="select-icon" className="inline-flex shrink-0 items-center">
+        {icon ?? <ChevronDownIcon className="size-3 shrink-0 opacity-70" />}
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );

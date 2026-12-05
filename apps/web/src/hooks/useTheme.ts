@@ -309,8 +309,48 @@ export function syncBrowserChromeTheme() {
   ensureThemeColorMetaTag().setAttribute("content", backgroundColor);
 }
 
-function applyTheme(theme: Theme, suppressTransitions = false) {
-  if (typeof document === "undefined" || typeof window === "undefined") return;
+let activeMediaQuery: MediaQueryList | null = null;
+let sharedMediaChangeHandler: (() => void) | null = null;
+let sharedStorageHandler: ((event: StorageEvent) => void) | null = null;
+
+function detachSharedThemeListeners(): void {
+  if (activeMediaQuery && sharedMediaChangeHandler) {
+    activeMediaQuery.removeEventListener?.("change", sharedMediaChangeHandler);
+  }
+  if (typeof window !== "undefined" && sharedStorageHandler) {
+    window.removeEventListener?.("storage", sharedStorageHandler);
+  }
+  activeMediaQuery = null;
+  sharedMediaChangeHandler = null;
+  sharedStorageHandler = null;
+}
+
+function attachSharedThemeListeners(): void {
+  if (typeof window === "undefined" || sharedMediaChangeHandler !== null) return;
+  activeMediaQuery =
+    typeof window.matchMedia === "function" ? window.matchMedia(MEDIA_QUERY) : null;
+  sharedMediaChangeHandler = () => {
+    if (getStored() === "system" && !readColorThemeId()) {
+      const changed = applyTheme("system", true);
+      if (!changed) emitChange();
+    } else {
+      emitChange();
+    }
+  };
+  activeMediaQuery?.addEventListener?.("change", sharedMediaChangeHandler);
+
+  sharedStorageHandler = (e: StorageEvent) => {
+    if (e.key === STORAGE_KEY || e.key === COLOR_THEME_STORAGE_KEY) {
+      themeStorageReadFailure = null;
+      const changed = applyTheme(getStored(), true);
+      if (!changed) emitChange();
+    }
+  };
+  window.addEventListener?.("storage", sharedStorageHandler);
+}
+
+function applyTheme(theme: Theme, suppressTransitions = false): boolean {
+  if (typeof document === "undefined" || typeof window === "undefined") return false;
   const colorTheme = readColorThemeId();
   const named = findColorTheme(colorTheme);
   const systemDark = theme === "system" && !named ? getSystemDark() : false;
@@ -320,7 +360,7 @@ function applyTheme(theme: Theme, suppressTransitions = false) {
     lastAppliedTheme.colorTheme === colorTheme
   ) {
     syncDesktopTheme(theme);
-    return;
+    return false;
   }
 
   if (suppressTransitions) {
@@ -332,6 +372,7 @@ function applyTheme(theme: Theme, suppressTransitions = false) {
   document.documentElement.classList.toggle("dark", isDark);
   applyColorThemeVariables(named);
   lastAppliedTheme = { theme, systemDark, colorTheme };
+  lastSnapshot = { theme, systemDark, colorTheme };
   syncBrowserChromeTheme();
   syncDesktopTheme(theme);
   if (suppressTransitions) {
@@ -342,6 +383,8 @@ function applyTheme(theme: Theme, suppressTransitions = false) {
       document.documentElement.classList.remove("no-transitions");
     });
   }
+  emitChange();
+  return true;
 }
 
 export async function syncDesktopThemePreference(
@@ -407,30 +450,23 @@ function getServerSnapshot() {
 
 function subscribe(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
+  const isFirst = listeners.length === 0;
   listeners.push(listener);
 
-  // Listen for system preference changes
-  const mq = typeof window.matchMedia === "function" ? window.matchMedia(MEDIA_QUERY) : null;
-  const handleChange = () => {
-    if (getStored() === "system" && !readColorThemeId()) applyTheme("system", true);
-    emitChange();
-  };
-  mq?.addEventListener("change", handleChange);
-
-  // Listen for storage changes from other tabs
-  const handleStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY || e.key === COLOR_THEME_STORAGE_KEY) {
-      themeStorageReadFailure = null;
-      applyTheme(getStored(), true);
-      emitChange();
+  if (isFirst) {
+    attachSharedThemeListeners();
+    // Reconcile if system color scheme changed between module load and mount.
+    const stored = getStored();
+    if (stored === "system" && !readColorThemeId()) {
+      applyTheme("system");
     }
-  };
-  window.addEventListener("storage", handleStorage);
+  }
 
   return () => {
     listeners = listeners.filter((l) => l !== listener);
-    mq?.removeEventListener("change", handleChange);
-    window.removeEventListener("storage", handleStorage);
+    if (listeners.length === 0) {
+      detachSharedThemeListeners();
+    }
   };
 }
 
@@ -473,8 +509,9 @@ export function useTheme() {
       });
       return;
     }
-    applyTheme(mode, true);
-    emitChange();
+    if (!applyTheme(mode, true)) {
+      emitChange();
+    }
   }, []);
 
   /** Sets Solla's light/dark mode and leaves any named color theme. */
@@ -500,14 +537,15 @@ export function useTheme() {
       });
       return;
     }
-    applyTheme(next, true);
-    emitChange();
+    if (!applyTheme(next, true)) {
+      emitChange();
+    }
   }, []);
 
   // Keep DOM in sync on mount/change
   useEffect(() => {
     applyTheme(theme);
-  }, [theme, snapshot.colorTheme]);
+  }, [theme, snapshot.colorTheme, snapshot.systemDark]);
 
   /** Shiki theme for code blocks, diffs and search results. */
   const diffThemeName = resolveDiffThemeName(resolvedTheme, colorTheme);

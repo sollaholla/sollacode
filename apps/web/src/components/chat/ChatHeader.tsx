@@ -291,7 +291,7 @@ export const ChatHeader = memo(function ChatHeader({
             stays readable. */}
         <HostVitalsChip
           environmentId={activeThreadEnvironmentId}
-          className="hidden @2xl/header-actions:inline-flex"
+          className="hidden @5xl/header-actions:inline-flex"
         />
       </div>
     </div>

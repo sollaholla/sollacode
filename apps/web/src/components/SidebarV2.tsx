@@ -231,7 +231,6 @@ import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
 import { useConnectionLossShown } from "../hooks/useConnectionLossShown";
 
 const THREADS_SECTION_BODY_ID = "sidebar-v2-threads-section";
-const EMPTY_THREAD_VISITS: Readonly<Record<string, string>> = {};
 // Settled-tail paging: recent history is the common lookup; the deep tail
 // stays behind an explicit Show more.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
@@ -2258,9 +2257,26 @@ export default function SidebarV2() {
   const setSidebarV2ViewMode = useUiStateStore((state) => state.setSidebarV2ViewMode);
   const sidebarV2GroupExpanded = useUiStateStore((state) => state.sidebarV2GroupExpanded);
   const setSidebarV2GroupExpanded = useUiStateStore((state) => state.setSidebarV2GroupExpanded);
-  const threadLastVisitedAtById = useUiStateStore((state) =>
-    state.sidebarV2ViewMode === "grouped" ? state.threadLastVisitedAtById : EMPTY_THREAD_VISITS,
-  );
+  const groupedUnreadWokeSignature = useUiStateStore((state) => {
+    if (state.sidebarV2ViewMode !== "grouped") return "";
+    const visits = state.threadLastVisitedAtById;
+    let signature = "";
+    for (const thread of activeThreads) {
+      const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+      const lastVisitedAt = visits[key];
+      const unread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+      const wokeAt = threadWokeAt(thread, { now: snoozeNow });
+      const lastVisitedDate =
+        lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+      const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
+      const woke =
+        wokeAtDate !== null && (lastVisitedDate === null || lastVisitedDate < wokeAtDate);
+      if (unread || woke) {
+        signature += `${key}:${unread ? "u" : ""}${woke ? "w" : ""}|`;
+      }
+    }
+    return signature;
+  });
   const renderedSettledThreads = useMemo(() => {
     if (settledShelfExpanded) return visibleSettledThreads;
     if (routeThreadKey === null) return [];
@@ -2331,7 +2347,7 @@ export default function SidebarV2() {
         (hasSideChat || hasStartupResume || hasParkedContinuation || hasWorkingTerminal)
           ? "working"
           : ownStatus;
-      const lastVisitedAt = threadLastVisitedAtById[threadKey];
+      const lastVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[threadKey];
       const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
       const wokeAt = threadWokeAt(thread, { now: snoozeNow });
       const lastVisitedDate =
@@ -2354,11 +2370,11 @@ export default function SidebarV2() {
     return { activeKeys, workingKeys, rawFinishedKeys, statusByKey };
   }, [
     activeThreads,
+    groupedUnreadWokeSignature,
     sidebarV2ViewMode,
     snoozeNow,
     startupResumePendingByThreadKey,
     terminalWorkingKeys,
-    threadLastVisitedAtById,
     workingSideChatsByParent,
   ]);
   const rawFinishedKeysRef = useRef(groupedClassification.rawFinishedKeys);

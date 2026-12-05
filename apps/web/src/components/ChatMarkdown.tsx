@@ -322,10 +322,16 @@ const RAW_HTML_PATTERN = /<(?:[a-zA-Z][\w-]*[\s/>]|\/[a-zA-Z]|!--)/;
 let rehypePluginsWithRaw: RehypePlugins | null = null;
 let rehypeRawLoad: Promise<RehypePlugins> | null = null;
 function loadRehypePluginsWithRaw(): Promise<RehypePlugins> {
-  rehypeRawLoad ??= import("rehype-raw").then(({ default: rehypeRaw }) => {
-    rehypePluginsWithRaw = [rehypeRaw, [rehypeSanitize, CHAT_MARKDOWN_SANITIZE_SCHEMA]];
-    return rehypePluginsWithRaw;
-  });
+  rehypeRawLoad ??= import("rehype-raw")
+    .then(({ default: rehypeRaw }) => {
+      rehypePluginsWithRaw = [rehypeRaw, [rehypeSanitize, CHAT_MARKDOWN_SANITIZE_SCHEMA]];
+      return rehypePluginsWithRaw;
+    })
+    .catch((error) => {
+      // Clear cached promise so a transient chunk load failure can recover on retry.
+      rehypeRawLoad = null;
+      throw error;
+    });
   return rehypeRawLoad;
 }
 
@@ -335,9 +341,16 @@ function useChatMarkdownRehypePlugins(text: string): RehypePlugins {
   useEffect(() => {
     if (!hasHtml || loaded) return;
     let cancelled = false;
-    void loadRehypePluginsWithRaw().then((plugins) => {
-      if (!cancelled) setLoaded(plugins);
-    });
+    void loadRehypePluginsWithRaw()
+      .then((plugins) => {
+        if (!cancelled) setLoaded(plugins);
+      })
+      .catch((error) => {
+        console.warn(
+          "Failed to load rehype-raw markdown plugin; using safe sanitizer fallback.",
+          error,
+        );
+      });
     return () => {
       cancelled = true;
     };
@@ -345,6 +358,79 @@ function useChatMarkdownRehypePlugins(text: string): RehypePlugins {
   return hasHtml
     ? (loaded ?? rehypePluginsWithRaw ?? CHAT_MARKDOWN_REHYPE_PLUGINS)
     : CHAT_MARKDOWN_REHYPE_PLUGINS;
+}
+
+/**
+ * Finds the highest-level (smallest number) ATX heading in markdown text
+ * outside fenced code blocks so rendered headings always start at `<h2>`
+ * without duplicating the page `<h1>` or skipping heading levels.
+ */
+function findMinMarkdownHeadingLevel(markdown: string): number {
+  let minLevel = 7;
+  let inFence = false;
+  for (const line of markdown.split("\n")) {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,6})\s+\S/u.exec(trimmed);
+    if (match?.[1] && match[1].length < minLevel) {
+      minLevel = match[1].length;
+      if (minLevel === 1) break;
+    }
+  }
+  return minLevel <= 6 ? minLevel : 1;
+}
+
+function renderNormalizedMarkdownHeading(
+  markdownLevel: 1 | 2 | 3 | 4 | 5 | 6,
+  minHeadingLevel: number,
+  props: React.HTMLAttributes<HTMLHeadingElement>,
+) {
+  const semanticLevel = Math.min(6, Math.max(2, markdownLevel - minHeadingLevel + 2));
+  const headingProps = { ...props, "data-md-heading": String(markdownLevel) };
+  switch (semanticLevel) {
+    case 2:
+      return <h2 {...headingProps} />;
+    case 3:
+      return <h3 {...headingProps} />;
+    case 4:
+      return <h4 {...headingProps} />;
+    case 5:
+      return <h5 {...headingProps} />;
+    default:
+      return <h6 {...headingProps} />;
+  }
+}
+
+const STREAMING_HIGHLIGHT_THROTTLE_MS = 200;
+
+function useThrottledStreamingCode(code: string, isStreaming: boolean): string {
+  const [throttled, setThrottled] = useState(code);
+  const lastUpdatedAtRef = useRef(0);
+
+  useEffect(() => {
+    if (!isStreaming) {
+      setThrottled(code);
+      lastUpdatedAtRef.current = Date.now();
+      return;
+    }
+    const elapsed = Date.now() - lastUpdatedAtRef.current;
+    if (elapsed >= STREAMING_HIGHLIGHT_THROTTLE_MS) {
+      setThrottled(code);
+      lastUpdatedAtRef.current = Date.now();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setThrottled(code);
+      lastUpdatedAtRef.current = Date.now();
+    }, STREAMING_HIGHLIGHT_THROTTLE_MS - elapsed);
+    return () => window.clearTimeout(timer);
+  }, [code, isStreaming]);
+
+  return isStreaming ? throttled : code;
 }
 
 function extractFenceLanguage(className: string | undefined): string {
@@ -965,11 +1051,12 @@ function UncachedShikiCodeBlock({
   cacheKey,
   isStreaming,
 }: UncachedShikiCodeBlockProps) {
+  const effectiveCode = useThrottledStreamingCode(code, isStreaming);
   const highlighter = use(getSyntaxHighlighterPromise(language, themeName));
   const highlightedHtml = useMemo(() => {
     let rawHtml: string;
     try {
-      rawHtml = highlighter.codeToHtml(code, { lang: language, theme: themeName });
+      rawHtml = highlighter.codeToHtml(effectiveCode, { lang: language, theme: themeName });
     } catch (error) {
       // Log highlighting failures for debugging while falling back to plain text
       console.warn(
@@ -977,10 +1064,10 @@ function UncachedShikiCodeBlock({
         error instanceof Error ? error.message : error,
       );
       // If highlighting fails for this language, render as plain text
-      rawHtml = highlighter.codeToHtml(code, { lang: "text", theme: themeName });
+      rawHtml = highlighter.codeToHtml(effectiveCode, { lang: "text", theme: themeName });
     }
     return adjustShikiHtmlContrast(rawHtml, SHIKI_CODE_SURFACE_HEX[resolvedTheme]);
-  }, [code, highlighter, language, resolvedTheme, themeName]);
+  }, [effectiveCode, highlighter, language, resolvedTheme, themeName]);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -2259,6 +2346,7 @@ function ChatMarkdown({
       threadRef,
     ],
   );
+  const minHeadingLevel = useMemo(() => findMinMarkdownHeadingLevel(text), [text]);
   const markdownComponents = useMemo<Components>(() => {
     const fileLinkChip = (
       fileLinkMeta: MarkdownFileLinkMeta,
@@ -2533,6 +2621,24 @@ function ChatMarkdown({
       table({ node: _node, ...props }) {
         return <MarkdownTable {...props} />;
       },
+      h1({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(1, minHeadingLevel, props);
+      },
+      h2({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(2, minHeadingLevel, props);
+      },
+      h3({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(3, minHeadingLevel, props);
+      },
+      h4({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(4, minHeadingLevel, props);
+      },
+      h5({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(5, minHeadingLevel, props);
+      },
+      h6({ node: _node, ...props }) {
+        return renderNormalizedMarkdownHeading(6, minHeadingLevel, props);
+      },
       details({ node: _node, children, open: detailsOpen }) {
         return <MarkdownDetails open={detailsOpen}>{children}</MarkdownDetails>;
       },
@@ -2592,6 +2698,7 @@ function ChatMarkdown({
     skills,
     sollaToolMentions,
     leadingSlashCommand,
+    minHeadingLevel,
     text,
     threadRef,
     canRevealFileOnThisDevice,

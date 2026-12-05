@@ -7,8 +7,14 @@ export function fileContentRevision(contents: string): string {
   return `${contents.length}:${(hash >>> 0).toString(36)}`;
 }
 
-export function projectFileCacheKey(cwd: string, relativePath: string, contents: string): string {
-  return `${cwd}:${relativePath}:${fileContentRevision(contents)}`;
+export function projectFileCacheKey(
+  cwd: string,
+  relativePath: string,
+  contents: string,
+  themeName?: string,
+): string {
+  const base = `${cwd}:${relativePath}:${fileContentRevision(contents)}`;
+  return themeName ? `${base}:${themeName}` : base;
 }
 
 interface EditorFileIdentity {
@@ -22,9 +28,13 @@ export function projectFileEditorCacheKey(
   relativePath: string,
   contents: string,
   editorFile: EditorFileIdentity | undefined,
+  themeName?: string,
 ): string {
-  if (editorFile?.contents === contents && editorFile.cacheKey) {
+  const themeMatches =
+    themeName === undefined ||
+    (editorFile?.cacheKey !== undefined && editorFile.cacheKey.endsWith(`:${themeName}`));
+  if (editorFile?.contents === contents && editorFile.cacheKey && themeMatches) {
     return editorFile.cacheKey;
   }
-  return `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents)}`;
+  return `editor:${environmentId}:${projectFileCacheKey(cwd, relativePath, contents, themeName)}`;
 }

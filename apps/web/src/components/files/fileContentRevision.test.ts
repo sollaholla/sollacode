@@ -39,4 +39,27 @@ describe("fileContentRevision", () => {
       cacheKey,
     );
   });
+
+  it("rotates file and editor cache keys when diff theme changes", () => {
+    expect(projectFileCacheKey("/repo", "file.ts", "const x = 1;", "pierre-dark")).not.toBe(
+      projectFileCacheKey("/repo", "file.ts", "const x = 1;", "pierre-light"),
+    );
+    const darkKey = projectFileEditorCacheKey(
+      "local",
+      "/repo",
+      "file.ts",
+      "const x = 1;",
+      undefined,
+      "pierre-dark",
+    );
+    const lightKey = projectFileEditorCacheKey(
+      "local",
+      "/repo",
+      "file.ts",
+      "const x = 1;",
+      { cacheKey: darkKey, contents: "const x = 1;" },
+      "pierre-light",
+    );
+    expect(lightKey).not.toBe(darkKey);
+  });
 });

@@ -1248,6 +1248,7 @@ function EditableFileSurface({
                 relativePath,
                 contents,
                 editor.getFile(),
+                diffThemeName,
               ),
             }}
             options={{
@@ -2062,7 +2063,10 @@ export default function FilePreviewPanel({
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
     >
       {relativePath ? (
-        <div className="surface-subheader gap-2 px-3" data-surface-subheader>
+        <div
+          className="surface-subheader @container/file-toolbar gap-2 px-3"
+          data-surface-subheader
+        >
           <Tooltip>
             <TooltipTrigger
               render={
@@ -2090,28 +2094,53 @@ export default function FilePreviewPanel({
             data-file-breadcrumbs
           >
             <div className="flex h-full w-max min-w-full items-center text-xs">
-              {breadcrumbs.map((crumb, index) => (
+              {breadcrumbs.length > 2 ? (
                 <div
-                  key={crumb.path || "project"}
-                  className="flex min-w-0 shrink-0 items-center"
-                  data-current-file-crumb={crumb.kind === "file"}
+                  className="flex shrink-0 items-center text-muted-foreground @sm/file-toolbar:hidden"
+                  title={breadcrumbs
+                    .slice(0, -2)
+                    .map((crumb) => crumb.label)
+                    .join(" / ")}
                 >
-                  {index > 0 ? (
-                    <ChevronRight className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
-                  ) : null}
-                  <span
-                    className={cn(
-                      "max-w-40 truncate",
-                      crumb.kind === "file"
-                        ? "font-medium text-foreground"
-                        : "text-muted-foreground",
-                    )}
-                    title={crumb.path || projectName}
-                  >
-                    {crumb.label}
-                  </span>
+                  <span>…</span>
+                  <ChevronRight className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
                 </div>
-              ))}
+              ) : null}
+              {breadcrumbs.map((crumb, index) => {
+                const collapseOnNarrow = breadcrumbs.length > 2 && index < breadcrumbs.length - 2;
+                const firstVisibleOnNarrow =
+                  breadcrumbs.length > 2 && index === breadcrumbs.length - 2;
+                return (
+                  <div
+                    key={crumb.path || "project"}
+                    className={cn(
+                      "min-w-0 shrink-0 items-center",
+                      collapseOnNarrow ? "hidden @sm/file-toolbar:flex" : "flex",
+                    )}
+                    data-current-file-crumb={crumb.kind === "file"}
+                  >
+                    {index > 0 ? (
+                      <ChevronRight
+                        className={cn(
+                          "mx-1 size-3.5 shrink-0 text-muted-foreground/60",
+                          firstVisibleOnNarrow && "hidden @sm/file-toolbar:inline-block",
+                        )}
+                      />
+                    ) : null}
+                    <span
+                      className={cn(
+                        "max-w-40 truncate",
+                        crumb.kind === "file"
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                      title={crumb.path || projectName}
+                    >
+                      {crumb.label}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </ScrollArea>
           <SaveStatusPill
@@ -2434,7 +2463,12 @@ export default function FilePreviewPanel({
                   file={{
                     name: relativePath,
                     contents: file.data.contents,
-                    cacheKey: projectFileCacheKey(cwd, relativePath, file.data.contents),
+                    cacheKey: projectFileCacheKey(
+                      cwd,
+                      relativePath,
+                      file.data.contents,
+                      diffThemeName,
+                    ),
                   }}
                   options={{
                     disableFileHeader: true,

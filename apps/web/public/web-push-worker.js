@@ -100,7 +100,10 @@ function localNotificationUrl(path) {
   try {
     const url = new URL(typeof path === "string" ? path : "/", self.location.origin);
     if (url.origin === self.location.origin && !url.username && !url.password) return url.href;
-  } catch {}
+  } catch (error) {
+    // Malformed notification paths fall back safely to the app root.
+    console.warn("Ignoring malformed notification path in service worker", error);
+  }
   return self.location.origin + "/";
 }
 
@@ -144,7 +147,10 @@ self.addEventListener("push", (event) => {
   let data;
   try {
     data = event.data?.json();
-  } catch {}
+  } catch (error) {
+    // Push payloads without valid JSON fall back to the generic Solla Code notification copy.
+    console.warn("Push payload could not be parsed as JSON", error);
+  }
   const title = typeof data?.title === "string" ? data.title.slice(0, 120) : "Solla Code";
   const tag = typeof data?.tag === "string" ? data.tag : "solla-notification";
   const kind = typeof data?.kind === "string" ? data.kind : undefined;

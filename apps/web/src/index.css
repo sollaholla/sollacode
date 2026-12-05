@@ -1559,25 +1559,32 @@ label:has(> select#reasoning-effort) select {
   color: var(--foreground);
 }
 
-.chat-markdown h1 {
+.chat-markdown h1,
+.chat-markdown [data-md-heading="1"] {
   font-size: 1.25rem;
 }
 
-.chat-markdown h2 {
+.chat-markdown h2,
+.chat-markdown [data-md-heading="2"] {
   font-size: 1.125rem;
 }
 
-.chat-markdown h3 {
+.chat-markdown h3,
+.chat-markdown [data-md-heading="3"] {
   font-size: 1rem;
 }
 
 .chat-markdown h4,
 .chat-markdown h5,
-.chat-markdown h6 {
+.chat-markdown h6,
+.chat-markdown [data-md-heading="4"],
+.chat-markdown [data-md-heading="5"],
+.chat-markdown [data-md-heading="6"] {
   font-size: 0.875rem;
 }
 
-.chat-markdown h6 {
+.chat-markdown h6,
+.chat-markdown [data-md-heading="6"] {
   color: var(--muted-foreground);
 }
 

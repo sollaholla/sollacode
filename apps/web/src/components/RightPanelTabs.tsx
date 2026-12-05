@@ -974,6 +974,7 @@ function SortableTab(props: {
                   : {})}
                 role="tab"
                 aria-selected={props.active}
+                aria-controls="right-panel-tabpanel"
                 tabIndex={props.active ? 0 : -1}
               >
                 <SurfaceIcon
@@ -1627,6 +1628,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         {props.layoutControls}
       </div>
       <div
+        id={props.activeSurfaceId !== null ? "right-panel-tabpanel" : undefined}
         role={props.activeSurfaceId !== null ? "tabpanel" : undefined}
         aria-labelledby={
           props.activeSurfaceId !== null ? `right-panel-tab-${props.activeSurfaceId}` : undefined

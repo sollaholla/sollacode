@@ -1,7 +1,7 @@
 import { WorkerPoolContextProvider, useWorkerPool } from "@pierre/diffs/react";
 import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import * as Schema from "effect/Schema";
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTheme } from "../hooks/useTheme";
 import type { DiffThemeName } from "../lib/diffRendering";
 
@@ -47,6 +47,8 @@ function DiffWorkerThemeSync({ themeName }: { themeName: DiffThemeName }) {
 
 export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }) {
   const { diffThemeName } = useTheme();
+  const diffThemeNameRef = useRef(diffThemeName);
+  diffThemeNameRef.current = diffThemeName;
   const isCoarsePointer = useMemo(
     () =>
       typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,
@@ -61,29 +63,36 @@ export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }) {
     return Math.max(2, Math.min(6, Math.floor(cores / 2)));
   }, [isCoarsePointer]);
 
+  const poolOptions = useMemo(
+    () => ({
+      workerFactory: () => {
+        try {
+          return new DiffsWorker();
+        } catch (cause) {
+          throw new DiffWorkerError({
+            operation: "create-worker",
+            themeName: diffThemeNameRef.current,
+            cause,
+          });
+        }
+      },
+      poolSize: workerPoolSize,
+      totalASTLRUCacheSize: isCoarsePointer ? 64 : 240,
+    }),
+    [isCoarsePointer, workerPoolSize],
+  );
+
+  const highlighterOptions = useMemo(
+    () => ({
+      theme: diffThemeName,
+      tokenizeMaxLineLength: 1_000,
+      useTokenTransformer: true,
+    }),
+    [diffThemeName],
+  );
+
   return (
-    <WorkerPoolContextProvider
-      poolOptions={{
-        workerFactory: () => {
-          try {
-            return new DiffsWorker();
-          } catch (cause) {
-            throw new DiffWorkerError({
-              operation: "create-worker",
-              themeName: diffThemeName,
-              cause,
-            });
-          }
-        },
-        poolSize: workerPoolSize,
-        totalASTLRUCacheSize: isCoarsePointer ? 64 : 240,
-      }}
-      highlighterOptions={{
-        theme: diffThemeName,
-        tokenizeMaxLineLength: 1_000,
-        useTokenTransformer: true,
-      }}
-    >
+    <WorkerPoolContextProvider poolOptions={poolOptions} highlighterOptions={highlighterOptions}>
       <DiffWorkerThemeSync themeName={diffThemeName} />
       {children}
     </WorkerPoolContextProvider>

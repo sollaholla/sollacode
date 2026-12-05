@@ -109,8 +109,11 @@ export function RemoteConnectionControl(props: {
         <TooltipTrigger
           render={
             <ToolbarControl
-              // Square like the panel toggle beside it until the label shows.
-              className={cn(TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, props.className)}
+              // Square like the panel toggle beside it until the wide desktop label shows.
+              className={cn(
+                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0",
+                props.className,
+              )}
               aria-label={label}
               disabled={isConnecting}
               onClick={() => void connectAndOpen()}
@@ -122,7 +125,7 @@ export function RemoteConnectionControl(props: {
           ) : (
             <MonitorSmartphoneIcon className="size-3.5 text-foreground opacity-100" />
           )}
-          <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+          <span className="sr-only @5xl/header-actions:not-sr-only @5xl/header-actions:ml-0.5">
             {isConnecting ? `Connecting to ${environment.label}` : label}
           </span>
         </TooltipTrigger>

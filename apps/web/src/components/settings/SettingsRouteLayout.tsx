@@ -89,16 +89,6 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground">
         {!isElectron && (
           <>
-            {/* Mobile (< md) renders the unified Settings bar inside MobileTopBar,
-                avoiding two stacked headers. Show a compact utility bar only when
-                General has its Restore defaults action. */}
-            {showRestoreDefaults ? (
-              <div className="flex items-center justify-end border-b border-border/70 px-4 py-2 md:hidden">
-                <Suspense fallback={null}>
-                  <RestoreDefaultsButton onRestored={handleRestored} />
-                </Suspense>
-              </div>
-            ) : null}
             <header
               className={cn(
                 "workspace-topbar hidden border-b border-border/70 px-3 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none md:flex sm:px-6",
@@ -192,6 +182,13 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
 
         <div key={restoreSignal} className="min-h-0 flex flex-1 flex-col">
           {pending ? <SettingsPanelPending /> : <Outlet />}
+          {!isElectron && showRestoreDefaults ? (
+            <div className="flex shrink-0 items-center justify-end border-t border-border/70 bg-background px-4 py-2.5 md:hidden">
+              <Suspense fallback={null}>
+                <RestoreDefaultsButton onRestored={handleRestored} />
+              </Suspense>
+            </div>
+          ) : null}
         </div>
       </div>
     </SidebarInset>
