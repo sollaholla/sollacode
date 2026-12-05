@@ -21,7 +21,7 @@ import type {
 import { useNavigate } from "@tanstack/react-router";
 import { HardDriveIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { cn, newCommandId, newMessageId, newThreadId } from "~/lib/utils";
+import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { useProject, useProjects, useThreadShell, useThreadShells } from "~/state/entities";
 import { useEnvironment } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
@@ -52,13 +52,10 @@ export function StorageCleanupPopover({
   environmentId,
   storage,
   className,
-  toolbar = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly storage: NonNullable<HostVitals["storage"]>;
   readonly className?: string;
-  /** Render as an outlined header control, matching its toolbar neighbours. */
-  readonly toolbar?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const request = useRef<CleanupRequest | null>(null);
@@ -202,14 +199,8 @@ export function StorageCleanupPopover({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         aria-label={`Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`}
-        {...(toolbar
-          ? { render: <ToolbarControl className={className} /> }
-          : {
-              className: cn(
-                "inline-flex min-h-8 items-center gap-1 rounded-md px-1 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring",
-                className,
-              ),
-            })}
+        // Outlined like the header controls beside it, in every header.
+        render={<ToolbarControl className={className} />}
       >
         {askingChats ? (
           <LoaderCircleIcon

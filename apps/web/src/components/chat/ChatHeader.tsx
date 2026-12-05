@@ -281,11 +281,7 @@ export const ChatHeader = memo(function ChatHeader({
         )}
         {/* Last, so it ends the header row on a wide layout. Below `md` the
             phone top bar above carries it at the very top right instead. */}
-        <HostVitalsChip
-          environmentId={activeThreadEnvironmentId}
-          toolbar
-          className="max-md:hidden"
-        />
+        <HostVitalsChip environmentId={activeThreadEnvironmentId} className="max-md:hidden" />
       </div>
     </div>
   );

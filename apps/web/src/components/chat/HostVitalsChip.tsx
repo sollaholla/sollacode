@@ -40,13 +40,8 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
   readonly environmentId: EnvironmentId;
   /** Extra classes for the chip, so a header can hide or size it. */
   readonly className?: string | undefined;
-  /**
-   * Outlined like the header's other controls (desktop chat and agent
-   * headers). The phone top bar keeps the plain, larger tap target.
-   */
-  readonly toolbar?: boolean | undefined;
 }) {
-  const { environmentId, className, toolbar = false } = props;
+  const { environmentId, className } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const showBattery = isRemoteDeviceEnvironment({
     activeEnvironmentId: environmentId,
@@ -76,7 +71,7 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
       aria-label="Host status"
       className={cn(
         "inline-flex shrink-0 items-center gap-2 text-xs tabular-nums",
-        toolbar && "@3xl/header-actions:gap-3",
+        "@3xl/header-actions:gap-3",
         className,
       )}
     >
@@ -89,7 +84,7 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
                 aria-label={`Battery: ${describeBattery(battery)}`}
                 className={cn(
                   "inline-flex items-center gap-1",
-                  toolbar && TOOLBAR_STATUS_CLASS,
+                  TOOLBAR_STATUS_CLASS,
                   SEVERITY_CLASS[batterySeverity(battery)],
                 )}
               />
@@ -106,7 +101,6 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
           key={environmentId}
           environmentId={environmentId}
           storage={storage}
-          toolbar={toolbar}
           className={SEVERITY_CLASS[storageSeverity(storage)]}
         />
       ) : null}

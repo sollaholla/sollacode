@@ -452,7 +452,7 @@ function AgentWorkspaceResolved(props: {
               so the control that connects to one belongs here too — a device
               driving an agent had no way to start a session from this header. */}
               <RemoteConnectionControl activeEnvironmentId={environmentId} />
-              <HostVitalsChip environmentId={environmentId} toolbar className="max-md:hidden" />
+              <HostVitalsChip environmentId={environmentId} className="max-md:hidden" />
               <span className="md:hidden">{panelToggle}</span>
             </div>
             {/* Pinned to the title bar's corner like a thread's; an open panel has its own. */}
