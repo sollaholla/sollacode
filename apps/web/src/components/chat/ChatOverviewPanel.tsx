@@ -108,7 +108,8 @@ export interface ChatOverviewPanelProps {
   readonly onOpenFiles: () => void;
   readonly onOpenSideChat: (sideChat: ThreadShell) => void;
   readonly onAddSideChat: () => void;
-  readonly onOpenPlan: () => void;
+  /** Omitted where the plan can't be shown (a side chat's, in its parent's panel). */
+  readonly onOpenPlan?: () => void;
   readonly onOpenArtifact: (target: { readonly summary: ThreadArtifactSummary }) => void;
   readonly onRequestArtifact?: () => void;
   readonly onOpenTerminal: (terminalId: string) => void;
@@ -595,6 +596,23 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
     [taskSteps],
   );
   const showTasksSection = taskSteps.length > 0 || props.hasProposedPlan;
+  const planSummary = (
+    <>
+      <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <ClipboardListIcon className="size-3.5 shrink-0" aria-hidden />
+        <span>{props.planSidebarLabel}</span>
+      </span>
+      {taskSteps.length > 0 ? (
+        <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+          {completedTaskCount}/{taskSteps.length}
+        </span>
+      ) : (
+        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+          Ready
+        </span>
+      )}
+    </>
+  );
   const showSideChatsSection = props.sideChats.length > 0;
   const showQuickSideChatAction = props.sideChatAvailable && props.sideChats.length === 0;
   const showQuickFilesAction = props.filesAvailable;
@@ -848,25 +866,17 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
             aria-label={props.planSidebarLabel}
             className="border-t border-border/50 px-3 py-2.5"
           >
-            <button
-              type="button"
-              onClick={props.onOpenPlan}
-              className="flex w-full items-center justify-between gap-2 rounded-md text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <ClipboardListIcon className="size-3.5 shrink-0" aria-hidden />
-                <span>{props.planSidebarLabel}</span>
-              </span>
-              {taskSteps.length > 0 ? (
-                <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
-                  {completedTaskCount}/{taskSteps.length}
-                </span>
-              ) : (
-                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                  Ready
-                </span>
-              )}
-            </button>
+            {props.onOpenPlan ? (
+              <button
+                type="button"
+                onClick={props.onOpenPlan}
+                className="flex w-full items-center justify-between gap-2 rounded-md text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {planSummary}
+              </button>
+            ) : (
+              <div className="flex w-full items-center justify-between gap-2">{planSummary}</div>
+            )}
 
             {taskSteps.length > 0 ? (
               <div

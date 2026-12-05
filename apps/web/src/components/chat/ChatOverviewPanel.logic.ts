@@ -17,6 +17,8 @@ export const CHAT_OVERVIEW_MIN_PANE_WIDTH =
 
 export interface ChatOverviewVisibilityInput {
   readonly embeddedSideChat: boolean;
+  /** An embedded side chat whose panel fills the window shows its own overview. */
+  readonly embeddedPanelMaximized?: boolean;
   readonly rightPanelOpen: boolean;
   readonly terminalMainSurfaceActive: boolean;
   readonly isDraftHeroState: boolean;
@@ -26,12 +28,13 @@ export interface ChatOverviewVisibilityInput {
 /**
  * Whether the chat surface itself allows the ambient right-gutter overview rail.
  * Disappears whenever the right sidebar is open, the thread is an embedded side
- * chat, terminal mode owns the pane, the draft hero is active, or the viewport
- * is in compact/mobile sheet layout.
+ * chat (unless its panel is maximized, when it is the chat on screen), terminal
+ * mode owns the pane, the draft hero is active, or the viewport is in
+ * compact/mobile sheet layout.
  */
 export function shouldAllowChatOverviewPanel(input: ChatOverviewVisibilityInput): boolean {
   return (
-    !input.embeddedSideChat &&
+    (!input.embeddedSideChat || input.embeddedPanelMaximized === true) &&
     !input.rightPanelOpen &&
     !input.terminalMainSurfaceActive &&
     !input.isDraftHeroState &&

@@ -100,6 +100,22 @@ describe("chatOverviewPanel layout & visibility", () => {
     expect(shouldAllowChatOverviewPanel(base)).toBe(true);
     expect(shouldAllowChatOverviewPanel({ ...base, rightPanelOpen: true })).toBe(false);
     expect(shouldAllowChatOverviewPanel({ ...base, embeddedSideChat: true })).toBe(false);
+    // A side chat in a maximized panel is the chat on screen: its own overview shows.
+    expect(
+      shouldAllowChatOverviewPanel({
+        ...base,
+        embeddedSideChat: true,
+        embeddedPanelMaximized: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAllowChatOverviewPanel({
+        ...base,
+        embeddedSideChat: true,
+        embeddedPanelMaximized: true,
+        compactLayout: true,
+      }),
+    ).toBe(false);
     expect(shouldAllowChatOverviewPanel({ ...base, terminalMainSurfaceActive: true })).toBe(false);
     expect(shouldAllowChatOverviewPanel({ ...base, isDraftHeroState: true })).toBe(false);
     expect(shouldAllowChatOverviewPanel({ ...base, compactLayout: true })).toBe(false);

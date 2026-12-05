@@ -1518,3 +1518,47 @@ describe("rightPanelStore", () => {
     });
   });
 });
+
+describe("maximized panel", () => {
+  it("is kept per chat, so visiting another chat leaves it alone", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.open(refB, "diff");
+    store.setMaximized(refA, true);
+
+    const panelOf = (ref: typeof refA) =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    expect(panelOf(refA).maximized).toBe(true);
+    expect(panelOf(refB).maximized).toBeUndefined();
+
+    // Working in B, maximizing and restoring it, never touches A.
+    store.setMaximized(refB, true);
+    store.setMaximized(refB, false);
+    expect(panelOf(refA).maximized).toBe(true);
+    expect(panelOf(refB).maximized).toBeUndefined();
+  });
+
+  it("is cleared when the panel closes", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.setMaximized(refA, true);
+    store.close(refA);
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.isOpen).toBe(false);
+    expect(panel.maximized).toBeUndefined();
+  });
+
+  it("survives the persisted-state migration only while the panel is open", () => {
+    const keyA = scopedThreadKey(refA);
+    const keyB = scopedThreadKey(refB);
+    const surfaces = [{ id: "diff", kind: "diff", resourceId: null }];
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [keyA]: { isOpen: true, activeSurfaceId: "diff", surfaces, maximized: true },
+        [keyB]: { isOpen: false, activeSurfaceId: "diff", surfaces, maximized: true },
+      },
+    });
+    expect(migrated.byThreadKey[keyA]?.maximized).toBe(true);
+    expect(migrated.byThreadKey[keyB]?.maximized).toBeUndefined();
+  });
+});

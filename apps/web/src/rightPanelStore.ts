@@ -107,6 +107,11 @@ export interface ThreadRightPanelState {
   splitRatio?: number;
   /** Per-thread saved inline drawer width in CSS pixels; falls back to the shell default when unset. */
   panelWidth?: number;
+  /**
+   * The panel fills the window and the chat column steps aside. Kept per
+   * chat, so visiting a chat that isn't maximized leaves this one as it was.
+   */
+  maximized?: boolean;
   surfaces: RightPanelSurface[];
 }
 
@@ -179,6 +184,7 @@ interface RightPanelStoreState {
   setSplitDirection: (ref: ScopedThreadRef, direction: RightPanelSplitDirection) => void;
   setSplitRatio: (ref: ScopedThreadRef, ratio: number) => void;
   setPanelWidth: (ref: ScopedThreadRef, width: number) => void;
+  setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
   swapSplitPanes: (ref: ScopedThreadRef) => void;
   closeSplit: (ref: ScopedThreadRef) => void;
   activateSurfaceInPane: (
@@ -750,6 +756,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                 surfaces,
                 activeSurfaceId,
                 ...(persistedPanelWidth !== undefined ? { panelWidth: persistedPanelWidth } : {}),
+                ...(validThreadState?.maximized === true && isOpen ? { maximized: true } : {}),
                 ...(persistedSecondarySurfaceId
                   ? {
                       secondarySurfaceId: persistedSecondarySurfaceId,
@@ -1251,6 +1258,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               : current,
           ),
         })),
+      setMaximized: (ref, maximized) =>
+        set((state) => ({
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
+            if ((current.maximized === true) === maximized) return current;
+            if (maximized) return { ...current, maximized: true };
+            const { maximized: _cleared, ...rest } = current;
+            return rest;
+          }),
+        })),
       setPanelWidth: (ref, width) =>
         set((state) => {
           const normalized = normalizeRightPanelWidth(width);
@@ -1735,9 +1751,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       close: (ref) =>
         set((state) => ({
-          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) =>
-            current.isOpen ? { ...current, isOpen: false } : current,
-          ),
+          byThreadKey: updateThread(state.byThreadKey, scopedThreadKey(ref), (current) => {
+            if (!current.isOpen && current.maximized !== true) return current;
+            // A closed panel is never maximized: reopening it shows the chat too.
+            const { maximized: _cleared, ...rest } = current;
+            return { ...rest, isOpen: false };
+          }),
         })),
       closeEmptyOnFocus: (ref) =>
         set((state) => {

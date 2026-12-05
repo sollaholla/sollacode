@@ -261,7 +261,7 @@ import {
   type RightPanelSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
-import { RightPanelOwnerContext } from "../rightPanelOwner";
+import { RightPanelOwnerContext, useRightPanelOwnerRef } from "../rightPanelOwner";
 import {
   isPreviewSupportedInRuntime,
   setActivePreviewTab,
@@ -752,6 +752,8 @@ function formatOutgoingPrompt(params: {
   const promptEffort = resolvePromptInjectedEffort(caps, params.effort);
   return applyClaudePromptEffortPrefix(params.text, promptEffort);
 }
+const EMPTY_OVERVIEW_SIDE_CHATS: ReadonlyArray<ThreadShell> = [];
+const EMPTY_OVERVIEW_TERMINALS: ReadonlyArray<ChatOverviewTerminalEntry> = [];
 const SCRIPT_TERMINAL_COLS = 120;
 const SCRIPT_TERMINAL_ROWS = 30;
 
@@ -763,6 +765,8 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       embeddedSideChat?: boolean;
+      /** The right panel holding this embedded side chat fills the window. */
+      embeddedPanelMaximized?: boolean;
       hideWorkspaceHeader?: boolean;
       projectScriptsPortalTarget?: HTMLElement | null;
       chatColumnHeader?: ReactNode;
@@ -788,6 +792,8 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       embeddedSideChat?: boolean;
+      /** The right panel holding this embedded side chat fills the window. */
+      embeddedPanelMaximized?: boolean;
       hideWorkspaceHeader?: boolean;
       projectScriptsPortalTarget?: HTMLElement | null;
       chatColumnHeader?: ReactNode;
@@ -842,6 +848,7 @@ function ChatViewContent(props: ChatViewContentProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embeddedSideChat = false,
+    embeddedPanelMaximized = false,
     hideWorkspaceHeader = false,
     projectScriptsPortalTarget = null,
     chatColumnHeader = null,
@@ -1555,9 +1562,6 @@ function ChatViewContent(props: ChatViewContentProps) {
   const writePushToTalkTranscriptRef = useRef<
     (target: PushToTalkTerminalTarget, transcript: string) => Promise<void>
   >(() => Promise.resolve());
-  const [maximizedRightPanelThreadKey, setMaximizedRightPanelThreadKey] = useState<string | null>(
-    null,
-  );
   const [respondingRequestIds, setRespondingRequestIds] = useState<ApprovalRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     ApprovalRequestId[]
@@ -2255,8 +2259,7 @@ function ChatViewContent(props: ChatViewContentProps) {
   const rightPanelOpen = rightPanelState.isOpen;
   const visibleRightPanelOpen = !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
-  const rightPanelMaximized =
-    canMaximizeRightPanel && maximizedRightPanelThreadKey === routeThreadKey;
+  const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const showWorkspaceHeader = !embeddedSideChat && !hideWorkspaceHeader;
   const focusedRightPanelThreadKeyRef = useRef<string | null>(null);
@@ -5618,7 +5621,6 @@ function ChatViewContent(props: ChatViewContentProps) {
   ]);
   const closePlanSidebar = useCallback(() => {
     if (!activeThreadRef) return;
-    setMaximizedRightPanelThreadKey(null);
     useRightPanelStore.getState().close(activeThreadRef);
     dismissPlanSidebarForCurrentTurn();
   }, [activeThreadRef, dismissPlanSidebarForCurrentTurn]);
@@ -5816,7 +5818,6 @@ function ChatViewContent(props: ChatViewContentProps) {
   ]);
   const closePreviewPanel = useCallback(() => {
     if (activeThreadRef) {
-      setMaximizedRightPanelThreadKey(null);
       useRightPanelStore.getState().close(activeThreadRef);
     }
   }, [activeThreadRef]);
@@ -6124,6 +6125,7 @@ function ChatViewContent(props: ChatViewContentProps) {
   ]);
   const overviewPanelAllowed = shouldAllowChatOverviewPanel({
     embeddedSideChat,
+    embeddedPanelMaximized,
     rightPanelOpen: visibleRightPanelOpen,
     terminalMainSurfaceActive,
     isDraftHeroState,
@@ -6165,12 +6167,16 @@ function ChatViewContent(props: ChatViewContentProps) {
       running: runningSet.has(terminalId),
     }));
   }, [activeKnownTerminalIds, activeTerminalLabelsById, runningTerminalIds]);
+  // The panel the overview's actions open into. A maximized side chat has no
+  // panel of its own: it sits in its parent's, which also holds its browser.
+  const overviewPanelRef = useRightPanelOwnerRef(activeThreadRef);
+  const overviewPreviewState = useThreadPreviewState(overviewPanelRef);
   const overviewBrowserTabs = useMemo(
     () =>
-      Object.values(activePreviewState.sessions).filter(
+      Object.values(overviewPreviewState.sessions).filter(
         (session) => session.simulator === undefined,
       ),
-    [activePreviewState.sessions],
+    [overviewPreviewState.sessions],
   );
   const overviewHasActiveIndicator =
     activeSideChatActivity !== null ||
@@ -6234,18 +6240,45 @@ function ChatViewContent(props: ChatViewContentProps) {
   );
   const openOverviewPort = useCallback(
     (port: DiscoveredLocalServer) => {
-      if (!activeThreadRef) return;
-      void openDiscoveredPort({ threadRef: activeThreadRef, port, openPreview });
+      if (!overviewPanelRef) return;
+      void openDiscoveredPort({ threadRef: overviewPanelRef, port, openPreview });
     },
-    [activeThreadRef, openPreview],
+    [overviewPanelRef, openPreview],
   );
   const openOverviewBrowserTab = useCallback(
     (tabId: string) => {
-      if (!activeThreadRef) return;
-      useRightPanelStore.getState().openBrowser(activeThreadRef, tabId);
-      setActivePreviewTab(activeThreadRef, tabId);
+      if (!overviewPanelRef) return;
+      useRightPanelStore.getState().openBrowser(overviewPanelRef, tabId);
+      setActivePreviewTab(overviewPanelRef, tabId);
     },
-    [activeThreadRef],
+    [overviewPanelRef],
+  );
+  // Side chats share their parent's project and worktree, so a file means the
+  // same thing in the parent's panel.
+  const openOverviewFile = useCallback(
+    (relativePath: string) => {
+      if (!overviewPanelRef || !activeProject) return;
+      useRightPanelStore.getState().openFile(overviewPanelRef, relativePath);
+    },
+    [activeProject, overviewPanelRef],
+  );
+  const openOverviewFiles = useCallback(() => {
+    if (!overviewPanelRef || !activeProject) return;
+    useRightPanelStore.getState().open(overviewPanelRef, "files");
+  }, [activeProject, overviewPanelRef]);
+  const openEmbeddedOverviewArtifact = useCallback(
+    (target: { readonly summary: ThreadArtifactSummary }) => {
+      if (!overviewPanelRef) return;
+      useRightPanelStore
+        .getState()
+        .openArtifact(
+          overviewPanelRef,
+          target.summary.artifact.artifactId,
+          target.summary.artifact.currentRevision,
+          target.summary.artifact.title,
+        );
+    },
+    [overviewPanelRef],
   );
   const collapseOverviewPanel = useCallback(() => {
     setChatOverviewPanelCollapsed(true);
@@ -6266,11 +6299,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     useRightPanelStore.getState().toggleVisibility(activeThreadRef);
   }, [activeThreadRef, closePlanSidebar, closePreviewPanel, planSidebarOpen, rightPanelOpen]);
   const toggleRightPanelMaximized = useCallback(() => {
-    if (!canMaximizeRightPanel) return;
-    setMaximizedRightPanelThreadKey((threadKey) =>
-      threadKey === routeThreadKey ? null : routeThreadKey,
-    );
-  }, [canMaximizeRightPanel, routeThreadKey]);
+    if (!canMaximizeRightPanel || !activeThreadRef) return;
+    useRightPanelStore.getState().setMaximized(activeThreadRef, !rightPanelMaximized);
+  }, [activeThreadRef, canMaximizeRightPanel, rightPanelMaximized]);
   /**
    * Archives side chats the person already agreed to close, all at once.
    *
@@ -11339,6 +11370,7 @@ function ChatViewContent(props: ChatViewContentProps) {
               routeKind="server"
               reserveTitleBarControlInset={false}
               embeddedSideChat
+              embeddedPanelMaximized={rightPanelMaximized}
             />
           </RightPanelOwnerContext.Provider>
         </div>
@@ -12390,33 +12422,39 @@ function ChatViewContent(props: ChatViewContentProps) {
                     gitStatus={gitStatusQuery.data ?? null}
                     isGitRepo={isGitRepo}
                     isWorktree={activeThreadWorktreePath !== null}
-                    sideChats={overviewSideChats}
+                    sideChats={embeddedSideChat ? EMPTY_OVERVIEW_SIDE_CHATS : overviewSideChats}
                     sideChatAvailable={sideChatAvailable}
                     taskList={taskList}
                     hasProposedPlan={panelProposedPlan !== null}
                     planSidebarLabel={planSidebarLabel}
                     runningBackgroundTasks={runningBackgroundTasks}
-                    terminals={overviewTerminals}
+                    terminals={embeddedSideChat ? EMPTY_OVERVIEW_TERMINALS : overviewTerminals}
                     browserTabs={overviewBrowserTabs}
                     browserControllerByTabId={previewControllerByTabId}
                     filesAvailable={activeProject !== null}
-                    diffAvailable={isServerThread && isGitRepo}
+                    // Its turn diffs, plan and terminals are its own; the parent's
+                    // panel would show the parent's, so they stay out of reach.
+                    diffAvailable={!embeddedSideChat && isServerThread && isGitRepo}
                     remoteEnvironmentLabel={overviewRemoteEnvironmentLabel}
                     messageCount={activeThread.messages.length}
                     checkpointCount={turnDiffSummaries.length}
                     onCollapse={collapseOverviewPanel}
                     onOpenDiff={addDiffSurface}
-                    onOpenFile={openFileSurface}
-                    onOpenFiles={addFilesSurface}
+                    onOpenFile={openOverviewFile}
+                    onOpenFiles={openOverviewFiles}
                     onOpenSideChat={openOverviewSideChat}
                     onAddSideChat={addSideChatSurface}
-                    onOpenPlan={openOverviewPlan}
-                    onOpenArtifact={openArtifactSurface}
+                    {...(embeddedSideChat ? {} : { onOpenPlan: openOverviewPlan })}
+                    onOpenArtifact={
+                      embeddedSideChat ? openEmbeddedOverviewArtifact : openArtifactSurface
+                    }
                     {...(isServerThread
                       ? { onRequestArtifact: () => setRequestArtifactOpen(true) }
                       : {})}
                     onOpenTerminal={openOverviewTerminal}
-                    {...(activeProject !== null ? { onOpenNewTerminal: addTerminalSurface } : {})}
+                    {...(activeProject !== null && !embeddedSideChat
+                      ? { onOpenNewTerminal: addTerminalSurface }
+                      : {})}
                     onOpenPort={openOverviewPort}
                     onOpenBrowserTab={openOverviewBrowserTab}
                   />
