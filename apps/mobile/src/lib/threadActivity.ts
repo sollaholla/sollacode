@@ -27,7 +27,8 @@ import {
   toolResultImageAttachmentId,
   readImageToolOutputPath,
 } from "@t3tools/shared/filePreview";
-import { isToolLifecycleItemType, SHIP_IT_CTA_ACTIVITY_KIND } from "@t3tools/contracts";
+import { SHIP_IT_CTA_ACTIVITY_KIND } from "@t3tools/contracts";
+import { isToolLifecycleItemType } from "@t3tools/shared/providerRuntime";
 import type {
   OrchestrationLatestTurn,
   OrchestrationThread,

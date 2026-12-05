@@ -1679,10 +1679,6 @@ export class PreviewAutomationTabNotFoundError extends Schema.TaggedErrorClass<P
   }
 }
 
-export function previewForeignAgentTabErrorMessage(tabId: string, operation: string): string {
-  return `Tab ${tabId} belongs to another thread and cannot be used for ${operation}. Use only tabs listed by preview_status for the current thread. Omit tabId to use this thread's current tab, or call preview_open without that tabId to create or reuse a tab inside this thread.`;
-}
-
 export class PreviewAutomationForeignAgentTabError extends Schema.TaggedErrorClass<PreviewAutomationForeignAgentTabError>()(
   "PreviewAutomationForeignAgentTabError",
   {
@@ -1692,7 +1688,7 @@ export class PreviewAutomationForeignAgentTabError extends Schema.TaggedErrorCla
 ) {
   override get message(): string {
     return this.tabId
-      ? previewForeignAgentTabErrorMessage(this.tabId, this.operation)
+      ? `Tab ${this.tabId} belongs to another thread and cannot be used for ${this.operation}. Use only tabs listed by preview_status for the current thread. Omit tabId to use this thread's current tab, or call preview_open without that tabId to create or reuse a tab inside this thread.`
       : `That tab belongs to another thread and cannot be used for ${this.operation}. Use only tabs listed by preview_status for the current thread.`;
   }
 }
@@ -1734,7 +1730,7 @@ export const PREVIEW_USER_CONTROL_WAIT_MS = 40_000;
  * handed the tab back, false when they still held it after the wait, and
  * undefined where no wait ran (the desktop's own refusal, before the broker).
  */
-export function previewUserInControlErrorMessage(
+function formatPreviewUserInControlMessage(
   tabId: string | undefined,
   operation: string,
   userControlUntil: string | undefined,
@@ -1777,7 +1773,7 @@ export class PreviewAutomationUserInControlError extends Schema.TaggedErrorClass
   },
 ) {
   override get message(): string {
-    return previewUserInControlErrorMessage(
+    return formatPreviewUserInControlMessage(
       this.tabId,
       this.operation,
       this.userControlUntil,

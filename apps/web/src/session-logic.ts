@@ -14,7 +14,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-activity";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
-  isToolLifecycleItemType,
   type OrchestrationLatestTurn,
   type OrchestrationThreadActivity,
   ProviderDriverKind,
@@ -23,6 +22,7 @@ import {
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
+import { isToolLifecycleItemType } from "@t3tools/shared/providerRuntime";
 import {
   inlineToolImageDataUrl,
   previewSnapshotImage,

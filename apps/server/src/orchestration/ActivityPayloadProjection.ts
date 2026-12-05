@@ -1,10 +1,10 @@
 import {
-  isToolLifecycleItemType,
   type OrchestrationEvent,
   type OrchestrationThreadActivity,
   type OrchestrationThreadDetailSnapshot,
   type OrchestrationThreadHistoryPage,
 } from "@t3tools/contracts";
+import { isToolLifecycleItemType } from "@t3tools/shared/providerRuntime";
 import { readImageToolOutputPath } from "@t3tools/shared/filePreview";
 import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
 import {

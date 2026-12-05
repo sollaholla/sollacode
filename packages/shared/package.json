@@ -487,6 +487,14 @@
     "./sensitiveTextRedaction": {
       "types": "./src/sensitiveTextRedaction.ts",
       "import": "./src/sensitiveTextRedaction.ts"
+    },
+    "./providerRuntime": {
+      "types": "./src/providerRuntime.ts",
+      "import": "./src/providerRuntime.ts"
+    },
+    "./previewAutomation": {
+      "types": "./src/previewAutomation.ts",
+      "import": "./src/previewAutomation.ts"
     }
   },
   "scripts": {

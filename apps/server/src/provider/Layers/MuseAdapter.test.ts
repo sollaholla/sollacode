@@ -449,10 +449,14 @@ const observe = Effect.fn("MuseTest.observe")(function* (adapter: {
 }) {
   const events: ProviderRuntimeEvent[] = [];
   const completed = yield* Deferred.make<void>();
+  const requestOpened = yield* Deferred.make<ProviderRuntimeEvent>();
   yield* adapter.streamEvents.pipe(
     Stream.runForEach((event) =>
       Effect.gen(function* () {
         events.push(event);
+        if (event.type === "request.opened") {
+          yield* Deferred.succeed(requestOpened, event);
+        }
         if (event.type === "turn.completed" || event.type === "turn.aborted") {
           yield* Deferred.succeed(completed, undefined);
         }
@@ -460,7 +464,7 @@ const observe = Effect.fn("MuseTest.observe")(function* (adapter: {
     ),
     Effect.forkScoped,
   );
-  return { events, completed };
+  return { events, completed, requestOpened };
 });
 
 async function readCalls(recordPath: string) {
@@ -1415,19 +1419,18 @@ describe("MuseAdapter", () => {
   it.live("relays a tool approval to the orchestrator and answers it with the host's choice", () =>
     Effect.gen(function* () {
       const f = yield* setup();
-      const { events, completed } = yield* observe(f.adapter);
+      const { events, completed, requestOpened } = yield* observe(f.adapter);
       yield* f.adapter.startSession({ threadId, runtimeMode: "approval-required" });
       const turn = yield* f.adapter.sendTurn({ threadId, input: "needs approval" });
-      yield* Effect.sleep("200 millis");
+      const opened = yield* Deferred.await(requestOpened);
       const calls = yield* Effect.promise(() => readCalls(f.recordPath));
       // A prompting mode keeps the host's own policy; only hands-off modes
       // are switched to allow-all.
       expect(
         calls.find((call) => call.method === "session/setApprovalMode")?.params?.["mode"],
       ).toBe("promptUnmatched");
-      const opened = events.find((event) => event.type === "request.opened");
-      expect(opened?.payload).toMatchObject({ requestType: "command_execution_approval" });
-      expect(opened?.requestId).toBe("appr-1");
+      expect(opened.payload).toMatchObject({ requestType: "command_execution_approval" });
+      expect(opened.requestId).toBe("appr-1");
 
       yield* f.adapter.respondToRequest(threadId, ApprovalRequestId.make("appr-1"), "accept");
       yield* Deferred.await(completed);

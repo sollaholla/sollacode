@@ -7051,6 +7051,10 @@ describe("ProviderCommandReactor", () => {
     let inFlight = 0;
     let peakInFlight = 0;
     let dispatchedTurns = 0;
+    let releaseFirstWave!: () => void;
+    const firstWaveGate = new Promise<void>((resolve) => {
+      releaseFirstWave = resolve;
+    });
     harness.sendTurn.mockImplementation((request: unknown, options) =>
       Effect.gen(function* () {
         yield* Effect.sync(() =>
@@ -7063,7 +7067,14 @@ describe("ProviderCommandReactor", () => {
         yield* options?.onNativeDispatch ?? Effect.void;
         inFlight += 1;
         peakInFlight = Math.max(peakInFlight, inFlight);
-        yield* Effect.sleep(Duration.millis(40));
+        if (inFlight >= 2) {
+          // Give any extra eager fiber a scheduling turn to surface accidental over-concurrency.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          releaseFirstWave();
+        } else if (dispatchedTurns === 0) {
+          yield* Effect.promise(() => firstWaveGate);
+        }
         inFlight -= 1;
         dispatchedTurns += 1;
         const requestThreadId =

@@ -8,7 +8,6 @@ import {
   PreviewAutomationForeignAgentTabError,
   PreviewAutomationHumanVerificationRequiredError,
   PreviewAutomationInvalidSelectorError,
-  previewForeignAgentTabErrorMessage,
   PreviewAutomationMalformedResponseError,
   PreviewAutomationNoAvailableHostError,
   PreviewAutomationTargetNotEditableError,
@@ -24,6 +23,7 @@ import {
   type PreviewCredentialVaultRequest,
   type PreviewEvent,
 } from "@t3tools/contracts";
+import { previewForeignAgentTabErrorMessage } from "@t3tools/shared/previewAutomation";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";

@@ -5,12 +5,14 @@ import {
   PreviewAutomationOperation,
   type PreviewAutomationRequest,
   type PreviewAutomationResponse,
-  previewForeignAgentTabErrorMessage,
-  previewUserInControlErrorMessage,
   PreviewTabId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import {
+  previewForeignAgentTabErrorMessage,
+  previewUserInControlErrorMessage,
+} from "@t3tools/shared/previewAutomation";
 import * as Schema from "effect/Schema";
 
 export interface PreviewAutomationOperationContext {

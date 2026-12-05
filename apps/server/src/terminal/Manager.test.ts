@@ -2002,27 +2002,36 @@ it.layer(
   it.effect("does not invoke subprocess polling until a terminal session is running", () =>
     Effect.gen(function* () {
       let checks = 0;
-      const { manager } = yield* createManager(5, {
+      const firstCheck = yield* Deferred.make<void>();
+      const { manager, ptyAdapter } = yield* createManager(5, {
         subprocessInspector: () => {
           checks += 1;
-          return Effect.succeed({
-            hasRunningSubprocess: false,
-            childCommand: null,
-            processIds: [],
-          });
+          return Deferred.succeed(firstCheck, undefined).pipe(
+            Effect.as({
+              hasRunningSubprocess: false,
+              childCommand: null,
+              processIds: [],
+            }),
+          );
         },
         subprocessPollIntervalMs: 20,
       });
 
-      yield* Effect.sleep("80 millis");
+      for (let tick = 0; tick < 4; tick += 1) {
+        yield* TestClock.adjust("20 millis");
+      }
       assert.equal(checks, 0);
 
       yield* manager.open(openInput());
-      yield* waitFor(
-        Effect.sync(() => checks > 0),
-        "1200 millis",
-      );
-    }),
+      for (let tick = 0; tick < 5; tick += 1) {
+        yield* TestClock.adjust("20 millis");
+        if (checks > 0) break;
+      }
+      yield* Deferred.await(firstCheck);
+      assert.isTrue(checks > 0);
+      // Exit the fake PTY cleanly so scope teardown needs no kill-grace sleep under TestClock.
+      ptyAdapter.processes[0]?.emitExit({ exitCode: 0, signal: 0 });
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("caps persisted history to configured line limit", () =>
