@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeOS from "node:os";
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -55,7 +53,8 @@ import {
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -382,18 +381,7 @@ const readFilePrefix = Effect.fn("AssetAccess.readFilePrefix")(function* (
   );
 });
 
-const resolveSensitiveHostOptions = Effect.fn("AssetAccess.resolveSensitiveHostOptions")(
-  function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const [stateDir, baseDir, homeDir] = yield* Effect.all([
-      fileSystem.realPath(config.stateDir).pipe(Effect.orElseSucceed(() => config.stateDir)),
-      fileSystem.realPath(config.baseDir).pipe(Effect.orElseSucceed(() => config.baseDir)),
-      fileSystem.realPath(NodeOS.homedir()).pipe(Effect.orElseSucceed(() => NodeOS.homedir())),
-    ]);
-    return { stateDir, baseDir, homeDir };
-  },
-);
+const resolveSensitiveHostOptions = () => resolveCanonicalSensitiveHostOptions();
 
 const validateWorkspaceRasterImage = Effect.fn("AssetAccess.validateWorkspaceRasterImage")(
   function* (input: {
@@ -626,14 +614,8 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             resource: input.resource,
           });
         }
-        const config = yield* ServerConfig.ServerConfig;
-        if (
-          isHardDeniedSensitiveHostPath(canonicalFile.value, {
-            stateDir: config.stateDir,
-            baseDir: config.baseDir,
-            homeDir: NodeOS.homedir(),
-          })
-        ) {
+        const sensitiveOptions = yield* resolveSensitiveHostOptions();
+        if (isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)) {
           return yield* new AssetThreadFileRefusedError({
             resource: input.resource,
             reason: "sensitive-path",
@@ -769,14 +751,8 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           resource: input.resource,
         });
       }
-      const config = yield* ServerConfig.ServerConfig;
-      if (
-        isHardDeniedSensitiveHostPath(canonicalFile.value, {
-          stateDir: config.stateDir,
-          baseDir: config.baseDir,
-          homeDir: NodeOS.homedir(),
-        })
-      ) {
+      const sensitiveOptions = yield* resolveSensitiveHostOptions();
+      if (isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)) {
         return yield* new AssetThreadFileRefusedError({
           resource: input.resource,
           reason: "sensitive-path",
@@ -861,12 +837,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             }),
         ),
       );
-      const config = yield* ServerConfig.ServerConfig;
-      const sensitiveOptions = {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir: NodeOS.homedir(),
-      };
+      const sensitiveOptions = yield* resolveSensitiveHostOptions();
       if (isHardDeniedSensitiveHostPath(canonicalWorkspaceRoot, sensitiveOptions)) {
         return yield* new AssetProjectFaviconNotFoundError({
           resource: input.resource,
@@ -1130,14 +1101,8 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     if (!faviconPath || !ProjectFaviconResolver.isAllowedProjectFaviconPath(faviconPath)) {
       return null;
     }
-    const config = yield* ServerConfig.ServerConfig;
-    if (
-      isHardDeniedSensitiveHostPath(faviconPath, {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir: NodeOS.homedir(),
-      })
-    ) {
+    const sensitiveOptions = yield* resolveSensitiveHostOptions();
+    if (isHardDeniedSensitiveHostPath(faviconPath, sensitiveOptions)) {
       return null;
     }
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1191,20 +1156,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       .realPath(candidate)
       .pipe(Effect.orElseSucceed(() => null));
     if (canonicalTarget === null) return null;
-    const rootPrefix = claims.canonicalDir.endsWith(path.sep)
-      ? claims.canonicalDir
-      : `${claims.canonicalDir}${path.sep}`;
-    if (canonicalTarget !== claims.canonicalDir && !canonicalTarget.startsWith(rootPrefix)) {
+    if (!isPathWithinCanonicalRoot(canonicalTarget, claims.canonicalDir)) {
       return null;
     }
-    const config = yield* ServerConfig.ServerConfig;
-    if (
-      isHardDeniedSensitiveHostPath(canonicalTarget, {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir: NodeOS.homedir(),
-      })
-    ) {
+    const sensitiveOptions = yield* resolveSensitiveHostOptions();
+    if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
       return null;
     }
     const info = yield* fileSystem.stat(canonicalTarget).pipe(Effect.orElseSucceed(() => null));

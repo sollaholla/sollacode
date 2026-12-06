@@ -332,6 +332,7 @@ export function renderFileViewDirectoryPage(input: {
   readonly path: string;
   readonly entries: ReadonlyArray<FileViewDirectoryEntry>;
   readonly linkForPath?: (absolutePath: string) => string | null;
+  readonly truncatedCount?: number;
 }): string {
   const linkForPath = input.linkForPath ?? fileViewPath;
   const { root, segments } = splitAbsolutePath(input.path);
@@ -370,7 +371,11 @@ export function renderFileViewDirectoryPage(input: {
   }
   const body =
     rows.length > 0 ? `<ul>${rows.join("")}</ul>` : `<p class="empty">This folder is empty.</p>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(input.path)}</title><style>${PAGE_STYLE}</style></head><body><h1>${heading}</h1>${body}<p class="note">Served by Solla Code from ${escapeHtml(input.path)}.</p></body></html>`;
+  const truncationBanner =
+    input.truncatedCount !== undefined && input.truncatedCount > 0
+      ? `<p class="note">Showing the first ${input.entries.length} of ${input.entries.length + input.truncatedCount} entries (${input.truncatedCount} omitted).</p>`
+      : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(input.path)}</title><style>${PAGE_STYLE}</style></head><body><h1>${heading}</h1>${body}${truncationBanner}<p class="note">Served by Solla Code from ${escapeHtml(input.path)}.</p></body></html>`;
 }
 
 /** The page a signed-out browser gets instead of the file. */

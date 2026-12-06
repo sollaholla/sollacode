@@ -1,5 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Resolves host home directory for file-view sensitivity checks.
-import * as NodeOS from "node:os";
 import Mime from "@effect/platform-node/Mime";
 import {
   AGENT_CALL_DELEGATION_PATH,
@@ -64,6 +62,7 @@ import {
   FILE_VIEW_ROUTE_PREFIX,
   FILE_VIEW_TEXT_MAX_BYTES,
 } from "@t3tools/shared/fileView";
+import { resolveCanonicalSensitiveHostOptions } from "./sensitiveHostOptions.ts";
 import { isExecutablePreviewFile } from "./process/executableFile.ts";
 import {
   FILE_VIEW_PAGE_HEADERS,
@@ -1375,6 +1374,7 @@ export const assetRouteLayer = HttpRouter.add(
 );
 
 const FILE_VIEW_SNIFF_BYTES = 8192;
+const FILE_VIEW_DIRECTORY_MAX_ENTRIES = 2_000;
 
 /**
  * One file under the viewer's rules: text is never a document, media keeps its type,
@@ -1396,8 +1396,15 @@ const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(functio
       headers: FILE_VIEW_PAGE_HEADERS,
     });
   }
+  const truncatedCount = Math.max(0, names.length - FILE_VIEW_DIRECTORY_MAX_ENTRIES);
+  const boundedNames =
+    truncatedCount > 0
+      ? names
+          .toSorted((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+          .slice(0, FILE_VIEW_DIRECTORY_MAX_ENTRIES)
+      : names;
   const entries = yield* Effect.forEach(
-    names,
+    boundedNames,
     (name) =>
       fileSystem.stat(path.join(input.targetPath, name)).pipe(
         Effect.map(
@@ -1421,6 +1428,7 @@ const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(functio
       path: input.targetPath,
       entries,
       ...(input.linkForPath ? { linkForPath: input.linkForPath } : {}),
+      ...(truncatedCount > 0 ? { truncatedCount } : {}),
     }),
     {
       status: 200,
@@ -1665,14 +1673,12 @@ export const fileViewRouteLayer = HttpRouter.add(
     if (canonicalTarget === null) {
       return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
     }
-    const homeDir = NodeOS.homedir();
-    if (
-      isHardDeniedSensitiveHostPath(canonicalTarget, {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir,
-      })
-    ) {
+    const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions({
+      stateDir: config.stateDir,
+      baseDir: config.baseDir,
+    });
+    const homeDir = sensitiveOptions.homeDir;
+    if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
       return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
     }
 

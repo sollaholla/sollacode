@@ -23,8 +23,8 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
 
-import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
@@ -301,16 +301,7 @@ export const make = Effect.gen(function* () {
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
 
-      const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-      const sensitiveOptions = {
-        homeDir: NodeOS.homedir(),
-        ...(serverConfigOption._tag === "Some"
-          ? {
-              stateDir: serverConfigOption.value.stateDir,
-              baseDir: serverConfigOption.value.baseDir,
-            }
-          : {}),
-      };
+      const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
       const canonicalParent = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(parentPath),
         catch: () => parentPath,

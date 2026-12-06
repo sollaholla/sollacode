@@ -1,13 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeOS from "node:os";
 import type { FilesystemPathExistence } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 
 /**
  * Which of these absolute paths exist on this host, and as what.
@@ -25,19 +22,7 @@ export const classifyHostPaths = Effect.fn("hostPathExistence.classify")(functio
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-  const canonicalHomeDir = yield* fileSystem
-    .realPath(NodeOS.homedir())
-    .pipe(Effect.orElseSucceed(() => NodeOS.homedir()));
-  const sensitiveOptions = {
-    homeDir: canonicalHomeDir,
-    ...(Option.isSome(serverConfigOption)
-      ? {
-          stateDir: serverConfigOption.value.stateDir,
-          baseDir: serverConfigOption.value.baseDir,
-        }
-      : {}),
-  };
+  const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
 
   return yield* Effect.forEach(
     paths,
