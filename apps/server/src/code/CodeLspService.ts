@@ -9,6 +9,12 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeWorkerThreads from "node:worker_threads";
 
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  normalizeContainmentPath,
+  SENSITIVE_HOST_POLICY,
+} from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -30,6 +36,10 @@ import {
   type CodeLspSyncDocumentInput,
 } from "@t3tools/contracts";
 
+import {
+  type CanonicalSensitiveHostOptions,
+  resolveCanonicalSensitiveHostOptions,
+} from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 const IDLE_TTL_MS = 5 * 60 * 1000;
@@ -176,14 +186,24 @@ async function safeRealpathAsync(p: string): Promise<string> {
   }
 }
 
-async function toRelativeWithinRootAsync(root: string, targetPath: string): Promise<string | null> {
+async function toRelativeWithinRootAsync(
+  root: string,
+  targetPath: string,
+  sensitiveHostOptions: CanonicalSensitiveHostOptions,
+): Promise<string | null> {
   const [realRoot, realTarget] = await Promise.all([
     safeRealpathAsync(root),
     safeRealpathAsync(targetPath),
   ]);
-  const rel = NodePath.relative(realRoot, realTarget);
+  if (!isPathWithinCanonicalRoot(realTarget, realRoot)) return null;
+  if (isHardDeniedSensitiveHostPath(realTarget, sensitiveHostOptions)) return null;
+  if (normalizeContainmentPath(realTarget) === normalizeContainmentPath(realRoot)) return null;
+  const normRoot = normalizeContainmentPath(realRoot, { caseInsensitive: false });
+  const normTarget = normalizeContainmentPath(realTarget, { caseInsensitive: false });
+  const prefixLen = normRoot.endsWith("/") ? normRoot.length : normRoot.length + 1;
+  const rel = normTarget.slice(prefixLen);
   if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return null;
-  return rel.replaceAll("\\", "/");
+  return rel;
 }
 
 const TS_LSP_WORKER_SOURCE = String.raw`
@@ -191,17 +211,20 @@ const { parentPort, workerData } = require("node:worker_threads");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const SENSITIVE_HOME_SEGMENTS = [
-  ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".npmrc", ".pypirc",
-  ".netrc", ".git-credentials", ".config/gh", ".config/gcloud",
-  ".config/opencode", ".config/autostart", ".claude", ".codex", ".cursor",
-  "Library/Keychains", "Library/LaunchAgents", "Library/LaunchDaemons",
-];
-const SENSITIVE_STATE_ROOTS = [
-  ".solla-code/userdata", ".solla-code/dev", ".t3/userdata", ".t3/dev",
-];
-const ALLOWED_STATE_WORKSPACES = ["agents", "orchestrator", "quick-chat"];
-const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"];
+const {
+  root,
+  tsModulePath,
+  homeDir,
+  stateDir,
+  baseDir,
+  policy,
+  maxDiagnostics,
+  maxCompletions,
+} = workerData;
+const SENSITIVE_HOME_SEGMENTS = policy.homeRelativeSegments;
+const ALLOWED_STATE_WORKSPACES = policy.allowedStateDirWorkspaceEntries;
+const SENSITIVE_SYSTEM_PATHS = policy.sensitiveSystemPaths;
+const SENSITIVE_NESTED_STATE_DIR_RE = new RegExp(policy.nestedStateDirPattern, "iu");
 const IS_CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32";
 
 function normalizeContainment(value, caseInsensitive) {
@@ -212,9 +235,9 @@ function normalizeContainment(value, caseInsensitive) {
   return foldCase ? trimmed.toLowerCase() : trimmed;
 }
 
-function isWithinCanonical(target, root, caseInsensitive) {
+function isWithinCanonical(target, rootPath, caseInsensitive) {
   const normTarget = normalizeContainment(target, caseInsensitive);
-  const normRoot = normalizeContainment(root, caseInsensitive);
+  const normRoot = normalizeContainment(rootPath, caseInsensitive);
   if (normTarget === normRoot) return true;
   const prefix = normRoot.endsWith("/") ? normRoot : normRoot + "/";
   return normTarget.startsWith(prefix);
@@ -239,21 +262,50 @@ function safeRealpath(p) {
   }
 }
 
-function isSensitiveHostPath(canonicalPath, canonicalHomeDir) {
+function matchesSensitiveStateDirEntry(normalizedTarget, stateRoot) {
+  const normRoot = normalizeContainment(stateRoot, true);
+  if (!isWithinCanonical(normalizedTarget, normRoot, true)) return false;
+  for (const allowedEntry of ALLOWED_STATE_WORKSPACES) {
+    if (isWithinCanonical(normalizedTarget, normRoot + "/" + allowedEntry, true)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSensitiveHostPath(canonicalPath) {
   const norm = normalizeContainment(canonicalPath, true);
+  if (canonicalStateDir && matchesSensitiveStateDirEntry(norm, canonicalStateDir)) {
+    return true;
+  }
+  if (canonicalBaseDir) {
+    const base = normalizeContainment(canonicalBaseDir, true);
+    if (
+      matchesSensitiveStateDirEntry(norm, base + "/userdata") ||
+      matchesSensitiveStateDirEntry(norm, base + "/dev")
+    ) {
+      return true;
+    }
+  }
   for (const sysPath of SENSITIVE_SYSTEM_PATHS) {
     if (isWithinCanonical(norm, sysPath, true)) return true;
   }
+  const nestedStateMatch = SENSITIVE_NESTED_STATE_DIR_RE.exec(norm);
+  if (nestedStateMatch !== null) {
+    const stateRootEnd = nestedStateMatch.index + nestedStateMatch[0].replace(/\/$/u, "").length;
+    if (matchesSensitiveStateDirEntry(norm, norm.slice(0, stateRootEnd))) {
+      return true;
+    }
+  }
   if (canonicalHomeDir) {
     const home = normalizeContainment(canonicalHomeDir, true);
-    for (const stateRel of SENSITIVE_STATE_ROOTS) {
-      const stateRoot = home + "/" + stateRel;
-      if (isWithinCanonical(norm, stateRoot, true)) {
-        const isAllowedWorkspace = ALLOWED_STATE_WORKSPACES.some((entry) =>
-          isWithinCanonical(norm, stateRoot + "/" + entry, true),
-        );
-        if (!isAllowedWorkspace) return true;
-      }
+    if (
+      matchesSensitiveStateDirEntry(norm, home + "/.solla-code/userdata") ||
+      matchesSensitiveStateDirEntry(norm, home + "/.solla-code/dev") ||
+      matchesSensitiveStateDirEntry(norm, home + "/.t3/userdata") ||
+      matchesSensitiveStateDirEntry(norm, home + "/.t3/dev")
+    ) {
+      return true;
     }
     for (const rel of SENSITIVE_HOME_SEGMENTS) {
       if (isWithinCanonical(norm, home + "/" + rel, true)) return true;
@@ -286,10 +338,11 @@ function offsetToLineColumn(contents, offset) {
   return { line, column: clamped - lastNewline };
 }
 
-const { root, tsModulePath, homeDir, maxDiagnostics, maxCompletions } = workerData;
 const ts = require(tsModulePath);
 const canonicalRoot = safeRealpath(root);
 const canonicalHomeDir = homeDir ? safeRealpath(homeDir) : "";
+const canonicalStateDir = stateDir ? safeRealpath(stateDir) : "";
+const canonicalBaseDir = baseDir ? safeRealpath(baseDir) : "";
 const MAX_OPEN_BUFFERS = 128;
 const MAX_PROJECT_FILES = 4000;
 const MAX_WORKER_READ_BYTES = 2 * 1024 * 1024;
@@ -308,9 +361,15 @@ function readBoundedFileText(absPath) {
 
 function toRelativeWithinRoot(targetPath) {
   const realTarget = safeRealpath(targetPath);
-  const rel = path.relative(canonicalRoot, realTarget);
+  if (!isWithinCanonical(realTarget, canonicalRoot)) return null;
+  if (isSensitiveHostPath(realTarget)) return null;
+  if (normalizeContainment(realTarget) === normalizeContainment(canonicalRoot)) return null;
+  const normRoot = normalizeContainment(canonicalRoot, false);
+  const normTarget = normalizeContainment(realTarget, false);
+  const prefixLen = normRoot.endsWith("/") ? normRoot.length : normRoot.length + 1;
+  const rel = normTarget.slice(prefixLen);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
-  return rel.replaceAll("\\", "/");
+  return rel;
 }
 
 let compilerOptions = {
@@ -328,12 +387,12 @@ let compilerOptions = {
 const canonicalTsLibDir = safeRealpath(path.dirname(ts.getDefaultLibFilePath(compilerOptions)));
 function isAllowedTsPath(targetPath) {
   const canonical = safeRealpath(targetPath);
-  if (isSensitiveHostPath(canonical, canonicalHomeDir)) return false;
+  if (isSensitiveHostPath(canonical)) return false;
   return isWithinCanonical(canonical, canonicalRoot) || isWithinCanonical(canonical, canonicalTsLibDir);
 }
 
 const boundedFileExists = (filePath) => isAllowedTsPath(filePath) && ts.sys.fileExists(filePath);
-const boundedReadFile = (filePath) => (isAllowedTsPath(filePath) ? ts.sys.readFile(filePath) : undefined);
+const boundedReadFile = (filePath) => (isAllowedTsPath(filePath) ? readBoundedFileText(filePath) : undefined);
 const boundedDirectoryExists = (dirPath) => isAllowedTsPath(dirPath) && ts.sys.directoryExists(dirPath);
 const boundedGetDirectories = (dirPath) => (isAllowedTsPath(dirPath) ? ts.sys.getDirectories(dirPath) : []);
 const boundedReadDirectory = (...args) => {
@@ -540,13 +599,20 @@ class WorkerTsHost {
   private lastUsedAt = Date.now();
   private alive = true;
 
-  constructor(tsModulePath: string, root: string) {
+  constructor(
+    tsModulePath: string,
+    root: string,
+    sensitiveHostOptions: CanonicalSensitiveHostOptions,
+  ) {
     this.worker = new NodeWorkerThreads.Worker(TS_LSP_WORKER_SOURCE, {
       eval: true,
       workerData: {
         root,
         tsModulePath,
-        homeDir: NodeOS.homedir(),
+        homeDir: sensitiveHostOptions.homeDir ?? NodeOS.homedir(),
+        stateDir: sensitiveHostOptions.stateDir,
+        baseDir: sensitiveHostOptions.baseDir,
+        policy: SENSITIVE_HOST_POLICY,
         maxDiagnostics: MAX_DIAGNOSTICS,
         maxCompletions: MAX_COMPLETIONS,
       },
@@ -762,6 +828,7 @@ function mapLspCompletionKind(kind: number | undefined): string {
 class StdioLspClient {
   readonly serverName: string;
   private readonly root: string;
+  private readonly sensitiveHostOptions: CanonicalSensitiveHostOptions;
   private readonly proc: NodeChildProcess.ChildProcessWithoutNullStreams;
   private static readonly MAX_OPEN_DOCS = 128;
   private static readonly MAX_DIAGNOSTICS_URIS = 256;
@@ -783,9 +850,16 @@ class StdioLspClient {
   private lastUsedAt = Date.now();
   private alive = true;
 
-  constructor(serverName: string, binPath: string, args: ReadonlyArray<string>, root: string) {
+  constructor(
+    serverName: string,
+    binPath: string,
+    args: ReadonlyArray<string>,
+    root: string,
+    sensitiveHostOptions: CanonicalSensitiveHostOptions,
+  ) {
     this.serverName = serverName;
     this.root = root;
+    this.sensitiveHostOptions = sensitiveHostOptions;
     this.proc = NodeChildProcess.spawn(binPath, [...args], {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
@@ -1156,7 +1230,11 @@ class StdioLspClient {
       if (!targetUri || !targetUri.startsWith("file://")) continue;
       try {
         const targetAbs = NodeURL.fileURLToPath(targetUri);
-        const rel = await toRelativeWithinRootAsync(this.root, targetAbs);
+        const rel = await toRelativeWithinRootAsync(
+          this.root,
+          targetAbs,
+          this.sensitiveHostOptions,
+        );
         if (!rel) continue;
         locations.push({
           relativePath: rel,
@@ -1240,6 +1318,7 @@ export function coalesceClientStartup<T>(
 export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const platform = yield* HostProcessPlatform;
+  const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
   const tsHosts = new Map<string, WorkerTsHost>();
   const lspClients = new Map<string, StdioLspClient>();
   const inFlightLspClients = new Map<string, Promise<StdioLspClient | null>>();
@@ -1299,7 +1378,7 @@ export const make = Effect.gen(function* () {
         tsHosts.delete(oldestKey);
       }
     }
-    const host = new WorkerTsHost(tsModulePath, root);
+    const host = new WorkerTsHost(tsModulePath, root, sensitiveHostOptions);
     tsHosts.set(root, host);
     return host;
   };
@@ -1320,7 +1399,13 @@ export const make = Effect.gen(function* () {
         for (const candidate of spec.commands) {
           const binPath = await resolveTrustedLspExecutable(candidate.bin, platform);
           if (binPath) {
-            return new StdioLspClient(spec.serverName, binPath, candidate.args, root);
+            return new StdioLspClient(
+              spec.serverName,
+              binPath,
+              candidate.args,
+              root,
+              sensitiveHostOptions,
+            );
           }
         }
         return null;

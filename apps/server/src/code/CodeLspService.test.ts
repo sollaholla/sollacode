@@ -210,4 +210,79 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
         expect(hover.contents ?? "").not.toContain("do-not-expose");
       }),
   );
+
+  itLayer.effect(
+    "blocks TS LSP worker reads inside worktree-nested .t3/userdata while preserving allowed agents workspace",
+    () =>
+      Effect.gen(function* () {
+        const workspaceDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-lsp-wt-"));
+        tempDir = workspaceDir;
+        NodeFS.mkdirSync(NodePath.join(workspaceDir, ".t3", "userdata", "secrets"), {
+          recursive: true,
+        });
+        NodeFS.mkdirSync(NodePath.join(workspaceDir, ".t3", "userdata", "agents"), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, ".t3", "userdata", "secrets", "token.ts"),
+          'export const VAULT_SECRET = "never-expose-worktree-secret";\n',
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, ".t3", "userdata", "agents", "helper.ts"),
+          'export const AGENT_GREETING = "hello-agent";\n',
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, "tsconfig.json"),
+          '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext"}}',
+        );
+        const probeContents = [
+          'import { VAULT_SECRET } from "./.t3/userdata/secrets/token";',
+          'import { AGENT_GREETING } from "./.t3/userdata/agents/helper";',
+          "export const leaked = VAULT_SECRET;",
+          "export const allowed = AGENT_GREETING;",
+        ].join("\n");
+        NodeFS.writeFileSync(NodePath.join(workspaceDir, "main.ts"), probeContents);
+
+        const lsp = yield* CodeLspService;
+        const diag = yield* lsp.syncDocument({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          version: 1,
+        });
+        const secretHover = yield* lsp.hover({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 3,
+          column: 25,
+        });
+        const secretDef = yield* lsp.definition({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 3,
+          column: 25,
+        });
+        const allowedDef = yield* lsp.definition({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 4,
+          column: 25,
+        });
+
+        expect(diag.diagnostics.some((d) => d.line === 1 && d.severity === "error")).toBe(true);
+        expect(diag.diagnostics.some((d) => d.line === 2 && d.severity === "error")).toBe(false);
+        expect(secretHover.contents ?? "").not.toContain("never-expose-worktree-secret");
+        expect(secretDef.locations.some((loc) => loc.relativePath.includes("secrets"))).toBe(false);
+        expect(allowedDef.locations[0]).toMatchObject({
+          relativePath: ".t3/userdata/agents/helper.ts",
+        });
+      }),
+  );
 });
