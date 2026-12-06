@@ -37,7 +37,7 @@ import {
   type ThreadTerminalGroup,
 } from "./types";
 
-interface ThreadTerminalUiState {
+export interface ThreadTerminalUiState {
   mainSurface: ThreadMainSurface;
   /**
    * Opt-in tabbed single-pane chrome for terminal mode. Off by default so

@@ -335,7 +335,7 @@ export type DraftThreadState = DraftSessionState;
 /**
  * Draft session metadata paired with its stable draft-session identity.
  */
-interface ProjectDraftSession extends DraftSessionState {
+export interface ProjectDraftSession extends DraftSessionState {
   draftId: DraftId;
 }
 
@@ -539,7 +539,7 @@ export interface EffectiveComposerModelState {
   modelOptions: ProviderOptionSelectionsByProvider | null;
 }
 
-interface ComposerDraftModelState {
+export interface ComposerDraftModelState {
   activeProvider: ProviderInstanceId | null;
   modelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
 }
