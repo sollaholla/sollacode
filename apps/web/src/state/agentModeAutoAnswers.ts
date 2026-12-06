@@ -1,6 +1,3 @@
-import { createAgentModeAutoAnswerEnvironmentAtoms } from "@t3tools/client-runtime/state/agent-mode-auto-answers";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const agentModeAutoAnswerEnvironment =
-  createAgentModeAutoAnswerEnvironmentAtoms(connectionAtomRuntime);
+export const agentModeAutoAnswerEnvironment = clientEnvironmentBindings.agentModeAutoAnswers;

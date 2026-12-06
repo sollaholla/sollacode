@@ -1,5 +1,3 @@
-import { createPreviewEnvironmentAtoms } from "@t3tools/client-runtime/state/preview";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const previewEnvironment = createPreviewEnvironmentAtoms(connectionAtomRuntime);
+export const previewEnvironment = clientEnvironmentBindings.preview;

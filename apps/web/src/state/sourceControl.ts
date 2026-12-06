@@ -1,5 +1,3 @@
-import { createSourceControlEnvironmentAtoms } from "@t3tools/client-runtime/state/source-control";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const sourceControlEnvironment = createSourceControlEnvironmentAtoms(connectionAtomRuntime);
+export const sourceControlEnvironment = clientEnvironmentBindings.sourceControl;

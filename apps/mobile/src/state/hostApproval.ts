@@ -1,5 +1,3 @@
-import { createHostApprovalEnvironmentAtoms } from "@t3tools/client-runtime/state/host-approval";
+import { clientEnvironmentBindings } from "./clientBindings";
 
-import { connectionAtomRuntime } from "../connection/runtime";
-
-export const hostApprovalEnvironment = createHostApprovalEnvironmentAtoms(connectionAtomRuntime);
+export const hostApprovalEnvironment = clientEnvironmentBindings.hostApproval;

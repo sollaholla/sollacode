@@ -87,6 +87,10 @@
       "types": "./src/state/agentModeAutoAnswers.ts",
       "default": "./src/state/agentModeAutoAnswers.ts"
     },
+    "./state/client-bindings": {
+      "types": "./src/state/clientBindings.ts",
+      "default": "./src/state/clientBindings.ts"
+    },
     "./state/event-window": {
       "types": "./src/state/eventWindow.ts",
       "default": "./src/state/eventWindow.ts"

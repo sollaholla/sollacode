@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { createEmptyEnvironmentThreadAtom } from "@t3tools/client-runtime/state/client-bindings";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -11,7 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/unstable/reactivity";
+import { AsyncResult } from "effect/unstable/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -30,9 +31,7 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: environmentSnapshotAtom,
 });
 
-const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
-  Atom.withLabel("web-environment-thread:empty"),
-);
+const EMPTY_THREAD_STATE_ATOM = createEmptyEnvironmentThreadAtom("web");
 
 export function useEnvironmentThread(
   environmentId: EnvironmentId | null,

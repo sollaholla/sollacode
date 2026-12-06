@@ -1,10 +1,11 @@
 import { RegistryContext } from "@effect/atom-react";
+import { resolveAtomQueryRunnerOptions } from "@t3tools/client-runtime/state/client-bindings";
 import {
   executeAtomQuery,
   type AtomCommandOptions,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult, type Atom } from "effect/unstable/reactivity";
+import { type AsyncResult, type Atom } from "effect/unstable/reactivity";
 import { useCallback, useContext } from "react";
 
 export function useAtomQueryRunner<T, A, E>(
@@ -19,11 +20,18 @@ export function useAtomQueryRunner<T, A, E>(
   return useCallback(
     (target: T) => {
       const atom = family(target);
-      return executeAtomQuery(registry, atom, {
-        label: explicitLabel ?? atom.label?.[0] ?? "atom query",
-        reportFailure,
-        reportDefect,
-      });
+      return executeAtomQuery(
+        registry,
+        atom,
+        resolveAtomQueryRunnerOptions(
+          {
+            ...(explicitLabel !== undefined ? { label: explicitLabel } : {}),
+            reportFailure,
+            reportDefect,
+          },
+          atom,
+        ),
+      );
     },
     [explicitLabel, family, registry, reportDefect, reportFailure],
   );
