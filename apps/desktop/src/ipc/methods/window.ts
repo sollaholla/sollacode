@@ -52,13 +52,15 @@ const ContextMenuInput = Schema.Struct({
   position: Schema.optionalKey(ContextMenuPosition),
 });
 
+const MAX_THREAD_EXPORT_JSON_CHARS = 64 * 1024 * 1024;
+
 const ThreadExportWriteInput = Schema.Struct({
   filename: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(180),
     Schema.isPattern(/^[^/\\:]+\.json$/i),
   ),
-  contents: Schema.String,
+  contents: Schema.String.check(Schema.isMaxLength(MAX_THREAD_EXPORT_JSON_CHARS)),
 });
 
 function toWebSocketBaseUrl(httpBaseUrl: URL): string {
@@ -427,9 +429,33 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.START_FILE_DRAG_CHANNEL,
   payload: Schema.String,
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (path) {
+  handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (requestedPath) {
+    const path = yield* Path.Path;
+    if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
-    if (!(yield* fileSystem.exists(path))) return false;
+    if (!(yield* fileSystem.exists(requestedPath))) return false;
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => requestedPath));
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const canonicalHomeDir = yield* fileSystem
+      .realPath(environment.homeDirectory)
+      .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
+    const canonicalBaseDir = yield* fileSystem
+      .realPath(environment.baseDir)
+      .pipe(Effect.orElseSucceed(() => environment.baseDir));
+    const canonicalStateDir = yield* fileSystem
+      .realPath(environment.stateDir)
+      .pipe(Effect.orElseSucceed(() => environment.stateDir));
+    if (
+      isHardDeniedSensitiveHostPath(canonicalPath, {
+        homeDir: canonicalHomeDir,
+        baseDir: canonicalBaseDir,
+        stateDir: canonicalStateDir,
+      })
+    ) {
+      return false;
+    }
     const electronWindow = yield* ElectronWindow.ElectronWindow;
     const window = yield* electronWindow.focusedMainOrFirst;
     if (Option.isNone(window)) return false;
@@ -439,7 +465,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
       onNone: () => Electron.nativeImage.createEmpty(),
       onSome: (iconPath) => Electron.nativeImage.createFromPath(iconPath).resize({ width: 32 }),
     });
-    window.value.webContents.startDrag({ file: path, icon });
+    window.value.webContents.startDrag({ file: canonicalPath, icon });
     return true;
   }),
 });

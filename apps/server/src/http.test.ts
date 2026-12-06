@@ -22,6 +22,7 @@ import {
   heldAssetEtag,
   isAllowedCookieWebSocketOrigin,
   isLoopbackHostname,
+  linkPreviewImageResponseHeaders,
   MUTABLE_ASSET_CACHE_CONTROL,
   REVISIONED_ASSET_CACHE_CONTROL,
   STATIC_SPA_HTML_SECURITY_HEADERS,
@@ -570,6 +571,15 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
       "base-uri 'none'",
     );
     expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).not.toContain("object-src");
+  });
+
+  it("sandboxes link-preview image responses with CSP and Referrer-Policy while keeping private caching", () => {
+    const headers = linkPreviewImageResponseHeaders("image/png");
+    expect(headers["Cache-Control"]).toBe("private, max-age=1800");
+    expect(headers["X-Content-Type-Options"]).toBe("nosniff");
+    expect(headers["Referrer-Policy"]).toBe("no-referrer");
+    expect(headers["Content-Security-Policy"]).toContain("default-src 'none'");
+    expect(headers["Content-Security-Policy"]).toContain("sandbox");
   });
 
   it("accepts sollacode://app and ignores forged forwarded headers from untrusted peers", () => {

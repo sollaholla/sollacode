@@ -30,7 +30,7 @@ import { CommandId, type EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { SymbolView } from "../../components/AppSymbol";
 import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
-import { isSensitiveRemoteUrl } from "../../components/redactedSensitiveText.logic";
+import { resolveRemoteProjectDisplayPresentation } from "../../components/redactedSensitiveText.logic";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -884,15 +884,30 @@ export function AddProjectDestinationScreen(props: {
     remoteUrl,
   ]);
 
+  const remoteDisplay = resolveRemoteProjectDisplayPresentation({
+    title: repositoryTitle,
+    remoteUrl,
+  });
+
   return (
     <AddProjectShell>
       {error ? <ErrorBanner message={error} /> : null}
-      {repositoryTitle ? (
+      {remoteDisplay.title ? (
         <View className="rounded-[24px] bg-card px-4 py-3">
-          <Text className="text-base font-t3-bold">{repositoryTitle}</Text>
-          {isSensitiveRemoteUrl(remoteUrl) ? (
+          {remoteDisplay.redactTitle ? (
             <RedactedSensitiveText
-              value={remoteUrl}
+              value={remoteDisplay.title}
+              accessibilityLabel="Remote repository"
+              confirmationMessage="Reveal this remote repository? Make sure nobody else can see your screen."
+              className="text-base font-t3-bold"
+              numberOfLines={2}
+            />
+          ) : (
+            <Text className="text-base font-t3-bold">{remoteDisplay.title}</Text>
+          )}
+          {remoteDisplay.redactRemoteUrl ? (
+            <RedactedSensitiveText
+              value={remoteDisplay.remoteUrl}
               accessibilityLabel="Remote repository URL"
               confirmationMessage="Reveal this remote repository URL? Make sure nobody else can see your screen."
               className="mt-0.5 text-xs text-foreground-muted"
@@ -900,7 +915,7 @@ export function AddProjectDestinationScreen(props: {
             />
           ) : (
             <Text className="mt-0.5 text-xs text-foreground-muted" numberOfLines={2}>
-              {remoteUrl}
+              {remoteDisplay.remoteUrl}
             </Text>
           )}
         </View>

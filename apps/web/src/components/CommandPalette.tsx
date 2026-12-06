@@ -1,6 +1,7 @@
 "use client";
 
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
+import { resolveRemoteProjectDisplayPresentation } from "@t3tools/shared/sensitiveTextRedaction";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
@@ -71,6 +72,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { useClientSettings } from "../hooks/useSettings";
 import { openWelcomeTourReplay } from "./onboarding/welcomeTourStore";
+import { RedactedSensitiveText } from "./settings/RedactedSensitiveText";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -2253,9 +2255,15 @@ function OpenCommandPaletteDialog(props: {
       return null;
     }
 
-    return {
+    const display = resolveRemoteProjectDisplayPresentation({
       title: addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput,
-      description: addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl,
+      remoteUrl: addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl,
+    });
+    return {
+      title: display.title,
+      redactTitle: display.redactTitle,
+      description: display.remoteUrl,
+      redactDescription: display.redactRemoteUrl,
       icon: remoteProjectSourceIcon(addProjectCloneFlow.source, ITEM_ICON_CLASS),
     };
   }, [addProjectCloneFlow]);
@@ -2679,11 +2687,37 @@ function OpenCommandPaletteDialog(props: {
           <div className="px-2 py-1.5 font-medium text-muted-foreground text-xs">Repository</div>
           <div className="flex min-h-8 items-center gap-2 rounded-sm px-2 py-1.5">
             {remoteProjectContext.icon}
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-foreground text-sm">{remoteProjectContext.title}</span>
-              <span className="truncate text-muted-foreground text-xs">
-                {remoteProjectContext.description}
-              </span>
+            <span className="flex min-w-0 flex-1 flex-col items-start">
+              {remoteProjectContext.redactTitle ? (
+                <RedactedSensitiveText
+                  value={remoteProjectContext.title}
+                  ariaLabel="Remote repository"
+                  revealTooltip="Click to reveal repository"
+                  hideTooltip="Click to hide repository"
+                  confirmationMessage="Reveal this remote repository? Make sure nobody else can see your screen."
+                  confirmationMode="inline"
+                  className="max-w-full truncate text-foreground text-sm"
+                />
+              ) : (
+                <span className="truncate text-foreground text-sm">
+                  {remoteProjectContext.title}
+                </span>
+              )}
+              {remoteProjectContext.redactDescription ? (
+                <RedactedSensitiveText
+                  value={remoteProjectContext.description}
+                  ariaLabel="Remote repository URL"
+                  revealTooltip="Click to reveal remote repository URL"
+                  hideTooltip="Click to hide remote repository URL"
+                  confirmationMessage="Reveal this remote repository URL? Make sure nobody else can see your screen."
+                  confirmationMode="inline"
+                  className="max-w-full truncate text-muted-foreground text-xs"
+                />
+              ) : (
+                <span className="truncate text-muted-foreground text-xs">
+                  {remoteProjectContext.description}
+                </span>
+              )}
             </span>
           </div>
         </div>

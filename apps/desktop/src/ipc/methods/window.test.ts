@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 
 import type * as Electron from "electron";
 
+import * as DesktopAssets from "../../app/DesktopAssets.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
@@ -17,6 +18,7 @@ import {
   getWindowFullscreenState,
   openPath,
   revealFile,
+  startFileDrag,
   writeComposerClipboard,
 } from "./window.ts";
 
@@ -329,5 +331,45 @@ describe("openPath", () => {
         ),
       );
     },
+  );
+});
+
+describe("startFileDrag", () => {
+  it.effect(
+    "blocks relative paths and sensitive host paths before touching Electron drag APIs",
+    () =>
+      Effect.gen(function* () {
+        assert.isFalse(yield* startFileDrag.handler("relative/report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/.ssh/id_ed25519"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-secret.txt"));
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Path.layer,
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              homeDirectory: "/Users/me",
+              baseDir: "/Users/me/.solla-code",
+              stateDir: "/Users/me/.solla-code/userdata",
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+            FileSystem.layerNoop({
+              exists: () => Effect.succeed(true),
+              realPath: (target) =>
+                Effect.succeed(
+                  target === "/Users/me/proj/symlink-to-secret.txt"
+                    ? "/Users/me/.solla-code/userdata/secrets/auth"
+                    : target,
+                ),
+            }),
+            Layer.succeed(DesktopAssets.DesktopAssets, {
+              iconPaths: Effect.succeed({ png: Option.none() }),
+            } as unknown as DesktopAssets.DesktopAssets["Service"]),
+            Layer.mock(ElectronWindow.ElectronWindow)({
+              focusedMainOrFirst: Effect.succeed(Option.none()),
+              isAuxiliaryWindowId: () => false,
+              isMainWindowId: () => false,
+            }),
+          ),
+        ),
+      ),
   );
 });

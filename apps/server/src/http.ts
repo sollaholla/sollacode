@@ -1549,6 +1549,13 @@ export const LINK_PREVIEW_IMAGE_ROUTE_PATH = "/api/link-preview/image";
  * Authenticated, SSRF-guarded link preview metadata and hero-image endpoints
  * for Solla Code web/desktop/mobile clients.
  */
+export function linkPreviewImageResponseHeaders(contentType: string): Record<string, string> {
+  return {
+    ...fileViewResponseHeaders(contentType),
+    "Cache-Control": "private, max-age=1800",
+  };
+}
+
 export const linkPreviewRouteLayer = Layer.mergeAll(
   HttpRouter.add(
     "GET",
@@ -1596,10 +1603,7 @@ export const linkPreviewRouteLayer = Layer.mergeAll(
       }
       return HttpServerResponse.uint8Array(image.bytes, {
         contentType: image.contentType,
-        headers: {
-          "cache-control": "private, max-age=1800",
-          "x-content-type-options": "nosniff",
-        },
+        headers: linkPreviewImageResponseHeaders(image.contentType),
       });
     }).pipe(
       Effect.catchTags({
