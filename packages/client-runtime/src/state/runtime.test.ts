@@ -13,18 +13,22 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import {
   cachedQueryAtom,
   canKeepAcrossReconnect,
+  createEnvironmentSubscriptionAtomFamily,
   environmentRpcKey,
   createAtomCommandScheduler,
   createRuntimeCommand,
   executeAtomCommand,
   executeAtomQuery,
   isAtomCommandInterrupted,
+  isEnvironmentQueryPending,
+  isEnvironmentSubscriptionAtom,
   mapAtomCommandResult,
   runAtomCommand,
   settleAsyncResult,
   settlePromise,
   squashAtomCommandFailure,
 } from "./runtime.ts";
+import type { EnvironmentRegistry } from "../connection/registry.ts";
 
 describe("settleAsyncResult", () => {
   it("preserves successful values and typed failures", async () => {
@@ -562,5 +566,44 @@ describe("canKeepAcrossReconnect", () => {
     expect(canKeepAcrossReconnect({ last, generation: 4, now: 5_000, keepMs: undefined })).toBe(
       false,
     );
+  });
+});
+
+describe("isEnvironmentQueryPending", () => {
+  it("clears pending on live subscription atoms once the first item arrives", () => {
+    const runtime = Atom.runtime(Layer.empty as unknown as Layer.Layer<EnvironmentRegistry>);
+    const subscriptionFamily = createEnvironmentSubscriptionAtomFamily(runtime, {
+      label: "test.subscription",
+      subscribe: () => Stream.never as Stream.Stream<string, string>,
+    });
+    const subscriptionAtom = subscriptionFamily({
+      environmentId: EnvironmentId.make("env-1"),
+      input: {},
+    });
+    const oneShotAtom = Atom.make(AsyncResult.initial<string, never>(true));
+
+    expect(isEnvironmentSubscriptionAtom(subscriptionAtom)).toBe(true);
+    expect(isEnvironmentSubscriptionAtom(oneShotAtom)).toBe(false);
+
+    expect(isEnvironmentQueryPending(null, AsyncResult.initial(true))).toBe(false);
+    expect(isEnvironmentQueryPending(subscriptionAtom, AsyncResult.initial(true))).toBe(true);
+    expect(isEnvironmentQueryPending(subscriptionAtom, AsyncResult.initial(false))).toBe(false);
+    expect(
+      isEnvironmentQueryPending(subscriptionAtom, AsyncResult.success("live", { waiting: true })),
+    ).toBe(false);
+    expect(
+      isEnvironmentQueryPending(
+        subscriptionAtom,
+        AsyncResult.failure(Cause.fail("boom"), { waiting: true }),
+      ),
+    ).toBe(false);
+
+    expect(isEnvironmentQueryPending(oneShotAtom, AsyncResult.initial(true))).toBe(true);
+    expect(
+      isEnvironmentQueryPending(oneShotAtom, AsyncResult.success("stale", { waiting: true })),
+    ).toBe(true);
+    expect(
+      isEnvironmentQueryPending(oneShotAtom, AsyncResult.success("fresh", { waiting: false })),
+    ).toBe(false);
   });
 });
