@@ -1012,7 +1012,7 @@ function DeleteMessageButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Delete message"
-      hitSlop={6}
+      hitSlop={8}
       className="size-7 items-center justify-center rounded-full active:opacity-60"
       onPress={props.onPress}
     >
@@ -1030,7 +1030,7 @@ function ReplyMessageButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Reply to message"
-      hitSlop={6}
+      hitSlop={8}
       className="size-7 items-center justify-center rounded-full active:opacity-60"
       onPress={props.onPress}
     >
@@ -1053,7 +1053,7 @@ function EditMessageButton(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Edit message"
-      hitSlop={6}
+      hitSlop={8}
       className="size-7 items-center justify-center rounded-full active:opacity-60"
       onPress={props.onPress}
     >
@@ -1182,19 +1182,21 @@ function EditedMessageChipRow(props: {
             <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
               {props.timestampLabel}
             </Text>
-            {props.onEdit ? (
-              <EditMessageButton onPress={props.onEdit} tintColor={props.iconSubtleColor} />
-            ) : null}
-            {parsedEdit.editedText.trim().length > 0 ? (
-              <CopyTextButton
-                accessibilityLabel="Copy edited message"
-                text={parsedEdit.editedText}
-                tintColor={props.iconSubtleColor}
-                buttonSize={28}
-                iconSize={13}
-              />
-            ) : null}
-            <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+            <View className="flex-row items-center gap-4">
+              {props.onEdit ? (
+                <EditMessageButton onPress={props.onEdit} tintColor={props.iconSubtleColor} />
+              ) : null}
+              {parsedEdit.editedText.trim().length > 0 ? (
+                <CopyTextButton
+                  accessibilityLabel="Copy edited message"
+                  text={parsedEdit.editedText}
+                  tintColor={props.iconSubtleColor}
+                  buttonSize={28}
+                  iconSize={13}
+                />
+              ) : null}
+              <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+            </View>
           </View>
         </>
       ) : originalLink !== null || laterEditLink !== null || repliesLink !== null ? (
@@ -1269,14 +1271,16 @@ function ShipItMessageChipRow(props: {
             <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
               {props.timestampLabel}
             </Text>
-            <CopyTextButton
-              accessibilityLabel="Copy Ship it prompt"
-              text={props.parsedShipIt.prompt}
-              tintColor={props.iconSubtleColor}
-              buttonSize={28}
-              iconSize={13}
-            />
-            <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+            <View className="flex-row items-center gap-4">
+              <CopyTextButton
+                accessibilityLabel="Copy Ship it prompt"
+                text={props.parsedShipIt.prompt}
+                tintColor={props.iconSubtleColor}
+                buttonSize={28}
+                iconSize={13}
+              />
+              <DeleteMessageButton onPress={props.onDelete} tintColor={props.iconSubtleColor} />
+            </View>
           </View>
         </>
       ) : (
@@ -1995,35 +1999,37 @@ function renderFeedEntry(
           <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
             {timestampLabel}
           </Text>
-          {canEditUserMessage ? (
-            <EditMessageButton
-              onPress={() =>
-                props.onStartEditMessage!({ messageId: message.id, originalText: editableText })
-              }
+          <View className="flex-row items-center gap-4">
+            {canEditUserMessage ? (
+              <EditMessageButton
+                onPress={() =>
+                  props.onStartEditMessage!({ messageId: message.id, originalText: editableText })
+                }
+                tintColor={iconSubtleColor}
+              />
+            ) : null}
+            {Boolean(message.senderThreadId) &&
+            props.onReplyToMessage !== undefined &&
+            userText.trim().length > 0 ? (
+              <ReplyMessageButton
+                onPress={() => props.onReplyToMessage!(userText)}
+                tintColor={iconSubtleColor}
+              />
+            ) : null}
+            {userText.trim().length > 0 ? (
+              <CopyTextButton
+                accessibilityLabel="Copy message"
+                text={userText}
+                tintColor={iconSubtleColor}
+                buttonSize={28}
+                iconSize={13}
+              />
+            ) : null}
+            <DeleteMessageButton
+              onPress={() => props.onDeleteMessage(message.id)}
               tintColor={iconSubtleColor}
             />
-          ) : null}
-          {Boolean(message.senderThreadId) &&
-          props.onReplyToMessage !== undefined &&
-          userText.trim().length > 0 ? (
-            <ReplyMessageButton
-              onPress={() => props.onReplyToMessage!(userText)}
-              tintColor={iconSubtleColor}
-            />
-          ) : null}
-          {userText.trim().length > 0 ? (
-            <CopyTextButton
-              accessibilityLabel="Copy message"
-              text={userText}
-              tintColor={iconSubtleColor}
-              buttonSize={28}
-              iconSize={13}
-            />
-          ) : null}
-          <DeleteMessageButton
-            onPress={() => props.onDeleteMessage(message.id)}
-            tintColor={iconSubtleColor}
-          />
+          </View>
         </View>
       );
       const automaticChip = automaticMessageChip(message);
@@ -2224,7 +2230,7 @@ function renderFeedEntry(
           />
         ) : null}
         {showAssistantMeta ? (
-          <View className="mt-1 flex-row items-center gap-1">
+          <View className="mt-1 flex-row items-center gap-4">
             {props.onReplyToMessage !== undefined && assistantText.trim().length > 0 ? (
               <ReplyMessageButton
                 onPress={() => props.onReplyToMessage!(assistantText)}

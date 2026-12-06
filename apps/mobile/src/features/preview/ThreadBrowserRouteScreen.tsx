@@ -162,7 +162,7 @@ function PreviewControlOwner({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Open controlling chat ${title}${age ? `, took control ${age}` : ""}`}
-      className="min-h-9 min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-sheet px-2 active:opacity-80"
+      className="min-h-11 min-w-0 max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-sheet px-2.5 active:opacity-80"
       onPress={() =>
         navigation.navigate("Thread", {
           environmentId,
@@ -742,7 +742,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 ) : null}
                 <Pressable
                   accessibilityRole="button"
-                  className="min-h-9 justify-center rounded-full border border-border bg-sheet px-3"
+                  className="min-h-11 justify-center rounded-full border border-border bg-sheet px-3"
                   onPress={confirmTakeOver}
                 >
                   <Text className="text-xs text-foreground">

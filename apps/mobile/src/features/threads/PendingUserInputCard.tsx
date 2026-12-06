@@ -199,14 +199,14 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
                 setRevealed(true);
                 setConfirmingReveal(false);
               }}
-              className="min-h-9 flex-1 items-center justify-center rounded-xl bg-amber-500 px-3 py-1.5"
+              className="min-h-11 flex-1 items-center justify-center rounded-xl bg-amber-500 px-3 py-1.5"
             >
               <Text className="font-t3-bold text-xs text-neutral-950">Reveal</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
               onPress={() => setConfirmingReveal(false)}
-              className="min-h-9 flex-1 items-center justify-center rounded-xl border border-neutral-300 bg-white px-3 py-1.5 dark:border-white/10 dark:bg-neutral-950/70"
+              className="min-h-11 flex-1 items-center justify-center rounded-xl border border-neutral-300 bg-white px-3 py-1.5 dark:border-white/10 dark:bg-neutral-950/70"
             >
               <Text className="font-t3-bold text-xs text-neutral-700 dark:text-neutral-200">
                 Cancel
