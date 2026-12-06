@@ -451,7 +451,7 @@ describe("Windows elevation service hardening", () => {
     }
   });
 
-  it("verifies SollaElevationService.cs enforces kernel caller identity and constant-time token auth", async () => {
+  it("verifies SollaElevationService.cs enforces pre-read caller identity, bounded timed reads, and constant-time token auth", async () => {
     const sourcePath = NodePath.resolve(
       import.meta.dirname,
       "../../native/windows-elevation-service/SollaElevationService.cs",
@@ -459,8 +459,20 @@ describe("Windows elevation service hardening", () => {
     const source = await NodeFS.promises.readFile(sourcePath, "utf8");
     expect(source).toContain("GetNamedPipeClientProcessId");
     expect(source).toContain("QueryFullProcessImageNameW");
-    expect(source).toContain("VerifyAuthorizedClient");
+    expect(source).toContain("VerifyAuthorizedClientProcess");
+    expect(source).toContain("VerifyAuthorizedClientToken");
     expect(source).toContain("FixedTimeEquals");
+    expect(source).toContain("MaxConcurrentClients");
+    expect(source).toContain("MaxInitialRequestBytes");
+    expect(source).toContain("InitialRequestReadTimeoutMs");
+    expect(source).toContain("BoundedPipeLineReader");
     expect(source).toContain('request.Remove("authToken")');
+    // Caller process verification must execute before reading any bytes from the pipe.
+    const handleIdx = source.indexOf("HandleClient(NamedPipeServerStream pipe");
+    const procCheckIdx = source.indexOf("VerifyAuthorizedClientProcess(", handleIdx);
+    const readIdx = source.indexOf("lineReader.TryReadLine(", handleIdx);
+    expect(handleIdx).toBeGreaterThan(-1);
+    expect(procCheckIdx).toBeGreaterThan(handleIdx);
+    expect(readIdx).toBeGreaterThan(procCheckIdx);
   });
 });

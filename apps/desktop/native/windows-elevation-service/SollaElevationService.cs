@@ -91,7 +91,12 @@ namespace SollaElevation {
   }
 
   internal sealed class ElevationHostService : ServiceBase {
+    private const int MaxConcurrentClients = 8;
+    private const int MaxInitialRequestBytes = 64 * 1024;
+    private const int InitialRequestReadTimeoutMs = 5000;
+
     private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+    private readonly SemaphoreSlim _clientSlots = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
     private Thread _pipeThread;
 
     public ElevationHostService() {
@@ -134,6 +139,10 @@ namespace SollaElevation {
           server.EndWaitForConnection(asyncWait);
           var accepted = server;
           server = null;
+          if (!_clientSlots.Wait(0)) {
+            accepted.Dispose();
+            continue;
+          }
           ThreadPool.QueueUserWorkItem(delegate {
             try {
               using (accepted) {
@@ -141,6 +150,8 @@ namespace SollaElevation {
               }
             } catch {
               // Individual client errors must never bring down the pipe accept loop.
+            } finally {
+              _clientSlots.Release();
             }
           });
         } catch (OperationCanceledException) {
@@ -284,14 +295,95 @@ namespace SollaElevation {
       return diff == 0;
     }
 
-    private static bool VerifyAuthorizedClient(
+    private sealed class BoundedPipeLineReader {
+      private readonly NamedPipeServerStream _pipe;
+      private readonly byte[] _buffer = new byte[4096];
+      private int _offset = 0;
+      private int _count = 0;
+
+      public BoundedPipeLineReader(NamedPipeServerStream pipe) {
+        _pipe = pipe;
+      }
+
+      public bool TryReadLine(
+        int maxBytes,
+        int timeoutMs,
+        CancellationToken stopToken,
+        out string line,
+        out string error
+      ) {
+        line = null;
+        error = null;
+        var stopwatch = timeoutMs > 0 ? Stopwatch.StartNew() : null;
+        using (var lineBytes = new MemoryStream()) {
+          while (!stopToken.IsCancellationRequested) {
+            while (_offset < _count) {
+              var b = _buffer[_offset++];
+              if (b == (byte)'\n') {
+                var arr = lineBytes.ToArray();
+                var len = arr.Length;
+                if (len > 0 && arr[len - 1] == (byte)'\r') {
+                  len -= 1;
+                }
+                line = Encoding.UTF8.GetString(arr, 0, len);
+                return true;
+              }
+              if (lineBytes.Length >= maxBytes) {
+                error = "Request exceeded maximum allowed size.";
+                return false;
+              }
+              lineBytes.WriteByte(b);
+            }
+
+            var remainingMs = Timeout.Infinite;
+            if (stopwatch != null) {
+              remainingMs = timeoutMs - (int)stopwatch.ElapsedMilliseconds;
+              if (remainingMs <= 0) {
+                error = "Timed out waiting for elevation request.";
+                return false;
+              }
+            }
+
+            IAsyncResult asyncRead = _pipe.BeginRead(_buffer, 0, _buffer.Length, null, null);
+            var handles = new WaitHandle[] { asyncRead.AsyncWaitHandle, stopToken.WaitHandle };
+            var signaled = WaitHandle.WaitAny(handles, remainingMs);
+            if (signaled != 0) {
+              error = signaled == WaitHandle.WaitTimeout
+                ? "Timed out waiting for elevation request."
+                : "Service stopping.";
+              return false;
+            }
+            var read = _pipe.EndRead(asyncRead);
+            if (read <= 0) {
+              if (lineBytes.Length == 0) {
+                line = null;
+                return true;
+              }
+              var arr = lineBytes.ToArray();
+              var len = arr.Length;
+              if (len > 0 && arr[len - 1] == (byte)'\r') {
+                len -= 1;
+              }
+              line = Encoding.UTF8.GetString(arr, 0, len);
+              return true;
+            }
+            _offset = 0;
+            _count = read;
+          }
+        }
+        error = "Service stopping.";
+        return false;
+      }
+    }
+
+    private static bool VerifyAuthorizedClientProcess(
       NamedPipeServerStream pipe,
-      Dictionary<string, object> request,
       JavaScriptSerializer serializer,
+      out AuthorizedClientConfig config,
       out string errorMessage
     ) {
       errorMessage = null;
-      var config = LoadAuthorizedClientConfig(serializer);
+      config = LoadAuthorizedClientConfig(serializer);
       if (config == null) {
         errorMessage = "Elevation service is not configured for an authorized client. Re-install the service.";
         return false;
@@ -301,6 +393,15 @@ namespace SollaElevation {
         errorMessage = "Unauthorized elevation pipe client.";
         return false;
       }
+      return true;
+    }
+
+    private static bool VerifyAuthorizedClientToken(
+      AuthorizedClientConfig config,
+      Dictionary<string, object> request,
+      out string errorMessage
+    ) {
+      errorMessage = null;
       var providedToken = request != null && request.ContainsKey("authToken") ? request["authToken"] as string : null;
       if (!FixedTimeEquals(config.AuthToken, providedToken)) {
         errorMessage = "Unauthorized elevation pipe token.";
@@ -310,49 +411,65 @@ namespace SollaElevation {
     }
 
     private static void HandleClient(NamedPipeServerStream pipe, CancellationToken stopToken) {
-      var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
-      using (var reader = new StreamReader(pipe, Encoding.UTF8, false, 8192, true))
+      var requestSerializer = new JavaScriptSerializer { MaxJsonLength = MaxInitialRequestBytes };
+      var responseSerializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+
+      // Verify caller executable identity via kernel pipe PID BEFORE reading or
+      // deserializing any bytes from an untrusted interactive process.
+      AuthorizedClientConfig config;
+      string authError;
+      if (!VerifyAuthorizedClientProcess(pipe, requestSerializer, out config, out authError)) {
+        return;
+      }
+
+      var lineReader = new BoundedPipeLineReader(pipe);
       using (var writer = new StreamWriter(pipe, new UTF8Encoding(false), 8192, true) { AutoFlush = true }) {
-        var line = reader.ReadLine();
+        string line;
+        string readError;
+        if (!lineReader.TryReadLine(MaxInitialRequestBytes, InitialRequestReadTimeoutMs, stopToken, out line, out readError)) {
+          if (!string.IsNullOrEmpty(readError)) {
+            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = readError }));
+          }
+          return;
+        }
         if (string.IsNullOrWhiteSpace(line)) return;
         Dictionary<string, object> request;
         try {
-          request = serializer.Deserialize<Dictionary<string, object>>(line);
+          request = requestSerializer.Deserialize<Dictionary<string, object>>(line);
         } catch {
-          writer.WriteLine(serializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
           return;
         }
         if (request == null) {
-          writer.WriteLine(serializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
           return;
         }
-        string authError;
-        if (!VerifyAuthorizedClient(pipe, request, serializer, out authError)) {
-          writer.WriteLine(serializer.Serialize(new { ok = false, error = authError }));
+        if (!VerifyAuthorizedClientToken(config, request, out authError)) {
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = authError }));
           return;
         }
         request.Remove("authToken");
-        var sanitizedLine = serializer.Serialize(request);
+        var sanitizedLine = requestSerializer.Serialize(request);
         var kind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
         if (kind == "ping") {
-          writer.WriteLine(serializer.Serialize(new { ok = true, version = Program.ProtocolVersion }));
+          writer.WriteLine(responseSerializer.Serialize(new { ok = true, version = Program.ProtocolVersion }));
           return;
         }
         if (kind == "poll" || kind == "respond" || kind == "capture-secure-desktop") {
-          var result = RunOneShotWinlogonWorker(sanitizedLine, serializer);
+          var result = RunOneShotWinlogonWorker(sanitizedLine, responseSerializer);
           writer.WriteLine(result);
           return;
         }
         if (kind == "remote-input-session") {
-          RunRemoteInputSessionBridge(reader, writer, serializer, stopToken);
+          RunRemoteInputSessionBridge(lineReader, writer, responseSerializer, stopToken);
           return;
         }
-        writer.WriteLine(serializer.Serialize(new { ok = false, error = "Unknown request kind." }));
+        writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Unknown request kind." }));
       }
     }
 
     private static void RunRemoteInputSessionBridge(
-      StreamReader clientReader,
+      BoundedPipeLineReader clientReader,
       StreamWriter clientWriter,
       JavaScriptSerializer serializer,
       CancellationToken stopToken
@@ -392,7 +509,11 @@ namespace SollaElevation {
           using (var workerReader = new StreamReader(workerPipe, Encoding.UTF8, false, 8192, true)) {
             clientWriter.WriteLine(serializer.Serialize(new { ok = true, ready = true, version = Program.ProtocolVersion }));
             while (!stopToken.IsCancellationRequested) {
-              var cmdLine = clientReader.ReadLine();
+              string cmdLine;
+              string cmdReadError;
+              if (!clientReader.TryReadLine(MaxInitialRequestBytes, Timeout.Infinite, stopToken, out cmdLine, out cmdReadError)) {
+                break;
+              }
               if (cmdLine == null) break;
               if (string.IsNullOrWhiteSpace(cmdLine)) continue;
               // If the active console session switched (e.g. Fast User Switching / RDP),
