@@ -1470,6 +1470,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  // Verified via EXPLAIN QUERY PLAN: SQLite evaluates each correlated scalar
+  // subquery once per active thread as a covering-index LIMIT 1 seek on
+  // `idx_projection_thread_activities_thread_kind_created_id`, then joins
+  // `latest` by PRIMARY KEY (`activity_id=?`).
   const listActiveLatestToolRows = SqlSchema.findAll({
     Request: Schema.Void,
     Result: ProjectionLatestToolDbRowSchema,

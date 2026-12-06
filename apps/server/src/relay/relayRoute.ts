@@ -10,6 +10,7 @@ import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -273,122 +274,154 @@ const RELAY_MEDIA_MAX_DIALS_PER_WINDOW = 20;
 const RELAY_MEDIA_SEEN_TICKET_TTL_MS = 60_000;
 const RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES = 4_096;
 
-const issuedRelayWsTickets = new Map<string, number>();
-const activeRelayClients = new Map<string, number>();
-const mediaDialTimestamps = new Map<string, Array<number>>();
-const seenRelayMediaTickets = new Map<string, number>();
-
-function resolveRelayClientKey(request: HttpServerRequest.HttpServerRequest): string {
-  return resolveClientRemoteIp(request, "unknown");
-}
-
-export function recordActiveRelayClient(
-  environmentId: string,
-  clientKey: string,
-  now: number,
-): void {
-  const key = `${environmentId}\0${clientKey}`;
-  for (const [entryKey, expiresAt] of activeRelayClients) {
-    if (expiresAt <= now) activeRelayClients.delete(entryKey);
-  }
-  while (activeRelayClients.size >= RELAY_ACTIVE_CLIENT_MAX_ENTRIES) {
-    const oldest = activeRelayClients.keys().next().value;
-    if (oldest === undefined) break;
-    activeRelayClients.delete(oldest);
-  }
-  activeRelayClients.set(key, now + RELAY_ACTIVE_ENV_TTL_MS);
-}
-
-function recordIssuedRelayWsTicket(
-  environmentId: string,
-  ticket: string,
-  clientKey: string,
-  now: number,
-): void {
-  if (ticket.length === 0) return;
-  for (const [key, expiresAt] of issuedRelayWsTickets) {
-    if (expiresAt <= now) issuedRelayWsTickets.delete(key);
-  }
-  while (issuedRelayWsTickets.size >= RELAY_WS_TICKET_MAX_ENTRIES) {
-    const oldest = issuedRelayWsTickets.keys().next().value;
-    if (oldest === undefined) break;
-    issuedRelayWsTickets.delete(oldest);
-  }
-  issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, now + RELAY_WS_TICKET_TTL_MS);
-  recordActiveRelayClient(environmentId, clientKey, now);
-}
-
-function consumeIssuedRelayWsTicket(
-  environmentId: string,
-  ticket: string,
-  clientKey: string,
-  now: number,
-): boolean {
-  const key = `${environmentId}\0${ticket}`;
-  const expiresAt = issuedRelayWsTickets.get(key);
-  if (expiresAt === undefined) return false;
-  issuedRelayWsTickets.delete(key);
-  if (expiresAt <= now) return false;
-  recordActiveRelayClient(environmentId, clientKey, now);
-  return true;
+export interface RelayGuardState {
+  readonly recordActiveClient: (environmentId: string, clientKey: string, now: number) => void;
+  readonly recordIssuedWsTicket: (
+    environmentId: string,
+    ticket: string,
+    clientKey: string,
+    now: number,
+  ) => void;
+  readonly consumeIssuedWsTicket: (
+    environmentId: string,
+    ticket: string,
+    clientKey: string,
+    now: number,
+  ) => boolean;
+  readonly allowMediaDial: (
+    environmentId: string,
+    clientKey: string,
+    ticket: string,
+    now: number,
+  ) => boolean;
 }
 
 /**
- * Mobile clients connect to `/ws/media?ticket=...` over a relayed host using a
- * single-use media ticket issued over their already-authenticated `/ws` RPC
- * channel (without browser cookies). Gate unauthenticated dials strictly to
- * peers that already have an active authenticated relay session on this host,
- * isolate rate limits per `(environmentId, clientIp)`, and reject replayed
- * tickets so an unauthenticated peer cannot exhaust another user's dial quota
- * or trigger upstream dials.
+ * Per-server-instance guard tables for relay WebSocket tickets, active client
+ * slots, and media-channel replay/rate limiting. Encapsulated in a factory so
+ * distinct server instances and tests never share mutable module state.
  */
-export function allowRelayMediaDial(
-  environmentId: string,
-  clientKey: string,
-  ticket: string,
-  now: number,
-): boolean {
-  const clientSlot = `${environmentId}\0${clientKey}`;
-  const activeUntil = activeRelayClients.get(clientSlot);
-  if (activeUntil === undefined || activeUntil <= now) return false;
-  if (ticket.length < 16) return false;
+export function createRelayGuardState(): RelayGuardState {
+  const issuedRelayWsTickets = new Map<string, number>();
+  const activeRelayClients = new Map<string, number>();
+  const mediaDialTimestamps = new Map<string, Array<number>>();
+  const seenRelayMediaTickets = new Map<string, number>();
 
-  for (const [seenKey, expiresAt] of seenRelayMediaTickets) {
-    if (expiresAt <= now) seenRelayMediaTickets.delete(seenKey);
-  }
-  const ticketKey = `${environmentId}\0${ticket}`;
-  if (seenRelayMediaTickets.has(ticketKey)) return false;
-
-  const cutoff = now - RELAY_MEDIA_DIAL_WINDOW_MS;
-  for (const [slot, timestamps] of mediaDialTimestamps) {
-    const activeTimestamps = timestamps.filter((t) => t > cutoff);
-    if (activeTimestamps.length === 0) {
-      mediaDialTimestamps.delete(slot);
-    } else if (activeTimestamps.length !== timestamps.length) {
-      mediaDialTimestamps.set(slot, activeTimestamps);
+  const recordActiveClient = (environmentId: string, clientKey: string, now: number): void => {
+    const key = `${environmentId}\0${clientKey}`;
+    for (const [entryKey, expiresAt] of activeRelayClients) {
+      if (expiresAt <= now) activeRelayClients.delete(entryKey);
     }
-  }
-  const recent = mediaDialTimestamps.get(clientSlot) ?? [];
-  if (recent.length >= RELAY_MEDIA_MAX_DIALS_PER_WINDOW) {
-    return false;
-  }
-  if (!mediaDialTimestamps.has(clientSlot)) {
-    while (mediaDialTimestamps.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
-      const oldest = mediaDialTimestamps.keys().next().value;
+    while (activeRelayClients.size >= RELAY_ACTIVE_CLIENT_MAX_ENTRIES) {
+      const oldest = activeRelayClients.keys().next().value;
       if (oldest === undefined) break;
-      mediaDialTimestamps.delete(oldest);
+      activeRelayClients.delete(oldest);
     }
-  }
-  recent.push(now);
-  mediaDialTimestamps.set(clientSlot, recent);
+    activeRelayClients.set(key, now + RELAY_ACTIVE_ENV_TTL_MS);
+  };
 
-  while (seenRelayMediaTickets.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
-    const oldest = seenRelayMediaTickets.keys().next().value;
-    if (oldest === undefined) break;
-    seenRelayMediaTickets.delete(oldest);
-  }
-  seenRelayMediaTickets.set(ticketKey, now + RELAY_MEDIA_SEEN_TICKET_TTL_MS);
-  return true;
+  const recordIssuedWsTicket = (
+    environmentId: string,
+    ticket: string,
+    clientKey: string,
+    now: number,
+  ): void => {
+    if (ticket.length === 0) return;
+    for (const [key, expiresAt] of issuedRelayWsTickets) {
+      if (expiresAt <= now) issuedRelayWsTickets.delete(key);
+    }
+    while (issuedRelayWsTickets.size >= RELAY_WS_TICKET_MAX_ENTRIES) {
+      const oldest = issuedRelayWsTickets.keys().next().value;
+      if (oldest === undefined) break;
+      issuedRelayWsTickets.delete(oldest);
+    }
+    issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, now + RELAY_WS_TICKET_TTL_MS);
+    recordActiveClient(environmentId, clientKey, now);
+  };
+
+  const consumeIssuedWsTicket = (
+    environmentId: string,
+    ticket: string,
+    clientKey: string,
+    now: number,
+  ): boolean => {
+    const key = `${environmentId}\0${ticket}`;
+    const expiresAt = issuedRelayWsTickets.get(key);
+    if (expiresAt === undefined) return false;
+    issuedRelayWsTickets.delete(key);
+    if (expiresAt <= now) return false;
+    recordActiveClient(environmentId, clientKey, now);
+    return true;
+  };
+
+  /**
+   * Mobile clients connect to `/ws/media?ticket=...` over a relayed host using a
+   * single-use media ticket issued over their already-authenticated `/ws` RPC
+   * channel (without browser cookies). Gate unauthenticated dials strictly to
+   * peers that already have an active authenticated relay session on this host,
+   * isolate rate limits per `(environmentId, clientIp)`, and reject replayed
+   * tickets so an unauthenticated peer cannot exhaust another user's dial quota
+   * or trigger upstream dials.
+   */
+  const allowMediaDial = (
+    environmentId: string,
+    clientKey: string,
+    ticket: string,
+    now: number,
+  ): boolean => {
+    const clientSlot = `${environmentId}\0${clientKey}`;
+    const activeUntil = activeRelayClients.get(clientSlot);
+    if (activeUntil === undefined || activeUntil <= now) return false;
+    if (ticket.length < 16) return false;
+
+    for (const [seenKey, expiresAt] of seenRelayMediaTickets) {
+      if (expiresAt <= now) seenRelayMediaTickets.delete(seenKey);
+    }
+    const ticketKey = `${environmentId}\0${ticket}`;
+    if (seenRelayMediaTickets.has(ticketKey)) return false;
+
+    const cutoff = now - RELAY_MEDIA_DIAL_WINDOW_MS;
+    for (const [slot, timestamps] of mediaDialTimestamps) {
+      const activeTimestamps = timestamps.filter((t) => t > cutoff);
+      if (activeTimestamps.length === 0) {
+        mediaDialTimestamps.delete(slot);
+      } else if (activeTimestamps.length !== timestamps.length) {
+        mediaDialTimestamps.set(slot, activeTimestamps);
+      }
+    }
+    const recent = mediaDialTimestamps.get(clientSlot) ?? [];
+    if (recent.length >= RELAY_MEDIA_MAX_DIALS_PER_WINDOW) {
+      return false;
+    }
+    if (!mediaDialTimestamps.has(clientSlot)) {
+      while (mediaDialTimestamps.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
+        const oldest = mediaDialTimestamps.keys().next().value;
+        if (oldest === undefined) break;
+        mediaDialTimestamps.delete(oldest);
+      }
+    }
+    recent.push(now);
+    mediaDialTimestamps.set(clientSlot, recent);
+
+    while (seenRelayMediaTickets.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
+      const oldest = seenRelayMediaTickets.keys().next().value;
+      if (oldest === undefined) break;
+      seenRelayMediaTickets.delete(oldest);
+    }
+    seenRelayMediaTickets.set(ticketKey, now + RELAY_MEDIA_SEEN_TICKET_TTL_MS);
+    return true;
+  };
+
+  return {
+    recordActiveClient,
+    recordIssuedWsTicket,
+    consumeIssuedWsTicket,
+    allowMediaDial,
+  };
+}
+
+function resolveRelayClientKey(request: HttpServerRequest.HttpServerRequest): string {
+  return resolveClientRemoteIp(request, "unknown");
 }
 
 const decodeRelayWsTicketJson = Schema.decodeUnknownOption(
@@ -454,6 +487,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
   url: URL,
   environmentId: EnvironmentId,
   path: string,
+  guardState: RelayGuardState,
 ) {
   const relays = yield* RelayedEnvironments;
   const httpClient = yield* HttpClient.HttpClient;
@@ -472,7 +506,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
       });
     }
     callerScopes = callerSession.scopes;
-    recordActiveRelayClient(environmentId, clientKey, yield* Clock.currentTimeMillis);
+    guardState.recordActiveClient(environmentId, clientKey, yield* Clock.currentTimeMillis);
   }
   const source = yield* relays.get(environmentId);
   if (Option.isNone(source)) {
@@ -531,7 +565,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
       if (!isPublic && path === "/api/auth/websocket-ticket") {
         const parsed = decodeRelayWsTicketJson(new TextDecoder().decode(bufferedOrStream.bytes));
         if (Option.isSome(parsed) && parsed.value.ticket.length > 0) {
-          recordIssuedRelayWsTicket(
+          guardState.recordIssuedWsTicket(
             environmentId,
             parsed.value.ticket,
             clientKey,
@@ -689,6 +723,7 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   url: URL,
   environmentId: EnvironmentId,
   path: string,
+  guardState: RelayGuardState,
 ) {
   const relays = yield* RelayedEnvironments;
   const ticketParam = RELAYED_SOCKET_TICKETS[path];
@@ -721,13 +756,13 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   const clientKey = resolveRelayClientKey(request);
   const now = yield* Clock.currentTimeMillis;
   if (callerAuthenticated) {
-    recordActiveRelayClient(environmentId, clientKey, now);
+    guardState.recordActiveClient(environmentId, clientKey, now);
   }
   const authorized =
     callerAuthenticated ||
     (path === "/ws"
-      ? consumeIssuedRelayWsTicket(environmentId, ticket, clientKey, now)
-      : allowRelayMediaDial(environmentId, clientKey, ticket, now));
+      ? guardState.consumeIssuedWsTicket(environmentId, ticket, clientKey, now)
+      : guardState.allowMediaDial(environmentId, clientKey, ticket, now));
   if (!authorized) {
     return HttpServerResponse.text("Relay websocket authorization required.", { status: 401 });
   }
@@ -744,42 +779,46 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   return HttpServerResponse.empty();
 });
 
-export const relayRouteLayer = HttpRouter.add(
-  "*",
-  `${RELAY_ROUTE_PREFIX}/*`,
-  Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    if (request.headers[RELAY_HOP_HEADER] !== undefined) {
-      return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
-    }
-    const url = HttpServerRequest.toURL(request);
-    const parsed = Option.isSome(url) ? parseRelayPath(url.value.pathname) : null;
-    if (Option.isNone(url) || parsed === null) {
-      return HttpServerResponse.text("Not Found", { status: 404 });
-    }
-    const environmentId = EnvironmentId.make(parsed.environmentId);
-    if (
-      Object.hasOwn(RELAYED_SOCKET_TICKETS, parsed.path) &&
-      request.method === "GET" &&
-      request.headers.upgrade?.toLowerCase() === "websocket"
-    ) {
-      return yield* relayWebSocket(request, url.value, environmentId, parsed.path);
-    }
-    return yield* relayHttp(request, url.value, environmentId, parsed.path);
-  }).pipe(
-    Effect.provide(Socket.layerWebSocketConstructorGlobal),
-    Effect.catchTags({
-      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
-      EnvironmentInternalError: HttpServerRespondable.toResponse,
-      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
-      HttpRequestSecurityError: HttpServerRespondable.toResponse,
-    }),
-    Effect.catch((cause) =>
-      Effect.logWarning("Relayed request failed.", { cause }).pipe(
-        Effect.as(
-          HttpServerResponse.text("The other machine could not be reached.", { status: 502 }),
+export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGuardState()) {
+  return HttpRouter.add(
+    "*",
+    `${RELAY_ROUTE_PREFIX}/*`,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (request.headers[RELAY_HOP_HEADER] !== undefined) {
+        return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
+      }
+      const url = HttpServerRequest.toURL(request);
+      const parsed = Option.isSome(url) ? parseRelayPath(url.value.pathname) : null;
+      if (Option.isNone(url) || parsed === null) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
+      const environmentId = EnvironmentId.make(parsed.environmentId);
+      if (
+        Object.hasOwn(RELAYED_SOCKET_TICKETS, parsed.path) &&
+        request.method === "GET" &&
+        request.headers.upgrade?.toLowerCase() === "websocket"
+      ) {
+        return yield* relayWebSocket(request, url.value, environmentId, parsed.path, guardState);
+      }
+      return yield* relayHttp(request, url.value, environmentId, parsed.path, guardState);
+    }).pipe(
+      Effect.provide(Socket.layerWebSocketConstructorGlobal),
+      Effect.catchTags({
+        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+        EnvironmentInternalError: HttpServerRespondable.toResponse,
+        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        HttpRequestSecurityError: HttpServerRespondable.toResponse,
+      }),
+      Effect.catch((cause) =>
+        Effect.logWarning("Relayed request failed.", { cause }).pipe(
+          Effect.as(
+            HttpServerResponse.text("The other machine could not be reached.", { status: 502 }),
+          ),
         ),
       ),
     ),
-  ),
-);
+  );
+}
+
+export const relayRouteLayer = Layer.unwrap(Effect.sync(() => makeRelayRouteLayer()));

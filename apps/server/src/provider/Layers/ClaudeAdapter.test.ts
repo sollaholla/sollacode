@@ -71,7 +71,7 @@ import {
   CLAUDE_PROXY_FIRST_BYTE_TIMEOUT_MS,
   CLAUDE_PROXY_API_TIMEOUT_MS,
 } from "./ClaudeTokenOptimizerProxy.ts";
-import { setProjectCheck } from "../projectCheckHook.ts";
+import { ProjectCheckStore, ProjectCheckStoreLive } from "../projectCheckHook.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../sideChatContext.ts";
 import { markProcessShuttingDown, resetProcessShutdownForTesting } from "../processShutdown.ts";
@@ -606,7 +606,8 @@ describe("ClaudeAdapterLive", () => {
     const threadId = ThreadId.make("thread-claude-project-check");
     const harness = makeHarness();
     return Effect.gen(function* () {
-      setProjectCheck(threadId, { name: "Test", command: "true", cwd: "/tmp", env: {} });
+      const store = yield* ProjectCheckStore;
+      store.set(threadId, { name: "Test", command: "true", cwd: "/tmp", env: {} });
       const adapter = yield* ClaudeAdapter;
       yield* adapter.startSession({
         threadId,
@@ -617,9 +618,8 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(hooks?.Stop?.length, 1);
       assert.equal(hooks?.PostToolUse?.[0]?.matcher, "Edit|MultiEdit|Write|NotebookEdit");
     }).pipe(
-      Effect.ensuring(Effect.sync(() => setProjectCheck(threadId, null))),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
+      Effect.provide(harness.layer.pipe(Layer.provideMerge(ProjectCheckStoreLive))),
     );
   });
 

@@ -121,8 +121,8 @@ import { makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
 import { claudeSessionProxyEnvironment } from "@t3tools/shared/claudeEnvironment";
 import {
   PROJECT_CHECK_FAILED_WORKLOG_SUMMARY,
+  ProjectCheckStore,
   projectCheckHooks,
-  readProjectCheck,
 } from "../projectCheckHook.ts";
 import {
   ensureSollaSkillsPlugin,
@@ -1510,6 +1510,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig;
+  const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const crypto = yield* Crypto.Crypto;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
@@ -4878,7 +4879,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       // cached conversation. The agent or side-chat context is fixed for the
       // thread, and ProviderService repeats it on a message if it changes.
       const sessionAgentContext = SessionAgentContext.readSessionAgentContext(input.threadId);
-      const projectCheck = readProjectCheck(input.threadId);
+      const projectCheck = projectCheckStore?.read(input.threadId);
       // Skills are progressive: only names and descriptions load until used.
       const sollaSkillsPlugin = sollaSkillsEnabled(input.threadId)
         ? yield* Effect.tryPromise(() =>

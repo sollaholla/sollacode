@@ -45,6 +45,8 @@ export interface ProviderOrchestrationCapabilities {
   readonly supportsNativeHostTools: boolean;
   /** Provider supports proactive pre-expiry idle session compaction. */
   readonly supportsIdleCompaction: boolean;
+  /** Task-ID prefix for child background tasks owned by the provider's local session process. */
+  readonly sessionProcessOwnedBackgroundTaskPrefix: string | null;
 }
 
 const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
@@ -59,6 +61,7 @@ const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
   reportsCacheUsage: false,
   supportsNativeHostTools: false,
   supportsIdleCompaction: false,
+  sessionProcessOwnedBackgroundTaskPrefix: null,
 };
 
 const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapabilities>> = {
@@ -78,6 +81,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     tracksRestartedSessionIdentity: true,
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
+    sessionProcessOwnedBackgroundTaskPrefix: "codex-subagent:",
   },
   antigravity: {
     ...DEFAULT_CAPABILITIES,
@@ -95,6 +99,20 @@ export function getProviderOrchestrationCapabilities(
 ): ProviderOrchestrationCapabilities {
   if (!driver) return DEFAULT_CAPABILITIES;
   return CAPABILITIES_BY_DRIVER[String(driver)] ?? DEFAULT_CAPABILITIES;
+}
+
+/**
+ * Returns true when a background task's lifecycle is tied directly to the
+ * provider's local session process (so stopping that owning session guarantees
+ * the child task cannot outlive it).
+ */
+export function isSessionProcessOwnedBackgroundTask(
+  driver: ProviderDriverKind | string | null | undefined,
+  taskId: string,
+): boolean {
+  const prefix =
+    getProviderOrchestrationCapabilities(driver).sessionProcessOwnedBackgroundTaskPrefix;
+  return prefix !== null && taskId.startsWith(prefix);
 }
 
 /**

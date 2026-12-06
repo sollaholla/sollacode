@@ -24,12 +24,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import { attenuateRelayedSessionScopes } from "./relayHeaders.ts";
 import {
-  allowRelayMediaDial,
   authorizeRelayPath,
+  createRelayGuardState,
   parseRelayPath,
   RELAY_HOP_HEADER,
   RELAY_SCOPES_HEADER,
-  recordActiveRelayClient,
   readBoundedRelayBody,
   relayBuffersForCompression,
   relayPathIsPublic,
@@ -462,25 +461,28 @@ describe("relay route", () => {
       }),
   );
 
-  it("isolates relay media dial authorization per authenticated client IP and rejects replayed tickets", () => {
+  it("isolates relay media dial authorization per authenticated client IP, rejects replayed tickets, and isolates distinct guard instances", () => {
+    const guard = createRelayGuardState();
+    const otherGuard = createRelayGuardState();
     const now = 1_700_000_000_000;
     const env = "env-media-isolation-test";
     const legitClient = "10.0.0.10";
     const attackerClient = "10.0.0.99";
 
     // Unauthenticated client cannot dial before authenticating.
-    expect(allowRelayMediaDial(env, attackerClient, "a".repeat(32), now)).toBe(false);
+    expect(guard.allowMediaDial(env, attackerClient, "a".repeat(32), now)).toBe(false);
 
-    // Authenticating legitClient activates media dials ONLY for legitClient.
-    recordActiveRelayClient(env, legitClient, now);
-    expect(allowRelayMediaDial(env, attackerClient, "b".repeat(32), now + 100)).toBe(false);
+    // Authenticating legitClient activates media dials ONLY for legitClient on this guard instance.
+    guard.recordActiveClient(env, legitClient, now);
+    expect(otherGuard.allowMediaDial(env, legitClient, "d".repeat(32), now + 100)).toBe(false);
+    expect(guard.allowMediaDial(env, attackerClient, "b".repeat(32), now + 100)).toBe(false);
     // Short/forged tickets are rejected.
-    expect(allowRelayMediaDial(env, legitClient, "short", now + 100)).toBe(false);
+    expect(guard.allowMediaDial(env, legitClient, "short", now + 100)).toBe(false);
 
     // Fresh media ticket from legitClient succeeds once and cannot be replayed.
     const ticket = "c".repeat(32);
-    expect(allowRelayMediaDial(env, legitClient, ticket, now + 100)).toBe(true);
-    expect(allowRelayMediaDial(env, legitClient, ticket, now + 200)).toBe(false);
+    expect(guard.allowMediaDial(env, legitClient, ticket, now + 100)).toBe(true);
+    expect(guard.allowMediaDial(env, legitClient, ticket, now + 200)).toBe(false);
   });
 
   it("answers 404 for a machine the host does not share", async () => {

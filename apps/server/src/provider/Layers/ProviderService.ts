@@ -104,7 +104,7 @@ import {
 import { isProviderHandoffTurnInput } from "../../orchestration/ProviderHandoff.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import { withPromotedChatContext } from "../sideChatContext.ts";
-import { setProjectCheck } from "../projectCheckHook.ts";
+import { ProjectCheckStore } from "../projectCheckHook.ts";
 import { setSollaSkillsEnabled } from "../sollaSkills.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
 import { withVmAgentRulesOverflowNotice } from "../vmAgentContext.ts";
@@ -579,6 +579,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistry;
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+  const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const contextRecoveryLocksRef = yield* SynchronizedRef.make(
     new Map<ThreadId, Semaphore.Semaphore>(),
   );
@@ -843,7 +844,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       const checkScript = project
         ? checkProjectScript(project.scripts, project.id, threadId)
         : null;
-      setProjectCheck(
+      projectCheckStore?.set(
         threadId,
         project && checkScript
           ? {
@@ -871,7 +872,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       McpProviderSession.clearMcpProviderSession(threadId);
       SessionAgentContext.clearSessionAgentContext(threadId);
       setSollaSkillsEnabled(threadId, false);
-      setProjectCheck(threadId, null);
+      projectCheckStore?.set(threadId, null);
     });
 
   const pendingTurnAnalytics = new Map<

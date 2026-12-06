@@ -1,6 +1,9 @@
 import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresentation";
 import { resolveThreadModelPolicies, modelPolicyError } from "../modelAccessPolicy.ts";
-import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
+import {
+  getProviderOrchestrationCapabilities,
+  isSessionProcessOwnedBackgroundTask,
+} from "../../provider/providerCapabilities.ts";
 import { providerTextOf, providerTextOfMessages } from "../messageSender.ts";
 import {
   clearMessagesPermissionNotice,
@@ -107,7 +110,7 @@ import { increment, orchestrationEventsProcessedTotal } from "../../observabilit
 import { isAsyncQuestionRequestId } from "../../provider/asyncQuestions.ts";
 import { ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import { isHistoryUnusableFailure } from "../../provider/historyUnusableFailure.ts";
-import { setProjectCheck } from "../../provider/projectCheckHook.ts";
+import { ProjectCheckStore } from "../../provider/projectCheckHook.ts";
 import * as SessionAgentContext from "../../provider/sessionAgentContext.ts";
 import { setSollaSkillsEnabled } from "../../provider/sollaSkills.ts";
 import { historyResetReminderBlock } from "../../provider/contextRecovery.ts";
@@ -315,6 +318,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const filePath = yield* Path.Path;
     const serverConfig = yield* ServerConfig;
     const agentContacts = yield* Effect.serviceOption(AgentContacts);
+    const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
     const serverCommandId = (tag: string) =>
       crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
     const serverEventId = () => crypto.randomUUIDv4.pipe(Effect.map(EventId.make));
@@ -3085,18 +3089,16 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ),
       );
 
-    /** Ends Codex child projections only after their owning process has stopped. */
+    /** Ends session-process-owned child task projections only after their owning process has stopped. */
     const stopProviderSession = Effect.fn("stopProviderSession")(function* (
       input: Parameters<typeof providerService.stopSession>[0],
     ) {
       const before = yield* resolveThread(input.threadId);
-      const tasks = outstandingBackgroundTasks(before?.activities ?? []).filter((task) =>
-        task.taskId.startsWith("codex-subagent:"),
-      );
+      const openTasks = outstandingBackgroundTasks(before?.activities ?? []);
       // Other providers can own remote or detached work. Their adapters must
       // report task completion themselves; closing a local handle is no proof.
       const owner =
-        tasks.length === 0
+        openTasks.length === 0
           ? undefined
           : (yield* providerService.listSessions().pipe(Effect.orElseSucceed(() => []))).find(
               (session) =>
@@ -3108,8 +3110,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
                   (session.providerInstanceId === input.expectedSession.providerInstanceId &&
                     session.createdAt === input.expectedSession.createdAt)),
             );
+      const tasks =
+        owner === undefined
+          ? []
+          : openTasks.filter((task) =>
+              isSessionProcessOwnedBackgroundTask(owner.provider, task.taskId),
+            );
       yield* providerService.stopSession(input);
-      if (owner === undefined) return;
+      if (owner === undefined || tasks.length === 0) return;
       // A conditional stop can succeed without stopping anything when a newer
       // session took ownership. Never close that replacement's task rows.
       const remaining = yield* providerService.listSessions();
@@ -7773,7 +7781,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           deferredSteerRetries.delete(event.payload.threadId);
           SessionAgentContext.clearSessionAgentContext(event.payload.threadId);
           setSollaSkillsEnabled(event.payload.threadId, false);
-          setProjectCheck(event.payload.threadId, null);
+          projectCheckStore?.set(event.payload.threadId, null);
           return;
         }
         if (

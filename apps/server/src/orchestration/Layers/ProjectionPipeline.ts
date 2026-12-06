@@ -93,11 +93,13 @@ import {
   OrchestrationProjectionPipeline,
   type OrchestrationProjectionPipelineShape,
 } from "../Services/ProjectionPipeline.ts";
+import { ownedChatImagePath, toSafeThreadAttachmentSegment } from "../../attachmentStore.ts";
 import {
-  attachmentRelativePath,
-  ownedChatImagePath,
-  toSafeThreadAttachmentSegment,
-} from "../../attachmentStore.ts";
+  type AttachmentSideEffects,
+  createEmptyAttachmentSideEffects,
+  hasAttachmentSideEffects,
+  runAttachmentSideEffects,
+} from "./ProjectionAttachmentSideEffects.ts";
 import {
   activeTurnWorkSourceId,
   recoveryDeliverySourceMessageId,
@@ -162,15 +164,6 @@ interface ProjectorDefinition {
     event: OrchestrationEvent,
     attachmentSideEffects: AttachmentSideEffects,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-}
-
-interface AttachmentSideEffects {
-  readonly deletedThreadRelativePaths: Map<string, Set<string>>;
-  readonly prunedThreadRelativePaths: Map<string, Set<string>>;
-  readonly forkedAttachments: Array<{
-    readonly source: ChatAttachment;
-    readonly target: ChatAttachment;
-  }>;
 }
 
 const materializeAttachmentsForProjection = Effect.fn("materializeAttachmentsForProjection")(
@@ -355,69 +348,6 @@ function collectThreadAttachmentRelativePaths(
   }
   return relativePaths;
 }
-
-const runAttachmentSideEffects = Effect.fn("runAttachmentSideEffects")(function* (
-  sideEffects: AttachmentSideEffects,
-) {
-  const serverConfig = yield* Effect.service(ServerConfig);
-  const fileSystem = yield* Effect.service(FileSystem.FileSystem);
-  const path = yield* Effect.service(Path.Path);
-
-  const attachmentsRootDir = serverConfig.attachmentsDir;
-
-  const copyForkedAttachment = Effect.fn("copyForkedAttachment")(function* (input: {
-    readonly source: ChatAttachment;
-    readonly target: ChatAttachment;
-  }) {
-    if (input.source.id === input.target.id) {
-      return;
-    }
-    const sourcePath = path.join(attachmentsRootDir, attachmentRelativePath(input.source));
-    const targetPath = path.join(attachmentsRootDir, attachmentRelativePath(input.target));
-    yield* fileSystem.copyFile(sourcePath, targetPath).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("failed to copy attachment into forked conversation", {
-          sourceAttachmentId: input.source.id,
-          targetAttachmentId: input.target.id,
-          cause,
-        }),
-      ),
-    );
-  });
-
-  const deleteAttachmentRelativePaths = Effect.fn("deleteAttachmentRelativePaths")(function* (
-    relativePaths: Set<string>,
-  ) {
-    yield* Effect.forEach(
-      relativePaths,
-      (relativePath) =>
-        fileSystem.remove(path.join(attachmentsRootDir, relativePath), {
-          force: true,
-        }),
-      { concurrency: 1 },
-    );
-  });
-
-  yield* Effect.forEach(sideEffects.forkedAttachments, copyForkedAttachment, {
-    concurrency: 1,
-  });
-
-  yield* Effect.forEach(
-    sideEffects.deletedThreadRelativePaths.values(),
-    deleteAttachmentRelativePaths,
-    {
-      concurrency: 1,
-    },
-  );
-
-  yield* Effect.forEach(
-    sideEffects.prunedThreadRelativePaths.values(),
-    deleteAttachmentRelativePaths,
-    {
-      concurrency: 1,
-    },
-  );
-});
 
 const encodeTurnIdListJson = Schema.encodeSync(Schema.fromJsonString(Schema.Array(TurnId)));
 
@@ -3320,11 +3250,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
       selectedProjectors: ReadonlyArray<ProjectorDefinition>,
       event: OrchestrationEvent,
     ) {
-      const attachmentSideEffects: AttachmentSideEffects = {
-        deletedThreadRelativePaths: new Map<string, Set<string>>(),
-        prunedThreadRelativePaths: new Map<string, Set<string>>(),
-        forkedAttachments: [],
-      };
+      const attachmentSideEffects = createEmptyAttachmentSideEffects();
 
       // No projector reads projection_state, and the cursors commit or roll
       // back with the projections in this transaction, so advancing them all
@@ -3348,11 +3274,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
 
       // Streamed text and tool activity never touch attachment files, and
       // that is nearly every event: skip setting up the file effects.
-      if (
-        attachmentSideEffects.forkedAttachments.length === 0 &&
-        attachmentSideEffects.deletedThreadRelativePaths.size === 0 &&
-        attachmentSideEffects.prunedThreadRelativePaths.size === 0
-      ) {
+      if (!hasAttachmentSideEffects(attachmentSideEffects)) {
         return;
       }
       yield* runAttachmentSideEffects(attachmentSideEffects).pipe(

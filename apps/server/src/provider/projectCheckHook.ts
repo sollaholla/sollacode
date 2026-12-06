@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import type { ThreadId } from "@t3tools/contracts";
 
 /**
@@ -20,16 +22,27 @@ export interface ProjectCheck {
   readonly env: Readonly<Record<string, string>>;
 }
 
-const checksByThread = new Map<ThreadId, ProjectCheck>();
-
-export function setProjectCheck(threadId: ThreadId, check: ProjectCheck | null): void {
-  if (check) checksByThread.set(threadId, check);
-  else checksByThread.delete(threadId);
+export interface ProjectCheckStoreShape {
+  readonly set: (threadId: ThreadId, check: ProjectCheck | null) => void;
+  readonly read: (threadId: ThreadId) => ProjectCheck | undefined;
 }
 
-export function readProjectCheck(threadId: ThreadId): ProjectCheck | undefined {
-  return checksByThread.get(threadId);
+export function createProjectCheckStore(): ProjectCheckStoreShape {
+  const checksByThread = new Map<ThreadId, ProjectCheck>();
+  return {
+    set: (threadId, check) => {
+      if (check) checksByThread.set(threadId, check);
+      else checksByThread.delete(threadId);
+    },
+    read: (threadId) => checksByThread.get(threadId),
+  };
 }
+
+export class ProjectCheckStore extends Context.Service<ProjectCheckStore, ProjectCheckStoreShape>()(
+  "t3/provider/projectCheckHook/ProjectCheckStore",
+) {}
+
+export const ProjectCheckStoreLive = Layer.sync(ProjectCheckStore, createProjectCheckStore);
 
 /** Tools whose use means the turn changed files and the check must run. */
 export const PROJECT_CHECK_EDIT_TOOLS = "Edit|MultiEdit|Write|NotebookEdit";
