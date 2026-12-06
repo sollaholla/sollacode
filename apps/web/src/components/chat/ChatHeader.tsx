@@ -141,24 +141,34 @@ export const ChatHeader = memo(function ChatHeader({
             title keeps a tappable minimum of its own. As `shrink-0` a long
             project name left the title a few pixels wide on a phone. */}
         {activeProjectName && projectReadOnly ? (
-          <span className="inline-flex min-w-6 shrink-0 items-center gap-1.5 @md/header-actions:min-w-0 @md/header-actions:max-w-[44%] @md/header-actions:shrink">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+          activeProjectName.trim().toLowerCase() === activeThreadTitle.trim().toLowerCase() ? (
+            <span className="inline-flex min-w-6 shrink-0 items-center text-foreground">
               <ProjectFavicon
                 environmentId={activeThreadEnvironmentId}
                 cwd={activeProjectCwd ?? ""}
                 className="size-3.5 shrink-0 text-foreground opacity-100"
               />
-              <span className="hidden min-w-0 max-w-40 truncate text-sm font-medium @md/header-actions:inline">
-                {activeProjectName}
+            </span>
+          ) : (
+            <span className="inline-flex min-w-6 shrink-0 items-center gap-1.5 @md/header-actions:min-w-0 @md/header-actions:max-w-[44%] @md/header-actions:shrink">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground">
+                <ProjectFavicon
+                  environmentId={activeThreadEnvironmentId}
+                  cwd={activeProjectCwd ?? ""}
+                  className="size-3.5 shrink-0 text-foreground opacity-100"
+                />
+                <span className="hidden min-w-0 max-w-40 truncate text-sm font-medium @md/header-actions:inline">
+                  {activeProjectName}
+                </span>
+              </span>
+              <span
+                aria-hidden
+                className="hidden shrink-0 text-muted-foreground @md/header-actions:inline"
+              >
+                /
               </span>
             </span>
-            <span
-              aria-hidden
-              className="hidden shrink-0 text-muted-foreground @md/header-actions:inline"
-            >
-              /
-            </span>
-          </span>
+          )
         ) : activeProjectName && !isSingletonChat(activeThreadId) ? (
           <span className="inline-flex min-w-6 shrink-0 items-center gap-1.5 @md/header-actions:min-w-0 @md/header-actions:max-w-[44%] @md/header-actions:shrink">
             <Tooltip>

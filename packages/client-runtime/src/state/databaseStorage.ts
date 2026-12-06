@@ -148,9 +148,12 @@ export function describeDatabaseStorage(status: DatabaseStorageStatus): Database
       ? `${formatStorageBytes(onDisk)} on disk · ${formatStorageBytes(status.reclaimableBytes)} (${percent}%) is free space compaction can return`
       : `${formatStorageBytes(onDisk)} on disk · no free space to return`;
   const available = status.availableDiskBytes;
-  const requirement = `Takes ${formatCompactionEstimate(status.estimatedSeconds)} at the next start and needs ${formatStorageBytes(
-    status.requiredFreeBytes,
-  )} of free disk${available === null ? "" : ` (${formatStorageBytes(available)} free now)`}.`;
+  const requirement =
+    status.reclaimableBytes === 0
+      ? "No compaction needed right now. When compaction runs, SQLite reserves a temporary copy plus at least 512 MB of safety headroom."
+      : `Takes ${formatCompactionEstimate(status.estimatedSeconds)} at the next start and needs ${formatStorageBytes(
+          status.requiredFreeBytes,
+        )} of free disk${available === null ? "" : ` (${formatStorageBytes(available)} free now)`}.`;
   const diskWarning =
     available !== null && available < status.requiredFreeBytes
       ? `Only ${formatStorageBytes(available)} is free. Free up ${formatStorageBytes(

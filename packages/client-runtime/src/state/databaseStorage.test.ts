@@ -92,6 +92,7 @@ describe("describeDatabaseStorage", () => {
     const view = describeDatabaseStorage({ ...status, freePageCount: 0, reclaimableBytes: 0 });
     expect(view.reclaimable).toBe(false);
     expect(view.summary).toBe("20.2 GB on disk · no free space to return");
+    expect(view.requirement).toContain("safety headroom");
   });
 });
 

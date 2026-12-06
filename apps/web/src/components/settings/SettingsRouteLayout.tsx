@@ -27,8 +27,31 @@ const RestoreDefaultsButton = lazy(() =>
 
 export function SettingsPanelPending() {
   return (
-    <div role="status" className="p-5 text-sm text-muted-foreground">
-      Loading settings…
+    <div
+      role="status"
+      aria-busy="true"
+      className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6"
+    >
+      <span className="sr-only">Loading settings…</span>
+      <div className="space-y-2.5">
+        <div className="h-3.5 w-24 rounded-md bg-muted/80" />
+        <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-card/60">
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-2">
+              <div className="h-3.5 w-36 rounded bg-muted" />
+              <div className="h-3 w-56 rounded bg-muted/70" />
+            </div>
+            <div className="h-7 w-24 rounded-md bg-muted/80" />
+          </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-2">
+              <div className="h-3.5 w-28 rounded bg-muted" />
+              <div className="h-3 w-64 rounded bg-muted/70" />
+            </div>
+            <div className="h-6 w-11 rounded-full bg-muted/80" />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

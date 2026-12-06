@@ -221,9 +221,30 @@ export async function findGrokStoredSignInAsync(
 /**
  * Stored sign-ins whose silent refresh failed and left Grok waiting for a
  * person. Grok is not started on them again until `auth.json` changes, so a
- * stale sign-in cannot open a browser tab on every status check.
+ * stale sign-in cannot open a browser tab on every status check. Bounded so
+ * repeated auth file edits cannot grow unboundedly over long server uptime.
  */
+const MAX_GROK_SIGN_INS_AWAITING_PERSON = 64;
 const grokSignInsAwaitingPerson = new Set<string>();
+
+function rememberGrokSignInAwaitingPerson(signIn: string): void {
+  const pathPrefixEnd = signIn.lastIndexOf(":", signIn.lastIndexOf(":") - 1);
+  if (pathPrefixEnd > 0) {
+    const filePrefix = signIn.slice(0, pathPrefixEnd + 1);
+    for (const existing of grokSignInsAwaitingPerson) {
+      if (existing !== signIn && existing.startsWith(filePrefix)) {
+        grokSignInsAwaitingPerson.delete(existing);
+      }
+    }
+  }
+  grokSignInsAwaitingPerson.delete(signIn);
+  grokSignInsAwaitingPerson.add(signIn);
+  while (grokSignInsAwaitingPerson.size > MAX_GROK_SIGN_INS_AWAITING_PERSON) {
+    const oldest = grokSignInsAwaitingPerson.values().next().value;
+    if (oldest === undefined) break;
+    grokSignInsAwaitingPerson.delete(oldest);
+  }
+}
 
 /**
  * Whether a Grok start failed at `authenticate`, by refusal or by waiting past
@@ -302,7 +323,7 @@ export const makeGrokAcpRuntime = (
           .pipe(
             Effect.tapCause((cause) =>
               signIn !== GROK_ENVIRONMENT_SIGN_IN && isGrokSignInWait(cause)
-                ? Effect.sync(() => grokSignInsAwaitingPerson.add(signIn))
+                ? Effect.sync(() => rememberGrokSignInAwaitingPerson(signIn))
                 : Effect.void,
             ),
           ),

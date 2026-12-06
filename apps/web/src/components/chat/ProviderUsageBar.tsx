@@ -353,11 +353,11 @@ function useMinuteTick(): number {
 }
 
 /**
- * The animated dotted marker showing how much of the quota window has elapsed.
+ * The dotted marker showing how much of the quota window has elapsed.
  *
  * It shares the usage track so their endpoints remain directly comparable,
- * while the moving dot pattern stays visually distinct from the solid usage
- * fill. CSS disables the movement when reduced motion is requested.
+ * while the static dot pattern stays visually distinct from the solid usage
+ * fill without continuously repainting the GPU.
  */
 function UsageWindowElapsedOverlay({ elapsedPercent }: { elapsedPercent: number }) {
   return (

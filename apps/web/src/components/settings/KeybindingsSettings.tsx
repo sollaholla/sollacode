@@ -64,6 +64,7 @@ import {
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
+  tokenizeKeybindingShortcut,
   type KeybindingCommandOption,
   type KeybindingRow,
   type WhenVariableOption,
@@ -75,19 +76,27 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 function KeybindingPill({ value }: { value: string }) {
-  const parts = value.split("+");
+  const parts = tokenizeKeybindingShortcut(value);
+  const seenCounts = new Map<string, number>();
+  const keyedParts = parts.map((part) => {
+    const count = (seenCounts.get(part) ?? 0) + 1;
+    seenCounts.set(part, count);
+    return { part, id: `${part}#${count}` };
+  });
+  const isMac =
+    typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
   return (
     <KbdGroup className="bg-transparent p-0 shadow-none">
-      {parts.map((part) => (
-        <Kbd key={part} className="min-w-6 justify-center px-1.5">
+      {keyedParts.map(({ part, id }) => (
+        <Kbd key={id} className="min-w-6 justify-center px-1.5">
           {part === "mod"
-            ? navigator.platform.toLowerCase().includes("mac")
+            ? isMac
               ? "⌘"
               : "Ctrl"
             : part === "shift"
               ? "⇧"
               : part === "alt"
-                ? navigator.platform.toLowerCase().includes("mac")
+                ? isMac
                   ? "⌥"
                   : "Alt"
                 : part === "ctrl"

@@ -7,10 +7,12 @@ import {
   buildKeybindingCommandOptions,
   buildWhenVariableOptions,
   commandLabel,
+  conflictsWithWhen,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
   shortcutToKeybindingInput,
+  tokenizeKeybindingShortcut,
   unknownWhenVariables,
   whenAstToExpression,
 } from "./KeybindingsSettings.logic";
@@ -255,5 +257,20 @@ describe("KeybindingsSettings.logic", () => {
     const rows = buildKeybindingRows(compiled, "");
     const conflictingRows = rows.filter((row) => row.conflicts.length > 0);
     expect(conflictingRows).toEqual([]);
+  });
+
+  it("tokenizes literal + shortcuts without empty tokens", () => {
+    expect(tokenizeKeybindingShortcut("mod++")).toEqual(["mod", "+"]);
+    expect(tokenizeKeybindingShortcut("mod+shift++")).toEqual(["mod", "shift", "+"]);
+    expect(tokenizeKeybindingShortcut("+")).toEqual(["+"]);
+    expect(tokenizeKeybindingShortcut("mod+shift+k")).toEqual(["mod", "shift", "k"]);
+  });
+
+  it("evaluates boolean satisfiability across distinct non-empty when expressions", () => {
+    expect(conflictsWithWhen("!terminalFocus", "modelPickerOpen")).toBe(true);
+    expect(conflictsWithWhen("editorFocus && !terminalFocus", "previewFocus")).toBe(true);
+    expect(conflictsWithWhen("modelPickerOpen", "!modelPickerOpen")).toBe(false);
+    expect(conflictsWithWhen("editorFocus && !terminalFocus", "terminalFocus")).toBe(false);
+    expect(conflictsWithWhen("false", "terminalFocus")).toBe(false);
   });
 });

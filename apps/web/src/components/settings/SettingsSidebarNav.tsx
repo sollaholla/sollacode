@@ -386,114 +386,120 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   return (
     <>
-      <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pb-4">
-        <SidebarGroup className="px-2.5 pt-2.5 pb-1">
-          <label className="flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
-            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              {...searchNavigation.inputProps}
-              placeholder="Search settings"
-              aria-label="Search settings"
-              data-testid="settings-search-input"
-              className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-            />
-            {query.length > 0 ? (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
-                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <XIcon className="size-3" />
-              </button>
-            ) : (
-              <kbd
-                aria-hidden
-                className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-block"
-              >
-                /
-              </kbd>
-            )}
-          </label>
-        </SidebarGroup>
-        {query.trim().length > 0 ? (
-          <SidebarGroup
-            className="px-2.5 py-1.5"
-            data-testid="settings-search-results"
-            id={searchNavigation.listId}
-            role="listbox"
-            aria-label="Settings search results"
-          >
-            {results.length === 0 ? (
-              <p className="px-2 py-3 text-[12px] text-muted-foreground">
-                No settings match “{query.trim()}”.
-              </p>
-            ) : (
-              <SidebarMenu role="presentation" className="gap-0.5">
-                {results.map((result, index) => (
-                  <SidebarMenuItem key={`${result.tab}#${result.anchorId}`} role="presentation">
-                    <SidebarMenuButton
-                      id={searchNavigation.optionId(index)}
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={index === searchNavigation.activeIndex}
-                      isActive={index === searchNavigation.activeIndex}
-                      className="h-auto flex-col items-start gap-0.5 py-1.5"
-                      onClick={() => handleResultClick(result)}
-                    >
-                      <span className="truncate text-[13px] text-foreground">{result.title}</span>
-                      <span className="truncate text-[11px] text-muted-foreground">
-                        {result.tabLabel} · {result.section}
-                      </span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
-            )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pb-6">
+          <SidebarGroup className="px-2.5 pt-2.5 pb-1">
+            <label className="flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
+              <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                {...searchNavigation.inputProps}
+                placeholder="Search settings"
+                aria-label="Search settings"
+                data-testid="settings-search-input"
+                className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+              />
+              {query.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setQuery("")}
+                  className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden
+                  className="hidden rounded border border-border/80 bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-block"
+                >
+                  /
+                </kbd>
+              )}
+            </label>
           </SidebarGroup>
-        ) : null}
-        {visibleSettingsNavGroups({ messagesHost }).map((group) => (
-          <SidebarGroup
-            key={group.label}
-            className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
-          >
-            <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
-              {group.label}
-            </SidebarGroupLabel>
-            <SidebarMenu className="gap-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = isSettingsSectionActive(pathname, item.to);
-                return (
-                  <SidebarMenuItem key={item.to}>
-                    <SidebarMenuButton
-                      isActive={active}
-                      aria-current={active ? "page" : undefined}
-                      className={cn(
-                        "settings-nav-item h-8 scroll-mb-4 text-[13px]",
-                        active && "font-medium",
-                      )}
-                      onClick={() => handleSectionClick(item.to)}
-                    >
-                      <Icon
+          {query.trim().length > 0 ? (
+            <SidebarGroup
+              className="px-2.5 py-1.5"
+              data-testid="settings-search-results"
+              id={searchNavigation.listId}
+              role="listbox"
+              aria-label="Settings search results"
+            >
+              {results.length === 0 ? (
+                <p className="px-2 py-3 text-[12px] text-muted-foreground">
+                  No settings match “{query.trim()}”.
+                </p>
+              ) : (
+                <SidebarMenu role="presentation" className="gap-0.5">
+                  {results.map((result, index) => (
+                    <SidebarMenuItem key={`${result.tab}#${result.anchorId}`} role="presentation">
+                      <SidebarMenuButton
+                        id={searchNavigation.optionId(index)}
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={index === searchNavigation.activeIndex}
+                        isActive={index === searchNavigation.activeIndex}
+                        className="h-auto flex-col items-start gap-0.5 py-1.5"
+                        onClick={() => handleResultClick(result)}
+                      >
+                        <span className="truncate text-[13px] text-foreground">{result.title}</span>
+                        <span className="truncate text-[11px] text-muted-foreground">
+                          {result.tabLabel} · {result.section}
+                        </span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              )}
+            </SidebarGroup>
+          ) : null}
+          {visibleSettingsNavGroups({ messagesHost }).map((group) => (
+            <SidebarGroup
+              key={group.label}
+              className={cn(query.trim().length > 0 ? "hidden" : "px-2.5 py-1.5")}
+            >
+              <SidebarGroupLabel className="h-6 px-2 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-sidebar-muted-foreground">
+                {group.label}
+              </SidebarGroupLabel>
+              <SidebarMenu className="gap-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = isSettingsSectionActive(pathname, item.to);
+                  return (
+                    <SidebarMenuItem key={item.to}>
+                      <SidebarMenuButton
+                        isActive={active}
+                        aria-current={active ? "page" : undefined}
                         className={cn(
-                          "size-4 transition-colors",
-                          active && "!text-gold-600 dark:!text-gold-400 !opacity-100",
+                          "settings-nav-item h-8 scroll-mb-4 text-[13px]",
+                          active && "font-medium",
                         )}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroup>
-        ))}
-      </SidebarContent>
+                        onClick={() => handleSectionClick(item.to)}
+                      >
+                        <Icon
+                          className={cn(
+                            "size-4 transition-colors",
+                            active && "!text-gold-600 dark:!text-gold-400 !opacity-100",
+                          )}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            </SidebarGroup>
+          ))}
+        </SidebarContent>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-sidebar to-transparent"
+        />
+      </div>
       <SidebarFooter className="border-t border-sidebar-border/70 p-2.5">
         <div className="flex items-center gap-1">
           <SidebarMenu className="min-w-0 flex-1">

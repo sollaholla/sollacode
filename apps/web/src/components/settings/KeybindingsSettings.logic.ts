@@ -131,8 +131,81 @@ function keybindingRowId(command: KeybindingCommand, key: string, when: string):
   return `${command}\u0000${key}\u0000${when}`;
 }
 
-function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
-  return leftWhen.length === 0 || rightWhen.length === 0 || leftWhen === rightWhen;
+function evalWhenAst(
+  node: KeybindingWhenNode | undefined,
+  env: ReadonlyMap<string, boolean>,
+): boolean {
+  if (node === undefined) return true;
+  switch (node.type) {
+    case "identifier":
+      if (node.name === "true") return true;
+      if (node.name === "false") return false;
+      return env.get(node.name) ?? false;
+    case "not":
+      return !evalWhenAst(node.node, env);
+    case "and":
+      return evalWhenAst(node.left, env) && evalWhenAst(node.right, env);
+    case "or":
+      return evalWhenAst(node.left, env) || evalWhenAst(node.right, env);
+  }
+}
+
+const MAX_CONFLICT_SAT_VARIABLES = 12;
+
+/**
+ * Tokenizes a serialized shortcut string (e.g. `"mod++"` -> `["mod", "+"]`,
+ * `"mod+shift+k"` -> `["mod", "shift", "k"]`) without dropping a literal `+` key
+ * or producing empty tokens.
+ */
+export function tokenizeKeybindingShortcut(value: string): ReadonlyArray<string> {
+  const rawTokens = value.split("+").map((token) => token.trim());
+  const tokens = [...rawTokens];
+  let trailingEmptyCount = 0;
+  while (tokens.length > 0 && tokens[tokens.length - 1] === "") {
+    trailingEmptyCount += 1;
+    tokens.pop();
+  }
+  if (trailingEmptyCount > 0) {
+    tokens.push("+");
+  }
+  return tokens.filter((token) => token.length > 0);
+}
+
+/**
+ * Returns true if there exists a boolean valuation of `when` variables under
+ * which both `leftWhen` and `rightWhen` can be satisfied simultaneously.
+ */
+export function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
+  const leftTrimmed = leftWhen.trim();
+  const rightTrimmed = rightWhen.trim();
+  if (leftTrimmed.length === 0 || rightTrimmed.length === 0) return true;
+  if (leftTrimmed === rightTrimmed) return true;
+
+  const leftParsed = parseWhenExpressionDraft(leftTrimmed);
+  const rightParsed = parseWhenExpressionDraft(rightTrimmed);
+  if (!leftParsed.ok || !rightParsed.ok) return true;
+
+  const identifiers = new Set<string>();
+  collectWhenIdentifiersFromNode(leftParsed.value, identifiers);
+  collectWhenIdentifiersFromNode(rightParsed.value, identifiers);
+  identifiers.delete("true");
+  identifiers.delete("false");
+  const vars = [...identifiers];
+  if (vars.length > MAX_CONFLICT_SAT_VARIABLES) {
+    return true;
+  }
+
+  const totalAssignments = 1 << vars.length;
+  const env = new Map<string, boolean>();
+  for (let mask = 0; mask < totalAssignments; mask += 1) {
+    for (let bit = 0; bit < vars.length; bit += 1) {
+      env.set(vars[bit]!, ((mask >> bit) & 1) === 1);
+    }
+    if (evalWhenAst(leftParsed.value, env) && evalWhenAst(rightParsed.value, env)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function keybindingConflictLabels(
