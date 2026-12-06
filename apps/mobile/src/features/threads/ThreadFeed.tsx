@@ -1145,6 +1145,7 @@ function EditedMessageChipRow(props: {
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         accessibilityHint={expanded ? "Hides the edited message" : "Shows the edited message"}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
         className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
         style={
           !expanded && props.highlighted ? { borderColor: "#d9a93a", borderWidth: 1.5 } : undefined
@@ -1241,6 +1242,7 @@ function ShipItMessageChipRow(props: {
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         accessibilityLabel={`${props.parsedShipIt.label}. ${expanded ? "Collapse" : "Expand"} prompt.`}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
         onPress={() => setExpanded((current) => !current)}
         className="flex-row items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 active:opacity-75"
         style={
@@ -1432,6 +1434,7 @@ function AutomaticMessageChipRow(props: {
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         accessibilityHint={expanded ? "Hides the full message" : "Shows the full message"}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
         className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
         onPress={() => setExpanded((current) => !current)}
       >
@@ -1509,6 +1512,7 @@ function SollaToolUpdateChipRow(props: {
           accessibilityHint={
             expanded ? "Hides the tool update prompt" : "Shows the tool update prompt"
           }
+          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
           className="flex-row items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-100 px-3 py-1.5 active:opacity-70 dark:border-white/10 dark:bg-white/[0.06]"
           onPress={() => setExpanded((current) => !current)}
         >
@@ -1547,6 +1551,7 @@ function SenderThreadChip(props: {
   return (
     <Pressable
       accessibilityRole={reachable ? "link" : "text"}
+      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
       className="self-start rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-1"
       disabled={!reachable}
       onPress={() => props.onOpen(target)}
@@ -1600,6 +1605,7 @@ function FoldedThoughtRow(props: {
           accessibilityRole="button"
           accessibilityLabel="Hide thought"
           accessibilityState={{ expanded: true }}
+          hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
           onPress={props.onToggle}
           className="flex-row items-start gap-2 py-0.5 active:opacity-75"
         >

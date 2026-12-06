@@ -142,4 +142,109 @@ describe("mobile interactive accessibility contract", () => {
 
     expect(violations).toEqual([]);
   });
+
+  it("never marks a View accessible when it wraps interactive controls", () => {
+    const mobileRoot = NodePath.resolve(import.meta.dirname, "..");
+    const files = [
+      ...collectTsxFiles(NodePath.join(mobileRoot, "src")),
+      ...collectTsxFiles(NodePath.join(mobileRoot, "app")),
+    ];
+
+    const violations: string[] = [];
+    const tokenPattern = /<(\/?)(View|Pressable|TouchableOpacity|TextInput|Switch)\b/g;
+
+    for (const file of files) {
+      const source = NodeFS.readFileSync(file, "utf8");
+      const relative = NodePath.relative(mobileRoot, file);
+      const accessibleViewStack: Array<{ depth: number; line: number }> = [];
+      let viewDepth = 0;
+      let match: RegExpExecArray | null;
+      tokenPattern.lastIndex = 0;
+
+      while ((match = tokenPattern.exec(source)) !== null) {
+        const isClosing = match[1] === "/";
+        const tag = match[2]!;
+        if (isClosing) {
+          if (tag === "View") {
+            if (accessibleViewStack.at(-1)?.depth === viewDepth) {
+              accessibleViewStack.pop();
+            }
+            viewDepth = Math.max(0, viewDepth - 1);
+          }
+          continue;
+        }
+
+        const end = findOpeningTagEnd(source, match.index + 1);
+        if (end < 0) continue;
+        const openingTag = source.slice(match.index, end + 1);
+        const selfClosing = openingTag.endsWith("/>");
+        const line = source.slice(0, match.index).split("\n").length;
+
+        if (tag === "View") {
+          if (!selfClosing) {
+            viewDepth += 1;
+            const isAccessibleView =
+              /\baccessible(?:\s*=\s*\{true\})?(?=[\s/>])/.test(openingTag) &&
+              !/\baccessible\s*=\s*\{false\}/.test(openingTag);
+            if (isAccessibleView) {
+              accessibleViewStack.push({ depth: viewDepth, line });
+            }
+          }
+          continue;
+        }
+
+        if (accessibleViewStack.length > 0) {
+          const parent = accessibleViewStack.at(-1)!;
+          violations.push(
+            `${relative}:${line} places <${tag}> inside accessible <View> opened at line ${parent.line}`,
+          );
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("gives compact Pressable and TouchableOpacity controls a >=44pt touch target or hitSlop", () => {
+    const mobileRoot = NodePath.resolve(import.meta.dirname, "..");
+    const files = [
+      ...collectTsxFiles(NodePath.join(mobileRoot, "src")),
+      ...collectTsxFiles(NodePath.join(mobileRoot, "app")),
+    ];
+
+    const violations: string[] = [];
+    const tagPattern = /<(Pressable|TouchableOpacity)\b/g;
+    const compactSizePattern =
+      /(?:^|[\s"'`])(?:py-0\.5|py-1|py-1\.5|h-6|h-7|h-8|size-6|size-7|size-8)(?=[\s"'`]|$)/;
+    const adequateHeightPattern =
+      /(?:^|[\s"'`])(?:min-h-11|min-h-12|min-h-\[44px\]|h-11|h-12|size-11|size-12)(?=[\s"'`]|$)/;
+
+    for (const file of files) {
+      const source = NodeFS.readFileSync(file, "utf8");
+      const relative = NodePath.relative(mobileRoot, file);
+      let match: RegExpExecArray | null;
+      tagPattern.lastIndex = 0;
+
+      while ((match = tagPattern.exec(source)) !== null) {
+        const end = findOpeningTagEnd(source, match.index + 1);
+        if (end < 0) continue;
+        const openingTag = source.slice(match.index, end + 1);
+        if (
+          /\baccessible=\{false\}/.test(openingTag) ||
+          /\baccessibilityElementsHidden\b/.test(openingTag)
+        ) {
+          continue;
+        }
+        if (!compactSizePattern.test(openingTag)) continue;
+        if (adequateHeightPattern.test(openingTag)) continue;
+        if (/\bhitSlop\s*=/.test(openingTag)) continue;
+        if (/\bminHeight\s*:\s*(?:4[4-9]|[5-9]\d)/.test(openingTag)) continue;
+
+        const line = source.slice(0, match.index).split("\n").length;
+        violations.push(`${relative}:${line} compact <${match[1]}> lacks min-h-11 or hitSlop`);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

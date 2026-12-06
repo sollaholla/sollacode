@@ -1309,6 +1309,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                         ? `Open controlled tab ${formatPreviewTabLabel(props.takenOverPreviewTabs[0]!)}`
                         : `Open one of ${props.takenOverPreviewTabs.length} controlled tabs`
                     }
+                    hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
                     onPress={() =>
                       props.onFocusTakenOverPreviewTab?.(props.takenOverPreviewTabs![0]!)
                     }
@@ -1336,6 +1337,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                       props.takenOverPreviewTabs.length,
                     )}
                     accessibilityState={{ disabled: props.isHandingBackPreviewTabs === true }}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                     disabled={props.isHandingBackPreviewTabs === true}
                     onPress={() => {
                       void Haptics.selectionAsync();

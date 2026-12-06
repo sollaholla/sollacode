@@ -187,6 +187,7 @@ function ArtifactRequestModal(props: ArtifactRequestModalProps) {
                         key={preset.id}
                         accessibilityRole="button"
                         accessibilityState={{ selected, disabled: submitting }}
+                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                         disabled={submitting}
                         onPress={() => selectPreset(preset)}
                         className={`rounded-lg border px-2.5 py-1.5 disabled:opacity-50 ${

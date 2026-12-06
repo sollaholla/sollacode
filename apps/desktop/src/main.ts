@@ -92,7 +92,10 @@ if (disabledCaptureFeatureList) {
 const remoteDebuggingPort = process.env.SOLLA_REMOTE_DEBUG_PORT?.trim();
 if (remoteDebuggingPort && /^\d{2,5}$/.test(remoteDebuggingPort)) {
   Electron.app.commandLine.appendSwitch("remote-debugging-port", remoteDebuggingPort);
-  Electron.app.commandLine.appendSwitch("remote-allow-origins", "*");
+  Electron.app.commandLine.appendSwitch(
+    "remote-allow-origins",
+    "http://127.0.0.1:*,http://localhost:*",
+  );
 }
 
 // Native crashes leave nothing behind on their own. The main process died

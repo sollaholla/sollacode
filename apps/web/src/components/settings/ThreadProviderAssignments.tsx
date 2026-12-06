@@ -731,7 +731,7 @@ export function ThreadProviderAssignments() {
                       ariaLabel="Reveal account identity"
                       revealTooltip="Reveal account identity"
                       hideTooltip="Hide account identity"
-                      className="mt-0.5 max-w-full truncate"
+                      className="mt-0.5 max-w-full"
                     />
                   </TableCell>
                   <TableCell>

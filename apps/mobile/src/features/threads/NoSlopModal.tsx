@@ -161,6 +161,7 @@ export function NoSlopModal(props: NoSlopModalProps) {
                       key={suggestion}
                       accessibilityRole="button"
                       accessibilityState={{ selected }}
+                      hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                       onPress={() =>
                         setRole((current) => toggleNoSlopRoleField(current, suggestion))
                       }
@@ -266,7 +267,7 @@ export function NoSlopModal(props: NoSlopModalProps) {
                 accessibilityRole="button"
                 accessibilityState={{ expanded: showPreview }}
                 onPress={() => setShowPreview((current) => !current)}
-                className="py-1"
+                className="min-h-11 justify-center py-2"
               >
                 <Text className="text-xs font-t3-medium text-foreground-muted">
                   {showPreview ? "▾ Hide prompt preview" : "▸ Preview prompt"}

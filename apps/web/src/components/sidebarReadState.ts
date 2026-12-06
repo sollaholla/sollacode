@@ -139,7 +139,10 @@ export function collectCompletedCheckmarkTargets(input: {
   readonly startupResumePendingByThreadKey: Readonly<Record<string, string>>;
   readonly sidebarV2Enabled: boolean;
   readonly includeAgents: boolean;
-  readonly serverConfigs?: ReadonlyMap<string, ServerConfig>;
+  readonly serverConfigs?: ReadonlyMap<
+    string,
+    { readonly environment: { readonly capabilities: ServerConfig["environment"]["capabilities"] } }
+  >;
   readonly autoSettleAfterDays?: number | null;
   /** Optional exact set of snoozed/settled keys already partitioned by SidebarV2. */
   readonly hiddenSidebarV2Keys?: ReadonlySet<string>;

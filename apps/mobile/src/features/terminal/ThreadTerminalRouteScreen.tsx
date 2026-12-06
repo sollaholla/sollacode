@@ -1225,6 +1225,7 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
                         key={session.terminalId}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: isActive }}
+                        hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
                         onPress={() => handleSelectTerminal(session.terminalId)}
                         className={`flex-row items-center rounded-full border px-3 py-1 ${
                           isActive ? "border-foreground bg-foreground/10" : "border-border"

@@ -222,7 +222,7 @@ function AgentEnvironmentSection(props: {
         accessibilityLabel={`${props.label} agents`}
         accessibilityRole="button"
         accessibilityState={{ expanded: !folded }}
-        className="min-w-0 flex-row items-center gap-1.5 px-1 py-1"
+        className="min-h-11 min-w-0 flex-row items-center gap-1.5 px-1"
         onPress={toggleFolded}
       >
         <Text

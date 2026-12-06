@@ -146,6 +146,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           revealed ? (
             <Pressable
               accessibilityRole="button"
+              hitSlop={{ top: 11, bottom: 11, left: 6, right: 6 }}
               onPress={() => {
                 setRevealed(false);
                 setConfirmingReveal(false);
@@ -159,6 +160,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           ) : (
             <Pressable
               accessibilityRole="button"
+              hitSlop={{ top: 11, bottom: 11, left: 6, right: 6 }}
               onPress={triggerRevealPrompt}
               className="rounded-full border border-neutral-300 px-2.5 py-1 dark:border-white/12"
             >
@@ -179,7 +181,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           .map((field) => (
             <Text
               key={field.key}
-              className="font-sans text-xs text-neutral-500 dark:text-neutral-400"
+              className="font-sans text-xs text-neutral-600 dark:text-neutral-300"
             >
               {`Nickname: ${field.value}`}
             </Text>
@@ -224,15 +226,15 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
               accessibilityRole="button"
               disabled={revealed}
               onPress={triggerRevealPrompt}
-              className="flex-row items-start justify-between gap-3 py-1"
+              className="min-h-11 flex-row items-center justify-between gap-3 py-2"
             >
-              <Text className="font-t3-bold text-xs text-neutral-500 dark:text-neutral-400">
+              <Text className="font-t3-bold text-xs text-neutral-600 dark:text-neutral-300">
                 {field.label}
               </Text>
               {revealed ? (
                 <View className="flex-1 items-end">
                   {field.previousValue ? (
-                    <Text className="font-sans text-xs text-neutral-400 line-through">
+                    <Text className="font-sans text-xs text-neutral-600 line-through dark:text-neutral-400">
                       {field.previousValue}
                     </Text>
                   ) : null}
@@ -242,7 +244,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
                 </View>
               ) : (
                 <View className="rounded-md bg-neutral-200/90 px-2.5 py-0.5 dark:bg-neutral-800">
-                  <Text className="font-sans text-xs tracking-widest text-neutral-500 dark:text-neutral-400">
+                  <Text className="font-sans text-xs tracking-widest text-neutral-700 dark:text-neutral-300">
                     ••••••••
                   </Text>
                 </View>
@@ -250,7 +252,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
             </Pressable>
           ))}
           {!revealed ? (
-            <Text className="pt-1 font-sans text-2xs text-neutral-400 dark:text-neutral-500">
+            <Text className="pt-1 font-sans text-2xs text-neutral-600 dark:text-neutral-400">
               Personal info is hidden. Tap any field to reveal.
             </Text>
           ) : null}

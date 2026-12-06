@@ -51,7 +51,7 @@ type SidebarResizableOptions = {
   shouldAcceptWidth?: (context: {
     currentWidth: number;
     nextWidth: number;
-    rail: HTMLButtonElement;
+    rail: HTMLElement;
     side: "left" | "right";
     sidebarRoot: HTMLElement;
     wrapper: HTMLElement;
@@ -66,7 +66,7 @@ type SidebarResolvedResizableOptions = {
   shouldAcceptWidth?: (context: {
     currentWidth: number;
     nextWidth: number;
-    rail: HTMLButtonElement;
+    rail: HTMLElement;
     side: "left" | "right";
     sidebarRoot: HTMLElement;
     wrapper: HTMLElement;
@@ -447,16 +447,16 @@ function SidebarRail({
   onPointerMove,
   onPointerUp,
   ...props
-}: React.ComponentProps<"button">) {
+}: React.HTMLAttributes<HTMLElement>) {
   const { open, toggleSidebar } = useSidebar();
   const sidebarInstance = React.use(SidebarInstanceContext);
-  const railRef = React.useRef<HTMLButtonElement | null>(null);
+  const railRef = React.useRef<HTMLElement | null>(null);
   const suppressClickRef = React.useRef(false);
   const resizeStateRef = React.useRef<{
     moved: boolean;
     pointerId: number;
     pendingWidth: number;
-    rail: HTMLButtonElement;
+    rail: HTMLElement;
     rafId: number | null;
     sidebarRoot: HTMLElement;
     side: "left" | "right";
@@ -477,7 +477,7 @@ function SidebarRail({
     : "Toggle Sidebar";
 
   const applyWidth = React.useCallback(
-    (nextRawWidth: number, rail: HTMLButtonElement, options?: { readonly persist?: boolean }) => {
+    (nextRawWidth: number, rail: HTMLElement, options?: { readonly persist?: boolean }) => {
       if (!resolvedResizable) return;
       const wrapper = rail.closest<HTMLElement>("[data-slot='sidebar-wrapper']");
       const sidebarRoot = rail.closest<HTMLElement>("[data-slot='sidebar']");
@@ -537,7 +537,7 @@ function SidebarRail({
   );
 
   const handlePointerDown = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       onPointerDown?.(event);
       if (event.defaultPrevented) return;
       if (!resolvedResizable || !open || event.button !== 0) return;
@@ -590,7 +590,7 @@ function SidebarRail({
   );
 
   const handlePointerMove = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       onPointerMove?.(event);
       if (event.defaultPrevented) return;
       const resizeState = resizeStateRef.current;
@@ -639,7 +639,7 @@ function SidebarRail({
   );
 
   const endResizeInteraction = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       const resizeState = resizeStateRef.current;
       if (!resizeState || resizeState.pointerId !== event.pointerId) return;
 
@@ -651,7 +651,7 @@ function SidebarRail({
   );
 
   const handlePointerUp = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       onPointerUp?.(event);
       if (event.defaultPrevented) return;
       endResizeInteraction(event);
@@ -660,7 +660,7 @@ function SidebarRail({
   );
 
   const handlePointerCancel = React.useCallback(
-    (event: React.PointerEvent<HTMLButtonElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       onPointerCancel?.(event);
       if (event.defaultPrevented) return;
       endResizeInteraction(event);
@@ -669,7 +669,7 @@ function SidebarRail({
   );
 
   const handleClick = React.useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
+    (event: React.MouseEvent<HTMLElement>) => {
       onClick?.(event);
       if (event.defaultPrevented) return;
       if (suppressClickRef.current) {
@@ -687,7 +687,7 @@ function SidebarRail({
   );
 
   const handleKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    (event: React.KeyboardEvent<HTMLElement>) => {
       onKeyDown?.(event);
       if (event.defaultPrevented || !canResize || !resolvedResizable) return;
       const sidebarRoot = event.currentTarget.closest<HTMLElement>("[data-slot='sidebar']");
@@ -762,46 +762,65 @@ function SidebarRail({
     };
   }, []);
 
+  const sharedClassName = cn(
+    /* disable pointer events only when offcanvas sidebar is collapsed, that's when the rail sits over the native scrollbar on windows and linux. icon mode stays fully clickable. */
+    // Position the 24px rail in the outer corridor (left: 100% - 4px on
+    // left sidebars) so it stays >=24px wide without overlapping
+    // right-aligned sidebar buttons or left-aligned main controls.
+    "absolute inset-y-0 z-20 hidden w-6 transition-[left,right] ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
+    "group-data-[side=left]:left-[calc(100%-4px)] group-data-[side=left]:after:left-[3px]",
+    "group-data-[side=right]:right-[calc(100%-4px)] group-data-[side=right]:after:right-[3px]",
+    "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
+    "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
+    className,
+  );
+  const setRailRef = React.useCallback((node: HTMLElement | null) => {
+    railRef.current = node;
+  }, []);
+
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <button
-            aria-label={railLabel}
-            aria-orientation={canResize ? "vertical" : undefined}
-            aria-valuemax={
-              canResize && resolvedResizable ? Math.round(resolvedResizable.maxWidth) : undefined
-            }
-            aria-valuemin={
-              canResize && resolvedResizable ? Math.round(resolvedResizable.minWidth) : undefined
-            }
-            aria-valuenow={canResize ? ariaWidth : undefined}
-            role={canResize ? "separator" : undefined}
-            className={cn(
-              /* disable pointer events only when offcanvas sidebar is collapsed, that's when the rail sits over the native scrollbar on windows and linux. icon mode stays fully clickable. */
-              // Position the 24px rail in the outer corridor (left: 100% - 4px on
-              // left sidebars) so it stays >=24px wide without overlapping
-              // right-aligned sidebar buttons or left-aligned main controls.
-              "absolute inset-y-0 z-20 hidden w-6 transition-[left,right] ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
-              "group-data-[side=left]:left-[calc(100%-4px)] group-data-[side=left]:after:left-[3px]",
-              "group-data-[side=right]:right-[calc(100%-4px)] group-data-[side=right]:after:right-[3px]",
-              "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
-              "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
-              className,
-            )}
-            data-sidebar="rail"
-            data-slot="sidebar-rail"
-            onClick={handleClick}
-            onKeyDown={handleKeyDown}
-            onPointerCancel={handlePointerCancel}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            ref={railRef}
-            tabIndex={canResize ? 0 : -1}
-            type="button"
-            {...props}
-          />
+          canResize ? (
+            <div
+              aria-label={railLabel}
+              aria-orientation="vertical"
+              aria-valuemax={resolvedResizable ? Math.round(resolvedResizable.maxWidth) : undefined}
+              aria-valuemin={resolvedResizable ? Math.round(resolvedResizable.minWidth) : undefined}
+              aria-valuenow={ariaWidth}
+              role="separator"
+              className={sharedClassName}
+              data-sidebar="rail"
+              data-slot="sidebar-rail"
+              onClick={handleClick}
+              onKeyDown={handleKeyDown}
+              onPointerCancel={handlePointerCancel}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              ref={setRailRef}
+              tabIndex={0}
+              {...props}
+            />
+          ) : (
+            <button
+              aria-label={railLabel}
+              className={sharedClassName}
+              data-sidebar="rail"
+              data-slot="sidebar-rail"
+              onClick={handleClick}
+              onKeyDown={handleKeyDown}
+              onPointerCancel={handlePointerCancel}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              ref={setRailRef}
+              tabIndex={-1}
+              type="button"
+              {...props}
+            />
+          )
         }
       />
       <TooltipPopup side="right">{railTitle}</TooltipPopup>

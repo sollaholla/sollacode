@@ -151,6 +151,7 @@ export function SettingsProjectsRouteScreen() {
                   key={option.key}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   onPress={() => setSortKey(option.key)}
                   className={cn(
                     "rounded-full border px-3.5 py-1.5 active:opacity-70",

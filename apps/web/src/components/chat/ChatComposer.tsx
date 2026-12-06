@@ -4473,7 +4473,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 showMobilePendingAnswerActions && "hidden sm:flex",
               )}
             >
-              <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 max-md:gap-3 pointer-coarse:gap-3 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:-mx-1.5 max-md:-my-2 max-md:min-h-11 max-md:gap-3 max-md:px-1.5 max-md:py-2 pointer-coarse:-mx-1.5 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-3 pointer-coarse:px-1.5 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {!canOpenProviderModelPicker ? (
                   <Button
                     type="button"

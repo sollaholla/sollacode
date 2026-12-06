@@ -1001,6 +1001,7 @@ function MobileSingleFileDiff(props: {
                 {shownLines.length > INITIAL_MOBILE_DIFF_LINES ? (
                   <Pressable
                     accessibilityRole="button"
+                    hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
                     onPress={() =>
                       setWindowState({
                         patch: file.patch,
@@ -1017,6 +1018,7 @@ function MobileSingleFileDiff(props: {
                 {remaining > 0 ? (
                   <Pressable
                     accessibilityRole="button"
+                    hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
                     onPress={() =>
                       setWindowState((current) => {
                         const base =

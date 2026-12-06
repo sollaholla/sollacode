@@ -499,6 +499,22 @@ function strokeBounds(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+function createSvgIcon(pathData: string, size: number, strokeWidth: number): SVGSVGElement {
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 20 20");
+  icon.setAttribute("width", String(size));
+  icon.setAttribute("height", String(size));
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", pathData);
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", String(strokeWidth));
+  path.setAttribute("stroke-linecap", "round");
+  icon.appendChild(path);
+  return icon;
+}
+
 function startAnnotation(): void {
   activeSession?.teardown(false);
   let finished = false;
@@ -558,8 +574,7 @@ function startAnnotation(): void {
   adjust.setAttribute("aria-expanded", "false");
   adjust.className +=
     " h-8 w-8 shrink-0 bg-muted p-0 text-muted-foreground hover:bg-accent hover:text-accent-foreground";
-  adjust.innerHTML =
-    '<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M9 13v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  adjust.replaceChildren(createSvgIcon("M4 5h12M4 10h12M4 15h12M7 3v4M13 8v4M9 13v4", 15, 1.6));
   composerRow.appendChild(adjust);
 
   const comment = document.createElement("textarea");
@@ -794,7 +809,7 @@ function startAnnotation(): void {
       resolveVariable: (name) => rootStyle.getPropertyValue(name),
     });
 
-    colorVarDatalist.innerHTML = "";
+    colorVarDatalist.replaceChildren();
     for (const token of discoveredVars.colors) {
       const option = document.createElement("option");
       option.value = `var(${token.name})`;
@@ -802,7 +817,7 @@ function startAnnotation(): void {
       colorVarDatalist.appendChild(option);
     }
 
-    lengthVarDatalist.innerHTML = "";
+    lengthVarDatalist.replaceChildren();
     for (const token of discoveredVars.lengths) {
       const option = document.createElement("option");
       option.value = `var(${token.name})`;
@@ -810,7 +825,7 @@ function startAnnotation(): void {
       lengthVarDatalist.appendChild(option);
     }
 
-    colorTokenBar.innerHTML = "";
+    colorTokenBar.replaceChildren();
     const swatchTokens = discoveredVars.colors.slice(0, 16);
     if (swatchTokens.length > 0) {
       colorTokenBar.className = "flex flex-wrap gap-1 pt-1";
@@ -903,7 +918,7 @@ function startAnnotation(): void {
       documentFonts: typeof document.fonts !== "undefined" ? document.fonts : null,
       computedFontFamily,
     });
-    fontFamily.innerHTML = "";
+    fontFamily.replaceChildren();
     for (const value of families) {
       const option = document.createElement("option");
       option.value = value;
@@ -1049,9 +1064,13 @@ function startAnnotation(): void {
     "display:grid;grid-template-columns:82px minmax(0,1fr);gap:8px;align-items:center";
   const dimensionLabel = document.createElement("div");
   dimensionLabel.className = "grid gap-2 font-sans text-xs font-medium text-muted-foreground";
-  dimensionLabel.innerHTML = "<span>Width</span><span>Height</span>";
+  const widthHeading = document.createElement("span");
+  widthHeading.textContent = "Width";
+  const heightHeading = document.createElement("span");
+  heightHeading.textContent = "Height";
+  dimensionLabel.append(widthHeading, heightHeading);
   const dimensionControls = document.createElement("div");
-  dimensionControls.style.cssText = "position:relative;display:grid;gap:3px;padding-left:22px";
+  dimensionControls.style.cssText = "position:relative;display:grid;gap:3px;padding-left:28px";
   const widthInput = createUnitInput("px", "auto / 100%");
   const heightInput = createUnitInput("px", "auto / 12rem");
   widthInput.setAttribute("list", lengthVarDatalistId);
@@ -1061,7 +1080,7 @@ function startAnnotation(): void {
   const aspectLock = createButton("", "Lock aspect ratio");
   aspectLock.setAttribute("aria-pressed", "true");
   aspectLock.style.cssText +=
-    ";position:absolute;left:0;top:50%;transform:translateY(-50%);width:18px;height:38px;padding:0";
+    ";position:absolute;left:0;top:50%;transform:translateY(-50%);width:24px;height:38px;padding:0";
   aspectLock.className += " bg-primary/10 text-primary";
   dimensionControls.append(widthInput, heightInput, aspectLock);
   dimensions.append(dimensionLabel, dimensionControls);
@@ -1070,9 +1089,15 @@ function startAnnotation(): void {
   let aspectLocked = true;
   let aspectRatio = 1;
   const refreshAspectButton = (): void => {
-    aspectLock.innerHTML = aspectLocked
-      ? '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M8 6.5 9.5 5A3.5 3.5 0 0 1 14.5 10l-1.5 1.5M12 13.5 10.5 15A3.5 3.5 0 0 1 5.5 10L7 8.5M7.5 12.5l5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
-      : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="m6 6 8 8M8 6.5 9.5 5A3.5 3.5 0 0 1 14 9M12 13.5 10.5 15A3.5 3.5 0 0 1 6 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
+    aspectLock.replaceChildren(
+      createSvgIcon(
+        aspectLocked
+          ? "M8 6.5 9.5 5A3.5 3.5 0 0 1 14.5 10l-1.5 1.5M12 13.5 10.5 15A3.5 3.5 0 0 1 5.5 10L7 8.5M7.5 12.5l5-5"
+          : "m6 6 8 8M8 6.5 9.5 5A3.5 3.5 0 0 1 14 9M12 13.5 10.5 15A3.5 3.5 0 0 1 6 11",
+        14,
+        1.7,
+      ),
+    );
     aspectLock.setAttribute("aria-pressed", String(aspectLocked));
     aspectLock.classList.toggle("bg-primary/10", aspectLocked);
     aspectLock.classList.toggle("text-primary", aspectLocked);
@@ -1141,7 +1166,7 @@ function startAnnotation(): void {
     const rect = first.element.getBoundingClientRect();
 
     const classNames = extractElementClassNames(first.element.classList);
-    classesList.innerHTML = "";
+    classesList.replaceChildren();
     if (classNames.length > 0) {
       classesSection.style.display = "grid";
       const visibleClasses = classNames.slice(0, 10);

@@ -187,7 +187,7 @@ export const ThreadTerminalPanel = memo(function ThreadTerminalPanel(
           <Text className="font-t3-bold text-sm text-neutral-100" numberOfLines={1}>
             Terminal
           </Text>
-          <Text className="text-2xs text-neutral-500" numberOfLines={1}>
+          <Text className="text-2xs text-neutral-400" numberOfLines={1}>
             {nativeTerminalAvailable ? "Native Ghostty surface" : "Text fallback active"}
           </Text>
         </View>

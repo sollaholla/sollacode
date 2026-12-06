@@ -39,7 +39,7 @@ function ToggleRow(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ checked: props.checked }}
       disabled={props.disabled}
-      className="flex-row items-center gap-2 py-1"
+      className="min-h-11 flex-row items-center gap-2 py-2"
       onPress={props.onToggle}
     >
       <View

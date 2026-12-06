@@ -59,7 +59,6 @@
 /* Stepped discrete rotation keeps GPU compositor wakeups low while still feeling organic. */
 .galactic-orb[data-orb-animated] .galactic-orb__corona {
   animation: galactic-orb-corona 48s steps(96, end) infinite;
-  will-change: transform;
 }
 
 .galactic-orb__glyph {
@@ -82,6 +81,5 @@
 @media (prefers-reduced-motion: reduce) {
   .galactic-orb[data-orb-animated] .galactic-orb__corona {
     animation: none;
-    will-change: auto;
   }
 }

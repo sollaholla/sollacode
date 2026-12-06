@@ -2,10 +2,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  Sidebar,
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuSubButton,
   SidebarProvider,
+  SidebarRail,
   SidebarTrigger,
 } from "./sidebar";
 import { resolveSidebarState } from "./sidebarState";
@@ -135,5 +137,27 @@ describe("sidebar interactive cursors", () => {
     expect(iconHtml).toContain("max-md:size-11");
     expect(iconHtml).toContain("pointer-coarse:after:min-h-11");
     expect(iconHtml).toContain("pointer-coarse:after:min-w-11");
+  });
+
+  it("renders a focusable div[role=separator] for resizable sidebar rails instead of button[role=separator]", () => {
+    const resizableHtml = renderToStaticMarkup(
+      <SidebarProvider defaultOpen>
+        <Sidebar resizable={{ minWidth: 240, maxWidth: 480 }}>
+          <SidebarRail />
+        </Sidebar>
+      </SidebarProvider>,
+    );
+    expect(resizableHtml).toMatch(/<div[^>]*role="separator"[^>]*tabindex="0"/i);
+    expect(resizableHtml).not.toMatch(/<button[^>]*role="separator"/i);
+
+    const staticHtml = renderToStaticMarkup(
+      <SidebarProvider defaultOpen={false}>
+        <Sidebar resizable={{ minWidth: 240, maxWidth: 480 }}>
+          <SidebarRail />
+        </Sidebar>
+      </SidebarProvider>,
+    );
+    expect(staticHtml).toMatch(/<button[^>]*data-slot="sidebar-rail"/i);
+    expect(staticHtml).not.toContain('role="separator"');
   });
 });

@@ -62,16 +62,12 @@ export function RedactedSensitiveText(props: {
           : "Double tap to reveal sensitive information"
       }
       accessibilityState={{ expanded: revealed }}
-      hitSlop={8}
+      hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}
       onPress={handlePress}
       className="self-start active:opacity-70"
     >
       <Text
-        className={cn(
-          "font-mono text-xs text-foreground-muted",
-          !revealed && "opacity-75",
-          props.className,
-        )}
+        className={cn("font-mono text-xs text-foreground-muted", props.className)}
         numberOfLines={props.numberOfLines ?? 1}
         selectable={revealed}
       >

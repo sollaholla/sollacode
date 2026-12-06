@@ -113,7 +113,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useEnvironment, useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useListedProjects, useProjects, useThreadShells } from "../state/entities";
-import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
+import { environmentSidebarServerMetaAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
 import { threadEnvironment } from "../state/threads";
 import { projectEnvironment } from "../state/projects";
@@ -1185,7 +1185,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
     return (
       <li
         data-thread-item
-        className="relative list-none overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_34px]"
+        className="relative list-none overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_36px] max-md:[contain-intrinsic-size:auto_44px] pointer-coarse:[contain-intrinsic-size:auto_44px]"
       >
         {swipeAffordance}
         <Tooltip>
@@ -1256,7 +1256,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 <PauseIcon className="size-3.5" role="img" aria-label="Paused for provider usage" />
               </span>
             ) : null}
-            <span className="group/v2-status-slot relative z-10 ml-auto flex min-h-6 min-w-8 shrink-0 items-center justify-end">
+            <span className="group/v2-status-slot relative z-10 ml-auto flex min-h-6 min-w-8 shrink-0 items-center justify-end max-md:self-stretch pointer-coarse:self-stretch">
               <span className="pointer-events-none inline-flex justify-end tabular-nums text-muted-foreground transition-opacity group-focus-within/v2-status-slot:opacity-0 group-hover/v2-row:opacity-0">
                 {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                   // Snoozed rows show when they come BACK, not when they were
@@ -1295,7 +1295,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                       type="button"
                       aria-label="Wake thread now"
                       onClick={handleUnsnoozeClick}
-                      className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                      className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                     >
                       <AlarmClockOffIcon className="size-3" />
                     </button>
@@ -1305,7 +1305,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Un-settle thread"
                     onClick={handleUnsettleClick}
-                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 -mr-1 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <Undo2Icon className="mb-px size-3.5" />
                   </button>
@@ -1314,7 +1314,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Settle thread"
                     onClick={handleSettleClick}
-                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <CheckIcon className="size-3" />
                   </button>
@@ -1595,7 +1595,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                           type="button"
                           aria-label="Settle thread"
                           onClick={handleSettleClick}
-                          className="pointer-events-auto relative -mr-1 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="pointer-events-auto relative -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <CheckIcon className="size-3.5" />
                           Settle
@@ -1809,7 +1809,7 @@ export default function SidebarV2() {
     [sidebarProjectSortOrder, threads, unsortedProjectGroups],
   );
   const serverProviders = useAtomValue(primaryServerProvidersAtom);
-  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const serverConfigs = useAtomValue(environmentSidebarServerMetaAtom);
   const {
     providerEntryByEnvironmentId,
     fallbackProviderEntryByInstanceId,

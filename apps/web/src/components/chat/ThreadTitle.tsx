@@ -20,10 +20,10 @@ export function isThreadTitleTruncated(
  */
 export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: string }) {
   const { title } = props;
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const titleTextRef = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const handleOpenChange = useCallback((next: boolean) => {
-    if (next && !isThreadTitleTruncated(triggerRef.current)) return;
+    if (next && !isThreadTitleTruncated(titleTextRef.current)) return;
     setOpen(next);
   }, []);
 
@@ -35,12 +35,13 @@ export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: st
     >
       <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger
-          ref={triggerRef}
           openOnHover
           delay={500}
-          className="relative block min-h-6 w-full min-w-0 cursor-pointer truncate rounded-sm text-left max-sm:min-h-9 max-sm:leading-9 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative block min-h-6 w-full min-w-0 cursor-pointer overflow-visible rounded-sm text-left max-sm:min-h-9 max-sm:leading-9 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {title}
+          <span ref={titleTextRef} className="block min-w-0 truncate">
+            {title}
+          </span>
         </PopoverTrigger>
         <PopoverPopup
           tooltipStyle
