@@ -109,6 +109,8 @@ describe("MobileTopBar", () => {
     expect(onSection).toContain('aria-label="Back to Settings"');
     expect(onSection).toContain("General");
     expect(onSection).toContain('aria-label="Close settings"');
+    expect(onSection).toContain("-mr-2.5");
+    expect(onSection).toContain("empty:-ml-2");
     expect(onSection).not.toContain('aria-label="Open navigation"');
 
     // Nested detail routes step back to their parent section instead of Settings home.

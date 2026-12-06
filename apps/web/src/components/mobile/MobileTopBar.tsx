@@ -53,6 +53,7 @@ export const MobileTopBar = memo(function MobileTopBar({
     location.pathname === "/settings" || location.pathname.startsWith("/settings/");
   const usesSettingsHome = useSettingsMobileTabs() && onSettings;
   const onSettingsHome = location.pathname === "/settings" || location.pathname === "/settings/";
+  const showCloseSettings = onSettings && !onSettingsHome;
   const activeSettingsSection = onSettings
     ? SETTINGS_NAV_ITEMS.find((item) => isSettingsSectionActive(location.pathname, item.to))
     : undefined;
@@ -131,10 +132,13 @@ export const MobileTopBar = memo(function MobileTopBar({
           screen parks here (see mobileTopBarSlot) -- an agent's avatar lands
           to the right of the chip, never under it. */}
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        {onSettings && !onSettingsHome ? (
+        {showCloseSettings ? (
           <button
             aria-label="Close settings"
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover"
+            className={cn(
+              "inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover",
+              !environmentId && "-mr-2.5",
+            )}
             onClick={closeSettings}
             type="button"
           >
@@ -146,11 +150,14 @@ export const MobileTopBar = memo(function MobileTopBar({
             steer the avatar, and display:none measures as a 0x0 rect in the
             top-left corner, which made the drag impossible to complete. While
             empty it is a zero-width box; the negative margin cancels the group
-            gap so the chip stays flush right. */}
+            gap so the trailing control stays flush right. */}
         <div
           ref={setTrailingSlot}
           data-mobile-top-bar-trailing=""
-          className={cn("flex shrink-0 items-center gap-2", environmentId && "empty:-ml-2")}
+          className={cn(
+            "flex shrink-0 items-center gap-2",
+            (Boolean(environmentId) || showCloseSettings) && "empty:-ml-2",
+          )}
         />
       </div>
     </div>
