@@ -254,7 +254,7 @@ export function ProviderModelsSection({
                         <Button
                           size="icon-xs"
                           variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                          className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                           aria-label={`Details for ${model.name}`}
                         />
                       }
@@ -284,7 +284,7 @@ export function ProviderModelsSection({
                   <span className="text-[10px] text-muted-foreground">custom</span>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-5">
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -292,7 +292,7 @@ export function ProviderModelsSection({
                         size="icon-xs"
                         variant="ghost"
                         className={cn(
-                          "size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground",
+                          "size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground",
                           isFavorite && "text-yellow-500 hover:text-yellow-600",
                         )}
                         onClick={() => handleToggleFavorite(model.slug)}
@@ -302,7 +302,7 @@ export function ProviderModelsSection({
                       />
                     }
                   >
-                    <StarIcon className={cn("size-3", isFavorite && "fill-current")} />
+                    <StarIcon className={cn("size-3", isFavorite && "fill-current")} aria-hidden />
                   </TooltipTrigger>
                   <TooltipPopup side="top">
                     {isFavorite ? "Remove from favorites" : "Add to favorites"}
@@ -314,14 +314,14 @@ export function ProviderModelsSection({
                       <Button
                         size="icon-xs"
                         variant="ghost"
-                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                        className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                         disabled={!canMoveUp}
                         onClick={() => handleMove(model.slug, -1)}
                         aria-label={`Move ${model.name} up`}
                       />
                     }
                   >
-                    <ArrowUpIcon className="size-3" />
+                    <ArrowUpIcon className="size-3" aria-hidden />
                   </TooltipTrigger>
                   <TooltipPopup side="top">Move up</TooltipPopup>
                 </Tooltip>
@@ -331,14 +331,14 @@ export function ProviderModelsSection({
                       <Button
                         size="icon-xs"
                         variant="ghost"
-                        className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                        className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                         disabled={!canMoveDown}
                         onClick={() => handleMove(model.slug, 1)}
                         aria-label={`Move ${model.name} down`}
                       />
                     }
                   >
-                    <ArrowDownIcon className="size-3" />
+                    <ArrowDownIcon className="size-3" aria-hidden />
                   </TooltipTrigger>
                   <TooltipPopup side="top">Move down</TooltipPopup>
                 </Tooltip>
@@ -349,16 +349,16 @@ export function ProviderModelsSection({
                         <Button
                           size="icon-xs"
                           variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                          className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                           onClick={() => handleToggleHidden(model.slug)}
                           aria-label={`${isHidden ? "Show" : "Hide"} ${model.name}`}
                         />
                       }
                     >
                       {isHidden ? (
-                        <EyeIcon className="size-3" />
+                        <EyeIcon className="size-3" aria-hidden />
                       ) : (
-                        <EyeOffIcon className="size-3" />
+                        <EyeOffIcon className="size-3" aria-hidden />
                       )}
                     </TooltipTrigger>
                     <TooltipPopup side="top">
@@ -373,13 +373,13 @@ export function ProviderModelsSection({
                         <Button
                           size="icon-xs"
                           variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                          className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                           aria-label={`Remove ${model.slug}`}
                           onClick={() => handleRemove(model.slug)}
                         />
                       }
                     >
-                      <XIcon className="size-3" />
+                      <XIcon className="size-3" aria-hidden />
                     </TooltipTrigger>
                     <TooltipPopup side="top">Remove custom model</TooltipPopup>
                   </Tooltip>

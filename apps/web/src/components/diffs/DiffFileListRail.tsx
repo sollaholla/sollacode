@@ -91,10 +91,10 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
           <button
             type="button"
             aria-label="Clear file filter"
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setFilter("")}
           >
-            <XIcon className="size-3" />
+            <XIcon className="size-3" aria-hidden />
           </button>
         ) : null}
       </div>

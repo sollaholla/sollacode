@@ -410,7 +410,7 @@ export function PreviewDiagnosticsDrawer({
                               size="icon-xs"
                               variant="ghost"
                               aria-label="Send console entry to agent"
-                              className="size-5 shrink-0 opacity-70 transition-opacity hover:opacity-100"
+                              className="size-6 shrink-0 opacity-70 transition-opacity hover:opacity-100"
                               onClick={() =>
                                 onSendToAgent(formatConsoleEntryForAgent(entry, pageUrl))
                               }
@@ -480,7 +480,7 @@ export function PreviewDiagnosticsDrawer({
                           size="icon-xs"
                           variant="ghost"
                           aria-label="Send network request to agent"
-                          className="size-5 shrink-0 opacity-70 transition-opacity hover:opacity-100"
+                          className="size-6 shrink-0 opacity-70 transition-opacity hover:opacity-100"
                           onClick={() => onSendToAgent(formatNetworkEntryForAgent(entry, pageUrl))}
                         />
                       }

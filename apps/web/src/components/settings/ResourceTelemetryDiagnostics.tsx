@@ -482,20 +482,20 @@ function ProcessTreeName({
   const ChevronIcon = collapsed ? ChevronRightIcon : ChevronDownIcon;
   return (
     <div
-      className="grid min-w-0 grid-cols-[1.25rem_0.375rem_minmax(0,1fr)] items-center gap-2"
+      className="grid min-w-0 grid-cols-[1.5rem_0.375rem_minmax(0,1fr)] items-center gap-2"
       style={{ paddingLeft: `${Math.min(process.depth, 7) * 10}px` }}
     >
       {hasChildren ? (
         <button
           type="button"
-          className="inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => onToggle(process)}
           aria-label={collapsed ? `Expand ${name}` : `Collapse ${name}`}
         >
-          <ChevronIcon className="size-3.5" />
+          <ChevronIcon className="size-3.5" aria-hidden />
         </button>
       ) : (
-        <span className="size-5" aria-hidden />
+        <span className="size-6" aria-hidden />
       )}
       <span className={cn("size-1.5 rounded-full", categoryDotClass(process.category))} />
       <Tooltip>
@@ -959,13 +959,14 @@ export function ResourceTelemetryDiagnostics() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-5 rounded-sm p-0"
+                    className="size-6 rounded-sm p-0"
                     disabled={telemetry.isPending}
                     onClick={telemetry.refresh}
                     aria-label="Refresh resource telemetry"
                   >
                     <RefreshCwIcon
                       className={cn("size-3", telemetry.isPending && "animate-spin")}
+                      aria-hidden
                     />
                   </Button>
                 }
@@ -1211,12 +1212,15 @@ export function ResourceTelemetryDiagnostics() {
             <Button
               size="icon-xs"
               variant="ghost"
-              className="size-5 rounded-sm p-0"
+              className="size-6 rounded-sm p-0"
               disabled={history.isPending}
               onClick={history.refresh}
               aria-label="Refresh resource history"
             >
-              <RefreshCwIcon className={cn("size-3", history.isPending && "animate-spin")} />
+              <RefreshCwIcon
+                className={cn("size-3", history.isPending && "animate-spin")}
+                aria-hidden
+              />
             </Button>
           </div>
         }

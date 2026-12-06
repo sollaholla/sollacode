@@ -530,12 +530,15 @@ export function SourceControlSettingsPanel() {
           <Button
             size="icon-xs"
             variant="ghost"
-            className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
             onClick={handleScan}
             disabled={discovery.isPending}
             aria-label="Rescan server environment"
           >
-            <RefreshCwIcon className={cn("size-3", discovery.isPending && "animate-spin")} />
+            <RefreshCwIcon
+              className={cn("size-3", discovery.isPending && "animate-spin")}
+              aria-hidden
+            />
           </Button>
         }
       />

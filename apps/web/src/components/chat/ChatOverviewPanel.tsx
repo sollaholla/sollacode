@@ -287,7 +287,7 @@ const ChatOverviewSideChatsSection = memo(function ChatOverviewSideChatsSection(
             aria-label="New side chat"
             title="New side chat"
             onClick={props.onAddSideChat}
-            className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <PlusIcon className="size-3.5" aria-hidden />
           </button>
@@ -669,7 +669,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
           aria-label="Hide chat overview"
           title="Hide chat overview"
           onClick={props.onCollapse}
-          className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <PanelRightCloseIcon className="size-3.5" aria-hidden />
         </button>

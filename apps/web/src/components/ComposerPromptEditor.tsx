@@ -1373,7 +1373,7 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
               <span className="truncate">{formatTerminalContextLabel(context)}</span>
               <button
                 type="button"
-                className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground"
+                className="relative inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label={`Remove ${formatTerminalContextLabel(context)}`}
                 onClick={() => onRemoveTerminalContext(context.id)}
               >

@@ -39,9 +39,9 @@ export function ConnectionStatusDot({
       type="button"
       title={tooltipText}
       aria-label={tooltipText}
-      className="relative flex size-3 shrink-0 cursor-help items-center justify-center rounded-full outline-hidden"
+      className="relative -mx-1.5 flex size-6 shrink-0 cursor-help items-center justify-center rounded-full outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {dotContent}
+      <span className="relative flex size-3 items-center justify-center">{dotContent}</span>
     </button>
   );
 

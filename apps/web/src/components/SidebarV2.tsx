@@ -4039,14 +4039,14 @@ export default function SidebarV2() {
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      className="size-4 shrink-0 rounded-sm"
+                      className="size-6 shrink-0 rounded-sm"
                       aria-label="Copy project path"
                       title="Copy project path"
                       onClick={() =>
                         copyProjectPath(member.workspaceRoot, { path: member.workspaceRoot })
                       }
                     >
-                      <CopyIcon className="size-3.5" />
+                      <CopyIcon className="size-3.5" aria-hidden />
                     </Button>
                   </span>
                   <span className="flex min-w-0 shrink-0 items-center gap-1">

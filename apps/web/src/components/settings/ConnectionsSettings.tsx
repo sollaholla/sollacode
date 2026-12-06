@@ -219,7 +219,7 @@ function AccessScopeSummary({
           <button
             type="button"
             aria-label={`${label}: show ${scopeCountLabel}`}
-            className="cursor-help underline decoration-border underline-offset-2 outline-hidden hover:text-foreground focus-visible:text-foreground"
+            className="min-h-6 cursor-help rounded-sm underline decoration-border underline-offset-2 outline-none hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >
@@ -783,7 +783,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                     render={
                       <button
                         type="button"
-                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground"
+                        className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                         aria-label="Show QR code"
                       />
                     }

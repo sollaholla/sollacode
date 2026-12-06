@@ -96,10 +96,10 @@ export function SidebarAppUpdatePill() {
               <button
                 type="button"
                 aria-label="Hide this update"
-                className="relative z-[1] mr-1 inline-flex size-5 shrink-0 items-center justify-center rounded-md opacity-70 hover:opacity-100"
+                className="relative z-[1] mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md opacity-70 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => setDismissedVersion(status.release?.version ?? null)}
               >
-                <XIcon className="size-3.5" />
+                <XIcon className="size-3.5" aria-hidden />
               </button>
             }
           />

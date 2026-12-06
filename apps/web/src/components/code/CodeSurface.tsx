@@ -2104,15 +2104,21 @@ export default function CodeSurface({
                           type="button"
                           aria-label={`Close ${label}`}
                           onClick={() => closeTabAction(threadRef, tabPath)}
-                          className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-foreground/10"
+                          className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           {isDirty ? (
                             <>
-                              <span className="size-1.5 rounded-full bg-amber-500 group-hover:hidden pointer-coarse:hidden" />
-                              <X className="hidden size-3 group-hover:block pointer-coarse:block" />
+                              <span
+                                className="size-1.5 rounded-full bg-amber-500 group-hover:hidden pointer-coarse:hidden"
+                                aria-hidden
+                              />
+                              <X
+                                className="hidden size-3 group-hover:block pointer-coarse:block"
+                                aria-hidden
+                              />
                             </>
                           ) : (
-                            <X className="size-3 opacity-60 group-hover:opacity-100" />
+                            <X className="size-3 opacity-60 group-hover:opacity-100" aria-hidden />
                           )}
                         </button>
                       </div>

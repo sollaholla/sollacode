@@ -1323,7 +1323,7 @@ export default function DiffPanel({
                               <button
                                 type="button"
                                 className={cn(
-                                  "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors hover:bg-foreground/10 focus-visible:outline-hidden",
+                                  "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                   getDiffCollapseIconClassName(fileDiff),
                                 )}
                                 aria-label={
@@ -1355,7 +1355,7 @@ export default function DiffPanel({
                       const discardCwd = branchDiffPreview.data?.cwd ?? activeCwd;
                       return (
                         <div
-                          className="ml-1 inline-flex items-center gap-0.5"
+                          className="ml-1 inline-flex items-center gap-1 pointer-coarse:gap-5"
                           onClick={(event) => event.stopPropagation()}
                           onPointerDown={(event) => event.stopPropagation()}
                         >
@@ -1366,7 +1366,7 @@ export default function DiffPanel({
                                   <button
                                     type="button"
                                     aria-label={`Open ${filePath}`}
-                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                                    className="relative inline-flex size-6 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       openDiffFile(filePath);
@@ -1374,7 +1374,7 @@ export default function DiffPanel({
                                   />
                                 }
                               >
-                                <FileCodeIcon className="size-3.5" />
+                                <FileCodeIcon className="size-3.5" aria-hidden />
                               </TooltipTrigger>
                               <TooltipPopup side="top">Open file</TooltipPopup>
                             </Tooltip>
@@ -1387,7 +1387,7 @@ export default function DiffPanel({
                                     type="button"
                                     aria-label={`Discard changes to ${filePath}`}
                                     disabled={discardingFilePath === filePath}
-                                    className="inline-flex size-5 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
+                                    className="relative inline-flex size-6 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       setPendingDiscardTarget({

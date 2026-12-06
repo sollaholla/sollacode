@@ -388,9 +388,9 @@ export function ProjectsSettingsPanel() {
                 type="button"
                 aria-label="Clear filter"
                 onClick={() => setQuery("")}
-                className="flex size-5 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <XIcon className="size-3" />
+                <XIcon className="size-3" aria-hidden />
               </button>
             ) : null}
           </label>
@@ -1025,14 +1025,14 @@ export function ProjectDetailSettingsPanel() {
               <Button
                 size="icon-xs"
                 variant="ghost"
-                className="size-5 shrink-0"
+                className="size-6 shrink-0"
                 aria-label="Copy project path"
                 title="Copy path"
                 onClick={() =>
                   copyToClipboard(project.workspaceRoot, { path: project.workspaceRoot })
                 }
               >
-                <CopyIcon className="size-3" />
+                <CopyIcon className="size-3" aria-hidden />
               </Button>
             </div>
             <div className="text-xs text-muted-foreground">

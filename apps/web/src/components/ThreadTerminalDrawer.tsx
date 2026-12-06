@@ -3504,7 +3504,7 @@ export default function ThreadTerminalDrawer({
                                       <button
                                         type="button"
                                         draggable={false}
-                                        className="inline-flex size-4 items-center justify-center rounded-md text-xs font-medium leading-none text-muted-foreground transition hover:bg-surface-hover hover:text-foreground"
+                                        className="relative inline-flex size-6 items-center justify-center rounded-md text-xs font-medium leading-none text-muted-foreground transition pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         onClick={() => onCloseTerminal(terminalId)}
                                         onMouseDown={(event) => event.stopPropagation()}
                                         aria-label={closeTerminalLabel}
