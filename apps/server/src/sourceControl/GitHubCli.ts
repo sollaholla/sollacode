@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { sanitizeSourceControlCliOperand } from "./SourceControlProvider.ts";
 import {
   decodeGitHubPullRequestJson,
   decodeGitHubPullRequestListJson,
@@ -358,15 +359,26 @@ export const make = Effect.gen(function* () {
               ),
         ),
       ),
-    getPullRequest: (input) =>
-      execute({
+    getPullRequest: (input) => {
+      const safeReference = sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request reference."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "view",
-          input.reference,
           "--json",
           "number,title,url,baseRefName,headRefName,state,mergedAt,isCrossRepository,headRepository,headRepositoryOwner",
+          "--",
+          safeReference,
         ],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
@@ -389,11 +401,22 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-      ),
-    getRepositoryCloneUrls: (input) =>
-      execute({
+      );
+    },
+    getRepositoryCloneUrls: (input) => {
+      const safeRepository = sanitizeSourceControlCliOperand(input.repository);
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["repo", "view", input.repository, "--json", "nameWithOwner,url,sshUrl"],
+        args: ["repo", "view", "--json", "nameWithOwner,url,sshUrl", "--", safeRepository],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -409,16 +432,28 @@ export const make = Effect.gen(function* () {
           ),
         ),
         Effect.map(normalizeRepositoryCloneUrls),
-      ),
-    createRepository: (input) =>
-      execute({
+      );
+    },
+    createRepository: (input) => {
+      const safeRepository = sanitizeSourceControlCliOperand(input.repository);
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["repo", "create", input.repository, `--${input.visibility}`],
+        args: ["repo", "create", `--${input.visibility}`, "--", safeRepository],
       }).pipe(
         Effect.map((result) =>
-          deriveRepositoryCloneUrlsFromCreateOutput(result.stdout, input.repository),
+          deriveRepositoryCloneUrlsFromCreateOutput(result.stdout, safeRepository),
         ),
-      ),
+      );
+    },
     createPullRequest: (input) =>
       execute({
         cwd: input.cwd,
@@ -445,11 +480,22 @@ export const make = Effect.gen(function* () {
           return trimmed.length > 0 ? trimmed : null;
         }),
       ),
-    checkoutPullRequest: (input) =>
-      execute({
+    checkoutPullRequest: (input) => {
+      const safeReference = sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request reference."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["pr", "checkout", input.reference, ...(input.force ? ["--force"] : [])],
-      }).pipe(Effect.asVoid),
+        args: ["pr", "checkout", ...(input.force ? ["--force"] : []), "--", safeReference],
+      }).pipe(Effect.asVoid);
+    },
   });
 });
 

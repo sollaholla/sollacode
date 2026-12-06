@@ -101,9 +101,10 @@ describe("GitHubCli.layer", () => {
         args: [
           "pr",
           "view",
-          "#42",
           "--json",
           "number,title,url,baseRefName,headRefName,state,mergedAt,isCrossRepository,headRepository,headRepositoryOwner",
+          "--",
+          "#42",
         ],
         cwd: "/repo",
         timeoutMs: 30_000,
@@ -318,7 +319,7 @@ describe("GitHubCli.layer", () => {
       expect(mockRun).toHaveBeenNthCalledWith(1, {
         operation: "GitHubCli.execute",
         command: "gh",
-        args: ["repo", "create", "octocat/codething-mvp", "--private"],
+        args: ["repo", "create", "--private", "--", "octocat/codething-mvp"],
         cwd: "/repo",
         timeoutMs: 30_000,
       });
@@ -371,6 +372,30 @@ describe("GitHubCli.layer", () => {
       assert.strictEqual(error.cwd, "/repo");
       assert.strictEqual(error.cause, cause);
       assert.equal(error.message.includes(cause.detail), false);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("rejects flag-like or whitespace-injected CLI operands before spawning gh", () =>
+    Effect.gen(function* () {
+      const gh = yield* GitHubCli.GitHubCli;
+      const badPr = yield* gh
+        .getPullRequest({ cwd: "/repo", reference: "--web" })
+        .pipe(Effect.flip);
+      const badRepo = yield* gh
+        .getRepositoryCloneUrls({ cwd: "/repo", repository: "-R" })
+        .pipe(Effect.flip);
+      const badCreate = yield* gh
+        .createRepository({ cwd: "/repo", repository: "acme/repo --public", visibility: "private" })
+        .pipe(Effect.flip);
+      const badCheckout = yield* gh
+        .checkoutPullRequest({ cwd: "/repo", reference: "--detach" })
+        .pipe(Effect.flip);
+
+      expect(badPr._tag).toBe("GitHubCliCommandError");
+      expect(badRepo._tag).toBe("GitHubCliCommandError");
+      expect(badCreate._tag).toBe("GitHubCliCommandError");
+      expect(badCheckout._tag).toBe("GitHubCliCommandError");
+      expect(mockRun).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layer)),
   );
 });

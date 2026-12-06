@@ -80,7 +80,7 @@ layer("GitLabCli.layer", (it) => {
         expect.objectContaining({
           command: "glab",
           cwd: "/repo",
-          args: ["mr", "view", "42", "--output", "json"],
+          args: ["mr", "view", "--output", "json", "--", "42"],
         }),
       );
     }),
@@ -305,7 +305,7 @@ layer("GitLabCli.layer", (it) => {
         expect.objectContaining({
           command: "glab",
           cwd: "/repo",
-          args: ["mr", "checkout", "42"],
+          args: ["mr", "checkout", "--", "42"],
         }),
       );
     }),
@@ -362,6 +362,26 @@ layer("GitLabCli.layer", (it) => {
 
       assert.strictEqual(error._tag, "GitLabCliCommandError");
       assert.strictEqual(error.cause, cause);
+    }),
+  );
+
+  it.effect("rejects flag-like or whitespace-injected CLI operands before spawning glab", () =>
+    Effect.gen(function* () {
+      const glab = yield* GitLabCli.GitLabCli;
+      const badMr = yield* glab
+        .getMergeRequest({ cwd: "/repo", reference: "--web" })
+        .pipe(Effect.flip);
+      const badRepo = yield* glab
+        .getRepositoryCloneUrls({ cwd: "/repo", repository: "-R" })
+        .pipe(Effect.flip);
+      const badCheckout = yield* glab
+        .checkoutMergeRequest({ cwd: "/repo", reference: "--branch=evil" })
+        .pipe(Effect.flip);
+
+      expect(badMr._tag).toBe("GitLabCliCommandError");
+      expect(badRepo._tag).toBe("GitLabCliCommandError");
+      expect(badCheckout._tag).toBe("GitLabCliCommandError");
+      expect(mockedRun).not.toHaveBeenCalled();
     }),
   );
 });

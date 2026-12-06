@@ -232,7 +232,19 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.sourceControlLookupRepository]: (input) =>
         observeRpcEffect(
           WS_METHODS.sourceControlLookupRepository,
-          sourceControlRepositories.lookupRepository(input),
+          Effect.gen(function* () {
+            if (input.cwd !== undefined) {
+              const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+              if (!check.authorized) {
+                return yield* new SourceControlRepositoryError({
+                  operation: "lookupRepository",
+                  provider: input.provider,
+                  detail: "Workspace directory is not authorized.",
+                });
+              }
+            }
+            return yield* sourceControlRepositories.lookupRepository(input);
+          }),
           {
             "rpc.aggregate": "source-control",
           },

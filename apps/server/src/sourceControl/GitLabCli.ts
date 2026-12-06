@@ -18,7 +18,7 @@ import {
   decodeGitLabMergeRequestJson,
   decodeGitLabMergeRequestListJson,
 } from "./gitLabMergeRequests.ts";
-import type * as SourceControlProvider from "./SourceControlProvider.ts";
+import * as SourceControlProvider from "./SourceControlProvider.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -466,11 +466,22 @@ export const make = Effect.gen(function* () {
               ),
         ),
       ),
-    getMergeRequest: (input) =>
-      executeMergeRequest({
+    getMergeRequest: (input) => {
+      const safeReference = SourceControlProvider.sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid merge request reference."),
+          }),
+        );
+      }
+      return executeMergeRequest({
         cwd: input.cwd,
-        reference: input.reference,
-        args: ["mr", "view", input.reference, "--output", "json"],
+        reference: safeReference,
+        args: ["mr", "view", "--output", "json", "--", safeReference],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -482,7 +493,7 @@ export const make = Effect.gen(function* () {
                     operation: "getMergeRequest",
                     command: "glab",
                     cwd: input.cwd,
-                    reference: input.reference,
+                    reference: safeReference,
                     cause: decoded.failure,
                   }),
                 );
@@ -492,11 +503,25 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-      ),
-    getRepositoryCloneUrls: (input) =>
-      execute({
+      );
+    },
+    getRepositoryCloneUrls: (input) => {
+      const safeRepository = SourceControlProvider.sanitizeSourceControlCliOperand(
+        input.repository,
+      );
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
-        args: ["api", `projects/${encodeURIComponent(input.repository)}`],
+        args: ["api", `projects/${encodeURIComponent(safeRepository)}`],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -507,14 +532,15 @@ export const make = Effect.gen(function* () {
                   operation: "getRepositoryCloneUrls",
                   command: "glab",
                   cwd: input.cwd,
-                  repository: input.repository,
+                  repository: safeRepository,
                   cause,
                 }),
             ),
           ),
         ),
         Effect.map(normalizeRepositoryCloneUrls),
-      ),
+      );
+    },
     createRepository: (input) => {
       const { namespacePath, projectPath } = parseRepositoryPath(input.repository);
       const namespaceId: Effect.Effect<number | null, GitLabCliError> = namespacePath
@@ -622,12 +648,24 @@ export const make = Effect.gen(function* () {
         ),
         Effect.map((value) => value.default_branch ?? null),
       ),
-    checkoutMergeRequest: (input) =>
-      executeMergeRequest({
+    checkoutMergeRequest: (input) => {
+      const safeReference = SourceControlProvider.sanitizeSourceControlCliOperand(input.reference);
+      if (safeReference === null) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid merge request reference."),
+          }),
+        );
+      }
+      return executeMergeRequest({
         cwd: input.cwd,
-        reference: input.reference,
-        args: ["mr", "checkout", input.reference],
-      }).pipe(Effect.asVoid),
+        reference: safeReference,
+        args: ["mr", "checkout", "--", safeReference],
+      }).pipe(Effect.asVoid);
+    },
   });
 });
 

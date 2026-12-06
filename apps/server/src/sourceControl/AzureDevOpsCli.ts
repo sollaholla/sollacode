@@ -440,10 +440,24 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ),
-    getRepositoryCloneUrls: (input) =>
-      executeJson({
+    getRepositoryCloneUrls: (input) => {
+      const safeRepository = SourceControlProvider.sanitizeSourceControlCliOperand(
+        input.repository,
+      );
+      if (safeRepository === null) {
+        return Effect.fail(
+          new AzureDevOpsCommandFailedError({
+            operation: "execute",
+            command: "az",
+            cwd: input.cwd,
+            argumentCount: 0,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      return executeJson({
         cwd: input.cwd,
-        args: ["repos", "show", "--detect", "true", "--repository", input.repository],
+        args: ["repos", "show", "--detect", "true", "--repository", safeRepository],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -455,7 +469,8 @@ export const make = Effect.gen(function* () {
           ),
         ),
         Effect.map(normalizeRepositoryCloneUrls),
-      ),
+      );
+    },
     createRepository: (input) => {
       const repository = parseRepositorySpecifier(input.repository);
       // Azure Repos access is governed by project/organization permissions.
