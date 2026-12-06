@@ -316,4 +316,45 @@ describe("ssh command", () => {
       }).pipe(Effect.provide(processLayer));
     },
   );
+
+  it.effect("redacts credentials and bounds length in stderr on non-zero command failures", () => {
+    const oversizedStderr =
+      '{"pairingToken":"secret-stderr-token"} Authorization: Bearer secret-bearer https://host.example/pair?token=secret-query ' +
+      "x".repeat(5_000);
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeFailedProcess({ stdout: "", stderr: oversizedStderr })),
+    );
+    const processLayer = Layer.mergeAll(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+    return Effect.gen(function* () {
+      const result = yield* Effect.result(
+        runSshCommand(
+          {
+            alias: "devbox",
+            hostname: "devbox.example.com",
+            username: "me",
+            port: 2222,
+          },
+          { remoteCommandArgs: ["sh", "-s"] },
+        ),
+      );
+
+      assert.isTrue(Result.isFailure(result));
+      if (Result.isFailure(result)) {
+        assert.instanceOf(result.failure, SshCommandError);
+        assert.notInclude(result.failure.stderr, "secret-stderr-token");
+        assert.notInclude(result.failure.stderr, "secret-bearer");
+        assert.notInclude(result.failure.stderr, "secret-query");
+        assert.notInclude(result.failure.message, "secret-stderr-token");
+        assert.include(result.failure.stderr, '"pairingToken":"[redacted]"');
+        assert.include(result.failure.stderr, "Bearer [redacted]");
+        assert.include(result.failure.stderr, "?token=[redacted]");
+        assert.include(result.failure.stderr, "\n[truncated]");
+        assert.isAtMost(result.failure.stderr.length, 4_020);
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
 });

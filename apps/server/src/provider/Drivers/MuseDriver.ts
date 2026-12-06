@@ -121,24 +121,24 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
 
     const probe = Effect.fn("MuseDriver.probe")(function* (): Effect.fn.Return<ServerProvider> {
       const versionResult = input.enabled
-        ? yield* Effect.gen(function* () {
-            const command = yield* resolveSpawnCommand(binaryPath, ["--version"], {
-              env: environment,
-            });
-            return yield* spawnAndCollect(
-              binaryPath,
-              ChildProcess.make(command.command, command.args, {
-                env: environment,
-                extendEnv: false,
-                shell: command.shell,
-                forceKillAfter: "2 seconds",
-              }),
-            ).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.timeout("15 seconds"),
-              Effect.result,
-            );
-          })
+        ? yield* resolveSpawnCommand(binaryPath, ["--version"], {
+            env: environment,
+          }).pipe(
+            Effect.flatMap((command) =>
+              spawnAndCollect(
+                binaryPath,
+                ChildProcess.make(command.command, command.args, {
+                  env: environment,
+                  extendEnv: false,
+                  shell: command.shell,
+                  forceKillAfter: "2 seconds",
+                }),
+              ),
+            ),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.timeout("15 seconds"),
+            Effect.result,
+          )
         : undefined;
       const installed = versionResult?._tag === "Success";
       const versionReady = installed && versionResult.success.code === 0;

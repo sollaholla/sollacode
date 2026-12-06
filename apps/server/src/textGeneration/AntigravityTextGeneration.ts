@@ -213,7 +213,11 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
         });
         const spawnCommand = yield* resolveSpawnCommand(binaryPath, [...args], {
           env: environment,
-        });
+        }).pipe(
+          Effect.mapError((cause) =>
+            normalizeCliError("agy", operation, cause, "Failed to resolve Antigravity CLI command"),
+          ),
+        );
         const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           env: environment,
           extendEnv: false,

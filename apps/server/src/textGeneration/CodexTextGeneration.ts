@@ -231,6 +231,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "-",
         ],
         { env: resolvedEnvironment },
+      ).pipe(
+        Effect.mapError((cause) =>
+          normalizeCliError("codex", operation, cause, "Failed to resolve Codex CLI command"),
+        ),
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         env: {

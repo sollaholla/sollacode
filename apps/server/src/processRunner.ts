@@ -300,7 +300,21 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const spawnCommand = yield* resolveSpawnCommand(input.command, input.args, {
     env: resolvedEnv,
     extendEnv: false,
-  });
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ProcessSpawnError({
+          command: input.command,
+          argumentCount: input.args.length,
+          cwd: input.cwd,
+          spawnCwd: input.spawnCwd,
+          resolvedCommand: input.command,
+          resolvedArgumentCount: input.args.length,
+          shell: true,
+          cause,
+        }),
+    ),
+  );
 
   const toSpawnError = (cause: unknown) =>
     new ProcessSpawnError({

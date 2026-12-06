@@ -79,7 +79,15 @@ export function spawnAcpChildProcess(deps: {
     const spawnCommand = yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
       env: spawnEnv,
       extendEnv: false,
-    });
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new EffectAcpErrors.AcpSpawnError({
+            command: options.spawn.command,
+            cause,
+          }),
+      ),
+    );
     return yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {

@@ -89,16 +89,18 @@ export const DeepCodeDriver: ProviderDriver<DeepCodeSettings, DeepCodeDriverEnv>
       const selection = selectionResult._tag === "Success" ? selectionResult.success : null;
       const probeEnvironment = credentialEnvironment(selection);
       const runProbe = Effect.fn("DeepCodeDriver.runProbe")(function* (args: string[]) {
-        const command = yield* resolveSpawnCommand(binaryPath, args, { env: probeEnvironment });
-        return yield* spawnAndCollect(
-          binaryPath,
-          ChildProcess.make(command.command, command.args, {
-            env: probeEnvironment,
-            extendEnv: false,
-            shell: command.shell,
-            forceKillAfter: "2 seconds",
-          }),
-        ).pipe(
+        return yield* resolveSpawnCommand(binaryPath, args, { env: probeEnvironment }).pipe(
+          Effect.flatMap((command) =>
+            spawnAndCollect(
+              binaryPath,
+              ChildProcess.make(command.command, command.args, {
+                env: probeEnvironment,
+                extendEnv: false,
+                shell: command.shell,
+                forceKillAfter: "2 seconds",
+              }),
+            ),
+          ),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.timeout("15 seconds"),
           Effect.result,

@@ -496,7 +496,16 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
         ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
       };
-      const spawnCommand = yield* resolveCommand(input.binaryPath, args, serverEnv);
+      const spawnCommand = yield* resolveCommand(input.binaryPath, args, serverEnv).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: `Failed to resolve OpenCode server command: ${openCodeRuntimeErrorDetail(cause)}`,
+              cause,
+            }),
+        ),
+      );
 
       const child = yield* spawner
         .spawn(

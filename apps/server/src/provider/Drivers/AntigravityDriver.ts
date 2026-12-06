@@ -230,16 +230,18 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         }
 
         const runProbe = Effect.fn("AntigravityDriver.runProbe")(function* (args: string[]) {
-          const command = yield* resolveSpawnCommand(binaryPath, args, { env: environment });
-          return yield* spawnAndCollect(
-            binaryPath,
-            ChildProcess.make(command.command, command.args, {
-              env: environment,
-              extendEnv: false,
-              shell: command.shell,
-              forceKillAfter: "2 seconds",
-            }),
-          ).pipe(
+          return yield* resolveSpawnCommand(binaryPath, args, { env: environment }).pipe(
+            Effect.flatMap((command) =>
+              spawnAndCollect(
+                binaryPath,
+                ChildProcess.make(command.command, command.args, {
+                  env: environment,
+                  extendEnv: false,
+                  shell: command.shell,
+                  forceKillAfter: "2 seconds",
+                }),
+              ),
+            ),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.timeoutOption(probeTimeout),
             Effect.result,

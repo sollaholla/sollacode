@@ -454,6 +454,14 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
       env: environment,
       extendEnv: false,
     },
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new CodexErrors.CodexAppServerSpawnError({
+          command: `${input.binaryPath} app-server`,
+          cause,
+        }),
+    ),
   );
   const child = yield* spawner
     .spawn(

@@ -12,7 +12,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as ExternalLauncher from "./externalLauncher.ts";
 
@@ -38,6 +38,7 @@ function makeMockDetachedHandle(onUnref: () => void = () => undefined) {
 const testLayer = (input: {
   readonly platform: NodeJS.Platform;
   readonly env?: Record<string, string>;
+  readonly hostEnv?: NodeJS.ProcessEnv;
   readonly resolveExecutable?: (command: string) => string | undefined;
   readonly onSpawn?: (command: ChildProcess.StandardCommand) => void;
   readonly onUnref?: () => void;
@@ -59,6 +60,7 @@ const testLayer = (input: {
   return Layer.mergeAll(
     ExternalLauncher.layer.pipe(Layer.provide(Layer.merge(NodeServices.layer, spawnerLayer))),
     Layer.succeed(HostProcessPlatform, input.platform),
+    ...(input.hostEnv ? [Layer.succeed(HostProcessEnvironment, input.hostEnv)] : []),
     Layer.succeed(
       SpawnExecutableResolution,
       (command) => input.resolveExecutable?.(command) ?? command,
@@ -283,5 +285,84 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
     assert.deepEqual(spawned[0]?.args, ["--", dir]);
     assert.deepEqual(spawned[1]?.args, ["-R", "--", scriptFile]);
     assert.deepEqual(spawned[2]?.args, ["-R", "--", appBundle]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "rejects non-http(s) schemes, control characters, and flag prefixes in launchBrowser",
+  () =>
+    Effect.gen(function* () {
+      const spawned: Array<ChildProcess.StandardCommand> = [];
+      yield* Effect.gen(function* () {
+        const launcher = yield* ExternalLauncher.ExternalLauncher;
+        for (const badTarget of [
+          "file:///etc/passwd",
+          "smb://files.example/share",
+          "javascript:alert(1)",
+          "custom-app://open",
+          "-a",
+          "--new-window",
+          "https://example.com/\ncalc",
+          "not a url",
+          "",
+        ]) {
+          const error = yield* launcher.launchBrowser(badTarget).pipe(Effect.flip);
+          assert.instanceOf(error, ExternalLauncher.ExternalLauncherBrowserSpawnError);
+        }
+      }).pipe(
+        Effect.provide(
+          testLayer({
+            platform: "darwin",
+            onSpawn: (cmd) => spawned.push(cmd),
+          }),
+        ),
+      );
+      assert.equal(spawned.length, 0);
+    }),
+);
+
+it.effect("scrubs internal server environment variables for browser and editor launches", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const binDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-scrub-bin-" });
+    const codeBin = path.join(binDir, "code");
+    yield* fileSystem.writeFileString(codeBin, "#!/bin/sh\nexit 0\n");
+    yield* fileSystem.chmod(codeBin, 0o755);
+
+    const spawned: Array<ChildProcess.StandardCommand> = [];
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      yield* launcher.launchBrowser("https://example.com/oauth/start");
+      yield* launcher.launchEditor({ editor: "vscode", cwd: "/Users/me/project" });
+    }).pipe(
+      Effect.provide(
+        testLayer({
+          platform: "darwin",
+          env: { PATH: binDir },
+          hostEnv: {
+            PATH: binDir,
+            HOME: "/Users/me",
+            T3CODE_AUTH_TOKEN: "secret-auth-token",
+            SOLLA_INTERNAL_SECRET: "secret-internal",
+            ELECTRON_RUN_AS_NODE: "1",
+            NODE_OPTIONS: "--require /tmp/hook.js",
+            PXPIPE_GPT_PROFILES: "/tmp/profile",
+          },
+          onSpawn: (cmd) => spawned.push(cmd),
+        }),
+      ),
+    );
+
+    assert.equal(spawned.length, 2);
+    for (const cmd of spawned) {
+      assert.equal(cmd.options.extendEnv, false);
+      assert.equal(cmd.options.env?.HOME, "/Users/me");
+      assert.equal(cmd.options.env?.T3CODE_AUTH_TOKEN, undefined);
+      assert.equal(cmd.options.env?.SOLLA_INTERNAL_SECRET, undefined);
+      assert.equal(cmd.options.env?.ELECTRON_RUN_AS_NODE, undefined);
+      assert.equal(cmd.options.env?.NODE_OPTIONS, undefined);
+      assert.equal(cmd.options.env?.PXPIPE_GPT_PROFILES, undefined);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
