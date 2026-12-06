@@ -54,7 +54,7 @@ cwd_text=$(pwd 2>/dev/null || printf '')
 cmd_text=\${SOLLA_ASKPASS_COMMAND:-}
 
 json_escape() {
-  printf '%s' "$1" | /usr/bin/awk 'BEGIN{ORS="";} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\t/,"\\\\t"); gsub(/\r/,"\\\\r"); if (NR>1) printf "\\\\n"; printf "%s", $0}'
+  printf '%s' "$1" | /usr/bin/awk 'BEGIN{ORS="";} {gsub(/\\\\/,"\\\\\\\\"); gsub(/"/,"\\\\\\""); gsub(/\t/,"\\\\t"); gsub(/\r/,"\\\\r"); gsub(/\\010/,"\\\\b"); gsub(/\\014/,"\\\\f"); gsub(/[\\001-\\037]/,""); if (NR>1) printf "\\\\n"; printf "%s", $0}'
 }
 
 payload=$(printf '{"prompt":"%s","cwd":"%s","command":"%s"}' \

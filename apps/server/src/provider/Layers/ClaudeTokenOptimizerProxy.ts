@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalTimers:off - This Promise is an abort-aware HTTP retry delay outside the Effect runtime.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -593,9 +594,54 @@ export async function startClaudeTokenOptimizerProxy(input: {
     },
   });
 
+  const proxySecret = NodeCrypto.randomBytes(16).toString("hex");
+  const expectedSecretBytes = Buffer.from(proxySecret, "utf8");
+  const secretPathPrefix = `/s/${proxySecret}`;
+
+  const stripAuthorizedPrefix = (rawUrl: string | undefined): string | null => {
+    const candidate = rawUrl ?? "/";
+    if (!candidate.startsWith("/s/")) return null;
+    const tokenStart = 3;
+    const slashIndex = candidate.indexOf("/", tokenStart);
+    const queryIndex = candidate.indexOf("?", tokenStart);
+    const tokenEnd =
+      slashIndex >= 0 && queryIndex >= 0
+        ? Math.min(slashIndex, queryIndex)
+        : slashIndex >= 0
+          ? slashIndex
+          : queryIndex >= 0
+            ? queryIndex
+            : candidate.length;
+    const providedBytes = Buffer.from(candidate.slice(tokenStart, tokenEnd), "utf8");
+    if (
+      providedBytes.length !== expectedSecretBytes.length ||
+      !NodeCrypto.timingSafeEqual(providedBytes, expectedSecretBytes)
+    ) {
+      return null;
+    }
+    const remainder = candidate.slice(tokenEnd);
+    if (remainder.length === 0) return "/";
+    return remainder.startsWith("?") ? `/${remainder}` : remainder;
+  };
+
   const server = NodeHttp.createServer((req, res) => {
     void (async () => {
       try {
+        const forwardedPath = stripAuthorizedPrefix(req.url);
+        if (forwardedPath === null) {
+          res.statusCode = 403;
+          res.setHeader("content-type", "application/json");
+          res.end(
+            JSON.stringify({
+              error: {
+                type: "forbidden",
+                message: "Unauthorized local Claude proxy request.",
+              },
+            }),
+          );
+          req.resume();
+          return;
+        }
         const controller = new AbortController();
         req.once("aborted", () => controller.abort());
         res.once("close", () => {
@@ -613,7 +659,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
         const pinned =
           received !== null &&
           pinnedEffort !== undefined &&
-          isClaudeMessagesRequest(req.method, req.url)
+          isClaudeMessagesRequest(req.method, forwardedPath)
             ? pinClaudeRequestEffort(received, pinnedEffort)
             : undefined;
         if (pinned?.perMessageEffort === true) input.state.perMessageEffort = true;
@@ -622,7 +668,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
           init.body = body;
           if (body !== received) headers.set("content-length", String(body.byteLength));
         }
-        const url = new URL(req.url ?? "/", origin).toString();
+        const url = new URL(forwardedPath, origin).toString();
         let attempt = 0;
         while (!controller.signal.aborted) {
           try {
@@ -721,7 +767,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
   }
 
   return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
+    baseUrl: `http://127.0.0.1:${address.port}${secretPathPrefix}`,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => {

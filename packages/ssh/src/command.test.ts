@@ -13,6 +13,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import {
   baseSshArgs,
   buildSshHostSpec,
+  collectProcessOutput,
   getLastNonEmptyOutputLine,
   parseSshResolveOutput,
   resolveRemoteT3CliPackageSpec,
@@ -357,4 +358,16 @@ describe("ssh command", () => {
       }
     }).pipe(Effect.provide(processLayer));
   });
+
+  it.effect("bounds collected process output to the configured character cap", () =>
+    Effect.gen(function* () {
+      const stream = Stream.make(
+        encoder.encode("aaaa"),
+        encoder.encode("bbbb"),
+        encoder.encode("cccc"),
+      );
+      const collected = yield* collectProcessOutput(stream, 6);
+      assert.equal(collected, "aaaabb");
+    }),
+  );
 });

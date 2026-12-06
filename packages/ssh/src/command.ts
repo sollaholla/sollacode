@@ -147,14 +147,21 @@ export function getLastNonEmptyOutputLine(stdout: string): string | null {
   );
 }
 
+const MAX_SSH_PROCESS_OUTPUT_CHARS = 8 * 1024 * 1024;
+
 export const collectProcessOutput = <E>(
   stream: Stream.Stream<Uint8Array, E>,
+  maxChars = MAX_SSH_PROCESS_OUTPUT_CHARS,
 ): Effect.Effect<string, E> =>
   stream.pipe(
     Stream.decodeText(),
     Stream.runFold(
       () => "",
-      (acc, chunk) => acc + chunk,
+      (acc, chunk) => {
+        if (acc.length >= maxChars) return acc;
+        const remaining = maxChars - acc.length;
+        return chunk.length <= remaining ? acc + chunk : acc + chunk.slice(0, remaining);
+      },
     ),
   );
 

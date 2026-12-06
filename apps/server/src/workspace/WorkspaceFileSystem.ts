@@ -256,6 +256,35 @@ function isWithinRealRoot(path: Path.Path, realWorkspaceRoot: string, candidate:
   );
 }
 
+/**
+ * Removes an incomplete trailing multi-byte UTF-8 sequence (at most 3 bytes)
+ * when a text file was truncated at a raw byte boundary so decoding never emits
+ * a trailing replacement character.
+ */
+export function trimIncompleteTrailingUtf8(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength === 0) return bytes;
+  let index = bytes.byteLength - 1;
+  let continuations = 0;
+  while (index >= 0 && continuations < 3 && (bytes[index]! & 0xc0) === 0x80) {
+    index -= 1;
+    continuations += 1;
+  }
+  if (index < 0) return bytes;
+  const lead = bytes[index]!;
+  const expectedLength =
+    (lead & 0x80) === 0
+      ? 1
+      : (lead & 0xe0) === 0xc0
+        ? 2
+        : (lead & 0xf0) === 0xe0
+          ? 3
+          : (lead & 0xf8) === 0xf0
+            ? 4
+            : 1;
+  const availableLength = bytes.byteLength - index;
+  return availableLength < expectedLength ? bytes.subarray(0, index) : bytes;
+}
+
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -500,22 +529,29 @@ export const make = Effect.gen(function* () {
 
           const bytesToRead = Math.min(stat.size, FILE_VIEW_TEXT_MAX_BYTES);
           const buffer = Buffer.alloc(bytesToRead);
-          const { bytesRead } = yield* Effect.tryPromise({
-            try: () => handle.read(buffer, 0, bytesToRead, 0),
-            catch: (cause) =>
-              new WorkspaceFileSystemOperationError({
-                workspaceRoot: input.cwd,
-                relativePath: input.relativePath,
-                resolvedPath: realTargetPath,
-                operationPath: realTargetPath,
-                operation: "read",
-                cause,
-              }),
-          });
-          const fileBytes = buffer.subarray(0, bytesRead);
+          let totalRead = 0;
+          while (totalRead < bytesToRead) {
+            const { bytesRead } = yield* Effect.tryPromise({
+              try: () => handle.read(buffer, totalRead, bytesToRead - totalRead, totalRead),
+              catch: (cause) =>
+                new WorkspaceFileSystemOperationError({
+                  workspaceRoot: input.cwd,
+                  relativePath: input.relativePath,
+                  resolvedPath: realTargetPath,
+                  operationPath: realTargetPath,
+                  operation: "read",
+                  cause,
+                }),
+            });
+            if (bytesRead === 0) break;
+            totalRead += bytesRead;
+          }
+          const rawBytes = buffer.subarray(0, totalRead);
+          const truncated = stat.size > FILE_VIEW_TEXT_MAX_BYTES;
+          const fileBytes = truncated ? trimIncompleteTrailingUtf8(rawBytes) : rawBytes;
           if (
-            fileBytes.includes(0) ||
-            isExecutablePreviewFile(path.basename(realTargetPath), fileBytes, stat.mode)
+            rawBytes.includes(0) ||
+            isExecutablePreviewFile(path.basename(realTargetPath), rawBytes, stat.mode)
           ) {
             return yield* new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,
@@ -528,7 +564,7 @@ export const make = Effect.gen(function* () {
             relativePath: target.relativePath,
             contents: new TextDecoder("utf-8").decode(fileBytes),
             byteLength: stat.size,
-            truncated: stat.size > FILE_VIEW_TEXT_MAX_BYTES,
+            truncated,
             mtimeMs: stat.mtimeMs,
           };
         }),

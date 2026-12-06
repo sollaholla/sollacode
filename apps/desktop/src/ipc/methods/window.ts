@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import {
   ContextMenuItemSchema,
   DesktopAppBrandingSchema,
@@ -323,10 +325,12 @@ export const saveThreadExportJson = DesktopIpc.makeIpcMethod({
       suffix += 1;
     }
 
-    const temporaryPath = `${outputPath}.${process.pid}.tmp`;
-    yield* fileSystem.writeFileString(temporaryPath, `${input.contents}\n`);
-    yield* fileSystem.rename(temporaryPath, outputPath);
-    return outputPath;
+    const temporaryPath = `${outputPath}.${process.pid}.${NodeCrypto.randomUUID()}.tmp`;
+    return yield* Effect.gen(function* () {
+      yield* fileSystem.writeFileString(temporaryPath, `${input.contents}\n`);
+      yield* fileSystem.rename(temporaryPath, outputPath);
+      return outputPath;
+    }).pipe(Effect.onError(() => fileSystem.remove(temporaryPath).pipe(Effect.ignore)));
   }),
 });
 

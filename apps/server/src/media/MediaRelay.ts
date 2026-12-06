@@ -19,10 +19,10 @@ import * as Deferred from "effect/Deferred";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Socket from "effect/unstable/socket/Socket";
 
 import {
@@ -69,10 +69,22 @@ export const make = Effect.gen(function* () {
   const clock = yield* Effect.clockWith((current) => Effect.succeed(current));
   const core = createMediaRelayCore({ now: () => clock.currentTimeMillisUnsafe() });
   const tickets = yield* Ref.make(new Map<string, StoredTicket>());
+  const hasActiveTopics = yield* Latch.make(false);
+  const syncTickLatch = () => {
+    if (core.stats().topics > 0) {
+      hasActiveTopics.openUnsafe();
+    } else {
+      hasActiveTopics.closeUnsafe();
+    }
+  };
   yield* Effect.forkScoped(
-    Effect.repeat(
-      Effect.sync(() => core.tick()),
-      Schedule.spaced(MEDIA_RELAY_TICK),
+    Effect.forever(
+      Effect.gen(function* () {
+        yield* hasActiveTopics.await;
+        yield* Effect.sleep(MEDIA_RELAY_TICK);
+        core.tick();
+        syncTickLatch();
+      }),
     ),
   );
 
@@ -172,6 +184,7 @@ export const make = Effect.gen(function* () {
                 grant.role === "publish"
                   ? core.connectPublisher(grant.topic, connection)
                   : core.connectSubscriber(grant.topic, connection);
+              syncTickLatch();
             }),
           },
         );
@@ -181,6 +194,7 @@ export const make = Effect.gen(function* () {
             Effect.sync(() => {
               endpoint?.disconnect();
               endpoint = null;
+              syncTickLatch();
             }),
           ),
         );
@@ -194,7 +208,10 @@ export const make = Effect.gen(function* () {
         for (const [key, value] of store) if (value.grant.topic !== topic) next.set(key, value);
         return next;
       });
-      yield* Effect.sync(() => core.closeTopic(topic, reason));
+      yield* Effect.sync(() => {
+        core.closeTopic(topic, reason);
+        syncTickLatch();
+      });
     });
 
   return MediaRelay.of({

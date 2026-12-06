@@ -232,8 +232,36 @@ function firstLine(text: string): string {
   );
 }
 
+const DEVICE_LOG_TAIL_READ_BYTES = 32 * 1024;
+
 async function readLogTail(path: string): Promise<string> {
-  const text = await NodeFSP.readFile(path, "utf8").catch(() => "");
+  let handle: NodeFSP.FileHandle | null = null;
+  let text = "";
+  try {
+    handle = await NodeFSP.open(path, "r");
+    const stat = await handle.stat();
+    const bytesToRead = Math.min(stat.size, DEVICE_LOG_TAIL_READ_BYTES);
+    if (bytesToRead > 0) {
+      const startOffset = Math.max(0, stat.size - bytesToRead);
+      const buffer = Buffer.alloc(bytesToRead);
+      let totalRead = 0;
+      while (totalRead < bytesToRead) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          bytesToRead - totalRead,
+          startOffset + totalRead,
+        );
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      text = buffer.subarray(0, totalRead).toString("utf8");
+    }
+  } catch {
+    return "";
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
   return text
     .replaceAll(String.fromCharCode(27), "")
     .replaceAll(/\[[0-9;]*m/gu, "")

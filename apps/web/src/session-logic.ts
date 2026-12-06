@@ -19,7 +19,7 @@ import {
 import {
   type OrchestrationLatestTurn,
   type OrchestrationThreadActivity,
-  ProviderDriverKind,
+  type ProviderDriverKind,
   type ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -41,59 +41,6 @@ import type {
 } from "./types";
 
 export type ProviderPickerKind = ProviderDriverKind;
-
-export const PROVIDER_OPTIONS: Array<{
-  value: ProviderPickerKind;
-  label: string;
-  available: boolean;
-  /** Shown on the model picker sidebar when relevant */
-  pickerSidebarBadge?: "new" | "soon";
-}> = [
-  { value: ProviderDriverKind.make("codex"), label: "Codex", available: true },
-  { value: ProviderDriverKind.make("claudeAgent"), label: "Claude", available: true },
-  {
-    value: ProviderDriverKind.make("opencode"),
-    label: "OpenCode",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("cursor"),
-    label: "Cursor",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("grok"),
-    label: "Grok",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("deepcode"),
-    label: "Deep Code",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("muse"),
-    label: "Muse Code",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("kimi"),
-    label: "Kimi Code",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-  {
-    value: ProviderDriverKind.make("mcpBridge"),
-    label: "MCP Bridge",
-    available: true,
-    pickerSidebarBadge: "new",
-  },
-];
 
 export {
   derivePendingApprovals,

@@ -119,6 +119,32 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     return { truncated: capped.truncated, byteLength: encoded.byteLength };
   });
 
+  const MAX_ACTIVITY_OUTPUT_UNCOMPRESSED_BYTES = ACTIVITY_FULL_OUTPUT_MAX_CHARS * 4;
+  const gunzipAsync = (rawBytes: Uint8Array): Effect.Effect<Uint8Array, PersistenceDecodeError> =>
+    Effect.callback<Uint8Array, PersistenceDecodeError>((resume) => {
+      NodeZlib.gunzip(
+        rawBytes,
+        { maxOutputLength: MAX_ACTIVITY_OUTPUT_UNCOMPRESSED_BYTES },
+        (cause, result) => {
+          if (cause !== null) {
+            resume(
+              Effect.fail(
+                new PersistenceDecodeError({
+                  operation: "ActivityFullOutputRepository.get:decompress",
+                  issue: "Could not decompress the stored activity",
+                  cause,
+                }),
+              ),
+            );
+            return;
+          }
+          resume(
+            Effect.succeed(new Uint8Array(result.buffer, result.byteOffset, result.byteLength)),
+          );
+        },
+      );
+    });
+
   const get: ActivityFullOutputRepositoryShape["get"] = Effect.fn(
     "ActivityFullOutputRepository.get",
   )(function* (input: GetActivityFullOutputInput) {
@@ -142,18 +168,8 @@ const makeActivityFullOutputRepository = Effect.gen(function* () {
     }
     const rawBytes = toUint8Array(row.contentBlob);
     const compressed = row.encoding === "gzip";
-    const decodedText = yield* Effect.try({
-      try: () => {
-        const plainBytes = compressed ? NodeZlib.gunzipSync(rawBytes) : rawBytes;
-        return Buffer.from(plainBytes).toString("utf8");
-      },
-      catch: (cause) =>
-        new PersistenceDecodeError({
-          operation: "ActivityFullOutputRepository.get:decompress",
-          issue: "Could not decompress the stored activity",
-          cause,
-        }),
-    });
+    const plainBytes = compressed ? yield* gunzipAsync(rawBytes) : rawBytes;
+    const decodedText = Buffer.from(plainBytes).toString("utf8");
     const byteLength = NonNegativeInt.make(
       Number.isSafeInteger(row.uncompressedBytes) && row.uncompressedBytes >= 0
         ? row.uncompressedBytes

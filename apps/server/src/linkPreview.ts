@@ -423,13 +423,29 @@ interface FetchLinkOptions {
 const defaultLookup = (hostname: string) => NodeDnsPromises.lookup(hostname, { all: true });
 
 const MAX_CONCURRENT_LINK_FETCHES = 8;
+const MAX_PENDING_LINK_FETCH_WAITERS = 64;
+const LINK_FETCH_PERMIT_WAIT_TIMEOUT_MS = 5_000;
 let activeLinkFetches = 0;
 const pendingLinkFetchWaiters: Array<() => void> = [];
 
 async function withLinkFetchPermit<T>(task: () => Promise<T>): Promise<T> {
   if (activeLinkFetches >= MAX_CONCURRENT_LINK_FETCHES) {
-    await new Promise<void>((resolve) => {
-      pendingLinkFetchWaiters.push(resolve);
+    if (pendingLinkFetchWaiters.length >= MAX_PENDING_LINK_FETCH_WAITERS) {
+      throw new Error("Link preview fetch queue full");
+    }
+    await new Promise<void>((resolve, reject) => {
+      const waitSignal = AbortSignal.timeout(LINK_FETCH_PERMIT_WAIT_TIMEOUT_MS);
+      const wake = () => {
+        waitSignal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const index = pendingLinkFetchWaiters.indexOf(wake);
+        if (index >= 0) pendingLinkFetchWaiters.splice(index, 1);
+        reject(new Error("Link preview fetch queue wait timed out"));
+      };
+      waitSignal.addEventListener("abort", onAbort, { once: true });
+      pendingLinkFetchWaiters.push(wake);
     });
   }
   activeLinkFetches += 1;

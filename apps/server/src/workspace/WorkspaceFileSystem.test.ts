@@ -608,5 +608,26 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(writeErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
         }),
     );
+
+    it("trims incomplete trailing multi-byte UTF-8 sequences at byte truncation boundaries", () => {
+      const emojiBytes = new TextEncoder().encode("hi😀");
+      // Complete buffer stays intact.
+      expect(
+        new TextDecoder("utf-8").decode(WorkspaceFileSystem.trimIncompleteTrailingUtf8(emojiBytes)),
+      ).toBe("hi😀");
+      // Slicing mid-emoji drops the trailing incomplete bytes rather than emitting U+FFFD.
+      const truncatedMidEmoji = emojiBytes.subarray(0, emojiBytes.byteLength - 1);
+      expect(
+        new TextDecoder("utf-8").decode(
+          WorkspaceFileSystem.trimIncompleteTrailingUtf8(truncatedMidEmoji),
+        ),
+      ).toBe("hi");
+      const twoByteSplit = new TextEncoder().encode("café").subarray(0, 4);
+      expect(
+        new TextDecoder("utf-8").decode(
+          WorkspaceFileSystem.trimIncompleteTrailingUtf8(twoByteSplit),
+        ),
+      ).toBe("caf");
+    });
   });
 });

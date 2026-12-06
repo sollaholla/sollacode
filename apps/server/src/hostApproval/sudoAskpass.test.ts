@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+
 import { assert, describe, it } from "@effect/vitest";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
@@ -37,6 +40,22 @@ describe("sudoAskpass", () => {
   it("passes the bearer token over stdin config rather than curl argv", () => {
     assert.include(POSIX_SUDO_ASKPASS_SCRIPT, "--config -");
     assert.notInclude(POSIX_SUDO_ASKPASS_SCRIPT, '-H "Authorization:');
+  });
+
+  it("produces valid JSON when escaping quotes, backslashes, and ASCII control characters", () => {
+    const helperLines = POSIX_SUDO_ASKPASS_SCRIPT.split("\n");
+    const fnStart = helperLines.findIndex((line) => line.startsWith("json_escape()"));
+    const fnEnd = helperLines.indexOf("}", fnStart);
+    const fnDef = helperLines.slice(fnStart, fnEnd + 1).join("\n");
+    const dirtyInput = 'Pass "quoted" \\path\t\x01\x07\x08\x0c\x1b\nnext';
+    const result = NodeChildProcess.spawnSync(
+      "/bin/sh",
+      ["-c", `${fnDef}\nprintf '{"prompt":"%s"}' "$(json_escape "$1")"\n`, "--", dirtyInput],
+      { encoding: "utf8" },
+    );
+    assert.strictEqual(result.status, 0, result.stderr);
+    const parsed = JSON.parse(result.stdout) as { prompt: string };
+    assert.strictEqual(parsed.prompt, 'Pass "quoted" \\path\t\b\f\nnext');
   });
 
   it.effect("generates a scoped askpass environment on POSIX hosts", () =>

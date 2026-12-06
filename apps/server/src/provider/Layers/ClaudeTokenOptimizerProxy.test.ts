@@ -701,4 +701,28 @@ describe("claudeUpstreamRetryDelayMs", () => {
       else process.env["PXPIPE_GPT_PROFILES"] = previous;
     }
   });
+
+  it("requires the per-session secret path prefix and rejects unauthenticated loopback requests", async () => {
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-secret-prefix"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: "http://127.0.0.1:9",
+      state: { enabled: false, activeTurnId: TurnId.make("turn-secret-prefix") },
+      onApplied: () => undefined,
+    });
+    try {
+      const origin = new URL(proxy.baseUrl).origin;
+      expect(proxy.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u);
+
+      const missingPrefix = await postJson(`${origin}/v1/messages`, { prompt: "hi" });
+      expect(missingPrefix.status).toBe(403);
+
+      const wrongSecret = await postJson(`${origin}/s/${"0".repeat(32)}/v1/messages`, {
+        prompt: "hi",
+      });
+      expect(wrongSecret.status).toBe(403);
+    } finally {
+      await proxy.close();
+    }
+  });
 });

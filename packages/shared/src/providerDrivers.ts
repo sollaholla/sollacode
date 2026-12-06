@@ -39,6 +39,7 @@ export const PROVIDER_DRIVER_KINDS_WITH_SOLLA_MCP_TOOLS = [
   "cursor",
   "grok",
   "opencode",
+  "muse",
 ] as const satisfies ReadonlyArray<BuiltInProviderDriverKind>;
 
 export function providerDriverHasSollaMcpTools(driver: string): boolean {
