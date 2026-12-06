@@ -19,6 +19,11 @@ export function isRuntimeModeMorePermissive(requested: RuntimeMode, ceiling: Run
   return RUNTIME_MODE_ORDER.indexOf(requested) > RUNTIME_MODE_ORDER.indexOf(ceiling);
 }
 
+/** Clamps `requested` so it never exceeds `ceiling`. */
+export function clampRuntimeMode(requested: RuntimeMode, ceiling: RuntimeMode): RuntimeMode {
+  return isRuntimeModeMorePermissive(requested, ceiling) ? ceiling : requested;
+}
+
 /** The access a started chat runs with: `"auto"`, or the starter's own mode when stricter. */
 export function startedChatRuntimeMode(starter: RuntimeMode): RuntimeMode {
   return RUNTIME_MODE_ORDER.indexOf(starter) <
@@ -40,6 +45,16 @@ export function isInteractionModeEscalation(
   if (requested === "agent" && caller !== "agent") return true;
   if (caller === "plan" && requested !== "plan") return true;
   return false;
+}
+
+/** Clamps `requested` interaction mode so it never escalates past `ceiling`. */
+export function clampInteractionMode(
+  requested: ProviderInteractionMode,
+  ceiling: ProviderInteractionMode,
+): ProviderInteractionMode {
+  if (ceiling === "plan") return "plan";
+  if (requested === "agent" && ceiling !== "agent") return "default";
+  return requested;
 }
 
 /** Resolves the default child interaction mode without escalating past the caller's mode. */

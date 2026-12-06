@@ -1,11 +1,25 @@
-import { CommandId, VmAgentTaskId, type VmAgent } from "@t3tools/contracts";
+import {
+  CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+  VmAgentTaskId,
+  type VmAgent,
+} from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { AGENT_CALL_VOICE_DETAILS, agentCallVoice } from "@t3tools/shared/agentCallVoice";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import {
+  defaultChildInteractionMode,
+  isInteractionModeEscalation,
+  isRuntimeModeMorePermissive,
+} from "../../runtimeModeCeiling.ts";
 import * as OrchestrationEngine from "../../../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { AgentCalls } from "../../../vm/AgentCalls.ts";
 import { createAgentThread, deleteAgentThread } from "../../../vm/agentThread.ts";
@@ -48,6 +62,44 @@ export const handleAgentBuilder = Effect.fn("AgentBuilder.handle")(function* (
   const scheduler = yield* VmAgentTaskScheduler;
   const manager = yield* VmManager;
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const projection = yield* ProjectionSnapshotQuery;
+
+  const callerThread = yield* projection
+    .getThreadShellById(invocation.threadId)
+    .pipe(Effect.mapError(mapFailure("reading the calling chat")));
+  // Fail closed to the strictest ceiling when the calling thread shell is unavailable.
+  const callerRuntimeMode: RuntimeMode = Option.isSome(callerThread)
+    ? callerThread.value.runtimeMode
+    : "approval-required";
+  const callerInteractionMode: ProviderInteractionMode = Option.isSome(callerThread)
+    ? callerThread.value.interactionMode
+    : "default";
+
+  const assertModeCeilings = (
+    operation: string,
+    requestedRuntimeMode: RuntimeMode | undefined,
+    requestedInteractionMode: ProviderInteractionMode | undefined,
+  ) =>
+    Effect.gen(function* () {
+      if (
+        requestedRuntimeMode !== undefined &&
+        isRuntimeModeMorePermissive(requestedRuntimeMode, callerRuntimeMode)
+      ) {
+        return yield* new AgentBuilderFailedError({
+          operation,
+          detail: `Cannot set runtimeMode "${requestedRuntimeMode}" above this chat's ceiling ("${callerRuntimeMode}").`,
+        });
+      }
+      if (
+        requestedInteractionMode !== undefined &&
+        isInteractionModeEscalation(requestedInteractionMode, callerInteractionMode)
+      ) {
+        return yield* new AgentBuilderFailedError({
+          operation,
+          detail: `Cannot set interactionMode "${requestedInteractionMode}" above this chat's ceiling ("${callerInteractionMode}").`,
+        });
+      }
+    });
 
   /**
    * Resolves the target agent from `agentId` or exact (case-insensitive) name.
@@ -82,6 +134,11 @@ export const handleAgentBuilder = Effect.fn("AgentBuilder.handle")(function* (
           detail: "This agent has no dedicated chat thread.",
         });
       }
+      yield* assertModeCeilings(
+        "configuring the agent chat",
+        input.runtimeMode,
+        input.interactionMode,
+      );
       const createdAt = DateTime.formatIso(yield* DateTime.now);
       if (input.modelSelection !== undefined) {
         yield* engine
@@ -136,14 +193,28 @@ export const handleAgentBuilder = Effect.fn("AgentBuilder.handle")(function* (
     case "create_agent": {
       const name = (yield* requireField(input, "name")) as string;
       const purpose = (yield* requireField(input, "purpose")) as string;
-      const threadId = yield* createAgentThread(name).pipe(
-        Effect.mapError(mapFailure("creating the agent chat")),
+      yield* assertModeCeilings(
+        "creating the agent chat",
+        input.runtimeMode,
+        input.interactionMode,
       );
+      const initialRuntimeMode = input.runtimeMode ?? callerRuntimeMode;
+      const initialInteractionMode =
+        input.interactionMode ??
+        defaultChildInteractionMode(callerInteractionMode, DEFAULT_PROVIDER_INTERACTION_MODE);
+      const threadId = yield* createAgentThread(name, {
+        runtimeMode: initialRuntimeMode,
+        interactionMode: initialInteractionMode,
+      }).pipe(Effect.mapError(mapFailure("creating the agent chat")));
       const agent = yield* manager
         .create({ name: name.trim(), purpose: purpose.trim(), icon: input.icon ?? null, threadId })
         .pipe(Effect.mapError(mapFailure("creating the agent")));
       yield* workspace.ensure(agent.vmAgentId).pipe(Effect.ignoreCause({ log: true }));
-      if (input.modelSelection !== undefined || input.runtimeMode !== undefined) {
+      if (
+        input.modelSelection !== undefined ||
+        input.runtimeMode !== undefined ||
+        input.interactionMode !== undefined
+      ) {
         yield* configureChat(agent);
       }
       const voiced =

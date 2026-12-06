@@ -5,11 +5,14 @@ import {
   CommandId,
   type EnvironmentId,
   MessageId,
+  type ModelSelection,
   ORCHESTRATOR_THREAD_TITLE,
   type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type ProviderInteractionMode,
   type RelayedEnvironmentSource,
+  type RuntimeMode,
   ThreadId,
   type TurnId,
 } from "@t3tools/contracts";
@@ -26,7 +29,14 @@ import * as Stream from "effect/Stream";
 import { ServerEnvironment } from "../../../environment/ServerEnvironment.ts";
 import { RelayedEnvironments } from "../../../relay/RelayedEnvironments.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { startedChatRuntimeMode } from "../../runtimeModeCeiling.ts";
+import {
+  clampInteractionMode,
+  clampRuntimeMode,
+  defaultChildInteractionMode,
+  isInteractionModeEscalation,
+  isRuntimeModeMorePermissive,
+  startedChatRuntimeMode,
+} from "../../runtimeModeCeiling.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -232,6 +242,8 @@ type ConsultActor =
       readonly senderThreadId: ThreadId;
       readonly label: string;
       readonly upstream: ConsultUpstream;
+      readonly runtimeMode?: RuntimeMode | undefined;
+      readonly interactionMode?: ProviderInteractionMode | undefined;
     };
 
 /**
@@ -757,6 +769,14 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
       const shell = yield* readShell();
       const caller = yield* resolveCaller(shell.threads);
       const callerThread = shell.threads.find((thread) => thread.id === actor.threadId);
+      const callerRuntimeMode: RuntimeMode =
+        actor.kind === "remote"
+          ? (actor.runtimeMode ?? "approval-required")
+          : (callerThread?.runtimeMode ?? "approval-required");
+      const callerInteractionMode: ProviderInteractionMode =
+        actor.kind === "remote"
+          ? (actor.interactionMode ?? "default")
+          : (callerThread?.interactionMode ?? "default");
       const senderThreadTitle =
         actor.kind === "remote"
           ? actor.label
@@ -776,7 +796,11 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
       // project so the exchange stays self-contained.
       let destination:
         | { readonly kind: "thread"; readonly thread: OrchestrationThreadShell }
-        | { readonly kind: "project"; readonly project: OrchestrationProjectShell };
+        | {
+            readonly kind: "project";
+            readonly project: OrchestrationProjectShell;
+            readonly modelSelection: ModelSelection;
+          };
       if (input.threadId !== undefined) {
         const target = yield* requireTarget(shell.threads, input.threadId, caller.family, {
           allowArchived: false,
@@ -834,7 +858,15 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
             reason: `This chat already has ${openCreated} open conversations it opened with ask. Continue one of them with threadId, or ask the person to archive some.`,
           });
         }
-        destination = { kind: "project", project };
+        const modelSelection =
+          project.defaultModelSelection ?? shell.threads[0]?.modelSelection ?? null;
+        if (modelSelection === null) {
+          return yield* new WorkspaceConsultFailedError({
+            operation: "choosing a model for the new conversation",
+            detail: "the project has no default model",
+          });
+        }
+        destination = { kind: "project", project, modelSelection };
       }
 
       // Wait for the reply, but never indefinitely: the caller gets the thread
@@ -890,6 +922,20 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
         });
       }
 
+      // Guard against steering into an already-running higher-privilege turn
+      // (a running turn keeps its active session sandbox even if a steered
+      // message carries a stricter mode).
+      if (
+        destination.kind === "thread" &&
+        destination.thread.latestTurn?.state === "running" &&
+        (isRuntimeModeMorePermissive(destination.thread.runtimeMode, callerRuntimeMode) ||
+          isInteractionModeEscalation(destination.thread.interactionMode, callerInteractionMode))
+      ) {
+        return yield* new WorkspaceConsultRefusedError({
+          reason: `"${destination.thread.title}" is currently running a higher-access turn (${destination.thread.runtimeMode}/${destination.thread.interactionMode}) that exceeds this chat's ceiling (${callerRuntimeMode}/${callerInteractionMode}). Wait for it to finish before asking it.`,
+        });
+      }
+
       const now = yield* DateTime.now;
       const nowMs = DateTime.toEpochMillis(now);
       const recentAsks = (askLog.get(actor.threadId) ?? []).filter(
@@ -939,15 +985,6 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
         if (destination.kind === "thread") {
           targetId = destination.thread.id;
         } else {
-          const project = destination.project;
-          const modelSelection =
-            project.defaultModelSelection ?? shell.threads[0]?.modelSelection ?? null;
-          if (modelSelection === null) {
-            return yield* new WorkspaceConsultFailedError({
-              operation: "choosing a model for the new conversation",
-              detail: "the project has no default model",
-            });
-          }
           targetId = ThreadId.make(yield* randomId);
         }
 
@@ -981,6 +1018,11 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
               const target = destination.thread;
               priorTurnId = target.latestTurn?.turnId ?? null;
               priorTurnWasRunning = target.latestTurn?.state === "running";
+              const dispatchedRuntimeMode = clampRuntimeMode(target.runtimeMode, callerRuntimeMode);
+              const dispatchedInteractionMode = clampInteractionMode(
+                target.interactionMode,
+                callerInteractionMode,
+              );
               yield* engine
                 .dispatch({
                   type: "thread.turn.start",
@@ -994,23 +1036,21 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
                     text: question,
                     attachments: [],
                   },
-                  runtimeMode: target.runtimeMode,
-                  interactionMode: target.interactionMode,
+                  runtimeMode: dispatchedRuntimeMode,
+                  interactionMode: dispatchedInteractionMode,
                   createdAt: askedAt,
                 })
                 .pipe(Effect.mapError(failed("asking the conversation")));
             } else {
-              const project = destination.project;
-              // Inherit the project's own default model rather than the caller's:
-              // the thread belongs to that project and should behave like its others.
-              const modelSelection = (project.defaultModelSelection ??
-                shell.threads[0]?.modelSelection)!;
-              const consultedRuntimeMode =
-                callerThread !== undefined
-                  ? startedChatRuntimeMode(callerThread.runtimeMode)
-                  : "auto";
-              const consultedInteractionMode =
-                callerThread?.interactionMode === "plan" ? ("plan" as const) : ("default" as const);
+              const { project, modelSelection } = destination;
+              // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
+              // thread never widens past its starter and never silently
+              // receives `full-access` in another project.
+              const consultedRuntimeMode = startedChatRuntimeMode(callerRuntimeMode);
+              const consultedInteractionMode = defaultChildInteractionMode(
+                callerInteractionMode,
+                "default",
+              );
               yield* engine
                 .dispatch({
                   type: "thread.create",
@@ -1240,19 +1280,18 @@ const callComputerAs = Effect.fn("WorkspaceConsult.callComputerAs")(function* (
     getThreadShellById: projection.getThreadShellById,
   }).pipe(Effect.mapError(failed("resolving the calling chat")));
   const upstream = yield* readLocalUpstream(callerThreadId, waits);
+  const callerThreadShell = Option.getOrUndefined(thread);
   const caller: RemoteConsultCaller = {
     ...base,
-    label: senderLabelOf(
-      callerThreadId,
-      Option.getOrUndefined(thread),
-      Option.getOrUndefined(agent)?.name,
-    ),
+    label: senderLabelOf(callerThreadId, callerThreadShell, Option.getOrUndefined(agent)?.name),
     upstreamDepth: upstream.depth,
     waitingThreadIds: [...upstream.chats].flatMap((id) => {
       const remote = parseRemoteThreadId(id);
       return remote?.environmentId === source.environmentId ? [remote.threadId] : [];
     }),
     delegated: upstream.delegated || callerThreadId.startsWith(DELEGATION_WORKER_THREAD_PREFIX),
+    runtimeMode: callerThreadShell?.runtimeMode ?? "approval-required",
+    interactionMode: callerThreadShell?.interactionMode ?? "default",
   };
   return yield* callConnectedComputer(source, { input: rest, caller }, timeoutMs);
 });
@@ -1550,6 +1589,8 @@ export const handleRemoteConsult = Effect.fn("WorkspaceConsult.handleRemote")(fu
         depth: caller.upstreamDepth,
         delegated: caller.delegated,
       },
+      runtimeMode: caller.runtimeMode,
+      interactionMode: caller.interactionMode,
     },
     local,
     askLog,

@@ -1,4 +1,12 @@
-import { EnvironmentId, IsoDateTime, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  MessageId,
+  ProjectId,
+  ProviderInteractionMode,
+  RuntimeMode,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -254,6 +262,17 @@ export const RemoteConsultCaller = Schema.Struct({
    * orchestrator. Older computers leave it out, which reads as no.
    */
   managesAgents: Schema.optional(Schema.Boolean),
+  /**
+   * Caller's access ceiling on its own computer so remote asks cannot widen
+   * permissions past the originating thread. Older computers leave this out,
+   * which fails closed to `"approval-required"`.
+   */
+  runtimeMode: Schema.optional(RuntimeMode),
+  /**
+   * Caller's interaction mode on its own computer (`plan` / `default` / `agent`).
+   * Older computers leave this out, which defaults to `"default"`.
+   */
+  interactionMode: Schema.optional(ProviderInteractionMode),
 });
 export type RemoteConsultCaller = typeof RemoteConsultCaller.Type;
 

@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
-import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
@@ -47,6 +46,7 @@ import {
   resolveUploadSource,
   SaveTargetRefused,
   UploadSourceRefused,
+  writeEvaluatedFile,
 } from "./savedEvaluation.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
@@ -115,37 +115,50 @@ export function boundedPreviewWaitMs(requested: number | undefined, fallback: nu
 }
 
 /**
- * The folders `preview_evaluate` may save into for the calling chat: its
- * project folder (not the shared folder every agent lives under), its
- * worktree or agent folder, and the temp folder.
+ * The folders `preview_evaluate` may save into for the calling chat.
+ *
+ * Full-access non-plan chats may write into their project folder (not the
+ * shared folder every agent lives under), worktree or agent folder, and temp
+ * folder. Read-only `plan` chats and approval-gated chats may only write into
+ * the temp folder so `saveTo` never bypasses workspace edit approvals.
  */
-const saveRootsForThisChat = Effect.fn("PreviewToolkit.saveRootsForThisChat")(function* () {
+export const saveRootsForThisChat = Effect.fn("PreviewToolkit.saveRootsForThisChat")(function* () {
   const invocation = yield* McpInvocationContext.McpInvocationContext;
   const projection = yield* ProjectionSnapshotQuery;
   const config = yield* ServerConfig.ServerConfig;
-  const folders: Array<string> = [];
+  const workspaceFolders: Array<string> = [];
   const thread = yield* projection
     .getThreadShellById(invocation.threadId)
     .pipe(Effect.orElseSucceed(() => Option.none()));
+  const workspaceWriteAllowed =
+    Option.isSome(thread) &&
+    thread.value.runtimeMode === "full-access" &&
+    thread.value.interactionMode !== "plan";
   if (Option.isSome(thread)) {
-    if (thread.value.worktreePath !== null) folders.push(thread.value.worktreePath);
+    if (thread.value.worktreePath !== null) workspaceFolders.push(thread.value.worktreePath);
     const project = yield* projection
       .getProjectShellById(thread.value.projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isSome(project) && !isAgentsProjectId(project.value.id)) {
-      folders.push(project.value.workspaceRoot);
+      workspaceFolders.push(project.value.workspaceRoot);
     }
   }
-  const [resolvedFolders, attachmentRoots] = yield* Effect.promise(() =>
+  const [resolvedWorkspaceFolders, attachmentRoots] = yield* Effect.promise(() =>
     Promise.all([
-      realRoots(folders),
+      realRoots(workspaceFolders),
       agentAttachmentRoots({
         agentsWorkspaceDir: config.agentsWorkspaceDir,
-        agentThreadId: invocation.threadId,
+        agentThreadId: workspaceWriteAllowed ? invocation.threadId : null,
       }),
     ]),
   );
-  return [...resolvedFolders, ...attachmentRoots];
+  return {
+    roots: workspaceWriteAllowed
+      ? [...new Set([...resolvedWorkspaceFolders, ...attachmentRoots])]
+      : [...new Set(attachmentRoots)],
+    deniedRoots: workspaceWriteAllowed ? [] : resolvedWorkspaceFolders,
+    workspaceWriteAllowed,
+  };
 });
 
 /**
@@ -237,17 +250,33 @@ const uploadAuthorizedFiles = Effect.fn("PreviewToolkit.uploadAuthorizedFiles")(
 const describeFailure = (cause: unknown): string =>
   cause instanceof Error && cause.message.length > 0 ? cause.message : String(cause);
 
-/** `preview_evaluate` with `saveTo`: checks the path, evaluates, writes the file. */
-const evaluateToFile = Effect.fn("PreviewToolkit.evaluateToFile")(function* (
+/** `preview_evaluate` with `saveTo`: checks the path, evaluates, re-checks, writes the file. */
+export const evaluateToFile = Effect.fn("PreviewToolkit.evaluateToFile")(function* (
   input: PreviewAutomationEvaluateInput,
   saveTo: string,
 ) {
   const refused = (reason: string) =>
     new PreviewAutomationSaveRefusedError({ path: saveTo, reason });
-  const roots = yield* saveRootsForThisChat();
+  const [{ roots, deniedRoots, workspaceWriteAllowed }, sensitiveHostOptions] = yield* Effect.all([
+    saveRootsForThisChat(),
+    resolveCanonicalSensitiveHostOptions(),
+  ]);
+  const platform = yield* HostProcessPlatform;
+  const caseInsensitive = platform === "win32" || platform === "darwin";
+  const saveOptions = {
+    sensitiveHostOptions,
+    caseInsensitive,
+    ...(deniedRoots.length > 0 ? { deniedRoots } : {}),
+    ...(workspaceWriteAllowed
+      ? {}
+      : {
+          outsideRootsReason:
+            "this chat is in plan mode or not in full-access mode, so preview_evaluate(saveTo) can only write inside the temp folder.",
+        }),
+  };
   // Before evaluating, so a refused path never runs the page's code.
-  const target = yield* Effect.tryPromise({
-    try: () => resolveSaveTarget(saveTo, roots),
+  yield* Effect.tryPromise({
+    try: () => resolveSaveTarget(saveTo, roots, saveOptions),
     catch: (cause) =>
       refused(cause instanceof SaveTargetRefused ? cause.message : describeFailure(cause)),
   });
@@ -261,12 +290,11 @@ const evaluateToFile = Effect.fn("PreviewToolkit.evaluateToFile")(function* (
       `the result is ${Math.ceil(file.bytes.length / (1024 * 1024))} MB; the limit is ${PREVIEW_EVALUATE_SAVE_MAX_BYTES / (1024 * 1024)} MB.`,
     );
   }
-  yield* Effect.tryPromise({
-    try: async () => {
-      await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
-      await NodeFSP.writeFile(target, file.bytes);
-    },
-    catch: (cause) => refused(describeFailure(cause)),
+  // Re-validate canonical containment after async CDP evaluation and write without following a leaf symlink.
+  const target = yield* Effect.tryPromise({
+    try: () => writeEvaluatedFile(saveTo, roots, file.bytes, saveOptions),
+    catch: (cause) =>
+      refused(cause instanceof SaveTargetRefused ? cause.message : describeFailure(cause)),
   });
   return { savedTo: target, bytes: file.bytes.length, contentType: file.contentType };
 });

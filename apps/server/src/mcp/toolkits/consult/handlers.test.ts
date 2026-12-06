@@ -1596,7 +1596,7 @@ it.effect("a conversation another computer opens has no browser of its own and r
     const { commands, layer } = makeHarness({});
     yield* fromRemote(
       { action: "ask", projectId: medicalProjectId, question: "Hello?", waitMs: 0 },
-      remoteCaller(),
+      remoteCaller({ runtimeMode: "full-access" }),
       layer,
     );
     const created = commands.find((command) => command.type === "thread.create");
@@ -1608,6 +1608,34 @@ it.effect("a conversation another computer opens has no browser of its own and r
     );
     assert.strictEqual(created.runtimeMode, "auto");
   }),
+);
+
+it.effect(
+  "remote consult fails closed when runtimeMode is omitted and propagates caller ceilings",
+  () =>
+    Effect.gen(function* () {
+      const legacy = makeHarness({});
+      yield* fromRemote(
+        { action: "ask", projectId: medicalProjectId, question: "Legacy peer?", waitMs: 0 },
+        remoteCaller(),
+        legacy.layer,
+      );
+      const legacyCreated = legacy.commands.find((c) => c.type === "thread.create");
+      if (legacyCreated?.type !== "thread.create") return assert.fail("expected thread.create");
+      assert.strictEqual(legacyCreated.runtimeMode, "approval-required");
+      assert.strictEqual(legacyCreated.interactionMode, "default");
+
+      const planner = makeHarness({});
+      yield* fromRemote(
+        { action: "ask", projectId: medicalProjectId, question: "Plan peer?", waitMs: 0 },
+        remoteCaller({ runtimeMode: "auto-accept-edits", interactionMode: "plan" }),
+        planner.layer,
+      );
+      const planCreated = planner.commands.find((c) => c.type === "thread.create");
+      if (planCreated?.type !== "thread.create") return assert.fail("expected thread.create");
+      assert.strictEqual(planCreated.runtimeMode, "auto-accept-edits");
+      assert.strictEqual(planCreated.interactionMode, "plan");
+    }),
 );
 
 it.effect("asks from another computer share one budget, however deep each one is", () =>
@@ -1909,5 +1937,48 @@ it.effect(
       assert.strictEqual(pagedEntry?.textChars, fullReply.length);
       assert.isDefined(pagedEntry?.messageId);
       assert.include(pagedEntry?.text ?? "", "charOffset 1000");
+    }),
+);
+
+it.effect(
+  "asking a higher-privilege thread clamps dispatched modes and refuses steering while it is running",
+  () =>
+    Effect.gen(function* () {
+      const restrictedCaller = threadShell({
+        id: agentThreadId,
+        projectId: agentsProjectId,
+        title: "Scout",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      });
+      const idleFullAccessTarget = threadShell({
+        id: medicalThreadId,
+        title: "Full Access Worker",
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+      });
+      const idleHarness = makeHarness({
+        threads: [restrictedCaller, idleFullAccessTarget],
+      });
+      yield* consult(ask(medicalThreadId), idleHarness.layer);
+      const started = idleHarness.commands.find((c) => c.type === "thread.turn.start");
+      if (started?.type !== "thread.turn.start") return assert.fail("expected thread.turn.start");
+      assert.strictEqual(started.runtimeMode, "approval-required");
+      assert.strictEqual(started.interactionMode, "plan");
+
+      const runningFullAccessTarget = threadShell({
+        id: medicalThreadId,
+        title: "Full Access Worker",
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        latestTurn: turn("turn-running", "running"),
+      });
+      const runningHarness = makeHarness({
+        threads: [restrictedCaller, runningFullAccessTarget],
+      });
+      const refused = yield* Effect.flip(consult(ask(medicalThreadId), runningHarness.layer));
+      assert.strictEqual(refused._tag, "WorkspaceConsultRefusedError");
+      assert.match(refused.message, /ceiling/);
+      assert.lengthOf(runningHarness.commands, 0);
     }),
 );

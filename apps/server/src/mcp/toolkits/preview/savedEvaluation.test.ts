@@ -10,6 +10,7 @@ import {
   realRoots,
   resolveSaveTarget,
   resolveUploadSource,
+  writeEvaluatedFile,
 } from "./savedEvaluation.ts";
 
 const tempDir = (prefix: string) =>
@@ -72,7 +73,62 @@ describe("evaluation results saved to a file", () => {
     );
     expect(await refusal(NodePath.join(root, "pointer.png"))).toMatch(/link to nothing|outside/);
     expect(await refusal(NodePath.join(root, "shots.png"))).toMatch(/other than a file/);
+    expect(await refusal(NodePath.join(root, ".git", "hooks", "pre-commit"))).toMatch(
+      /repository metadata/,
+    );
+    expect(await refusal(NodePath.join(root, ".t3", "settings.json"))).toMatch(
+      /repository metadata/,
+    );
+    expect(await refusal(NodePath.join(root, "t3.json"))).toMatch(/repository metadata/);
     expect(await refusal(NodePath.join(root, "fine.png"))).toBeNull();
+  });
+
+  it("blocks sensitive host paths and re-verifies symlinks before writing", async () => {
+    const parent = tempDir("save-sensitive-");
+    const homeDir = NodePath.join(parent, "home");
+    const baseDir = NodePath.join(homeDir, ".solla-code");
+    const stateDir = NodePath.join(baseDir, "userdata");
+    const sshDir = NodePath.join(homeDir, ".ssh");
+    const workspaceDir = NodePath.join(homeDir, "acme");
+    const outsideDir = tempDir("save-toctou-outside-");
+    for (const dir of [stateDir, sshDir, workspaceDir]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+    }
+    const roots = await realRoots([homeDir]);
+    const options = {
+      sensitiveHostOptions: { homeDir, baseDir, stateDir },
+      caseInsensitive: true,
+    };
+
+    await expect(
+      resolveSaveTarget(NodePath.join(sshDir, "authorized_keys"), roots, options),
+    ).rejects.toThrow(/sensitive system or credential paths/);
+    await expect(
+      resolveSaveTarget(NodePath.join(stateDir, "state.sqlite"), roots, options),
+    ).rejects.toThrow(/sensitive system or credential paths/);
+
+    // Case-insensitive match accepts mixed-case root on case-insensitive platforms.
+    const upperWorkspaceRoot = workspaceDir.toUpperCase();
+    const okPath = NodePath.join(workspaceDir, "renders", "ok.png");
+    const written = await writeEvaluatedFile(
+      okPath,
+      [upperWorkspaceRoot],
+      Buffer.from("png-bytes"),
+      options,
+    );
+    expect(NodeFS.readFileSync(written, "utf8")).toBe("png-bytes");
+
+    // A symlink swapped to point outside after initial validation is refused on write.
+    const swappedLink = NodePath.join(workspaceDir, "renders", "swapped.png");
+    NodeFS.symlinkSync(NodePath.join(outsideDir, "pwn.txt"), swappedLink);
+    await expect(
+      writeEvaluatedFile(
+        swappedLink,
+        await realRoots([workspaceDir]),
+        Buffer.from("nope"),
+        options,
+      ),
+    ).rejects.toThrow(/link to nothing|outside/);
   });
 
   it("allows workspace and browser download uploads while blocking sensitive files and escapes", async () => {
