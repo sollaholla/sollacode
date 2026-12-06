@@ -1,11 +1,13 @@
-// @effect-diagnostics nodeBuiltinImport:off - LSP bridge spawns host language servers and serves synchronous ts.LanguageServiceHost callbacks.
+// @effect-diagnostics nodeBuiltinImport:off - LSP bridge spawns host language servers and isolates TypeScript compilation inside a worker thread.
 // @effect-diagnostics globalDate:off globalTimers:off globalTimersInEffect:off - Idle TTL tracking and LSP JSON-RPC request timeouts.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import * as NodeWorkerThreads from "node:worker_threads";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Context from "effect/Context";
@@ -28,7 +30,6 @@ import {
   type CodeLspSyncDocumentInput,
 } from "@t3tools/contracts";
 
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 const IDLE_TTL_MS = 5 * 60 * 1000;
@@ -112,11 +113,11 @@ export class CodeLspService extends Context.Service<
 // repository-controlled `<cwd>/node_modules/.bin`).
 // ---------------------------------------------------------------------------
 
-export function resolveTrustedLspExecutable(
+export async function resolveTrustedLspExecutable(
   bin: string,
   platform: string,
   pathEnv: string | undefined = process.env.PATH,
-): string | null {
+): Promise<string | null> {
   const isWin = platform === "win32";
   const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
   const pathDirs = (pathEnv ?? "").split(NodePath.delimiter).filter(Boolean);
@@ -125,7 +126,7 @@ export function resolveTrustedLspExecutable(
     for (const ext of exts) {
       const fullPath = NodePath.join(dir, `${bin}${ext}`);
       try {
-        NodeFS.accessSync(fullPath, NodeFS.constants.X_OK);
+        await NodeFSP.access(fullPath, NodeFS.constants.X_OK);
         return fullPath;
       } catch {
         // continue searching
@@ -136,106 +137,35 @@ export function resolveTrustedLspExecutable(
 }
 
 // ---------------------------------------------------------------------------
-// Built-in Zero-Install TypeScript/JavaScript Language Service
-// Dynamically loads the workspace's (or server's) existing `typescript` module.
+// Built-in Zero-Install TypeScript/JavaScript Language Service (Worker Thread)
+// Runs ts.createLanguageService and all workspace file reads off the main event loop.
 // ---------------------------------------------------------------------------
 
-interface TsDiagnosticLike {
-  readonly start?: number;
-  readonly length?: number;
-  readonly category: number;
-  readonly messageText: unknown;
-  readonly code: number;
-}
+let cachedTypeScriptModulePath: string | null | undefined;
 
-interface TsLanguageServiceLike {
-  dispose(): void;
-  getSyntacticDiagnostics(fileName: string): ReadonlyArray<TsDiagnosticLike>;
-  getSemanticDiagnostics(fileName: string): ReadonlyArray<TsDiagnosticLike>;
-  getCompletionsAtPosition(
-    fileName: string,
-    position: number,
-    options?: Record<string, unknown>,
-  ):
-    | {
-        readonly entries: ReadonlyArray<{
-          readonly name: string;
-          readonly kind: string;
-          readonly kindModifiers?: string;
-          readonly insertText?: string;
-        }>;
-      }
-    | undefined;
-  getQuickInfoAtPosition(
-    fileName: string,
-    position: number,
-  ): { readonly displayParts?: unknown; readonly documentation?: unknown } | undefined;
-  getDefinitionAtPosition(
-    fileName: string,
-    position: number,
-  ):
-    | ReadonlyArray<{ readonly fileName: string; readonly textSpan: { readonly start: number } }>
-    | undefined;
-}
-
-interface TsModule {
-  readonly JsxEmit: { readonly ReactJSX: number };
-  readonly ScriptTarget: { readonly ES2022: number };
-  readonly ModuleKind: { readonly ESNext: number };
-  readonly ModuleResolutionKind: { readonly Bundler: number };
-  readonly DiagnosticCategory: { readonly Warning: number; readonly Error: number };
-  readonly ScriptSnapshot: { fromString(text: string): unknown };
-  readonly sys: {
-    readonly fileExists: (path: string) => boolean;
-    readonly readFile: (path: string) => string | undefined;
-    readonly readDirectory: (...args: ReadonlyArray<unknown>) => ReadonlyArray<string>;
-    readonly directoryExists: (path: string) => boolean;
-    readonly getDirectories: (path: string) => ReadonlyArray<string>;
-  };
-  findConfigFile(
-    searchPath: string,
-    fileExists: (fileName: string) => boolean,
-    configName?: string,
-  ): string | undefined;
-  readConfigFile(
-    fileName: string,
-    readFile: (path: string) => string | undefined,
-  ): { readonly config?: unknown; readonly error?: unknown };
-  parseJsonConfigFileContent(
-    json: unknown,
-    host: unknown,
-    basePath: string,
-  ): { readonly options: Record<string, unknown>; readonly fileNames: ReadonlyArray<string> };
-  getDefaultLibFilePath(options: Record<string, unknown>): string;
-  createDocumentRegistry(): unknown;
-  createLanguageService(
-    host: Record<string, unknown>,
-    documentRegistry: unknown,
-  ): TsLanguageServiceLike;
-  flattenDiagnosticMessageText(diag: unknown, newLine: string): string;
-  displayPartsToString(parts: unknown): string;
-}
-
-function loadTypeScriptModule(): TsModule | null {
+function resolveTypeScriptModulePath(): string | null {
+  if (cachedTypeScriptModulePath !== undefined) return cachedTypeScriptModulePath;
   const candidates = [import.meta.url, NodePath.join(process.cwd(), "package.json")];
   for (const anchor of candidates) {
     try {
       const req = NodeModule.createRequire(anchor);
-      return req("typescript") as TsModule;
+      cachedTypeScriptModulePath = req.resolve("typescript");
+      return cachedTypeScriptModulePath;
     } catch {
       // try next anchor
     }
   }
+  cachedTypeScriptModulePath = null;
   return null;
 }
 
-function safeRealpath(p: string): string {
+async function safeRealpathAsync(p: string): Promise<string> {
   const resolved = NodePath.resolve(p);
   let probe = resolved;
   const tail: string[] = [];
   while (true) {
     try {
-      const real = NodeFS.realpathSync(probe);
+      const real = await NodeFSP.realpath(probe);
       return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
     } catch {
       const parent = NodePath.dirname(probe);
@@ -246,26 +176,84 @@ function safeRealpath(p: string): string {
   }
 }
 
-function toRelativeWithinRoot(root: string, targetPath: string): string | null {
-  const realRoot = safeRealpath(root);
-  const realTarget = safeRealpath(targetPath);
+async function toRelativeWithinRootAsync(root: string, targetPath: string): Promise<string | null> {
+  const [realRoot, realTarget] = await Promise.all([
+    safeRealpathAsync(root),
+    safeRealpathAsync(targetPath),
+  ]);
   const rel = NodePath.relative(realRoot, realTarget);
   if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return null;
   return rel.replaceAll("\\", "/");
 }
 
-function lineColumnToOffset(contents: string, line: number, column: number): number {
+const TS_LSP_WORKER_SOURCE = String.raw`
+const { parentPort, workerData } = require("node:worker_threads");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const SENSITIVE_HOME_SEGMENTS = [
+  ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".npmrc", ".pypirc",
+  ".netrc", ".git-credentials", ".config/gh", ".config/gcloud",
+  ".solla-code/userdata", ".solla-code/dev", ".t3/userdata", ".t3/dev",
+];
+const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"];
+
+function normalizeContainment(value) {
+  const replaced = value.replaceAll("\\", "/");
+  return replaced.length > 1 && replaced.endsWith("/") ? replaced.slice(0, -1) : replaced;
+}
+
+function isWithinCanonical(target, root) {
+  const normTarget = normalizeContainment(target);
+  const normRoot = normalizeContainment(root);
+  if (normTarget === normRoot) return true;
+  const prefix = normRoot.endsWith("/") ? normRoot : normRoot + "/";
+  return normTarget.startsWith(prefix);
+}
+
+function safeRealpath(p) {
+  const resolved = path.resolve(p);
+  let probe = resolved;
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(probe);
+      return tail.length === 0 ? real : path.join(real, ...tail.reverse());
+    } catch {
+      const parent = path.dirname(probe);
+      if (parent === probe) return resolved;
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
+function isSensitiveHostPath(canonicalPath, canonicalHomeDir) {
+  const norm = normalizeContainment(canonicalPath);
+  for (const sysPath of SENSITIVE_SYSTEM_PATHS) {
+    if (isWithinCanonical(norm, sysPath)) return true;
+  }
+  if (canonicalHomeDir) {
+    const home = normalizeContainment(canonicalHomeDir);
+    for (const rel of SENSITIVE_HOME_SEGMENTS) {
+      if (isWithinCanonical(norm, home + "/" + rel)) return true;
+    }
+  }
+  return false;
+}
+
+function lineColumnToOffset(contents, line, column) {
   const lines = contents.split("\n");
   const clampedLine = Math.max(1, Math.min(line, lines.length));
   let offset = 0;
   for (let i = 0; i < clampedLine - 1; i += 1) {
-    offset += (lines[i]?.length ?? 0) + 1;
+    offset += (lines[i] ? lines[i].length : 0) + 1;
   }
-  const lineText = lines[clampedLine - 1] ?? "";
+  const lineText = lines[clampedLine - 1] || "";
   return offset + Math.max(0, Math.min(column - 1, lineText.length));
 }
 
-function offsetToLineColumn(contents: string, offset: number): { line: number; column: number } {
+function offsetToLineColumn(contents, offset) {
   const clamped = Math.max(0, Math.min(offset, contents.length));
   let line = 1;
   let lastNewline = -1;
@@ -278,129 +266,289 @@ function offsetToLineColumn(contents: string, offset: number): { line: number; c
   return { line, column: clamped - lastNewline };
 }
 
-class WorkspaceTsHost {
-  private readonly ts: TsModule;
-  private readonly root: string;
-  private readonly service: TsLanguageServiceLike;
-  private readonly openBuffers = new Map<string, { contents: string; version: number }>();
-  private readonly projectFileNames = new Set<string>();
-  private lastUsedAt = Date.now();
+const { root, tsModulePath, homeDir, maxDiagnostics, maxCompletions } = workerData;
+const ts = require(tsModulePath);
+const canonicalRoot = safeRealpath(root);
+const canonicalHomeDir = homeDir ? safeRealpath(homeDir) : "";
+const openBuffers = new Map();
+const projectFileNames = new Set();
 
-  constructor(ts: TsModule, root: string) {
-    this.ts = ts;
-    this.root = root;
-    const canonicalRoot = safeRealpath(root);
-    const canonicalHomeDir = safeRealpath(NodeOS.homedir());
+function toRelativeWithinRoot(targetPath) {
+  const realTarget = safeRealpath(targetPath);
+  const rel = path.relative(canonicalRoot, realTarget);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return rel.replaceAll("\\", "/");
+}
 
-    let compilerOptions: Record<string, unknown> = {
-      allowJs: true,
-      checkJs: false,
-      jsx: ts.JsxEmit.ReactJSX,
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      noEmit: true,
-    };
+let compilerOptions = {
+  allowJs: true,
+  checkJs: false,
+  jsx: ts.JsxEmit.ReactJSX,
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  noEmit: true,
+};
 
-    const canonicalTsLibDir = safeRealpath(
-      NodePath.dirname(ts.getDefaultLibFilePath(compilerOptions)),
-    );
-    const isAllowedTsPath = (targetPath: string): boolean => {
-      const canonical = safeRealpath(targetPath);
-      if (isHardDeniedSensitiveHostPath(canonical, { homeDir: canonicalHomeDir })) {
-        return false;
-      }
-      return (
-        isPathWithinCanonicalRoot(canonical, canonicalRoot) ||
-        isPathWithinCanonicalRoot(canonical, canonicalTsLibDir)
-      );
-    };
+const canonicalTsLibDir = safeRealpath(path.dirname(ts.getDefaultLibFilePath(compilerOptions)));
+function isAllowedTsPath(targetPath) {
+  const canonical = safeRealpath(targetPath);
+  if (isSensitiveHostPath(canonical, canonicalHomeDir)) return false;
+  return isWithinCanonical(canonical, canonicalRoot) || isWithinCanonical(canonical, canonicalTsLibDir);
+}
 
-    const boundedFileExists = (filePath: string): boolean =>
-      isAllowedTsPath(filePath) && ts.sys.fileExists(filePath);
-    const boundedReadFile = (filePath: string): string | undefined =>
-      isAllowedTsPath(filePath) ? ts.sys.readFile(filePath) : undefined;
-    const boundedDirectoryExists = (dirPath: string): boolean =>
-      isAllowedTsPath(dirPath) && ts.sys.directoryExists(dirPath);
-    const boundedGetDirectories = (dirPath: string): ReadonlyArray<string> =>
-      isAllowedTsPath(dirPath) ? ts.sys.getDirectories(dirPath) : [];
-    const boundedReadDirectory = (...args: ReadonlyArray<unknown>): ReadonlyArray<string> => {
-      const dirPath = typeof args[0] === "string" ? args[0] : "";
-      if (!dirPath || !isAllowedTsPath(dirPath)) return [];
-      return ts.sys.readDirectory(...args).filter((entry) => isAllowedTsPath(entry));
-    };
+const boundedFileExists = (filePath) => isAllowedTsPath(filePath) && ts.sys.fileExists(filePath);
+const boundedReadFile = (filePath) => (isAllowedTsPath(filePath) ? ts.sys.readFile(filePath) : undefined);
+const boundedDirectoryExists = (dirPath) => isAllowedTsPath(dirPath) && ts.sys.directoryExists(dirPath);
+const boundedGetDirectories = (dirPath) => (isAllowedTsPath(dirPath) ? ts.sys.getDirectories(dirPath) : []);
+const boundedReadDirectory = (...args) => {
+  const dirPath = typeof args[0] === "string" ? args[0] : "";
+  if (!dirPath || !isAllowedTsPath(dirPath)) return [];
+  return ts.sys.readDirectory(...args).filter((entry) => isAllowedTsPath(entry));
+};
+const boundedSys = {
+  ...ts.sys,
+  fileExists: boundedFileExists,
+  readFile: boundedReadFile,
+  readDirectory: boundedReadDirectory,
+  directoryExists: boundedDirectoryExists,
+  getDirectories: boundedGetDirectories,
+};
 
-    const boundedSys = {
-      ...ts.sys,
-      fileExists: boundedFileExists,
-      readFile: boundedReadFile,
-      readDirectory: boundedReadDirectory,
-      directoryExists: boundedDirectoryExists,
-      getDirectories: boundedGetDirectories,
-    };
-
-    const configPath = ts.findConfigFile(root, boundedFileExists, "tsconfig.json");
-    if (configPath && toRelativeWithinRoot(root, configPath) !== null) {
-      const read = ts.readConfigFile(configPath, boundedReadFile);
-      if (!read.error && read.config) {
-        const parsed = ts.parseJsonConfigFileContent(
-          read.config,
-          boundedSys,
-          NodePath.dirname(configPath),
-        );
-        compilerOptions = { ...compilerOptions, ...parsed.options, noEmit: true };
-        for (const f of parsed.fileNames) {
-          if (this.projectFileNames.size >= 4_000) break;
-          if (toRelativeWithinRoot(root, f) !== null && isAllowedTsPath(f)) {
-            this.projectFileNames.add(NodePath.resolve(f));
-          }
-        }
+const configPath = ts.findConfigFile(root, boundedFileExists, "tsconfig.json");
+if (configPath && toRelativeWithinRoot(configPath) !== null) {
+  const read = ts.readConfigFile(configPath, boundedReadFile);
+  if (!read.error && read.config) {
+    const parsed = ts.parseJsonConfigFileContent(read.config, boundedSys, path.dirname(configPath));
+    compilerOptions = { ...compilerOptions, ...parsed.options, noEmit: true };
+    for (const f of parsed.fileNames) {
+      if (projectFileNames.size >= 4000) break;
+      if (toRelativeWithinRoot(f) !== null && isAllowedTsPath(f)) {
+        projectFileNames.add(path.resolve(f));
       }
     }
+  }
+}
 
-    const host: Record<string, unknown> = {
-      getScriptFileNames: () =>
-        Array.from(new Set([...this.projectFileNames, ...this.openBuffers.keys()])),
-      getScriptVersion: (fileName: string) => {
-        const abs = NodePath.resolve(fileName);
-        const buf = this.openBuffers.get(abs);
-        if (buf) return String(buf.version);
-        if (!isAllowedTsPath(abs)) return "0";
-        try {
-          return String(NodeFS.statSync(abs).mtimeMs);
-        } catch {
-          return "0";
+const host = {
+  getScriptFileNames: () => Array.from(new Set([...projectFileNames, ...openBuffers.keys()])),
+  getScriptVersion: (fileName) => {
+    const abs = path.resolve(fileName);
+    const buf = openBuffers.get(abs);
+    if (buf) return String(buf.version);
+    if (!isAllowedTsPath(abs)) return "0";
+    try {
+      return String(fs.statSync(abs).mtimeMs);
+    } catch {
+      return "0";
+    }
+  },
+  getScriptSnapshot: (fileName) => {
+    const abs = path.resolve(fileName);
+    const buf = openBuffers.get(abs);
+    if (buf) return ts.ScriptSnapshot.fromString(buf.contents);
+    if (!isAllowedTsPath(abs) || !fs.existsSync(abs)) return undefined;
+    try {
+      return ts.ScriptSnapshot.fromString(fs.readFileSync(abs, "utf8"));
+    } catch {
+      return undefined;
+    }
+  },
+  getCurrentDirectory: () => root,
+  getCompilationSettings: () => compilerOptions,
+  getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
+  fileExists: boundedFileExists,
+  readFile: boundedReadFile,
+  readDirectory: boundedReadDirectory,
+  directoryExists: boundedDirectoryExists,
+  getDirectories: boundedGetDirectories,
+};
+
+const service = ts.createLanguageService(host, ts.createDocumentRegistry());
+
+function updateBuffer(absPath, contents, version) {
+  const resolved = path.resolve(absPath);
+  const existing = openBuffers.get(resolved);
+  const nextVersion = version !== undefined ? version : existing ? existing.version + 1 : 1;
+  openBuffers.set(resolved, { contents, version: nextVersion });
+  projectFileNames.add(resolved);
+  return resolved;
+}
+
+parentPort.on("message", (msg) => {
+  try {
+    if (msg.op === "sync") {
+      const resolved = updateBuffer(msg.absPath, msg.contents, msg.version);
+      const syntactic = service.getSyntacticDiagnostics(resolved);
+      const semantic = service.getSemanticDiagnostics(resolved);
+      const all = [...syntactic, ...semantic].slice(0, maxDiagnostics);
+      const results = [];
+      for (const diag of all) {
+        const start = diag.start ?? 0;
+        const length = Math.max(1, diag.length ?? 1);
+        const startPos = offsetToLineColumn(msg.contents, start);
+        const endPos = offsetToLineColumn(msg.contents, start + length);
+        const severity =
+          diag.category === ts.DiagnosticCategory.Error
+            ? "error"
+            : diag.category === ts.DiagnosticCategory.Warning
+              ? "warning"
+              : "info";
+        results.push({
+          line: startPos.line,
+          column: startPos.column,
+          endLine: Math.max(startPos.line, endPos.line),
+          endColumn: Math.max(1, endPos.column),
+          severity,
+          message: ts.flattenDiagnosticMessageText(diag.messageText, "\n"),
+          source: "ts(" + diag.code + ")",
+        });
+      }
+      parentPort.postMessage({ id: msg.id, ok: true, result: results });
+      return;
+    }
+    if (msg.op === "complete") {
+      const resolved = updateBuffer(msg.absPath, msg.contents);
+      const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
+      const info = service.getCompletionsAtPosition(resolved, offset, {
+        includeCompletionsForModuleExports: false,
+        includeInsertTextCompletions: true,
+      });
+      const items = !info
+        ? []
+        : info.entries.slice(0, maxCompletions).map((entry) => ({
+            label: entry.name,
+            kind: entry.kind,
+            ...(entry.kindModifiers ? { detail: entry.kindModifiers } : {}),
+            ...(entry.insertText ? { insertText: entry.insertText } : {}),
+          }));
+      parentPort.postMessage({ id: msg.id, ok: true, result: items });
+      return;
+    }
+    if (msg.op === "hover") {
+      const resolved = updateBuffer(msg.absPath, msg.contents);
+      const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
+      const info = service.getQuickInfoAtPosition(resolved, offset);
+      if (!info) {
+        parentPort.postMessage({ id: msg.id, ok: true, result: null });
+        return;
+      }
+      const display = ts.displayPartsToString(info.displayParts);
+      const docs = ts.displayPartsToString(info.documentation);
+      parentPort.postMessage({
+        id: msg.id,
+        ok: true,
+        result: docs ? display + "\n\n" + docs : display || null,
+      });
+      return;
+    }
+    if (msg.op === "definition") {
+      const resolved = updateBuffer(msg.absPath, msg.contents);
+      const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
+      const defs = service.getDefinitionAtPosition(resolved, offset);
+      const results = [];
+      if (defs) {
+        for (const def of defs.slice(0, 10)) {
+          const targetAbs = path.resolve(def.fileName);
+          const rel = toRelativeWithinRoot(targetAbs);
+          if (!rel) continue;
+          let targetText = openBuffers.get(targetAbs)?.contents;
+          if (targetText === undefined) {
+            if (!isAllowedTsPath(targetAbs)) continue;
+            try {
+              targetText = fs.readFileSync(targetAbs, "utf8");
+            } catch {
+              continue;
+            }
+          }
+          const pos = offsetToLineColumn(targetText, def.textSpan.start);
+          results.push({
+            relativePath: rel,
+            line: pos.line,
+            column: pos.column,
+          });
+        }
+      }
+      parentPort.postMessage({ id: msg.id, ok: true, result: results });
+      return;
+    }
+    parentPort.postMessage({ id: msg.id, ok: false, error: "Unknown op" });
+  } catch (error) {
+    parentPort.postMessage({
+      id: msg.id,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+});
+`;
+
+class WorkerTsHost {
+  private readonly worker: NodeWorkerThreads.Worker;
+  private readonly pending = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private nextId = 1;
+  private lastUsedAt = Date.now();
+  private alive = true;
+
+  constructor(tsModulePath: string, root: string) {
+    this.worker = new NodeWorkerThreads.Worker(TS_LSP_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        root,
+        tsModulePath,
+        homeDir: NodeOS.homedir(),
+        maxDiagnostics: MAX_DIAGNOSTICS,
+        maxCompletions: MAX_COMPLETIONS,
+      },
+    });
+    this.worker.unref();
+    this.worker.on(
+      "message",
+      (msg: { id: number; ok: boolean; result?: unknown; error?: string }) => {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) {
+          entry.resolve(msg.result);
+        } else {
+          entry.reject(new Error(msg.error ?? "TypeScript LSP worker failed"));
         }
       },
-      getScriptSnapshot: (fileName: string) => {
-        const abs = NodePath.resolve(fileName);
-        const buf = this.openBuffers.get(abs);
-        if (buf) return ts.ScriptSnapshot.fromString(buf.contents);
-        if (!isAllowedTsPath(abs) || !NodeFS.existsSync(abs)) return undefined;
-        try {
-          return ts.ScriptSnapshot.fromString(NodeFS.readFileSync(abs, "utf8"));
-        } catch {
-          return undefined;
-        }
-      },
-      getCurrentDirectory: () => root,
-      getCompilationSettings: () => compilerOptions,
-      getDefaultLibFileName: (options: Record<string, unknown>) =>
-        ts.getDefaultLibFilePath(options),
-      fileExists: boundedFileExists,
-      readFile: boundedReadFile,
-      readDirectory: boundedReadDirectory,
-      directoryExists: boundedDirectoryExists,
-      getDirectories: boundedGetDirectories,
-    };
-
-    this.service = ts.createLanguageService(host, ts.createDocumentRegistry());
+    );
+    this.worker.on("exit", () => {
+      this.alive = false;
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error("TypeScript LSP worker exited"));
+      }
+      this.pending.clear();
+    });
+    this.worker.on("error", (err) => {
+      this.alive = false;
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+      this.pending.clear();
+    });
   }
 
   touch(): void {
     this.lastUsedAt = Date.now();
+  }
+
+  isAlive(): boolean {
+    return this.alive;
   }
 
   isIdle(now: number): boolean {
@@ -408,49 +556,43 @@ class WorkspaceTsHost {
   }
 
   dispose(): void {
-    this.service.dispose();
-    this.openBuffers.clear();
-  }
-
-  updateBuffer(absPath: string, contents: string, version?: number): void {
-    this.touch();
-    const resolved = NodePath.resolve(absPath);
-    const existing = this.openBuffers.get(resolved);
-    const nextVersion = version ?? (existing ? existing.version + 1 : 1);
-    this.openBuffers.set(resolved, { contents, version: nextVersion });
-    this.projectFileNames.add(resolved);
-  }
-
-  getDiagnostics(absPath: string, contents: string): ReadonlyArray<CodeDiagnostic> {
-    this.touch();
-    const resolved = NodePath.resolve(absPath);
-    const syntactic = this.service.getSyntacticDiagnostics(resolved);
-    const semantic = this.service.getSemanticDiagnostics(resolved);
-    const all = [...syntactic, ...semantic].slice(0, MAX_DIAGNOSTICS);
-    const results: CodeDiagnostic[] = [];
-
-    for (const diag of all) {
-      const start = diag.start ?? 0;
-      const length = Math.max(1, diag.length ?? 1);
-      const startPos = offsetToLineColumn(contents, start);
-      const endPos = offsetToLineColumn(contents, start + length);
-      const severity: CodeDiagnostic["severity"] =
-        diag.category === this.ts.DiagnosticCategory.Error
-          ? "error"
-          : diag.category === this.ts.DiagnosticCategory.Warning
-            ? "warning"
-            : "info";
-      results.push({
-        line: startPos.line,
-        column: startPos.column,
-        endLine: Math.max(startPos.line, endPos.line),
-        endColumn: Math.max(1, endPos.column),
-        severity,
-        message: this.ts.flattenDiagnosticMessageText(diag.messageText, "\n"),
-        source: `ts(${diag.code})`,
-      });
+    this.alive = false;
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("TypeScript LSP worker disposed"));
     }
-    return results;
+    this.pending.clear();
+    void this.worker.terminate();
+  }
+
+  private request<T>(payload: Record<string, unknown>, fallback: T): Promise<T> {
+    this.touch();
+    if (!this.alive) return Promise.resolve(fallback);
+    const id = this.nextId++;
+    return new Promise<T>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve(fallback);
+      }, LSP_REQUEST_TIMEOUT_MS);
+      this.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject: () => resolve(fallback),
+        timer,
+      });
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node Worker.postMessage has no targetOrigin argument.
+      this.worker.postMessage({ id, ...payload });
+    });
+  }
+
+  syncDocument(
+    absPath: string,
+    contents: string,
+    version?: number,
+  ): Promise<ReadonlyArray<CodeDiagnostic>> {
+    return this.request<ReadonlyArray<CodeDiagnostic>>(
+      { op: "sync", absPath, contents, version },
+      [],
+    );
   }
 
   getCompletions(
@@ -458,32 +600,20 @@ class WorkspaceTsHost {
     contents: string,
     line: number,
     column: number,
-  ): ReadonlyArray<CodeLspCompletionItem> {
-    this.touch();
-    const resolved = NodePath.resolve(absPath);
-    const offset = lineColumnToOffset(contents, line, column);
-    const info = this.service.getCompletionsAtPosition(resolved, offset, {
-      includeCompletionsForModuleExports: false,
-      includeInsertTextCompletions: true,
-    });
-    if (!info) return [];
-    return info.entries.slice(0, MAX_COMPLETIONS).map((entry) => ({
-      label: entry.name,
-      kind: entry.kind,
-      ...(entry.kindModifiers ? { detail: entry.kindModifiers } : {}),
-      ...(entry.insertText ? { insertText: entry.insertText } : {}),
-    }));
+  ): Promise<ReadonlyArray<CodeLspCompletionItem>> {
+    return this.request<ReadonlyArray<CodeLspCompletionItem>>(
+      { op: "complete", absPath, contents, line, column },
+      [],
+    );
   }
 
-  getHover(absPath: string, contents: string, line: number, column: number): string | null {
-    this.touch();
-    const resolved = NodePath.resolve(absPath);
-    const offset = lineColumnToOffset(contents, line, column);
-    const info = this.service.getQuickInfoAtPosition(resolved, offset);
-    if (!info) return null;
-    const display = this.ts.displayPartsToString(info.displayParts);
-    const docs = this.ts.displayPartsToString(info.documentation);
-    return docs ? `${display}\n\n${docs}` : display || null;
+  getHover(
+    absPath: string,
+    contents: string,
+    line: number,
+    column: number,
+  ): Promise<string | null> {
+    return this.request<string | null>({ op: "hover", absPath, contents, line, column }, null);
   }
 
   getDefinitions(
@@ -491,33 +621,11 @@ class WorkspaceTsHost {
     contents: string,
     line: number,
     column: number,
-  ): ReadonlyArray<CodeLspLocation> {
-    this.touch();
-    const resolved = NodePath.resolve(absPath);
-    const offset = lineColumnToOffset(contents, line, column);
-    const defs = this.service.getDefinitionAtPosition(resolved, offset);
-    if (!defs) return [];
-    const results: CodeLspLocation[] = [];
-    for (const def of defs.slice(0, 10)) {
-      const targetAbs = NodePath.resolve(def.fileName);
-      const rel = toRelativeWithinRoot(this.root, targetAbs);
-      if (!rel) continue;
-      let targetText: string | undefined = this.openBuffers.get(targetAbs)?.contents;
-      if (targetText === undefined) {
-        try {
-          targetText = NodeFS.readFileSync(targetAbs, "utf8");
-        } catch {
-          continue;
-        }
-      }
-      const pos = offsetToLineColumn(targetText, def.textSpan.start);
-      results.push({
-        relativePath: rel.replaceAll("\\", "/"),
-        line: pos.line,
-        column: pos.column,
-      });
-    }
-    return results;
+  ): Promise<ReadonlyArray<CodeLspLocation>> {
+    return this.request<ReadonlyArray<CodeLspLocation>>(
+      { op: "definition", absPath, contents, line, column },
+      [],
+    );
   }
 }
 
@@ -986,7 +1094,7 @@ class StdioLspClient {
       if (!targetUri || !targetUri.startsWith("file://")) continue;
       try {
         const targetAbs = NodeURL.fileURLToPath(targetUri);
-        const rel = toRelativeWithinRoot(this.root, targetAbs);
+        const rel = await toRelativeWithinRootAsync(this.root, targetAbs);
         if (!rel) continue;
         locations.push({
           relativePath: rel,
@@ -1006,13 +1114,13 @@ const TS_LANGUAGE_IDS = new Set(["typescript", "typescriptreact", "javascript", 
 export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const platform = yield* HostProcessPlatform;
-  const tsHosts = new Map<string, WorkspaceTsHost>();
+  const tsHosts = new Map<string, WorkerTsHost>();
   const lspClients = new Map<string, StdioLspClient>();
 
   const reapIdle = () => {
     const now = Date.now();
     for (const [key, host] of tsHosts.entries()) {
-      if (host.isIdle(now)) {
+      if (!host.isAlive() || host.isIdle(now)) {
         host.dispose();
         tsHosts.delete(key);
       }
@@ -1041,14 +1149,18 @@ export const make = Effect.gen(function* () {
   const MAX_TS_HOSTS = 4;
   const MAX_LSP_CLIENTS = 6;
 
-  const getOrCreateTsHost = (root: string): WorkspaceTsHost | null => {
+  const getOrCreateTsHost = (root: string): WorkerTsHost | null => {
     const existing = tsHosts.get(root);
-    if (existing) {
+    if (existing && existing.isAlive()) {
       existing.touch();
       return existing;
     }
-    const ts = loadTypeScriptModule();
-    if (!ts) return null;
+    if (existing) {
+      existing.dispose();
+      tsHosts.delete(root);
+    }
+    const tsModulePath = resolveTypeScriptModulePath();
+    if (!tsModulePath) return null;
     if (tsHosts.size >= MAX_TS_HOSTS) {
       const oldestKey = tsHosts.keys().next().value;
       if (oldestKey) {
@@ -1056,12 +1168,15 @@ export const make = Effect.gen(function* () {
         tsHosts.delete(oldestKey);
       }
     }
-    const host = new WorkspaceTsHost(ts, root);
+    const host = new WorkerTsHost(tsModulePath, root);
     tsHosts.set(root, host);
     return host;
   };
 
-  const getOrCreateStdioClient = (root: string, languageId: string): StdioLspClient | null => {
+  const getOrCreateStdioClient = async (
+    root: string,
+    languageId: string,
+  ): Promise<StdioLspClient | null> => {
     const spec = HOST_LSP_SPECS.find((item) => item.languageIds.includes(languageId));
     if (!spec) return null;
     const key = `${root}::${spec.serverName}`;
@@ -1072,7 +1187,7 @@ export const make = Effect.gen(function* () {
       lspClients.delete(key);
     }
     for (const candidate of spec.commands) {
-      const binPath = resolveTrustedLspExecutable(candidate.bin, platform);
+      const binPath = await resolveTrustedLspExecutable(candidate.bin, platform);
       if (binPath) {
         if (lspClients.size >= MAX_LSP_CLIENTS) {
           const oldestKey = lspClients.keys().next().value;
@@ -1111,24 +1226,32 @@ export const make = Effect.gen(function* () {
           (cause) => new CodeIdeError({ operation: "lspStatus", detail: cause.message, cause }),
         ),
       );
-    const tsAvailable = loadTypeScriptModule() !== null;
-    const engines: CodeLspEngineInfo[] = HOST_LSP_SPECS.map((spec) => {
-      const isTs = spec.languageIds.includes("typescript");
-      const cmdAvailable = spec.commands.some(
-        (cmd) => resolveTrustedLspExecutable(cmd.bin, platform) !== null,
-      );
-      const available = isTs ? tsAvailable || cmdAvailable : cmdAvailable;
-      const running = isTs
-        ? tsHosts.has(root) || lspClients.has(`${root}::${spec.serverName}`)
-        : lspClients.has(`${root}::${spec.serverName}`);
-      return {
-        languageId: spec.languageIds[0]!,
-        serverName: spec.serverName,
-        available,
-        running,
-        installHint: spec.installHint,
-      };
-    });
+    const tsAvailable = resolveTypeScriptModulePath() !== null;
+    const engines: CodeLspEngineInfo[] = yield* Effect.promise(() =>
+      Promise.all(
+        HOST_LSP_SPECS.map(async (spec) => {
+          const isTs = spec.languageIds.includes("typescript");
+          let cmdAvailable = false;
+          for (const cmd of spec.commands) {
+            if ((await resolveTrustedLspExecutable(cmd.bin, platform)) !== null) {
+              cmdAvailable = true;
+              break;
+            }
+          }
+          const available = isTs ? tsAvailable || cmdAvailable : cmdAvailable;
+          const running = isTs
+            ? tsHosts.has(root) || lspClients.has(`${root}::${spec.serverName}`)
+            : lspClients.has(`${root}::${spec.serverName}`);
+          return {
+            languageId: spec.languageIds[0]!,
+            serverName: spec.serverName,
+            available,
+            running,
+            installHint: spec.installHint,
+          };
+        }),
+      ),
+    );
 
     let activeEngine = "Basic";
     if (input.languageId) {
@@ -1136,11 +1259,16 @@ export const make = Effect.gen(function* () {
         activeEngine = "TypeScript";
       } else {
         const spec = HOST_LSP_SPECS.find((s) => s.languageIds.includes(input.languageId!));
-        if (
-          spec &&
-          spec.commands.some((c) => resolveTrustedLspExecutable(c.bin, platform) !== null)
-        ) {
-          activeEngine = spec.serverName;
+        if (spec) {
+          const found = yield* Effect.promise(async () => {
+            for (const c of spec.commands) {
+              if ((await resolveTrustedLspExecutable(c.bin, platform)) !== null) return true;
+            }
+            return false;
+          });
+          if (found) {
+            activeEngine = spec.serverName;
+          }
         }
       }
     }
@@ -1155,12 +1283,13 @@ export const make = Effect.gen(function* () {
     if (TS_LANGUAGE_IDS.has(input.languageId)) {
       const tsHost = getOrCreateTsHost(root);
       if (tsHost) {
-        tsHost.updateBuffer(absolutePath, input.contents, input.version);
-        const diagnostics = tsHost.getDiagnostics(absolutePath, input.contents);
+        const diagnostics = yield* Effect.promise(() =>
+          tsHost.syncDocument(absolutePath, input.contents, input.version),
+        );
         return { engine: "TypeScript", diagnostics } satisfies CodeLspDiagnosticsResult;
       }
     }
-    const client = getOrCreateStdioClient(root, input.languageId);
+    const client = yield* Effect.promise(() => getOrCreateStdioClient(root, input.languageId));
     if (!client) {
       return { engine: "Basic", diagnostics: [] } satisfies CodeLspDiagnosticsResult;
     }
@@ -1175,12 +1304,13 @@ export const make = Effect.gen(function* () {
     if (TS_LANGUAGE_IDS.has(input.languageId)) {
       const tsHost = getOrCreateTsHost(root);
       if (tsHost) {
-        tsHost.updateBuffer(absolutePath, input.contents);
-        const items = tsHost.getCompletions(absolutePath, input.contents, input.line, input.column);
+        const items = yield* Effect.promise(() =>
+          tsHost.getCompletions(absolutePath, input.contents, input.line, input.column),
+        );
         return { engine: "TypeScript", items } satisfies CodeLspCompletionsResult;
       }
     }
-    const client = getOrCreateStdioClient(root, input.languageId);
+    const client = yield* Effect.promise(() => getOrCreateStdioClient(root, input.languageId));
     if (!client) {
       return { engine: "Basic", items: [] } satisfies CodeLspCompletionsResult;
     }
@@ -1195,12 +1325,13 @@ export const make = Effect.gen(function* () {
     if (TS_LANGUAGE_IDS.has(input.languageId)) {
       const tsHost = getOrCreateTsHost(root);
       if (tsHost) {
-        tsHost.updateBuffer(absolutePath, input.contents);
-        const contents = tsHost.getHover(absolutePath, input.contents, input.line, input.column);
+        const contents = yield* Effect.promise(() =>
+          tsHost.getHover(absolutePath, input.contents, input.line, input.column),
+        );
         return { engine: "TypeScript", contents } satisfies CodeLspHoverResult;
       }
     }
-    const client = getOrCreateStdioClient(root, input.languageId);
+    const client = yield* Effect.promise(() => getOrCreateStdioClient(root, input.languageId));
     if (!client) {
       return { engine: "Basic", contents: null } satisfies CodeLspHoverResult;
     }
@@ -1217,17 +1348,13 @@ export const make = Effect.gen(function* () {
     if (TS_LANGUAGE_IDS.has(input.languageId)) {
       const tsHost = getOrCreateTsHost(root);
       if (tsHost) {
-        tsHost.updateBuffer(absolutePath, input.contents);
-        const locations = tsHost.getDefinitions(
-          absolutePath,
-          input.contents,
-          input.line,
-          input.column,
+        const locations = yield* Effect.promise(() =>
+          tsHost.getDefinitions(absolutePath, input.contents, input.line, input.column),
         );
         return { engine: "TypeScript", locations } satisfies CodeLspDefinitionResult;
       }
     }
-    const client = getOrCreateStdioClient(root, input.languageId);
+    const client = yield* Effect.promise(() => getOrCreateStdioClient(root, input.languageId));
     if (!client) {
       return { engine: "Basic", locations: [] } satisfies CodeLspDefinitionResult;
     }

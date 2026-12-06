@@ -134,7 +134,10 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
         NodeFS.chmodSync(craftedBin, 0o755);
 
         // Even when <cwd>/node_modules/.bin/pylsp exists, trusted lookup ignores it.
-        expect(resolveTrustedLspExecutable("pylsp", "darwin", "")).toBeNull();
+        const resolvedBin = yield* Effect.promise(() =>
+          resolveTrustedLspExecutable("pylsp", "darwin", ""),
+        );
+        expect(resolvedBin).toBeNull();
 
         // Write a TypeScript file outside the workspace root and try to import it via ../.
         NodeFS.writeFileSync(

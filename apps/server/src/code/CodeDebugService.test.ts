@@ -5,7 +5,6 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -21,22 +20,6 @@ const CodeDebugTestLayer = CodeDebugServiceLayer.pipe(
   Layer.provide(NodeServices.layer),
 );
 
-function pollUntil<A, E>(
-  eff: Effect.Effect<A, E>,
-  predicate: (value: A) => boolean,
-  maxAttempts = 80,
-): Effect.Effect<A, E> {
-  return Effect.gen(function* () {
-    let last = yield* eff;
-    for (let i = 0; i < maxAttempts; i += 1) {
-      if (predicate(last)) return last;
-      yield* Effect.sleep(Duration.millis(60));
-      last = yield* eff;
-    }
-    return last;
-  });
-}
-
 describe("CodeDebugService launch discovery", () => {
   let tempDir: string | null = null;
 
@@ -47,7 +30,7 @@ describe("CodeDebugService launch discovery", () => {
     }
   });
 
-  it("discovers active-file and .vscode/launch.json debug configurations", () => {
+  it("discovers active-file and .vscode/launch.json debug configurations", async () => {
     tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-"));
     NodeFS.mkdirSync(NodePath.join(tempDir, ".vscode"), { recursive: true });
     NodeFS.writeFileSync(
@@ -76,7 +59,7 @@ describe("CodeDebugService launch discovery", () => {
       }`,
     );
 
-    const configs = discoverDebugLaunchConfigs(tempDir, "src/index.ts");
+    const configs = await discoverDebugLaunchConfigs(tempDir, "src/index.ts");
     expect(configs.map((c) => `${c.source}:${c.runtime}:${c.program}`)).toEqual([
       "active-file:node:src/index.ts",
       "launch-json:node:src/server.ts",
@@ -123,17 +106,18 @@ it.layer(CodeDebugTestLayer, { excludeTestServices: true })(
             breakpoints: [{ relativePath: "sample.mjs", line: 3 }],
           });
 
-          const entryPaused = yield* pollUntil(
-            dbg.getState({ sessionId: started.sessionId }),
-            (s) => s.status === "paused",
-          );
+          const entryPaused = yield* dbg.waitForState({
+            sessionId: started.sessionId,
+            predicate: (s) => s.status === "paused",
+          });
           expect(entryPaused.status).toBe("paused");
 
           yield* dbg.control({ sessionId: started.sessionId, action: "continue" });
-          const bpPaused = yield* pollUntil(
-            dbg.getState({ sessionId: started.sessionId }),
-            (s) => s.status === "paused" && s.callFrames[0]?.line === 3 && s.scopes.length > 0,
-          );
+          const bpPaused = yield* dbg.waitForState({
+            sessionId: started.sessionId,
+            predicate: (s) =>
+              s.status === "paused" && s.callFrames[0]?.line === 3 && s.scopes.length > 0,
+          });
 
           expect(bpPaused.status).toBe("paused");
           expect(bpPaused.callFrames[0]).toMatchObject({
@@ -244,17 +228,17 @@ it.layer(CodeDebugTestLayer, { excludeTestServices: true })(
             breakpoints: [{ relativePath: "calc.py", line: 3 }],
           });
 
-          const entryPaused = yield* pollUntil(
-            dbg.getState({ sessionId: started.sessionId }),
-            (s) => s.status === "paused",
-          );
+          const entryPaused = yield* dbg.waitForState({
+            sessionId: started.sessionId,
+            predicate: (s) => s.status === "paused",
+          });
           expect(entryPaused.status).toBe("paused");
 
           yield* dbg.control({ sessionId: started.sessionId, action: "continue" });
-          const bpPaused = yield* pollUntil(
-            dbg.getState({ sessionId: started.sessionId }),
-            (s) => s.status === "paused" && s.callFrames[0]?.line === 3,
-          );
+          const bpPaused = yield* dbg.waitForState({
+            sessionId: started.sessionId,
+            predicate: (s) => s.status === "paused" && s.callFrames[0]?.line === 3,
+          });
 
           expect(bpPaused.status).toBe("paused");
           expect(bpPaused.callFrames[0]).toMatchObject({

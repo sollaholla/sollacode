@@ -1,8 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - Debugger spawns host node/python processes and resolves realpaths directly.
+// @effect-diagnostics nodeBuiltinImport:off - Debugger spawns host node/python processes and resolves paths asynchronously.
 // @effect-diagnostics globalFetch:off globalTimers:off globalDate:off - CDP WebSocket/HTTP attach and stdio timeout guards live outside Effect.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -58,10 +59,18 @@ export class CodeDebugService extends Context.Service<
     readonly getState: (
       input: CodeDebugGetStateInput,
     ) => Effect.Effect<CodeDebugSessionSnapshot, CodeIdeError>;
+    readonly waitForState: (input: {
+      readonly sessionId: string;
+      readonly predicate: (snapshot: CodeDebugSessionSnapshot) => boolean;
+      readonly timeoutMs?: number;
+    }) => Effect.Effect<CodeDebugSessionSnapshot, CodeIdeError>;
   }
 >()("t3/code/CodeDebugService") {}
 
-function findExecutable(names: ReadonlyArray<string>, platform: string): string | null {
+async function findExecutable(
+  names: ReadonlyArray<string>,
+  platform: string,
+): Promise<string | null> {
   const isWin = platform === "win32";
   const exts = isWin ? [".exe", ".cmd", ""] : [""];
   const dirs = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
@@ -70,7 +79,7 @@ function findExecutable(names: ReadonlyArray<string>, platform: string): string 
       for (const ext of exts) {
         const candidate = NodePath.join(dir, `${name}${ext}`);
         try {
-          NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+          await NodeFSP.access(candidate, NodeFS.constants.X_OK);
           return candidate;
         } catch {
           // continue
@@ -85,22 +94,22 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function safeRealpath(p: string): string {
+async function safeRealpathAsync(p: string): Promise<string> {
   try {
-    return NodeFS.realpathSync(p);
+    return await NodeFSP.realpath(p);
   } catch {
     return NodePath.resolve(p);
   }
 }
 
-function toWorkspaceRelativePath(root: string, fileUrlOrPath: string): string | null {
+function toWorkspaceRelativePath(canonicalRoot: string, fileUrlOrPath: string): string | null {
   try {
     const absPath = fileUrlOrPath.startsWith("file://")
       ? NodeURL.fileURLToPath(fileUrlOrPath)
       : fileUrlOrPath;
-    const realRoot = safeRealpath(root);
-    const realAbs = safeRealpath(absPath);
-    const rel = NodePath.relative(realRoot, realAbs);
+    const normalizedRoot = NodePath.resolve(canonicalRoot);
+    const normalizedAbs = NodePath.resolve(absPath);
+    const rel = NodePath.relative(normalizedRoot, normalizedAbs);
     if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return null;
     return rel.replaceAll("\\", "/");
   } catch {
@@ -114,6 +123,10 @@ interface ActiveDebugSession {
   readonly root: string;
   readonly program: string;
   snapshot(): CodeDebugSessionSnapshot;
+  waitForState(
+    predicate: (snapshot: CodeDebugSessionSnapshot) => boolean,
+    timeoutMs?: number,
+  ): Promise<CodeDebugSessionSnapshot>;
   control(action: CodeDebugControlInput["action"]): Promise<CodeDebugSessionSnapshot>;
   setBreakpoints(breakpoints: ReadonlyArray<CodeDebugBreakpointSpec>): Promise<void>;
   evaluate(expression: string, callFrameId?: string): Promise<CodeDebugEvaluateResult>;
@@ -184,7 +197,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     absProgram: string,
     args: ReadonlyArray<string>,
     breakpoints: ReadonlyArray<CodeDebugBreakpointSpec>,
-    platform: string,
+    nodeBin: string,
     attachPort?: number,
   ) {
     this.sessionId = sessionId;
@@ -198,7 +211,6 @@ class NodeCdpDebugSession implements ActiveDebugSession {
       return;
     }
 
-    const nodeBin = findExecutable(["node"], platform) ?? process.execPath;
     const isTs = /\.(?:ts|mts|cts|tsx)$/i.test(program);
     const nodeArgs = [
       "--inspect-brk=127.0.0.1:0",
@@ -252,11 +264,44 @@ class NodeCdpDebugSession implements ActiveDebugSession {
         `Process exited (${signal ? `signal ${signal}` : `code ${code ?? 0}`}).`,
       );
       this.closeWs();
+      this.notifyStateChange();
     });
     proc.on("error", (err) => {
       this.status = "error";
       this.errorMessage = err.message;
       this.appendConsole("stderr", `Launch failed: ${err.message}`);
+      this.notifyStateChange();
+    });
+  }
+
+  private readonly stateListeners = new Set<(snap: CodeDebugSessionSnapshot) => void>();
+
+  private notifyStateChange(): void {
+    if (this.stateListeners.size === 0) return;
+    const snap = this.snapshot();
+    for (const listener of Array.from(this.stateListeners)) {
+      listener(snap);
+    }
+  }
+
+  waitForState(
+    predicate: (snapshot: CodeDebugSessionSnapshot) => boolean,
+    timeoutMs = 5_000,
+  ): Promise<CodeDebugSessionSnapshot> {
+    const initial = this.snapshot();
+    if (predicate(initial)) return Promise.resolve(initial);
+    return new Promise<CodeDebugSessionSnapshot>((resolve) => {
+      const listener = (snap: CodeDebugSessionSnapshot) => {
+        if (!predicate(snap)) return;
+        clearTimeout(timer);
+        this.stateListeners.delete(listener);
+        resolve(snap);
+      };
+      const timer = setTimeout(() => {
+        this.stateListeners.delete(listener);
+        resolve(this.snapshot());
+      }, timeoutMs);
+      this.stateListeners.add(listener);
     });
   }
 
@@ -409,6 +454,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
       this.stopReason = undefined;
       this.callFrames = [];
       this.scopes = [];
+      this.notifyStateChange();
       return;
     }
 
@@ -435,6 +481,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
           column: Math.max(1, (f.location?.columnNumber ?? 0) + 1),
         };
       });
+      this.notifyStateChange();
       const topFrame = rawFrames[0] as
         | {
             scopeChain?: Array<{ type?: string; name?: string; object?: { objectId?: string } }>;
@@ -475,6 +522,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     }
     if (!this.disposed && this.pauseGeneration === pauseGen) {
       this.scopes = nextScopes;
+      this.notifyStateChange();
     }
   }
 
@@ -812,13 +860,12 @@ class PythonBdbDebugSession implements ActiveDebugSession {
     program: string,
     args: ReadonlyArray<string>,
     breakpoints: ReadonlyArray<CodeDebugBreakpointSpec>,
-    platform: string,
+    pyBin: string | null,
   ) {
     this.sessionId = sessionId;
     this.root = root;
     this.program = program;
 
-    const pyBin = findExecutable(["python3", "python"], platform);
     if (!pyBin) {
       this.status = "error";
       this.errorMessage = "python3 was not found on PATH.";
@@ -859,12 +906,45 @@ class PythonBdbDebugSession implements ActiveDebugSession {
       this.scopes = [];
       this.settlePendingEvals("Python debugger exited.");
       this.appendConsole("system", `Python process exited (code ${code ?? 0}).`);
+      this.notifyStateChange();
     });
     proc.on("error", (err) => {
       this.status = "error";
       this.errorMessage = err.message;
       this.settlePendingEvals(`Python debugger error: ${err.message}`);
       this.appendConsole("stderr", `Python debugger error: ${err.message}`);
+      this.notifyStateChange();
+    });
+  }
+
+  private readonly stateListeners = new Set<(snap: CodeDebugSessionSnapshot) => void>();
+
+  private notifyStateChange(): void {
+    if (this.stateListeners.size === 0) return;
+    const snap = this.snapshot();
+    for (const listener of Array.from(this.stateListeners)) {
+      listener(snap);
+    }
+  }
+
+  waitForState(
+    predicate: (snapshot: CodeDebugSessionSnapshot) => boolean,
+    timeoutMs = 5_000,
+  ): Promise<CodeDebugSessionSnapshot> {
+    const initial = this.snapshot();
+    if (predicate(initial)) return Promise.resolve(initial);
+    return new Promise<CodeDebugSessionSnapshot>((resolve) => {
+      const listener = (snap: CodeDebugSessionSnapshot) => {
+        if (!predicate(snap)) return;
+        clearTimeout(timer);
+        this.stateListeners.delete(listener);
+        resolve(snap);
+      };
+      const timer = setTimeout(() => {
+        this.stateListeners.delete(listener);
+        resolve(this.snapshot());
+      }, timeoutMs);
+      this.stateListeners.add(listener);
     });
   }
 
@@ -890,20 +970,24 @@ class PythonBdbDebugSession implements ActiveDebugSession {
       };
       if (event.type === "ready") {
         this.status = "running";
+        this.notifyStateChange();
       } else if (event.type === "resumed") {
         this.status = "running";
         this.stopReason = undefined;
         this.callFrames = [];
         this.scopes = [];
+        this.notifyStateChange();
       } else if (event.type === "paused") {
         this.status = "paused";
         this.stopReason = event.reason ?? "paused";
         this.callFrames = event.callFrames ?? [];
         this.scopes = event.scopes ?? [];
+        this.notifyStateChange();
       } else if (event.type === "exited") {
         this.status = "stopped";
         this.callFrames = [];
         this.scopes = [];
+        this.notifyStateChange();
       } else if (event.type === "eval" && typeof event.id === "number") {
         const entry = this.pendingEvals.get(event.id);
         if (entry) {
@@ -1042,10 +1126,10 @@ function stripJsonComments(source: string): string {
   return out;
 }
 
-export function discoverDebugLaunchConfigs(
+export async function discoverDebugLaunchConfigs(
   root: string,
   activeFilePath?: string,
-): ReadonlyArray<CodeDebugLaunchConfig> {
+): Promise<ReadonlyArray<CodeDebugLaunchConfig>> {
   const configs: CodeDebugLaunchConfig[] = [];
 
   if (activeFilePath) {
@@ -1071,44 +1155,43 @@ export function discoverDebugLaunchConfigs(
   }
 
   const launchJsonPath = NodePath.join(root, ".vscode", "launch.json");
-  if (NodeFS.existsSync(launchJsonPath)) {
-    try {
-      const raw = stripJsonComments(NodeFS.readFileSync(launchJsonPath, "utf8"));
-      const parsed = JSON.parse(raw) as {
-        configurations?: Array<{
-          name?: string;
-          type?: string;
-          program?: string;
-          args?: string[];
-        }>;
-      };
-      for (const cfg of parsed.configurations ?? []) {
-        const trimmedName = typeof cfg.name === "string" ? cfg.name.trim() : "";
-        const rawProgram = typeof cfg.program === "string" ? cfg.program : "";
-        const cleanedProgram = rawProgram
-          .replace("${workspaceFolder}/", "")
-          .replace("${workspaceFolder}\\", "")
-          .trim();
-        if (!trimmedName || !cleanedProgram) continue;
-        const runtime: CodeDebugRuntimeKind | null =
-          cfg.type === "python" || cfg.type === "debugpy"
-            ? "python"
-            : cfg.type === "node" || cfg.type === "pwa-node"
-              ? "node"
-              : null;
-        if (!runtime) continue;
-        configs.push({
-          id: `launch:${trimmedName}`,
-          name: trimmedName,
-          runtime,
-          program: cleanedProgram,
-          args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
-          source: "launch-json",
-        });
-      }
-    } catch {
-      // ignore invalid launch.json
+  try {
+    const fileText = await NodeFSP.readFile(launchJsonPath, "utf8");
+    const raw = stripJsonComments(fileText);
+    const parsed = JSON.parse(raw) as {
+      configurations?: Array<{
+        name?: string;
+        type?: string;
+        program?: string;
+        args?: string[];
+      }>;
+    };
+    for (const cfg of parsed.configurations ?? []) {
+      const trimmedName = typeof cfg.name === "string" ? cfg.name.trim() : "";
+      const rawProgram = typeof cfg.program === "string" ? cfg.program : "";
+      const cleanedProgram = rawProgram
+        .replace("${workspaceFolder}/", "")
+        .replace("${workspaceFolder}\\", "")
+        .trim();
+      if (!trimmedName || !cleanedProgram) continue;
+      const runtime: CodeDebugRuntimeKind | null =
+        cfg.type === "python" || cfg.type === "debugpy"
+          ? "python"
+          : cfg.type === "node" || cfg.type === "pwa-node"
+            ? "node"
+            : null;
+      if (!runtime) continue;
+      configs.push({
+        id: `launch:${trimmedName}`,
+        name: trimmedName,
+        runtime,
+        program: cleanedProgram,
+        args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+        source: "launch-json",
+      });
     }
+  } catch {
+    // ignore missing or invalid launch.json
   }
 
   return configs;
@@ -1138,12 +1221,18 @@ export const make = Effect.gen(function* () {
           (cause) => new CodeIdeError({ operation: "debugDetect", detail: cause.message, cause }),
         ),
       );
-    const configs = discoverDebugLaunchConfigs(root, input.activeFilePath);
+    const [configs, nodeBin, pythonBin] = yield* Effect.promise(() =>
+      Promise.all([
+        discoverDebugLaunchConfigs(root, input.activeFilePath),
+        findExecutable(["node"], platform),
+        findExecutable(["python3", "python"], platform),
+      ]),
+    );
     return {
       configs,
       runtimes: {
-        node: findExecutable(["node"], platform) !== null || Boolean(process.execPath),
-        python: findExecutable(["python3", "python"], platform) !== null,
+        node: nodeBin !== null || Boolean(process.execPath),
+        python: pythonBin !== null,
       },
     } satisfies CodeDebugDetectConfigsResult;
   });
@@ -1192,6 +1281,7 @@ export const make = Effect.gen(function* () {
       }
     }
 
+    const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(root));
     let program = input.program ?? "";
     let absProgram = "";
     if (input.attachPort === undefined) {
@@ -1208,8 +1298,8 @@ export const make = Effect.gen(function* () {
             (cause) => new CodeIdeError({ operation: "debugStart", detail: cause.message, cause }),
           ),
         );
-      const stat = yield* Effect.try({
-        try: () => NodeFS.statSync(resolved.absolutePath),
+      const stat = yield* Effect.tryPromise({
+        try: () => NodeFSP.stat(resolved.absolutePath),
         catch: () =>
           new CodeIdeError({
             operation: "debugStart",
@@ -1222,14 +1312,17 @@ export const make = Effect.gen(function* () {
           detail: `Program path is not a regular file: ${resolved.relativePath}`,
         });
       }
-      if (toWorkspaceRelativePath(root, resolved.absolutePath) === null) {
+      const canonicalProgram = yield* Effect.promise(() =>
+        safeRealpathAsync(resolved.absolutePath),
+      );
+      if (toWorkspaceRelativePath(canonicalRoot, canonicalProgram) === null) {
         return yield* new CodeIdeError({
           operation: "debugStart",
           detail: `Program path resolves outside workspace root: ${resolved.relativePath}`,
         });
       }
       program = resolved.relativePath;
-      absProgram = safeRealpath(resolved.absolutePath);
+      absProgram = canonicalProgram;
     }
 
     const safeBreakpoints = yield* sanitizeBreakpoints(root, input.breakpoints);
@@ -1250,26 +1343,31 @@ export const make = Effect.gen(function* () {
     }
 
     const sessionId = `dbg-${NodeCrypto.randomUUID().slice(0, 8)}`;
-    const session: ActiveDebugSession =
-      input.runtime === "python"
-        ? new PythonBdbDebugSession(
-            sessionId,
-            root,
-            program,
-            input.args ?? [],
-            safeBreakpoints,
-            platform,
-          )
-        : new NodeCdpDebugSession(
-            sessionId,
-            root,
-            program,
-            absProgram,
-            input.args ?? [],
-            safeBreakpoints,
-            platform,
-            input.attachPort,
-          );
+    let session: ActiveDebugSession;
+    if (input.runtime === "python") {
+      const pyBin = yield* Effect.promise(() => findExecutable(["python3", "python"], platform));
+      session = new PythonBdbDebugSession(
+        sessionId,
+        canonicalRoot,
+        program,
+        input.args ?? [],
+        safeBreakpoints,
+        pyBin,
+      );
+    } else {
+      const nodeBin =
+        (yield* Effect.promise(() => findExecutable(["node"], platform))) ?? process.execPath;
+      session = new NodeCdpDebugSession(
+        sessionId,
+        canonicalRoot,
+        program,
+        absProgram,
+        input.args ?? [],
+        safeBreakpoints,
+        nodeBin,
+        input.attachPort,
+      );
+    }
     sessions.set(sessionId, session);
     return session.snapshot();
   });
@@ -1319,6 +1417,15 @@ export const make = Effect.gen(function* () {
     return session.snapshot();
   });
 
+  const waitForState = Effect.fn("CodeDebugService.waitForState")(function* (input: {
+    readonly sessionId: string;
+    readonly predicate: (snapshot: CodeDebugSessionSnapshot) => boolean;
+    readonly timeoutMs?: number;
+  }) {
+    const session = yield* requireSession(input.sessionId);
+    return yield* Effect.promise(() => session.waitForState(input.predicate, input.timeoutMs));
+  });
+
   return CodeDebugService.of({
     detectConfigs,
     start,
@@ -1326,6 +1433,7 @@ export const make = Effect.gen(function* () {
     setBreakpoints,
     evaluate,
     getState,
+    waitForState,
   });
 });
 

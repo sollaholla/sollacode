@@ -402,8 +402,22 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
   readonly authRetryDelayMs?: (attempt: number) => number;
   /** Override max consecutive transient 401 auth retries before failing (resets on success). */
   readonly maxAuthRetryAttempts?: number;
+  /** Override live-output transcript poll interval in ms (primarily for deterministic tests). */
+  readonly liveOutputPollIntervalMs?: number;
+  /** Override planner-end reactive settle delay in ms (primarily for deterministic tests). */
+  readonly reactiveSettleAfterPlannerEndMs?: number;
+  /** Optional hook invoked after each live-output poll pass completes (primarily for tests). */
+  readonly onPollComplete?: () => void;
 }) {
   const authRetryDelayMs = config.authRetryDelayMs ?? antigravityAuthRetryDelayMs;
+  const liveOutputPollDuration =
+    config.liveOutputPollIntervalMs !== undefined
+      ? Duration.millis(Math.max(1, Math.trunc(config.liveOutputPollIntervalMs)))
+      : LIVE_OUTPUT_POLL;
+  const reactiveSettleAfterPlannerEndDuration =
+    config.reactiveSettleAfterPlannerEndMs !== undefined
+      ? Duration.millis(Math.max(1, Math.trunc(config.reactiveSettleAfterPlannerEndMs)))
+      : REACTIVE_SETTLE_AFTER_PLANNER_END;
   const rawMaxAuthRetryAttempts =
     config.maxAuthRetryAttempts ?? ANTIGRAVITY_AUTH_RETRY_MAX_ATTEMPTS;
   const maxAuthRetryAttempts = Number.isFinite(rawMaxAuthRetryAttempts)
@@ -1567,11 +1581,12 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
           (proc.activeTurn !== undefined || countRunningBackgroundTasks(proc) > 0)
         ) {
           yield* pollSessionState(context, proc);
+          config.onPollComplete?.();
           if (proc.closed || (!proc.activeTurn && countRunningBackgroundTasks(proc) === 0)) {
             break;
           }
           yield* emitBackgroundLivenessHeartbeat(context, proc);
-          yield* Effect.sleep(LIVE_OUTPUT_POLL);
+          yield* Effect.sleep(liveOutputPollDuration);
         }
       }).pipe(
         Effect.ensuring(
@@ -1839,7 +1854,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
       const myEpoch = proc.reactiveSettleEpoch;
       const delay =
         reason === "planner_end" || turn.plannerEndObserved || turn.transientAuthFailure !== null
-          ? REACTIVE_SETTLE_AFTER_PLANNER_END
+          ? reactiveSettleAfterPlannerEndDuration
           : reason === "usage" && (turn.textSinceLastTool || turn.assistantWarningBuffer.length > 0)
             ? REACTIVE_SETTLE_AFTER_USAGE
             : reason === "text" &&
