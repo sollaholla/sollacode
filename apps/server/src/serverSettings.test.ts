@@ -1131,4 +1131,78 @@ it.layer(NodeServices.layer)("server settings", (it) => {
       );
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
+
+  it.effect(
+    "redacts OpenCode serverPassword in client snapshots while preserving it across unrelated config edits",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const instanceId = ProviderInstanceId.make("opencode_remote");
+
+        const saved = yield* serverSettings.updateSettings({
+          providers: {
+            opencode: {
+              serverUrl: "http://127.0.0.1:4096",
+              serverPassword: "top-secret-legacy-pw",
+            },
+          },
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4096",
+                serverPassword: "top-secret-instance-pw",
+              },
+            },
+          },
+        });
+
+        assert.equal(saved.providers.opencode.serverPassword, "top-secret-legacy-pw");
+        assert.deepEqual(saved.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4096",
+          serverPassword: "top-secret-instance-pw",
+        });
+
+        const clientView = ServerSettingsModule.redactServerSettingsForClient(saved);
+        assert.equal(clientView.providers.opencode.serverPassword, "");
+        assert.deepEqual(clientView.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4096",
+          serverPassword: "",
+          serverPasswordRedacted: true,
+        });
+
+        // Editing serverUrl while sending back the redacted marker must keep the stored password.
+        const updatedUrl = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4097",
+                serverPassword: "",
+                serverPasswordRedacted: true,
+              },
+            },
+          },
+        });
+        assert.deepEqual(updatedUrl.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4097",
+          serverPassword: "top-secret-instance-pw",
+        });
+
+        // Explicitly clearing the marker removes the password.
+        const cleared = yield* serverSettings.updateSettings({
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              config: {
+                serverUrl: "http://127.0.0.1:4097",
+              },
+            },
+          },
+        });
+        assert.deepEqual(cleared.providerInstances[instanceId]?.config, {
+          serverUrl: "http://127.0.0.1:4097",
+        });
+      }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
 });

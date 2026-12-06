@@ -112,19 +112,102 @@ function redactProviderEnvironmentVariable(
   };
 }
 
+function redactProviderInstanceConfig(config: unknown): unknown {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) {
+    return config;
+  }
+  const record = config as Record<string, unknown>;
+  const hasPassword =
+    (typeof record.serverPassword === "string" && record.serverPassword.length > 0) ||
+    record.serverPasswordRedacted === true;
+  if (!hasPassword) {
+    return config;
+  }
+  return {
+    ...record,
+    serverPassword: "",
+    serverPasswordRedacted: true,
+  };
+}
+
+function restoreRedactedProviderInstancePasswords(
+  current: ServerSettings,
+  next: ServerSettings,
+): ServerSettings {
+  let changed = false;
+  const providerInstances: Record<string, ProviderInstanceConfig> = {
+    ...next.providerInstances,
+  };
+  for (const [instanceId, instance] of Object.entries(next.providerInstances)) {
+    const config = instance.config;
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      continue;
+    }
+    const record = config as Record<string, unknown>;
+    if (!Object.hasOwn(record, "serverPasswordRedacted")) {
+      continue;
+    }
+    changed = true;
+    const { serverPasswordRedacted, ...restConfig } = record;
+    const incomingPassword =
+      typeof restConfig.serverPassword === "string" ? restConfig.serverPassword.trim() : "";
+    if (serverPasswordRedacted === true && incomingPassword.length === 0) {
+      const previousConfig = current.providerInstances[ProviderInstanceId.make(instanceId)]?.config;
+      const previousPassword =
+        previousConfig !== null &&
+        typeof previousConfig === "object" &&
+        !Array.isArray(previousConfig) &&
+        typeof (previousConfig as Record<string, unknown>).serverPassword === "string"
+          ? ((previousConfig as Record<string, unknown>).serverPassword as string)
+          : "";
+      if (previousPassword.length > 0) {
+        restConfig.serverPassword = previousPassword;
+      } else {
+        delete restConfig.serverPassword;
+      }
+    }
+    providerInstances[instanceId] = {
+      ...instance,
+      config: restConfig,
+    } satisfies ProviderInstanceConfig;
+  }
+  return changed
+    ? {
+        ...next,
+        providerInstances: providerInstances as ServerSettings["providerInstances"],
+      }
+    : next;
+}
+
 export function redactServerSettingsForClient(settings: ServerSettings): ServerSettings {
   const providerInstances = Object.fromEntries(
-    Object.entries(settings.providerInstances).map(([instanceId, instance]) => [
-      instanceId,
-      instance.environment
-        ? {
-            ...instance,
-            environment: instance.environment.map(redactProviderEnvironmentVariable),
-          }
-        : instance,
-    ]),
+    Object.entries(settings.providerInstances).map(([instanceId, instance]) => {
+      const redactedConfig =
+        instance.config !== undefined ? redactProviderInstanceConfig(instance.config) : undefined;
+      return [
+        instanceId,
+        {
+          ...instance,
+          ...(instance.environment
+            ? { environment: instance.environment.map(redactProviderEnvironmentVariable) }
+            : {}),
+          ...(instance.config !== undefined ? { config: redactedConfig } : {}),
+        },
+      ];
+    }),
   );
-  return { ...settings, providerInstances };
+  const redactedOpencode =
+    settings.providers.opencode.serverPassword.length > 0
+      ? { ...settings.providers.opencode, serverPassword: "" }
+      : settings.providers.opencode;
+  return {
+    ...settings,
+    providers: {
+      ...settings.providers,
+      opencode: redactedOpencode,
+    },
+    providerInstances,
+  };
 }
 
 export class ServerSettingsService extends Context.Service<
@@ -186,7 +269,12 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
       getProviderApiKey: () => Effect.succeed(null),
       updateSettings: (patch) =>
         Ref.get(currentSettingsRef).pipe(
-          Effect.map((currentSettings) => applyServerSettingsPatch(currentSettings, patch)),
+          Effect.map((currentSettings) =>
+            restoreRedactedProviderInstancePasswords(
+              currentSettings,
+              applyServerSettingsPatch(currentSettings, patch),
+            ),
+          ),
           Effect.flatMap(normalizeServerSettings),
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
@@ -795,10 +883,11 @@ const make = Effect.gen(function* () {
       writeSemaphore.withPermits(1)(
         Effect.gen(function* () {
           const current = yield* getSettingsFromCache;
-          const nextPersisted = yield* persistProviderEnvironmentSecrets(
+          const patched = restoreRedactedProviderInstancePasswords(
             current,
             applyServerSettingsPatch(current, patch),
           );
+          const nextPersisted = yield* persistProviderEnvironmentSecrets(current, patched);
           const withOrchestratorSecret = yield* persistOrchestratorApiKeys(
             current,
             nextPersisted,

@@ -239,11 +239,13 @@ describe("revealFile", () => {
     }).pipe(Effect.provide(provideRevealFile({ exists: false, revealedPaths })));
   });
 
-  it.effect("rejects a relative path before invoking the shell", () => {
+  it.effect("rejects a relative path or UNC path before invoking the shell", () => {
     const revealedPaths: Array<string> = [];
 
     return Effect.gen(function* () {
       assert.isFalse(yield* revealFile.handler("relative/clip.mp4"));
+      assert.isFalse(yield* revealFile.handler("\\\\attacker.example\\share\\clip.mp4"));
+      assert.isFalse(yield* revealFile.handler("//attacker.example/share/clip.mp4"));
       assert.deepEqual(revealedPaths, []);
     }).pipe(Effect.provide(provideRevealFile({ exists: true, revealedPaths })));
   });
@@ -344,6 +346,12 @@ describe("openPath", () => {
         const symlinkMessage = yield* openPath.handler("/Users/me/proj/innocent.txt");
         assert.include(symlinkMessage, "sensitive");
 
+        const uncBackslashMessage = yield* openPath.handler("\\\\attacker.example\\share\\doc.pdf");
+        assert.include(uncBackslashMessage, "UNC");
+
+        const uncSlashMessage = yield* openPath.handler("//attacker.example/share/doc.pdf");
+        assert.include(uncSlashMessage, "UNC");
+
         assert.deepEqual(openedPaths, []);
       }).pipe(
         Effect.provide(
@@ -421,6 +429,8 @@ describe("startFileDrag", () => {
     () =>
       Effect.gen(function* () {
         assert.isFalse(yield* startFileDrag.handler("relative/report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("\\\\attacker.example\\share\\report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("//attacker.example/share/report.txt"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/.ssh/id_ed25519"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-secret.txt"));
       }).pipe(

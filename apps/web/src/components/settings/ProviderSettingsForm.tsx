@@ -146,11 +146,35 @@ export function nextProviderConfigWithFieldValue(
   }
 
   const trimmed = value.trim();
+  if (field.control === "password") {
+    const redactedKey = `${field.key}Redacted`;
+    if (trimmed.length === 0) {
+      delete base[field.key];
+      if (base[redactedKey] !== true) {
+        delete base[redactedKey];
+      }
+    } else {
+      base[field.key] = value;
+      delete base[redactedKey];
+    }
+    return Object.keys(base).length > 0 ? base : undefined;
+  }
   if (field.clearWhenEmpty === "omit" && trimmed.length === 0) {
     delete base[field.key];
   } else {
     base[field.key] = value;
   }
+  return Object.keys(base).length > 0 ? base : undefined;
+}
+
+export function clearRedactedProviderConfigField(
+  config: unknown,
+  fieldKey: string,
+): Record<string, unknown> | undefined {
+  const base: Record<string, unknown> =
+    config !== null && typeof config === "object" ? { ...(config as Record<string, unknown>) } : {};
+  delete base[fieldKey];
+  delete base[`${fieldKey}Redacted`];
   return Object.keys(base).length > 0 ? base : undefined;
 }
 
@@ -239,10 +263,26 @@ function ProviderSettingsFieldRow({
   }
 
   const type = field.control === "password" ? "password" : undefined;
+  const isRedactedPassword =
+    field.control === "password" && readProviderConfigBoolean(value, `${field.key}Redacted`);
+  const effectivePlaceholder = isRedactedPassword ? "Saved on server" : field.placeholder;
   return (
     <FieldFrame variant={variant}>
-      <label htmlFor={inputId} className={cn(variant === "card" && "block")}>
-        {label}
+      <div className={cn(variant === "card" && "block")}>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={inputId} className="text-xs font-medium text-foreground">
+            {field.label}
+          </label>
+          {isRedactedPassword ? (
+            <button
+              type="button"
+              className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              onClick={() => onChange(clearRedactedProviderConfigField(value, field.key))}
+            >
+              Clear saved
+            </button>
+          ) : null}
+        </div>
         {variant === "card" ? (
           <DraftInput
             id={inputId}
@@ -251,7 +291,7 @@ function ProviderSettingsFieldRow({
             autoComplete={field.control === "password" ? "off" : undefined}
             value={readProviderConfigString(value, field.key)}
             onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
-            placeholder={field.placeholder}
+            placeholder={effectivePlaceholder}
             spellCheck={false}
           />
         ) : (
@@ -264,12 +304,12 @@ function ProviderSettingsFieldRow({
             onChange={(event) =>
               onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
             }
-            placeholder={field.placeholder}
+            placeholder={effectivePlaceholder}
             spellCheck={false}
           />
         )}
         {description}
-      </label>
+      </div>
     </FieldFrame>
   );
 }

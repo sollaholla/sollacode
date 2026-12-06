@@ -100,6 +100,30 @@ describe("RPC authorization scopes", () => {
     expect(serverSettingsPatchRequiresTerminalScope({ providerInstances: {} })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ remoteElevationApproval: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ passkeyApprovalRequired: false })).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({ providers: { muse: { trustWorkspace: true } } }),
+    ).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ agentModeAnswers: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ agentModeAutoShip: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ startChatsInAgentMode: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ orchestrator: { enabled: true } })).toBe(
+      true,
+    );
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        orchestrator: { apiKey: "sk-test", authority: "full" },
+      }),
+    ).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        orchestrator: { confirmDestructiveActions: false },
+      }),
+    ).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        orchestrator: { voice: "alloy", language: "en" },
+      }),
+    ).toBe(false);
   });
 
   it("requires host-operator terminal scope for desktop credential, browser account, and passkey vault RPCs", () => {

@@ -25,7 +25,7 @@ export function hasExecutableFileName(path: string): boolean {
  * instead of opening in a passive viewer.
  */
 export function hasShellExecutableExtension(path: string): boolean {
-  return /\.(?:exe|com|app|bat|cmd|command|dmg|pkg|msi|vbs|vbe|ps1|scr|pif|lnk|wsf|jse|jar|sh|zsh|bash|csh|ksh|workflow|action|scpt|applescript|appimage|desktop|run|bin)[\\/]*$/iu.test(
+  return /\.(?:exe|com|app|bat|cmd|command|dmg|pkg|msi|msp|vbs|vbe|ps1|scr|pif|lnk|wsf|jse|js|hta|chm|reg|msc|cpl|url|appref-ms|jar|sh|zsh|bash|csh|ksh|terminal|webloc|inetloc|workflow|action|scpt|applescript|appimage|desktop|run|bin)[\\/]*$/iu.test(
     path,
   );
 }

@@ -283,12 +283,23 @@ const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([
   "serverUrl",
   "serverPassword",
   "apiEndpoint",
+  "trustWorkspace",
+]);
+
+const PRIVILEGED_ORCHESTRATOR_PATCH_KEYS = new Set<string>([
+  "apiKey",
+  "openAiApiKey",
+  "xaiApiKey",
+  "enabled",
+  "authority",
+  "confirmDestructiveActions",
 ]);
 
 /**
  * Settings patches that alter host process execution, provider environments,
- * secret/key storage, or remote security boundaries require `terminal:operate`
- * so a restricted `orchestration:operate` token cannot escalate to host RCE.
+ * secret/key storage, autonomous approval policy, or remote security boundaries
+ * require `terminal:operate` so a restricted `orchestration:operate` token
+ * cannot escalate to host RCE or unattended privileged execution.
  */
 export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
   if (
@@ -298,9 +309,19 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
     patch.passkeyApprovalRequired !== undefined ||
     patch.shareConnectedComputers !== undefined ||
     patch.observability !== undefined ||
-    patch.addProjectBaseDirectory !== undefined
+    patch.addProjectBaseDirectory !== undefined ||
+    patch.agentModeAnswers !== undefined ||
+    patch.agentModeAutoShip !== undefined ||
+    patch.startChatsInAgentMode !== undefined
   ) {
     return true;
+  }
+  if (patch.orchestrator !== undefined) {
+    for (const key of Object.keys(patch.orchestrator)) {
+      if (PRIVILEGED_ORCHESTRATOR_PATCH_KEYS.has(key)) {
+        return true;
+      }
+    }
   }
   if (patch.providers !== undefined) {
     for (const providerPatch of Object.values(patch.providers)) {

@@ -366,11 +366,16 @@ const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopP
   });
 });
 
+function isUncPath(requestedPath: string): boolean {
+  return requestedPath.startsWith("\\\\") || requestedPath.startsWith("//");
+}
+
 export const revealFile = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_FILE_CHANNEL,
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.revealFile")(function* (requestedPath) {
+    if (isUncPath(requestedPath)) return false;
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -402,6 +407,9 @@ export const openPath = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.String,
   handler: Effect.fn("desktop.ipc.window.openPath")(function* (requestedPath) {
+    if (isUncPath(requestedPath)) {
+      return "Network UNC paths cannot be opened directly.";
+    }
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return "That path is not absolute.";
     const fileSystem = yield* FileSystem.FileSystem;
@@ -477,6 +485,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (requestedPath) {
+    if (isUncPath(requestedPath)) return false;
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;

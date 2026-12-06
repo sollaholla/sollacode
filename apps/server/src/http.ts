@@ -45,6 +45,7 @@ import {
   HttpClient,
   HttpClientResponse,
   HttpIncomingMessage,
+  HttpMiddleware,
   HttpRouter,
   HttpServerResponse,
   HttpServerRequest,
@@ -491,29 +492,96 @@ export const httpCompressionLayer = HttpRouter.middleware(
   { global: true },
 );
 
+const CROSS_ORIGIN_REMOTE_API_EXACT_PATHS = new Set<string>([
+  "/.well-known/t3/environment",
+  "/oauth/token",
+  "/api/auth/session",
+  "/api/auth/renew",
+  "/api/auth/websocket-ticket",
+  "/api/auth/pairing-token",
+  "/api/auth/pairing-links",
+  "/api/auth/pairing-links/revoke",
+  "/api/auth/clients",
+  "/api/auth/clients/revoke",
+  "/api/auth/clients/revoke-others",
+  WEB_PAGE_LIFECYCLE_PATH,
+]);
+
+const CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES: ReadonlyArray<string> = [
+  "/api/orchestration/",
+  "/api/orchestrator/",
+  "/api/agent-call/",
+  "/api/assets/",
+  "/api/observability/",
+  "/api/connect/",
+  "/api/link-preview",
+  "/api/push/",
+  "/api/spark/",
+  "/api/vm/",
+];
+
+/**
+ * Production CORS allowlist for cross-origin Bearer/public-discovery API routes
+ * reached by multi-environment remote browsers (`credentials: "omit"`).
+ * Cookie-only browser routes (`/api/view/*`, `/api/relay/*`, `/api/auth/browser-session`,
+ * `/api/auth/logout`) and SPA HTML never emit `Access-Control-Allow-Origin: *`.
+ */
+export function isCrossOriginRemoteApiPath(pathname: string): boolean {
+  if (CROSS_ORIGIN_REMOTE_API_EXACT_PATHS.has(pathname)) {
+    return true;
+  }
+  return CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
 export const browserApiCorsLayer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
-    // Dev uses credentialed requests from Vite or the Electron custom origin, so both must be
-    // explicit. Packaged desktop omits credentials and uses Effect's default wildcard origin.
-    //
-    // T3CODE_DEV_ALLOWED_ORIGINS covers dev servers reached from a second
-    // origin — a tailnet name, a LAN IP, a phone. Browser dev normally proxies
-    // through Vite and is same-origin (no preflight at all), so this is a
-    // safety net for the desktop renderer and any direct-to-backend caller.
-    return HttpRouter.cors({
-      ...(devOrigin
-        ? {
-            allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
-            credentials: true,
-          }
-        : {}),
+    if (devOrigin) {
+      // Dev uses credentialed requests from Vite or the Electron custom origin, so all dev
+      // origins must be explicit. T3CODE_DEV_ALLOWED_ORIGINS covers secondary dev origins
+      // (a tailnet name, LAN IP, or phone).
+      return HttpRouter.cors({
+        allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
+        credentials: true,
+        allowedMethods: browserApiCorsAllowedMethods,
+        allowedHeaders: browserApiCorsAllowedHeaders,
+        exposedHeaders: browserApiCorsExposedHeaders,
+        maxAge: 600,
+      });
+    }
+
+    // Production omits credentials on cross-origin requests so session cookies are never shared.
+    // Remote multi-environment browsers use Bearer tokens on the explicit remote API surface;
+    // SPA HTML, `/api/view/*`, `/api/relay/*`, and cookie-session routes only allow desktop
+    // renderer origins cross-origin.
+    const remoteApiCors = HttpMiddleware.cors({
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
       exposedHeaders: browserApiCorsExposedHeaders,
       maxAge: 600,
     });
+    const desktopOnlyCors = HttpMiddleware.cors({
+      allowedOrigins: [...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
+      allowedMethods: browserApiCorsAllowedMethods,
+      allowedHeaders: browserApiCorsAllowedHeaders,
+      exposedHeaders: browserApiCorsExposedHeaders,
+      maxAge: 600,
+    });
+
+    return HttpRouter.middleware(
+      (httpEffect) =>
+        Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+          const pathname = Option.match(HttpServerRequest.toURL(request), {
+            onNone: () => request.url.split("?", 1)[0] ?? "/",
+            onSome: (url) => url.pathname,
+          });
+          return isCrossOriginRemoteApiPath(pathname)
+            ? remoteApiCors(httpEffect)
+            : desktopOnlyCors(httpEffect);
+        }),
+      { global: true },
+    );
   }),
 );
 

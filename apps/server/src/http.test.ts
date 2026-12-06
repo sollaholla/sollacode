@@ -21,6 +21,7 @@ import {
   fileViewFileResponse,
   heldAssetEtag,
   isAllowedCookieWebSocketOrigin,
+  isCrossOriginRemoteApiPath,
   isLoopbackHostname,
   linkPreviewImageResponseHeaders,
   missingFileViewStatus,
@@ -681,5 +682,30 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
         canonicalRoots: ["/Users/me/workspace"],
       }),
     ).toBe(404);
+  });
+
+  it("limits production wildcard CORS strictly to cross-origin remote API routes", () => {
+    for (const allowed of [
+      "/.well-known/t3/environment",
+      "/oauth/token",
+      "/api/auth/session",
+      "/api/auth/websocket-ticket",
+      "/api/orchestration/shell",
+      "/api/assets/signed-token/image.png",
+      "/api/observability/v1/traces",
+    ]) {
+      expect(isCrossOriginRemoteApiPath(allowed)).toBe(true);
+    }
+    for (const restricted of [
+      "/",
+      "/index.html",
+      "/assets/main.js",
+      "/api/view/Users/me/file.txt",
+      "/api/relay/env-1/api/auth/session",
+      "/api/auth/browser-session",
+      "/api/auth/logout",
+    ]) {
+      expect(isCrossOriginRemoteApiPath(restricted)).toBe(false);
+    }
   });
 });

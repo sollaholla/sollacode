@@ -60,6 +60,18 @@ describe("shell executable and sensitive path guards", () => {
       "/Users/me/app/build.bat",
       "/Users/me/app/install.pkg",
       "/Users/me/app/deploy.sh",
+      "/Users/me/app/launch.terminal",
+      "/Users/me/app/site.webloc",
+      "/Users/me/app/link.inetloc",
+      "/Users/me/app/panel.hta",
+      "/Users/me/app/script.js",
+      "/Users/me/app/help.chm",
+      "/Users/me/app/policy.reg",
+      "/Users/me/app/console.msc",
+      "/Users/me/app/panel.cpl",
+      "/Users/me/app/patch.msp",
+      "/Users/me/app/shortcut.url",
+      "/Users/me/app/clickonce.appref-ms",
     ]) {
       expect(hasShellExecutableExtension(path)).toBe(true);
     }
