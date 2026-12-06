@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Integration tests spawn live node/python processes in temp dirs.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,9 +11,11 @@ import * as Layer from "effect/Layer";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
+  buildNodeDebugSpawnEnv,
   CodeDebugService,
   discoverDebugLaunchConfigs,
   layer as CodeDebugServiceLayer,
+  terminateDebugChildProcess,
 } from "./CodeDebugService.ts";
 
 const CodeDebugTestLayer = CodeDebugServiceLayer.pipe(
@@ -66,6 +69,39 @@ describe("CodeDebugService launch discovery", () => {
       "launch-json:python:scripts/worker.py",
     ]);
     expect(configs[1]?.args).toEqual(["--url", "https://example.com/api"]);
+  });
+
+  it("sets ELECTRON_RUN_AS_NODE=1 for Node debuggee spawns", () => {
+    const env = buildNodeDebugSpawnEnv({ PATH: "/usr/bin" });
+    expect(env["ELECTRON_RUN_AS_NODE"]).toBe("1");
+    expect(env["PATH"]).toBe("/usr/bin");
+  });
+
+  it("escalates SIGTERM to SIGKILL when a debuggee ignores SIGTERM", async () => {
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.on('SIGTERM', () => {}); console.log('READY'); setInterval(() => {}, 10_000);",
+      ],
+      {
+        stdio: ["ignore", "pipe", "ignore"],
+        env: buildNodeDebugSpawnEnv(process.env),
+      },
+    );
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (chunk.toString("utf8").includes("READY")) resolve();
+      });
+    });
+
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+      child.once("exit", (code, signal) => resolve({ code, signal })),
+    );
+    terminateDebugChildProcess(child, 50);
+    const result = await exited;
+    expect(result.signal).toBe("SIGKILL");
   });
 });
 

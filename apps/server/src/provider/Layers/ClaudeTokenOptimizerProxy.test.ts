@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
   claudeUpstreamRetryDelayMs,
+  rememberReportedRequest,
   shouldReportTokenOptimizerSummary,
   startClaudeTokenOptimizerProxy,
   type ClaudeTokenOptimizerApplied,
@@ -600,6 +601,49 @@ describe("ClaudeTokenOptimizerProxy", () => {
     });
     expect(appliedCount).toBe(0);
     expect(NodeFS.readdirSync(attachmentsDir)).toEqual([]);
+  });
+
+  it("rejects oversized request bodies with 413 without forwarding upstream", async () => {
+    let upstreamRequests = 0;
+    const upstream = NodeHttp.createServer((_req, res) => {
+      upstreamRequests += 1;
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const upstreamUrl = await listen(upstream);
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) =>
+          upstream.close((error) => (error ? reject(error) : resolve())),
+        ),
+    );
+
+    const proxy = await startClaudeTokenOptimizerProxy({
+      threadId: ThreadId.make("thread-oversized-body"),
+      attachmentsDir: NodeOS.tmpdir(),
+      upstream: upstreamUrl,
+      state: { enabled: false, activeTurnId: TurnId.make("turn-oversized-body") },
+      onApplied: () => undefined,
+      maxRequestBodyBytes: 256,
+    });
+    cleanup.push(() => proxy.close());
+
+    const response = await postJson(`${proxy.baseUrl}/v1/messages`, {
+      payload: "x".repeat(1024),
+    });
+    expect(response.status).toBe(413);
+    expect(upstreamRequests).toBe(0);
+  });
+
+  it("bounds reportedRequests with FIFO eviction", () => {
+    const reported = new Set<string>();
+    expect(rememberReportedRequest(reported, "req-1", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-1", 3)).toBe(false);
+    expect(rememberReportedRequest(reported, "req-2", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-3", 3)).toBe(true);
+    expect(rememberReportedRequest(reported, "req-4", 3)).toBe(true);
+    expect([...reported]).toEqual(["req-2", "req-3", "req-4"]);
   });
 });
 

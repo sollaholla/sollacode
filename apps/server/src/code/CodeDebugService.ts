@@ -160,6 +160,44 @@ function formatCdpObject(obj: CdpRemoteObject | undefined): {
   return { value: obj.description ?? `[${obj.type ?? "object"}]`, type: obj.subtype ?? obj.type };
 }
 
+const DEBUG_CHILD_SIGKILL_GRACE_MS = 2_000;
+
+export function buildNodeDebugSpawnEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    ELECTRON_RUN_AS_NODE: "1",
+  };
+}
+
+/**
+ * Gracefully stops a debuggee child process with SIGTERM and escalates to
+ * SIGKILL via an unref'd timer if the process ignores SIGTERM.
+ */
+export function terminateDebugChildProcess(
+  proc: NodeChildProcess.ChildProcess | null,
+  graceMs = DEBUG_CHILD_SIGKILL_GRACE_MS,
+): void {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }
+  }, graceMs);
+  killTimer.unref();
+  proc.once("exit", () => clearTimeout(killTimer));
+}
+
 class NodeCdpDebugSession implements ActiveDebugSession {
   readonly sessionId: string;
   readonly runtime = "node" as const;
@@ -224,7 +262,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     const proc = NodeChildProcess.spawn(nodeBin, nodeArgs, {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env },
+      env: buildNodeDebugSpawnEnv(process.env),
     });
     this.proc = proc;
 
@@ -667,13 +705,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     this.callFrames = [];
     this.scopes = [];
     this.closeWs();
-    if (this.proc && !this.proc.killed) {
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-    }
+    terminateDebugChildProcess(this.proc);
     this.proc = null;
   }
 }
@@ -1076,13 +1108,7 @@ class PythonBdbDebugSession implements ActiveDebugSession {
     this.callFrames = [];
     this.scopes = [];
     this.settlePendingEvals("Session stopped.");
-    if (this.proc && !this.proc.killed) {
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-    }
+    terminateDebugChildProcess(this.proc);
     this.proc = null;
   }
 }

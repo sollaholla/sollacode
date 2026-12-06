@@ -83,6 +83,8 @@ export const FABLE_RENDER_FONT = "jetbrains-mono-12";
  */
 export const FABLE_RENDER_COLS = 160;
 const MAX_RENDERED_PAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CLAUDE_PROXY_REQUEST_BYTES = 64 * 1024 * 1024;
+export const MAX_REPORTED_TOKEN_OPTIMIZER_REQUESTS = 512;
 // Keep ordinary (non-streaming) Claude responses replayable until the upstream
 // body closes. This prevents a mid-response ECONNRESET from committing a
 // truncated response to the CLI. The cap bounds aggregate memory when many side
@@ -127,11 +129,46 @@ function installFableRenderProfile(): void {
   };
   process.env["PXPIPE_GPT_PROFILES"] = JSON.stringify(profiles);
 }
-installFableRenderProfile();
+let fableRenderProfileInitialized = false;
 
-// pxpipe has profiles for other providers/models, but Solla's beta deliberately
-// starts with the reader that was measured for this transport.
-setAllowedModelBases([FABLE_MODEL_ID]);
+/**
+ * Lazily installs the Fable render profile and model allowlist when the proxy
+ * starts rather than mutating global `process.env` as a module import side effect.
+ */
+export function ensureFableRenderProfileInstalled(): void {
+  if (fableRenderProfileInitialized) return;
+  fableRenderProfileInitialized = true;
+  installFableRenderProfile();
+  // pxpipe has profiles for other providers/models, but Solla's beta deliberately
+  // starts with the reader that was measured for this transport.
+  setAllowedModelBases([FABLE_MODEL_ID]);
+}
+
+/**
+ * Tracks deduplicated optimizer request keys in bounded FIFO order so long-lived
+ * sessions never accumulate an unbounded Set in memory.
+ */
+export function rememberReportedRequest(
+  reportedRequests: Set<string>,
+  requestKey: string,
+  maxEntries = MAX_REPORTED_TOKEN_OPTIMIZER_REQUESTS,
+): boolean {
+  if (reportedRequests.has(requestKey)) return false;
+  while (reportedRequests.size >= maxEntries) {
+    const oldestKey = reportedRequests.values().next().value;
+    if (oldestKey === undefined) break;
+    reportedRequests.delete(oldestKey);
+  }
+  reportedRequests.add(requestKey);
+  return true;
+}
+
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Claude proxy request body exceeded maximum size of ${maxBytes} bytes.`);
+    this.name = "PayloadTooLargeError";
+  }
+}
 
 export interface ClaudeTokenOptimizerState {
   enabled: boolean;
@@ -227,13 +264,26 @@ function requestHeaders(req: NodeHttp.IncomingMessage): Headers {
   return headers;
 }
 
-async function requestBody(req: NodeHttp.IncomingMessage): Promise<Buffer | null> {
+async function requestBody(
+  req: NodeHttp.IncomingMessage,
+  maxBytes = MAX_CLAUDE_PROXY_REQUEST_BYTES,
+): Promise<Buffer | null> {
   if (req.method === "GET" || req.method === "HEAD") return null;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  const declaredLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
   }
-  return Buffer.concat(chunks);
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += bytes.byteLength;
+    if (totalBytes > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks, totalBytes);
 }
 
 function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
@@ -451,7 +501,10 @@ export async function startClaudeTokenOptimizerProxy(input: {
   readonly initialRetryDelayMs?: number | undefined;
   readonly maxRetryDelayMs?: number | undefined;
   readonly upstreamHeadersTimeoutMs?: number | undefined;
+  readonly maxRequestBodyBytes?: number | undefined;
 }): Promise<ClaudeTokenOptimizerProxy> {
+  ensureFableRenderProfileInstalled();
+  const maxRequestBodyBytes = input.maxRequestBodyBytes ?? MAX_CLAUDE_PROXY_REQUEST_BYTES;
   const reportedRequests = new Set<string>();
   const upstream = normalizeUpstream(input.upstream);
   const proxy = createProxy({
@@ -485,8 +538,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
         const requestKey =
           event.reqBodySha8 ??
           `${input.state.activeTurnId ?? "no-turn"}:${info.systemSha8 ?? "no-system"}:${info.compressedChars}:${info.imageCount}`;
-        if (reportedRequests.has(requestKey)) return;
-        reportedRequests.add(requestKey);
+        if (!rememberReportedRequest(reportedRequests, requestKey)) return;
 
         const attachments = await persistRenderedPages({
           attachmentsDir: input.attachmentsDir,
@@ -527,7 +579,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
           headers,
           signal: controller.signal,
         };
-        const received = await requestBody(req);
+        const received = await requestBody(req, maxRequestBodyBytes);
         const pinnedEffort = input.state.pinnedEffort;
         const pinned =
           received !== null &&
@@ -582,6 +634,25 @@ export async function startClaudeTokenOptimizerProxy(input: {
         }
       } catch (cause) {
         if (req.aborted || res.destroyed) return;
+        if (cause instanceof PayloadTooLargeError) {
+          if (!res.headersSent) {
+            res.statusCode = 413;
+            res.setHeader("content-type", "application/json");
+            res.setHeader("connection", "close");
+          }
+          if (!res.writableEnded) {
+            res.end(
+              JSON.stringify({
+                error: {
+                  type: "request_too_large",
+                  message: cause.message,
+                },
+              }),
+            );
+          }
+          req.resume();
+          return;
+        }
         if (!res.headersSent) {
           res.statusCode = 502;
           res.setHeader("content-type", "application/json");
