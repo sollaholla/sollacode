@@ -11,10 +11,14 @@ import * as NodeOS from "node:os";
 import { Context, DateTime, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import {
+  ApprovalRequestId,
   CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   ORCHESTRATOR_THREAD_ID,
   ORCHESTRATOR_THREAD_TITLE,
+  ProviderInteractionMode,
+  RuntimeMode,
   SPARK_PAGE_MESSAGES,
   SPARK_RECENT_REPLY_LIMIT,
   SPARK_TEAM_MESSAGE_ID_PREFIX,
@@ -72,6 +76,9 @@ const TEAM_PAGE_ROWS = 40;
 
 const failure = (message: string) => new SparkError({ message });
 const isSparkError = Schema.is(SparkError);
+const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
+const decodeInteractionMode = Schema.decodeUnknownOption(ProviderInteractionMode);
+const decodeApprovalRequestId = Schema.decodeUnknownOption(ApprovalRequestId);
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const randomId = () => NodeCrypto.randomUUID();
 
@@ -663,6 +670,14 @@ export const makeSparkService = Effect.gen(function* () {
         }
         return { threadId: ThreadId.make(threadId), messageId };
       }
+      const runtimeMode = Option.getOrElse(
+        decodeRuntimeMode(state.runtimeMode),
+        () => "approval-required" as const,
+      );
+      const interactionMode = Option.getOrElse(
+        decodeInteractionMode(state.interactionMode),
+        () => DEFAULT_PROVIDER_INTERACTION_MODE,
+      );
       yield* engine.dispatch({
         type: "thread.turn.start",
         commandId: CommandId.make(randomId()),
@@ -673,8 +688,8 @@ export const makeSparkService = Effect.gen(function* () {
           text,
           attachments: [...attachments],
         },
-        runtimeMode: state.runtimeMode as never,
-        interactionMode: state.interactionMode as never,
+        runtimeMode,
+        interactionMode,
         createdAt: yield* nowIso,
       });
       return { threadId: ThreadId.make(threadId), messageId };
@@ -762,13 +777,17 @@ export const makeSparkService = Effect.gen(function* () {
   const respond = (threadId: string, input: SparkRespondInput) =>
     hidden(
       Effect.gen(function* () {
+        const requestId = decodeApprovalRequestId(input.requestId);
+        if (Option.isNone(requestId)) {
+          return yield* failure("That request id is invalid.");
+        }
         const createdAt = yield* nowIso;
         if (input.kind === "question") {
           yield* engine.dispatch({
             type: "thread.user-input.respond",
             commandId: CommandId.make(randomId()),
             threadId: ThreadId.make(threadId),
-            requestId: input.requestId as never,
+            requestId: requestId.value,
             answers: input.answers,
             createdAt,
           });
@@ -778,7 +797,7 @@ export const makeSparkService = Effect.gen(function* () {
           type: "thread.approval.respond",
           commandId: CommandId.make(randomId()),
           threadId: ThreadId.make(threadId),
-          requestId: input.requestId as never,
+          requestId: requestId.value,
           decision: input.decision,
           createdAt,
         });

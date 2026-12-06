@@ -7,6 +7,9 @@ import {
   OPENAI_LIVE_MODEL,
   ORCHESTRATOR_THREAD_ID,
   ProjectId,
+  ProviderInstanceId,
+  ProviderInteractionMode,
+  RuntimeMode,
   ThreadId,
   type DesktopOrchestratorBubbleState,
   type OrchestratorVoiceProvider,
@@ -28,6 +31,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments"
 import { useProjects, useThreadShells } from "../state/entities";
 import { vmAgentEnvironment } from "../state/vmAgents";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { Atom, AsyncResult } from "effect/unstable/reactivity";
 import { readPreparedConnection } from "../state/session";
 import { primaryServerProvidersAtom } from "../state/server";
@@ -133,6 +137,10 @@ import {
   beginVoiceCaptureSystemAudioMute,
   shouldMuteSystemAudioForOrchestrator,
 } from "./systemAudioMute";
+
+const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
+const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
+const decodeInteractionMode = Schema.decodeUnknownOption(ProviderInteractionMode);
 
 /**
  * Whether the last thing voice reported was a fault or just an explanation.
@@ -758,6 +766,28 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       );
       if (!shell) throw new Error("That thread is no longer open.");
 
+      let modelSelection = shell.modelSelection;
+      if (input.modelSelection !== undefined) {
+        const instanceId = decodeProviderInstanceId(input.modelSelection.instanceId);
+        if (Option.isNone(instanceId)) {
+          throw new Error(`Unknown provider "${input.modelSelection.instanceId}".`);
+        }
+        modelSelection = createModelSelection(
+          instanceId.value,
+          input.modelSelection.model,
+          input.modelSelection.options,
+        );
+      }
+
+      let interactionMode = shell.interactionMode;
+      if (input.interactionMode !== undefined) {
+        const parsedInteractionMode = decodeInteractionMode(input.interactionMode);
+        if (Option.isNone(parsedInteractionMode)) {
+          throw new Error(`Unsupported interaction mode "${input.interactionMode}".`);
+        }
+        interactionMode = parsedInteractionMode.value;
+      }
+
       const result = await startThreadTurn({
         environmentId: EnvironmentId.make(input.environmentId),
         input: {
@@ -771,16 +801,9 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             inputOrigin: "transcription",
             attachments: [],
           },
-          modelSelection:
-            input.modelSelection === undefined
-              ? shell.modelSelection
-              : createModelSelection(
-                  input.modelSelection.instanceId as never,
-                  input.modelSelection.model,
-                  input.modelSelection.options,
-                ),
+          modelSelection,
           runtimeMode: shell.runtimeMode,
-          interactionMode: (input.interactionMode ?? shell.interactionMode) as never,
+          interactionMode,
           ...(input.sourceProposedPlanId === undefined
             ? {}
             : {
@@ -857,24 +880,28 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   const catalog = useMemo<ProviderCatalog>(() => {
     const providerList = providers ?? [];
     const modelSlugsFor = (instanceId: string): ReadonlyArray<string> => {
-      const entry = getProviderInstanceEntry(providerList, instanceId as never);
+      const parsedId = decodeProviderInstanceId(instanceId);
+      if (Option.isNone(parsedId)) return [];
+      const entry = getProviderInstanceEntry(providerList, parsedId.value);
       if (entry === undefined) return [];
       return getAppModelOptionsForInstance(settings, entry).map((option) => option.slug);
     };
     return {
-      hasInstance: (instanceId) =>
-        getProviderInstanceEntry(providerList, instanceId as never) !== undefined,
+      hasInstance: (instanceId) => {
+        const parsedId = decodeProviderInstanceId(instanceId);
+        return (
+          Option.isSome(parsedId) &&
+          getProviderInstanceEntry(providerList, parsedId.value) !== undefined
+        );
+      },
       resolveModel: (instanceId, model) => {
-        const slugs = modelSlugsFor(instanceId);
+        const parsedId = decodeProviderInstanceId(instanceId);
+        if (Option.isNone(parsedId)) return null;
+        const slugs = modelSlugsFor(parsedId.value);
         if (model === undefined) {
           // No model named: the instance's own default, which is what a bare
           // provider switch wants.
-          return resolveAppModelSelectionForInstance(
-            instanceId as never,
-            settings,
-            providerList,
-            null,
-          );
+          return resolveAppModelSelectionForInstance(parsedId.value, settings, providerList, null);
         }
         // Strict. `resolveAppModelSelectionForInstance` falls back to the
         // instance default on a miss, which silently turned "switch to
@@ -892,10 +919,12 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         return hits;
       },
       effortOption: (instanceId, model) => {
-        const entry = getProviderInstanceEntry(providerList, instanceId as never);
+        const parsedId = decodeProviderInstanceId(instanceId);
+        if (Option.isNone(parsedId)) return null;
+        const entry = getProviderInstanceEntry(providerList, parsedId.value);
         if (entry === undefined) return null;
         const capabilities = getProviderModelCapabilities(
-          getProviderInstanceModels(providerList, instanceId as never),
+          getProviderInstanceModels(providerList, parsedId.value),
           model,
           entry.driverKind,
         );
@@ -973,6 +1002,15 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       // Three separate commands; there is no combined one. Each is skipped
       // when the plan shows that field unchanged.
       if (nextModelSelection !== null) {
+        const parsedInstanceId = decodeProviderInstanceId(nextModelSelection.instanceId);
+        if (Option.isNone(parsedInstanceId)) {
+          throw new Error(`Unknown provider "${nextModelSelection.instanceId}".`);
+        }
+        const resolvedModelSelection = createModelSelection(
+          parsedInstanceId.value,
+          nextModelSelection.model,
+          nextModelSelection.options,
+        );
         // The composer keeps its own per-provider draft selection, and
         // `ChatView` reads that *before* the thread's own model when deciding
         // what to display. So changing the thread's model out from under a
@@ -985,22 +1023,14 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             environmentId: EnvironmentId.make(input.thread.environmentId),
             threadId: ThreadId.make(input.thread.threadId),
           },
-          createModelSelection(
-            nextModelSelection.instanceId as never,
-            nextModelSelection.model,
-            nextModelSelection.options,
-          ),
+          resolvedModelSelection,
           { replaceOptions: true },
         );
         const result = await updateThreadMetadata({
           environmentId,
           input: {
             threadId,
-            modelSelection: createModelSelection(
-              nextModelSelection.instanceId as never,
-              nextModelSelection.model,
-              nextModelSelection.options,
-            ),
+            modelSelection: resolvedModelSelection,
           },
         });
         if (result._tag === "Failure") throw new Error("Could not change the model.");
@@ -1008,18 +1038,26 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
 
       const accessChange = plan.changes.find((entry) => entry.field === "accessMode");
       if (accessChange !== undefined) {
+        const runtimeMode = decodeRuntimeMode(accessChange.to);
+        if (Option.isNone(runtimeMode)) {
+          throw new Error(`Unsupported access mode "${accessChange.to}".`);
+        }
         const result = await setThreadRuntimeMode({
           environmentId,
-          input: { threadId, runtimeMode: accessChange.to as never, createdAt },
+          input: { threadId, runtimeMode: runtimeMode.value, createdAt },
         });
         if (result._tag === "Failure") throw new Error("Could not change access permissions.");
       }
 
       const modeChange = plan.changes.find((entry) => entry.field === "interactionMode");
       if (modeChange !== undefined) {
+        const interactionMode = decodeInteractionMode(modeChange.to);
+        if (Option.isNone(interactionMode)) {
+          throw new Error(`Unsupported interaction mode "${modeChange.to}".`);
+        }
         const result = await setThreadInteractionMode({
           environmentId,
-          input: { threadId, interactionMode: modeChange.to as never, createdAt },
+          input: { threadId, interactionMode: interactionMode.value, createdAt },
         });
         if (result._tag === "Failure") throw new Error("Could not change the mode.");
       }

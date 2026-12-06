@@ -586,16 +586,22 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
     expect(headers["Referrer-Policy"]).toBe("no-referrer");
   });
 
-  it("applies clickjacking and referrer hardening to static SPA HTML without blocking PDF objects", () => {
+  it("applies full SPA CSP, clickjacking, and referrer hardening without blocking remote PDF objects or artifacts", () => {
     expect(STATIC_SPA_HTML_SECURITY_HEADERS["X-Frame-Options"]).toBe("SAMEORIGIN");
     expect(STATIC_SPA_HTML_SECURITY_HEADERS["Referrer-Policy"]).toBe("no-referrer");
-    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).toContain(
-      "frame-ancestors 'self'",
+    const csp = STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"];
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    expect(csp).not.toContain("'unsafe-eval'");
+    expect(csp).toMatch(/script-src [^;]*'self'[^;]*; /);
+    expect(csp.split(";").find((part) => part.trim().startsWith("script-src"))).not.toContain(
+      "'unsafe-inline'",
     );
-    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).toContain(
-      "base-uri 'none'",
-    );
-    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).not.toContain("object-src");
+    expect(csp).toContain("frame-src 'self' blob: http: https:");
+    expect(csp).toContain("object-src 'self' blob: http: https:");
+    expect(csp).toContain("form-action 'self'");
+    expect(csp).toContain("frame-ancestors 'self'");
+    expect(csp).toContain("base-uri 'none'");
   });
 
   it("sandboxes link-preview image responses with CSP and Referrer-Policy while keeping private caching", () => {

@@ -129,14 +129,29 @@ export const MUTABLE_ASSET_CACHE_CONTROL = "private, no-store, max-age=0";
 // minutes, after which a phone fetched every picture in view again.
 export const REVISIONED_ASSET_CACHE_CONTROL = "private, max-age=3600, immutable";
 export const STATIC_HTML_CACHE_CONTROL = "no-store, max-age=0";
-// Defense-in-depth headers for the SPA shell HTML: block cross-origin framing
-// and base-tag hijacking while keeping `object-src` unrestricted so inline PDF
-// previews (`<object type="application/pdf">`) work across local and remote
-// environments.
+// Defense-in-depth headers for the production SPA shell HTML: restrict script
+// execution to self-hosted bundles + ONNX Runtime WASM (no 'unsafe-inline' or
+// 'unsafe-eval'), block cross-origin framing and base-tag hijacking, and permit
+// connections, sandboxed artifact iframes, and inline PDF <object> previews
+// across both local and user-configured remote environments.
 export const STATIC_SPA_HTML_SECURITY_HEADERS = {
   "X-Frame-Options": "SAMEORIGIN",
   "Referrer-Policy": "no-referrer",
-  "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'none'",
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data: http: https:",
+    "font-src 'self' data:",
+    "media-src 'self' blob: data: http: https:",
+    "worker-src 'self' blob:",
+    "connect-src 'self' http: https: ws: wss:",
+    "frame-src 'self' blob: http: https:",
+    "object-src 'self' blob: http: https:",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    "base-uri 'none'",
+  ].join("; "),
 } as const;
 export const STATIC_BUNDLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const STATIC_FILE_CACHE_CONTROL = "no-cache";
