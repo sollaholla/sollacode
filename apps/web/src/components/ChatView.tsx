@@ -452,13 +452,14 @@ import { loadThreadHistory, threadEnvironment, useEnvironmentThread } from "../s
 import { vcsEnvironment } from "../state/vcs";
 import { useEnvironments, usePrimaryEnvironment } from "../state/environments";
 import {
+  readThreadShells,
   useProject,
   useProjects,
   useThread,
   useThreadDetail,
   useThreadProposedPlans,
   useThreadShell,
-  useThreadShells,
+  useThreadShellsWhen,
   useThreadStatus,
   readEnvironmentSupportsSideChats,
 } from "../state/entities";
@@ -1993,7 +1994,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     embeddedSideChat,
     threadIsSideChat: activeThread?.isSideChat === true,
   });
-  const allThreadShells = useThreadShells();
   const startupResumePendingByThreadKey = useStartupResumeStore(
     (state) => state.pendingStartedAtByThreadKey,
   );
@@ -5405,7 +5405,7 @@ function ChatViewContent(props: ChatViewContentProps) {
     return {
       chats: [{ threadId: activeThread.id, title: "This chat" }, ...sideChatChildren],
       onAsk: async ({ request, threadId }) => {
-        const target = allThreadShells.find(
+        const target = readThreadShells().find(
           (thread) => thread.environmentId === activeThread.environmentId && thread.id === threadId,
         );
         if (!target) return false;
@@ -5479,7 +5479,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     };
   }, [
     activeThread,
-    allThreadShells,
     backgroundInterruptionFor,
     interactionMode,
     isServerThread,
@@ -7794,7 +7793,7 @@ function ChatViewContent(props: ChatViewContentProps) {
         excludeThreadId: sourceThread.id,
         preferredInstanceId: sourceInstanceId,
         targetSelection: nextSelection,
-        threads: allThreadShells,
+        threads: readThreadShells(),
         configsByEnvironment: allServerConfigs,
         ...(excludeKeys ? { excludeKeys } : {}),
       });
@@ -7821,7 +7820,7 @@ function ChatViewContent(props: ChatViewContentProps) {
         };
       });
     },
-    [allServerConfigs, allThreadShells, environmentId, providerStatuses],
+    [allServerConfigs, environmentId, providerStatuses],
   );
   /** Queues other chats behind this one: they start once it has actually replied. */
   const resumeOthersBehindThisChat = useCallback(
@@ -9057,27 +9056,30 @@ function ChatViewContent(props: ChatViewContentProps) {
       updateThreadMetadata,
     ],
   );
+  const pausedThreadShells = useThreadShellsWhen(
+    canResumeTogether && activeServerThread !== null && pausedInstanceId !== null,
+  );
   const otherPausedThreads = useMemo(() => {
     if (!canResumeTogether || !activeServerThread || !pausedInstanceId || !pausedModel) return [];
     return otherThreadsPausedOn(
-      allThreadShells.filter((thread) => thread.environmentId === environmentId),
+      pausedThreadShells.filter((thread) => thread.environmentId === environmentId),
       { threadId: activeServerThread.id, instanceId: pausedInstanceId, model: pausedModel },
     );
   }, [
     activeServerThread,
-    allThreadShells,
     canResumeTogether,
     environmentId,
     pausedInstanceId,
     pausedModel,
+    pausedThreadShells,
   ]);
   const otherAccountPausedThreads = useMemo(() => {
     if (!canResumeTogether || !activeServerThread || !pausedInstanceId) return [];
     return otherThreadsPausedOn(
-      allThreadShells.filter((thread) => thread.environmentId === environmentId),
+      pausedThreadShells.filter((thread) => thread.environmentId === environmentId),
       { threadId: activeServerThread.id, instanceId: pausedInstanceId },
     );
-  }, [activeServerThread, allThreadShells, canResumeTogether, environmentId, pausedInstanceId]);
+  }, [activeServerThread, canResumeTogether, environmentId, pausedInstanceId, pausedThreadShells]);
   const resolvePausedSwitchSelection = useCallback(
     (choice: ThreadPauseModelChoice | ThreadPauseAccountChoice): ModelSelection | null => {
       if (!activeThread) return null;

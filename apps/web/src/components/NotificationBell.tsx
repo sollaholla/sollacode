@@ -34,7 +34,7 @@ import {
   useNotificationDismissals,
   useNotificationHighlight,
 } from "../state/threadNotifications";
-import { useThreadShells } from "../state/entities";
+import { useThreadShellsWhen } from "../state/entities";
 import { useAtomCommand } from "../state/use-atom-command";
 import { vmAgentEnvironment } from "../state/vmAgents";
 import { cn } from "../lib/utils";
@@ -156,10 +156,10 @@ export function NotificationBell({ className }: { readonly className?: string })
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const threads = useThreadShells();
   const liveAttention = useAtomValue(inboxAttentionAtom);
   const dismissed = useNotificationDismissals((state) => state.dismissed);
   const [older, setOlder] = useState<InboxPages>(new Map());
+  const threads = useThreadShellsWhen(older.size > 0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pagingGeneration = useRef(0);
   const attention = useMemo(

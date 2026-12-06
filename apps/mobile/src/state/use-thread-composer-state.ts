@@ -77,7 +77,7 @@ import type { MobileUsageLockedThreadChoice } from "../features/threads/SwitchUs
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "./preferences";
 import { useSelectedThreadDetailState } from "../state/use-thread-detail";
 import { useAtomCommand } from "./use-atom-command";
-import { useThreadShells } from "./entities";
+import { readThreadShells, useThreadShellsWhen } from "./entities";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentServerConfigsAtom } from "./server";
 import { loadThreadHistory, threadEnvironment } from "./threads";
@@ -536,7 +536,6 @@ export function useThreadComposerState() {
     [queuedResume, selectedThread, selectedThreadShell],
   );
 
-  const threadShells = useThreadShells();
   const allServerConfigs = useAtomValue(environmentServerConfigsAtom);
   const environmentRuntime = useRemoteEnvironmentRuntime(
     selectedThreadShell?.environmentId ?? null,
@@ -579,7 +578,7 @@ export function useThreadComposerState() {
         excludeThreadId: selectedThreadShell.id,
         preferredInstanceId: sourceInstanceId,
         targetSelection: nextSelection,
-        threads: threadShells,
+        threads: readThreadShells(),
         configsByEnvironment: allServerConfigs,
       });
       return targets.map((target) => {
@@ -607,15 +606,20 @@ export function useThreadComposerState() {
         };
       });
     },
-    [allServerConfigs, environmentServerConfig, selectedThreadShell, threadShells],
+    [allServerConfigs, environmentServerConfig, selectedThreadShell],
   );
   const canResumeTogether =
     environmentServerConfig?.environment.capabilities.pausedThreadBulkResume === true;
+  const pausedThreadShells = useThreadShellsWhen(
+    canResumeTogether &&
+      selectedThreadShell !== null &&
+      canResumeFailedThreadSession(selectedThreadShell),
+  );
   const otherPausedThreads = useMemo(
     () =>
-      canResumeTogether && selectedThreadShell
+      canResumeTogether && selectedThreadShell && canResumeFailedThreadSession(selectedThreadShell)
         ? otherThreadsPausedOn(
-            threadShells.filter(
+            pausedThreadShells.filter(
               (thread) => thread.environmentId === selectedThreadShell.environmentId,
             ),
             {
@@ -627,7 +631,7 @@ export function useThreadComposerState() {
             },
           )
         : [],
-    [canResumeTogether, selectedThreadShell, threadShells],
+    [canResumeTogether, pausedThreadShells, selectedThreadShell],
   );
   const resumePausedThreadsOnServer = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
     reportFailure: false,

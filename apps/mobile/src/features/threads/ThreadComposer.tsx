@@ -24,7 +24,7 @@ import {
   searchComposerReferenceProjects,
 } from "@t3tools/shared/composerReferenceSearch";
 import { serverEnvironment } from "../../state/server";
-import { useProjects, useThreadShells } from "../../state/entities";
+import { useProjectsWhen, useThreadShellsWhen } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import { ModelPolicyModal } from "../settings/ModelPolicyModal";
@@ -374,8 +374,36 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const policySettings =
     useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId)) ??
     DEFAULT_SERVER_SETTINGS;
-  const policyThreads = useThreadShells();
-  const referenceProjects = useProjects();
+  const [composerSelection, setComposerSelection] = useState(() => ({
+    start: props.draftMessage.length,
+    end: props.draftMessage.length,
+  }));
+  const handleSelectionChange = useCallback((selection: ComposerEditorSelection) => {
+    setComposerSelection(selection);
+  }, []);
+  useEffect(() => {
+    const end = props.draftMessage.length;
+    setComposerSelection((selection) => {
+      const start = Math.min(selection.start, end);
+      const selectionEnd = Math.min(selection.end, end);
+      if (start === selection.start && selectionEnd === selection.end) {
+        return selection;
+      }
+      return { start, end: selectionEnd };
+    });
+  }, [props.draftMessage.length]);
+  const composerTrigger = useMemo<ComposerTrigger | null>(() => {
+    if (composerSelection.start !== composerSelection.end) {
+      return null;
+    }
+    return detectComposerTrigger(props.draftMessage, composerSelection.end);
+  }, [composerSelection, props.draftMessage]);
+  const isPathTriggerOpen = composerTrigger?.kind === "path";
+  const needsPolicyParentThreads =
+    props.selectedThread.sideChatParentThreadId !== null &&
+    Object.keys(policySettings.threadModelPolicies).length > 0;
+  const policyThreads = useThreadShellsWhen(isPathTriggerOpen || needsPolicyParentThreads);
+  const referenceProjects = useProjectsWhen(isPathTriggerOpen);
   const { environments: referenceEnvironments } = useEnvironments();
   const modelPolicyChain = useMemo(
     () =>
@@ -421,32 +449,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   }, [props.serverConfig, props.selectedThread.modelSelection.instanceId]);
 
   // ── Trigger detection ────────────────────────────────────
-  const [composerSelection, setComposerSelection] = useState(() => ({
-    start: props.draftMessage.length,
-    end: props.draftMessage.length,
-  }));
-
-  const handleSelectionChange = useCallback((selection: ComposerEditorSelection) => {
-    setComposerSelection(selection);
-  }, []);
-  useEffect(() => {
-    const end = props.draftMessage.length;
-    setComposerSelection((selection) => {
-      const start = Math.min(selection.start, end);
-      const selectionEnd = Math.min(selection.end, end);
-      if (start === selection.start && selectionEnd === selection.end) {
-        return selection;
-      }
-      return { start, end: selectionEnd };
-    });
-  }, [props.draftMessage.length]);
-
-  const composerTrigger = useMemo<ComposerTrigger | null>(() => {
-    if (composerSelection.start !== composerSelection.end) {
-      return null;
-    }
-    return detectComposerTrigger(props.draftMessage, composerSelection.end);
-  }, [composerSelection, props.draftMessage]);
   const pathSearch = useComposerPathSearch({
     environmentId: props.environmentId,
     cwd: composerTrigger?.kind === "path" ? props.projectCwd : null,
