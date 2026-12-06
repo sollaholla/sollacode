@@ -246,6 +246,8 @@ const plist = (version: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleExecutable</key>
+  <string>Solla Code</string>
   <key>CFBundleIdentifier</key>
   <string>com.sollacode.app</string>
   <key>CFBundleShortVersionString</key>
@@ -254,12 +256,29 @@ const plist = (version: string) => `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
-async function makeFakeApp(path: string, version: string): Promise<void> {
+async function makeFakeApp(
+  path: string,
+  version: string,
+  options: { readonly signed?: boolean } = {},
+): Promise<void> {
   const executable = NodePath.join(path, "Contents", "MacOS", "Solla Code");
   await NodeFSP.mkdir(NodePath.dirname(executable), { recursive: true });
   await NodeFSP.writeFile(NodePath.join(path, "Contents", "Info.plist"), plist(version));
-  await NodeFSP.writeFile(executable, "#!/bin/zsh\nexit 0\n");
-  await NodeFSP.chmod(executable, 0o755);
+  if (options.signed !== false) {
+    await NodeFSP.copyFile("/usr/bin/true", executable);
+    await NodeFSP.chmod(executable, 0o755);
+    const sign = NodeChildProcess.spawnSync(
+      "/usr/bin/codesign",
+      ["--force", "--deep", "--sign", "-", path],
+      { encoding: "utf8" },
+    );
+    if (sign.status !== 0) {
+      throw new Error(`codesign failed: ${sign.stderr}`);
+    }
+  } else {
+    await NodeFSP.writeFile(executable, "#!/bin/zsh\nexit 0\n");
+    await NodeFSP.chmod(executable, 0o755);
+  }
 }
 
 it.effect("rejects a stale macOS update invocation without targeting the replacement app", () =>
@@ -313,6 +332,48 @@ it.effect("rejects a stale macOS update invocation without targeting the replace
         expect(await NodeFSP.readdir(baseDir)).not.toContain(
           ".Solla Code.app.update-staged-999999",
         );
+      } finally {
+        await NodeFSP.rm(baseDir, { recursive: true, force: true });
+      }
+    });
+  }),
+);
+
+it.effect("rejects unsigned macOS update bundles during preflight", () =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    if (platform !== "darwin") return;
+
+    yield* Effect.promise(async () => {
+      const script = await NodeFSP.readFile(updaterScriptPath, "utf8");
+      expect(script).toContain("/usr/bin/codesign --verify --deep --strict");
+      expect(script).toContain("TeamIdentifier=");
+
+      const baseDir = await NodeFSP.mkdtemp(
+        NodePath.join(NodeOS.tmpdir(), "solla-updater-unsigned-"),
+      );
+      try {
+        const unsignedArtifact = NodePath.join(baseDir, "Solla Code Unsigned.app");
+        const targetPath = NodePath.join(baseDir, "Solla Code.app");
+        await makeFakeApp(unsignedArtifact, "2.0.0", { signed: false });
+        await makeFakeApp(targetPath, "1.0.0", { signed: true });
+
+        const result = NodeChildProcess.spawnSync(
+          "/bin/zsh",
+          [
+            updaterScriptPath,
+            "--mode",
+            "preflight",
+            "--artifact",
+            unsignedArtifact,
+            "--target",
+            targetPath,
+          ],
+          { encoding: "utf8" },
+        );
+
+        expect(result.status).toBe(65);
+        expect(result.stderr).toContain("failed macOS code signature verification");
       } finally {
         await NodeFSP.rm(baseDir, { recursive: true, force: true });
       }

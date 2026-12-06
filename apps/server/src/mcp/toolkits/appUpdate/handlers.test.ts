@@ -54,7 +54,7 @@ const invocation = (capabilities: ReadonlySet<McpInvocationContext.McpCapability
   });
 
 const run = (
-  input: { readonly path: string; readonly force?: boolean },
+  input: { readonly path: string },
   options: {
     readonly confirmed?: boolean;
     readonly outcome?: DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmationOutcome;
@@ -141,24 +141,24 @@ it.effect("reports a client that cannot be asked instead of hanging on it", () =
   });
 });
 
-it.effect("force true bypasses confirmation but still verifies the artifact", () => {
-  const harness = run({ path: inspection.artifactPath, force: true }, { confirmed: false });
+it.effect("never bypasses confirmation even if a caller passes extra force fields", () => {
+  const harness = run(
+    { path: inspection.artifactPath, force: true } as unknown as { readonly path: string },
+    { confirmed: false },
+  );
   return Effect.gen(function* () {
     expect(yield* harness.effect).toMatchObject({
-      status: "scheduled",
-      confirmation: "forced",
+      status: "cancelled",
+      reason: "user_declined",
     });
     expect(harness.inspect).toHaveBeenCalledOnce();
-    expect(harness.confirm).not.toHaveBeenCalled();
-    expect(harness.schedule).toHaveBeenCalledOnce();
+    expect(harness.confirm).toHaveBeenCalledOnce();
+    expect(harness.schedule).not.toHaveBeenCalled();
   });
 });
 
 it.effect("rejects credentials without app-update capability before inspecting disk", () => {
-  const harness = run(
-    { path: inspection.artifactPath, force: true },
-    { capabilities: new Set(["history"]) },
-  );
+  const harness = run({ path: inspection.artifactPath }, { capabilities: new Set(["history"]) });
   return Effect.gen(function* () {
     const error = yield* Effect.flip(harness.effect);
     expect(error._tag).toBe("AppUpdateCredentialCapabilityError");

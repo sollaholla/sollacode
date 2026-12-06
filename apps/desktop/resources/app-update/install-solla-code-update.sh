@@ -132,6 +132,21 @@ if [[ -z "$version" ]] || ! print -r -- "$version" | /usr/bin/grep -Eq '^[0-9A-Z
   exit 65
 fi
 
+if ! /usr/bin/codesign --verify --deep --strict "$verified_app" >/dev/null 2>&1; then
+  print -u2 "The update artifact failed macOS code signature verification."
+  exit 65
+fi
+if [[ -d "$target_app" ]]; then
+  target_team="$(/usr/bin/codesign -dv "$target_app" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}')"
+  if [[ -n "$target_team" && "$target_team" != "not set" ]]; then
+    candidate_team="$(/usr/bin/codesign -dv "$verified_app" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}')"
+    if [[ -z "$candidate_team" || "$candidate_team" == "not set" || "$candidate_team" != "$target_team" ]]; then
+      print -u2 "The update artifact code signature team identifier does not match the running Solla Code application."
+      exit 65
+    fi
+  fi
+fi
+
 if [[ "$mode" == "preflight" ]]; then
   /usr/bin/printf '{"platform":"darwin","artifactKind":"%s","version":"%s","productName":"Solla Code"}\n' "$artifact_kind" "$version"
   exit 0

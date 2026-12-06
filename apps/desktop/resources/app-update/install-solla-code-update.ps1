@@ -140,7 +140,10 @@ namespace SollaCode.Update
 }
 
 function Get-VerifiedArtifact {
-  param([string]$Path)
+  param(
+    [string]$Path,
+    [string]$TargetPath
+  )
 
   $resolved = (Resolve-Path -LiteralPath $Path).Path
   $item = Get-Item -LiteralPath $resolved
@@ -174,8 +177,28 @@ function Get-VerifiedArtifact {
   }
 
   $signature = Get-AuthenticodeSignature -LiteralPath $resolved
-  if ($signature.Status -ne "Valid" -and $signature.Status -ne "NotSigned") {
-    throw "The update artifact has an invalid Authenticode signature status: $($signature.Status)."
+  $targetSignature = $null
+  if (-not [string]::IsNullOrWhiteSpace($TargetPath) -and (Test-Path -LiteralPath $TargetPath -PathType Leaf)) {
+    $targetSignature = Get-AuthenticodeSignature -LiteralPath $TargetPath
+  }
+  $targetIsSigned = $null -ne $targetSignature -and $targetSignature.Status -eq "Valid" -and $null -ne $targetSignature.SignerCertificate
+  $allowUnsignedDevBuild = $null -ne $targetSignature -and $targetSignature.Status -eq "NotSigned"
+
+  if ($targetIsSigned) {
+    if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) {
+      throw "The update artifact must carry a valid Authenticode signature matching the running Solla Code application (status: $($signature.Status))."
+    }
+    if ($signature.SignerCertificate.Thumbprint -ne $targetSignature.SignerCertificate.Thumbprint) {
+      throw "The update artifact Authenticode signer does not match the running Solla Code application."
+    }
+  }
+  elseif ($allowUnsignedDevBuild) {
+    if ($signature.Status -ne "Valid" -and $signature.Status -ne "NotSigned") {
+      throw "The update artifact has an invalid Authenticode signature status: $($signature.Status)."
+    }
+  }
+  elseif ($signature.Status -ne "Valid") {
+    throw "The update artifact must carry a valid Authenticode signature (status: $($signature.Status))."
   }
 
   return [pscustomobject]@{
@@ -185,7 +208,7 @@ function Get-VerifiedArtifact {
   }
 }
 
-$verified = Get-VerifiedArtifact -Path $Artifact
+$verified = Get-VerifiedArtifact -Path $Artifact -TargetPath $Target
 
 if ($Mode -eq "Preflight") {
   [pscustomobject]@{

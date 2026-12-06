@@ -18,23 +18,20 @@ export const handleAppUpdate = Effect.fn("AppUpdate.handle")(function* (
   const updater = yield* DesktopAppUpdater.DesktopAppUpdater;
   const confirmation = yield* DesktopAppUpdateConfirmation.DesktopAppUpdateConfirmation;
   const inspection = yield* updater.inspect(input.path);
-  const forced = input.force === true;
-  if (!forced) {
-    const outcome = yield* confirmation.confirm(inspection);
-    if (outcome !== "confirmed") {
-      return {
-        status: "cancelled" as const,
-        platform: inspection.platform,
-        artifactPath: inspection.artifactPath,
-        targetPath: inspection.targetPath,
-        artifactKind: inspection.artifactKind,
-        version: inspection.version,
-        reason:
-          outcome === "unsupported"
-            ? ("confirmation_unsupported" as const)
-            : ("user_declined" as const),
-      };
-    }
+  const outcome = yield* confirmation.confirm(inspection);
+  if (outcome !== "confirmed") {
+    return {
+      status: "cancelled" as const,
+      platform: inspection.platform,
+      artifactPath: inspection.artifactPath,
+      targetPath: inspection.targetPath,
+      artifactKind: inspection.artifactKind,
+      version: inspection.version,
+      reason:
+        outcome === "unsupported"
+          ? ("confirmation_unsupported" as const)
+          : ("user_declined" as const),
+    };
   }
 
   // Recorded before scheduling: the restart can come at any moment after.
@@ -52,7 +49,7 @@ export const handleAppUpdate = Effect.fn("AppUpdate.handle")(function* (
     version: inspection.version,
     logPath: inspection.logPath,
     autoResume: true as const,
-    confirmation: forced ? ("forced" as const) : ("confirmed" as const),
+    confirmation: "confirmed" as const,
   };
 });
 

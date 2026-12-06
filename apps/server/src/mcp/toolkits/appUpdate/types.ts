@@ -8,10 +8,6 @@ export const AppUpdateInput = Schema.Struct({
     description:
       "Absolute path on the Solla Code host to a macOS .app/.dmg/.zip or Windows NSIS .exe update artifact.",
   }),
-  force: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "Skip the user confirmation prompt. Use only when the user already explicitly authorized this exact update.",
-  }),
 });
 export type AppUpdateInput = typeof AppUpdateInput.Type;
 
@@ -44,7 +40,7 @@ export const AppUpdateResult = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("scheduled"),
     ...AppUpdateBaseResult,
-    confirmation: Schema.Literals(["confirmed", "forced"]),
+    confirmation: Schema.Literal("confirmed"),
   }),
   Schema.Struct({
     status: Schema.Literal("cancelled"),

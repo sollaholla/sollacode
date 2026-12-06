@@ -726,11 +726,22 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       // too, since it acts for the person, and so does a worker the
       // orchestrator's voice started at full authority: the person asked it, by
       // voice, for an agent.
+      const threadShell = yield* Option.match(snapshotQuery, {
+        onNone: () => Effect.succeed(Option.none()),
+        onSome: (query) =>
+          query.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none())),
+      });
+      const canUpdateDesktopApp =
+        !isVmAgent &&
+        Option.isSome(threadShell) &&
+        threadShell.value.runtimeMode === "full-access" &&
+        threadShell.value.interactionMode !== "plan";
       const managesAgents =
         isAgentBuilderThreadId(threadId) ||
         isOrchestratorThreadId(threadId) ||
         (yield* isAgentManagingWorker(threadId));
       const extraCapabilities = [
+        ...(canUpdateDesktopApp ? ["app-update" as const] : []),
         ...(isVmAgent ? ["vm" as const] : []),
         ...(managesAgents ? ["agent-builder" as const] : []),
       ];

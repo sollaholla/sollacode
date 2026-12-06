@@ -22,5 +22,7 @@ it("relaunches Windows independently of the updater console", async () => {
     '$launchedPid = Start-DetachedProcess -Path $Target -Arguments "--auto-resume $launchMarker"',
   );
   expect(script).not.toContain('Start-Process -FilePath $Target -ArgumentList "--auto-resume"');
+  expect(script).toContain("SignerCertificate.Thumbprint");
+  expect(script).toContain("Get-VerifiedArtifact -Path $Artifact -TargetPath $Target");
   expect(script.trimEnd().endsWith("exit 0")).toBe(true);
 });
