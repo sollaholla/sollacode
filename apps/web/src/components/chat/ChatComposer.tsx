@@ -3760,7 +3760,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
       <div
         className={cn(
-          "group rounded-[16px] p-px transition-colors duration-200",
+          "group rounded-[22px] p-px transition-colors duration-200",
           composerProviderState.composerFrameClassName,
         )}
         onDragEnter={onComposerDragEnter}
@@ -3803,7 +3803,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           data-chat-composer-mobile-pending-answer={showMobilePendingAnswerActions || undefined}
           data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
           className={cn(
-            "rounded-[15px] transition-[background-color,box-shadow] duration-200 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-1 focus-within:ring-offset-background",
+            "rounded-[21px] transition-[background-color,box-shadow] duration-200 focus-within:ring-2 focus-within:ring-ring",
             isDragOverComposer ? "bg-accent/45 ring-1 ring-primary/70" : null,
             projectSelectionRequired ? "opacity-75" : null,
             composerProviderState.composerSurfaceClassName,
@@ -3881,7 +3881,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
           {isComposerCollapsedMobile && activePendingApproval ? (
             <div
-              className="flex min-h-0 flex-1 flex-col rounded-[19px] bg-muted/15"
+              className="flex min-h-0 flex-1 flex-col rounded-[21px] bg-muted/15"
               data-chat-composer-collapsed-controls="true"
             >
               <div
@@ -3893,7 +3893,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   pendingCount={pendingApprovals.length}
                 />
               </div>
-              <div className="shrink-0 rounded-b-[19px] border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-5">
+              <div className="shrink-0 rounded-b-[21px] border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-5">
                 <ComposerPendingApprovalActions
                   requestId={activePendingApproval.requestId}
                   isResponding={respondingRequestIds.includes(activePendingApproval.requestId)}
@@ -4451,7 +4451,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
           {/* Bottom toolbar */}
           {isComposerCollapsedMobile ? null : activePendingApproval ? (
-            <div className="shrink-0 rounded-b-[19px] border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-5">
+            <div className="shrink-0 rounded-b-[21px] border-t border-border/60 bg-muted/20 px-4 py-3 sm:px-5">
               <ComposerPendingApprovalActions
                 requestId={activePendingApproval.requestId}
                 isResponding={respondingRequestIds.includes(activePendingApproval.requestId)}
