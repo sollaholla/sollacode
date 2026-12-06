@@ -4980,10 +4980,15 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       const sourceMessageId = activeTurnMessageIdFromSourceTurnId(input.obligation.sourceTurnId);
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const key = String(input.threadId);
-      const recent = (historyRecoveriesByThread.get(key) ?? []).filter(
-        (at) => nowMs - at < HISTORY_RECOVERY_WINDOW_MS,
-      );
-      historyRecoveriesByThread.set(key, recent);
+      for (const [entryKey, timestamps] of historyRecoveriesByThread) {
+        const active = timestamps.filter((at) => nowMs - at < HISTORY_RECOVERY_WINDOW_MS);
+        if (active.length === 0) {
+          historyRecoveriesByThread.delete(entryKey);
+        } else if (active.length !== timestamps.length) {
+          historyRecoveriesByThread.set(entryKey, active);
+        }
+      }
+      const recent = historyRecoveriesByThread.get(key) ?? [];
       const thread = yield* resolveThread(input.threadId);
       const oversized = thread
         ? describeOversizedToolResult(activitiesSinceHistoryRecovery(thread.activities))
@@ -5041,6 +5046,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       });
       if (outcome === false) return undefined;
       recent.push(nowMs);
+      historyRecoveriesByThread.set(key, recent);
       // Ingestion hides the provider's raw "Prompt too long" card because this
       // recovery owns the failure; this row is what the user sees instead.
       const createdAt = yield* nowIso;
@@ -7753,6 +7759,16 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // Wake receipt waiters on durable state changes rather than polling;
           // they re-read the exact receipt.
           yield* wakeDeliveryStateWaiters(event.payload.threadId);
+        }
+        if (event.type === "thread.deleted") {
+          const threadKey = String(event.payload.threadId);
+          historyRecoveriesByThread.delete(threadKey);
+          messagesFollowingThreadSelection.delete(threadKey);
+          forceSendBursts.delete(threadKey);
+          threadModelSelections.delete(event.payload.threadId);
+          providerSessionModelSelections.delete(event.payload.threadId);
+          deferredSteerRetries.delete(event.payload.threadId);
+          return;
         }
         if (
           event.type === "thread.activity-appended" &&

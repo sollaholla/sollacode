@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  escapeWindowsShellArg,
   extractPathFromShellOutput,
   CommandAvailability,
   type CommandAvailabilityChecker,
@@ -448,6 +449,12 @@ effectIt.layer(NodeServices.layer)("resolveSpawnCommand", (it) => {
       });
     }),
   );
+
+  it("exports escapeWindowsShellArg for cmd.exe metacharacter escaping", () => {
+    expect(escapeWindowsShellArg('a & b | %PATH% !VAR! "quoted"\\')).toBe(
+      '^"a^ ^&^ b^ ^|^ ^%PATH^%^ ^!VAR^!^ \\^"quoted\\^"\\\\^"',
+    );
+  });
 
   it.effect("does not fall back to a shell for unresolved Windows commands", () =>
     Effect.gen(function* () {

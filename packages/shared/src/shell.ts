@@ -62,7 +62,7 @@ const WINDOWS_SHELL_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
  * must be escaped to survive both cmd.exe parsing and the target program's
  * `CommandLineToArgvW` parsing. Mirrors cross-spawn's argument escaping.
  */
-function escapeWindowsShellArg(arg: string): string {
+export function escapeWindowsShellArg(arg: string): string {
   // Double up backslashes that precede a double quote, then escape the quote
   // itself so it survives CommandLineToArgvW.
   let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');

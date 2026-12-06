@@ -301,6 +301,38 @@ it.effect("expands all-state pull request listing instead of relying on Bitbucke
   }).pipe(Effect.provide(layer));
 });
 
+it.effect(
+  "escapes backslashes and quotes in branch names inside Bitbucket pull request filters",
+  () => {
+    const { execute, layer } = makeLayer({
+      response: () =>
+        Response.json({
+          values: [],
+        }),
+    });
+
+    return Effect.gen(function* () {
+      const bitbucket = yield* BitbucketApi.BitbucketApi;
+      yield* bitbucket.listPullRequests({
+        cwd: "/repo",
+        headSelector: 'feature/escape\\" OR state = "MERGED',
+        state: "open",
+        limit: 10,
+      });
+
+      assert.deepStrictEqual(execute.mock.calls[0]?.[0].urlParams.params, [
+        ["pagelen", "10"],
+        ["sort", "-updated_on"],
+        [
+          "q",
+          'source.branch.name = "feature/escape\\\\\\" OR state = \\"MERGED" AND state = "OPEN"',
+        ],
+        ["state", "OPEN"],
+      ]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect("reads repository clone URLs and default branch", () => {
   const { layer } = makeLayer({
     response: (request) =>

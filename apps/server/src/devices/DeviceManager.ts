@@ -22,6 +22,7 @@ import {
   type DeviceViewResult,
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { escapeWindowsShellArg } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -92,8 +93,43 @@ interface CommandResult {
   readonly spawnError: string | null;
 }
 
-function quoteForCmd(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`;
+function hasUnsafeWindowsCmdControlChar(value: string): boolean {
+  return value.includes("\0") || value.includes("\r") || value.includes("\n");
+}
+
+/**
+ * Prepares a device-tool command for `execFile`, escaping Windows `.bat`/`.cmd`
+ * shims for `cmd.exe` and rejecting control characters that split shell lines.
+ */
+export function prepareDeviceCommandSpawn(
+  command: string,
+  args: ReadonlyArray<string>,
+  platform?: NodeJS.Platform,
+):
+  | {
+      readonly ok: true;
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly shell: boolean;
+    }
+  | { readonly ok: false; readonly error: string } {
+  // Windows refuses to spawn .bat/.cmd shims (such as avdmanager.bat) without a shell.
+  const viaCmd = platform === "win32" && /\.(bat|cmd)$/iu.test(command);
+  if (!viaCmd) {
+    return { ok: true, command, args: [...args], shell: false };
+  }
+  if (hasUnsafeWindowsCmdControlChar(command) || args.some(hasUnsafeWindowsCmdControlChar)) {
+    return {
+      ok: false,
+      error: "Device command argument contains unsupported control characters.",
+    };
+  }
+  return {
+    ok: true,
+    command: escapeWindowsShellArg(command),
+    args: args.map(escapeWindowsShellArg),
+    shell: true,
+  };
 }
 
 function runCommand(
@@ -106,18 +142,25 @@ function runCommand(
     readonly platform?: NodeJS.Platform;
   } = {},
 ): Promise<CommandResult> {
-  // Windows refuses to spawn .bat files (avdmanager) without a shell.
-  const viaCmd = options.platform === "win32" && /\.(bat|cmd)$/iu.test(command);
+  const prepared = prepareDeviceCommandSpawn(command, args, options.platform);
+  if (!prepared.ok) {
+    return Promise.resolve({
+      ok: false,
+      stdout: "",
+      stderr: prepared.error,
+      spawnError: "EINVAL",
+    });
+  }
   return new Promise((resolve) => {
     const child = NodeChildProcess.execFile(
-      viaCmd ? quoteForCmd(command) : command,
-      viaCmd ? args.map(quoteForCmd) : args,
+      prepared.command,
+      prepared.args,
       {
         timeout: options.timeoutMs ?? 30_000,
         maxBuffer: 16 * 1024 * 1024,
         env: options.env ?? process.env,
         windowsHide: true,
-        shell: viaCmd,
+        shell: prepared.shell,
       },
       (error, stdout, stderr) => {
         const code = (error as NodeJS.ErrnoException | null)?.code;
