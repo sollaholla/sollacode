@@ -4,42 +4,32 @@ import { flushSync } from "react-dom";
 
 import {
   resolveTimelineIsExactlyAtEnd,
-  resolveTimelineMinimapHasPersistentGutter,
-  resolveTimelineMinimapHitStripWidth,
   type MessagesTimelineRow,
   type TimelineMinimapItem,
 } from "../MessagesTimeline.logic";
 import {
-  resolveTimelineManualScrollDirection,
-  shouldClearOlderNavigationIntent,
-  shouldCommitTimelineOlderNavigation,
   shouldRejoinTimelineEnd,
   shouldSnapTimelineToEndOnResize,
-  TIMELINE_END_REJOIN_PX,
   TIMELINE_MOMENTUM_SETTLE_MS,
   TIMELINE_NATIVE_SCROLL_END_FALLBACK_MS,
   TIMELINE_PHYSICAL_END_EPSILON_PX,
   type TimelineManualScrollDirection,
 } from "../timelineScrollAnchoring";
-import {
-  installTimelineScrollDiagnostics,
-  isTimelineScrollDiagnosticsEnabled,
-  withTimelineScrollWriter,
-} from "../timelineScrollDiagnostics";
+import { withTimelineScrollWriter } from "../timelineScrollDiagnostics";
 import {
   captureTimelineDisclosure,
   captureTimelineReadingAnchor,
   followTimelineEnd,
-  isTimelineReadingAnchorLayoutStable,
   restoreTimelineDisclosure,
   restoreTimelineReadingAnchor,
   timelineDisclosureMeasurementsMatch,
   timelineDistanceFromEnd,
   timelineEndOffset,
 } from "../timelineViewport";
-import { resolveTimelineRowHeight, resolveTimelineRowTop } from "./timelineContexts";
 import { useTimelineInitialSettle } from "./useTimelineInitialSettle";
 import { useTimelineScrollGestures } from "./useTimelineScrollGestures";
+import { useTimelineScrollHandlers } from "./useTimelineScrollHandlers";
+import { useTimelineViewportObservers } from "./useTimelineViewportObservers";
 
 export interface UseTimelineScrollControllerOptions {
   readonly listRef: RefObject<LegendListRef | null>;
@@ -92,8 +82,6 @@ export function useTimelineScrollController(options: UseTimelineScrollController
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
   );
-  const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
-  const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
   const mountedListRef = useRef<LegendListRef | null>(null);
   const attachListRef = useCallback(
     (nextList: LegendListRef | null) => {
@@ -420,322 +408,42 @@ export function useTimelineScrollController(options: UseTimelineScrollController
     }, TIMELINE_MOMENTUM_SETTLE_MS);
     scheduleNativeScrollEndFallback();
   }, [scheduleNativeScrollEndFallback, settleUserGesture]);
-  const handleScroll = useCallback(
-    (fromScrollEvent = false, forceFollowEnd = false) => {
-      // Still gliding: push the settle deadline out so the gesture stays open
-      // for as long as the list is actually moving.
-      if (fromScrollEvent && momentumTimerRef.current !== null) {
-        endGestureWhenMomentumSettles();
-      }
-      const state = mountedListRef.current?.getState?.();
-      if (!state) {
-        return;
-      }
-      if (fromScrollEvent && touchActiveRef.current) {
-        const scrollerTop = mountedListRef.current?.getScrollableNode()?.scrollTop;
-        const lastTop = touchLastScrollTopRef.current;
-        if (typeof scrollerTop === "number" && Number.isFinite(scrollerTop)) {
-          if (touchOlderPendingRef.current && lastTop !== null && scrollerTop < lastTop - 0.5) {
-            touchOlderPendingRef.current = false;
-            claimManualNavigation(false);
-          }
-          touchLastScrollTopRef.current = scrollerTop;
-        }
-      }
-
-      const listIsAtEnd = resolveTimelineIsExactlyAtEnd(state);
-      const scrollTop = state.scroll ?? 0;
-      const scrollDirection = resolveTimelineManualScrollDirection(
-        previousScrollOffsetRef.current,
-        scrollTop,
-      );
-      if (Number.isFinite(scrollTop)) {
-        previousScrollOffsetRef.current = scrollTop;
-      }
-
-      // Offset direction is only trusted for scrollbar and middle-button
-      // gestures, which expose no direction before the list moves. Wheel,
-      // touch and keys claim from the input itself. Layout moves this offset
-      // too, for example content shrinking under the bottom during a downward
-      // scroll, and that must never read as the person scrolling up.
-      const hasUserGesture = fromScrollEvent && userGestureActive();
-      if (hasUserGesture && offsetDrivenGestureRef.current) {
-        if (scrollDirection === "older" && listIsAtEnd !== true) {
-          claimManualNavigation(false);
-        } else if (
-          scrollDirection === "newer" &&
-          (manualFollowSuppressedRef.current || !followEndRef.current)
-        ) {
-          claimManualNavigation(true);
-        }
-      }
-
-      const scroller = mountedListRef.current?.getScrollableNode();
-      const distanceFromEnd = scroller ? timelineDistanceFromEnd(scroller) : null;
-      const atPhysicalEnd =
-        scroller !== undefined &&
-        scroller !== null &&
-        scroller.clientHeight > 0 &&
-        Number.isFinite(scroller.clientHeight) &&
-        Number.isFinite(scroller.scrollHeight) &&
-        Number.isFinite(scroller.scrollTop) &&
-        distanceFromEnd !== null &&
-        Number.isFinite(distanceFromEnd) &&
-        distanceFromEnd <= TIMELINE_PHYSICAL_END_EPSILON_PX;
-      if (hasUserGesture && userScrollDirectionRef.current !== null) {
-        if (
-          scrollDirection === "newer" ||
-          (userScrollDirectionRef.current === "newer" &&
-            (listIsAtEnd === true ||
-              (distanceFromEnd !== null && distanceFromEnd <= TIMELINE_END_REJOIN_PX)))
-        ) {
-          gestureScrolledTowardEndRef.current = true;
-          if (atPhysicalEnd) {
-            gestureReachedPhysicalEndRef.current = true;
-            touchUpwardTravelSinceEndRef.current = 0;
-          }
-        } else if (
-          scrollDirection === "older" &&
-          (distanceFromEnd === null || distanceFromEnd > TIMELINE_PHYSICAL_END_EPSILON_PX)
-        ) {
-          gestureScrolledTowardEndRef.current = false;
-          gestureReachedPhysicalEndRef.current = false;
-          touchUpwardTravelSinceEndRef.current = 0;
-        }
-      }
-      if (
-        hasUserGesture &&
-        (manualFollowSuppressedRef.current || !followEndRef.current) &&
-        shouldRejoinTimelineEnd({
-          direction: userScrollDirectionRef.current,
-          isAtEnd: listIsAtEnd,
-          distanceFromEnd,
-        })
-      ) {
-        endRejoinRequestedRef.current = true;
-      }
-
-      // Returning true changes the parent's followEnd prop and clears gesture
-      // ownership. While detached, only deliberate navigation can resume
-      // following. Layout shrink or a native offset jump can also report end.
-      const isAtEnd = forceFollowEnd
-        ? listIsAtEnd
-        : manualFollowSuppressedRef.current || !followEndRef.current
-          ? false
-          : listIsAtEnd;
-      if (isAtEnd !== undefined) {
-        if (
-          shouldCommitTimelineOlderNavigation({
-            olderNavigationIntent: olderNavigationIntentRef.current,
-            isAtEnd,
-          }) &&
-          !manualFollowSuppressedRef.current
-        ) {
-          claimManualNavigation(false);
-        } else if (
-          shouldClearOlderNavigationIntent({
-            isAtEnd,
-            userGestureActive: userGestureActive(),
-            manualFollowSuppressed: manualFollowSuppressedRef.current,
-          })
-        ) {
-          olderNavigationIntentRef.current = false;
-        }
-        onIsAtEndChange(isAtEnd);
-      }
-
-      if (Number.isFinite(scrollTop)) {
-        onScrollStateChange({
-          scrollOffset: Math.max(
-            0,
-            isAtEnd === false && !hasUserGesture ? (scroller?.scrollTop ?? scrollTop) : scrollTop,
-          ),
-          isAtEnd,
-        });
-      }
-      if (minimapItems.length === 0) {
-        return;
-      }
-
-      const scrollBottom = scrollTop + (state.scrollLength ?? 0);
-
-      for (const item of minimapItems) {
-        const strip = minimapStripMap.get(item.id);
-        if (!strip) {
-          continue;
-        }
-
-        const rowTop = resolveTimelineRowTop(state, item.rowIndex);
-        const rowHeight = resolveTimelineRowHeight(state, item.rowIndex);
-        const inView =
-          rowTop !== null &&
-          rowTop < scrollBottom &&
-          rowTop + Math.max(1, rowHeight ?? 1) > scrollTop;
-
-        const nextInView = inView ? "true" : "false";
-        if (strip.dataset.inView !== nextInView) strip.dataset.inView = nextInView;
-      }
-    },
-    [
-      claimManualNavigation,
-      endGestureWhenMomentumSettles,
-      minimapItems,
-      minimapStripMap,
-      onIsAtEndChange,
-      onScrollStateChange,
-      userGestureActive,
-    ],
-  );
-  const claimScrollbarDragIfEligible = useCallback(() => {
-    if (!pointerOverScrollbarRef.current) return false;
-    const list = mountedListRef.current;
-    const scroller = list?.getScrollableNode();
-    if (!list || !scroller) return false;
-    const listState = list.getState?.();
-    if (listState?.isProgrammaticScrollActive) return false;
-    const currentTop = scroller.scrollTop;
-    const previousOffset = previousScrollOffsetRef.current;
-    if (
-      previousOffset === null ||
-      !Number.isFinite(currentTop) ||
-      Math.abs(currentTop - previousOffset) <= 0.5
-    ) {
-      return false;
-    }
-    if (
-      programmaticScrollTopRef.current !== null &&
-      Math.abs(currentTop - programmaticScrollTopRef.current) <= 1
-    ) {
-      return false;
-    }
-    const distanceFromEnd = timelineDistanceFromEnd(scroller);
-    const atPhysicalEnd =
-      scroller.clientHeight > 0 &&
-      Number.isFinite(distanceFromEnd) &&
-      distanceFromEnd <= TIMELINE_PHYSICAL_END_EPSILON_PX;
-    // Content shrinking at the bottom clamps scrollTop toward 0 while keeping
-    // distanceFromEnd at 0; never mistake that clamp for an upward drag.
-    if (currentTop < previousOffset && atPhysicalEnd) {
-      return false;
-    }
-    // While actively following the live end, only an upward drag away from the
-    // end can initiate manual scrollbar scrolling.
-    if (followEndRef.current && !manualFollowSuppressedRef.current && atPhysicalEnd) {
-      return false;
-    }
-    const anchor = readingAnchorRef.current;
-    if (
-      anchor &&
-      !isTimelineReadingAnchorLayoutStable(scroller, anchor, listState?.positionByKey)
-    ) {
-      return false;
-    }
-    programmaticScrollTopRef.current = null;
-    offsetDrivenGestureRef.current = true;
-    setUserScrolling(true);
-    endGestureWhenMomentumSettles();
-    return true;
-  }, [endGestureWhenMomentumSettles]);
-  const handleNativeScroll = useCallback(() => {
-    if (userGestureActive() || claimScrollbarDragIfEligible()) {
-      handleScroll(true);
-    } else {
-      const list = mountedListRef.current;
-      const scroller = list?.getScrollableNode();
-      const listState = list?.getState?.();
-      const matchedProgrammaticWrite =
-        scroller !== undefined &&
-        scroller !== null &&
-        programmaticScrollTopRef.current !== null &&
-        Math.abs(scroller.scrollTop - programmaticScrollTopRef.current) <= 1;
-      if (matchedProgrammaticWrite) {
-        programmaticScrollTopRef.current = null;
-      }
-      const anchor = readingAnchorRef.current;
-      if (anchor) {
-        const distanceFromEnd = scroller ? timelineDistanceFromEnd(scroller) : null;
-        const clampedAtBottom =
-          scroller !== undefined &&
-          scroller !== null &&
-          scroller.scrollTop < anchor.scrollTopAtCapture &&
-          scroller.clientHeight > 0 &&
-          distanceFromEnd !== null &&
-          Number.isFinite(distanceFromEnd) &&
-          distanceFromEnd <= TIMELINE_PHYSICAL_END_EPSILON_PX;
-        // If the anchored row's document position did not shift, scrollTop
-        // moved natively (e.g. catching a decelerating iOS momentum scroll
-        // where WebKit swallows touchstart, or scrolling after a fallback
-        // timer). Never snap back to the stale anchor; adopt the scroll as
-        // user input instead.
-        const movedWithoutLayoutShift =
-          scroller !== undefined &&
-          scroller !== null &&
-          !matchedProgrammaticWrite &&
-          !listState?.isProgrammaticScrollActive &&
-          !clampedAtBottom &&
-          Math.abs(scroller.scrollTop - anchor.scrollTopAtCapture) > 1 &&
-          isTimelineReadingAnchorLayoutStable(scroller, anchor, listState?.positionByKey);
-        if (movedWithoutLayoutShift) {
-          programmaticScrollTopRef.current = null;
-          readingAnchorRef.current = null;
-          offsetDrivenGestureRef.current = true;
-          setUserScrolling(true);
-          endGestureWhenMomentumSettles();
-          handleScroll(true);
-        } else {
-          reconcilePositionRef.current();
-        }
-      } else {
-        schedulePositionReconcile(false);
-      }
-    }
-  }, [
-    claimScrollbarDragIfEligible,
-    endGestureWhenMomentumSettles,
-    handleScroll,
-    schedulePositionReconcile,
+  const { handleScroll, handleNativeScroll } = useTimelineScrollHandlers({
+    timelineViewportElement,
+    mountedListRef,
+    followEndRef,
+    manualFollowSuppressedRef,
+    olderNavigationIntentRef,
+    readingAnchorRef,
+    previousScrollOffsetRef,
+    userScrollDirectionRef,
+    offsetDrivenGestureRef,
+    endRejoinRequestedRef,
+    gestureScrolledTowardEndRef,
+    gestureReachedPhysicalEndRef,
+    touchUpwardTravelSinceEndRef,
+    touchOlderPendingRef,
+    touchLastScrollTopRef,
+    wheelGestureTravelRef,
+    touchActiveRef,
+    pointerOverScrollbarRef,
+    programmaticScrollTopRef,
+    nativeScrollStateRef,
+    momentumTimerRef,
+    reconcilePositionRef,
+    minimapItems,
+    minimapStripMap,
+    setUserScrolling,
+    onIsAtEndChange,
+    onScrollStateChange,
+    claimManualNavigation,
     userGestureActive,
-  ]);
-  useEffect(() => {
-    const scroller = mountedListRef.current?.getScrollableNode();
-    if (!scroller || !("onscrollend" in scroller)) return;
-    // Observe native events before relying on LegendList's coalesced callback:
-    // its final callback can run after the browser has already sent scrollend.
-    const onScroll = () => {
-      if (userGestureActive() || claimScrollbarDragIfEligible()) {
-        nativeScrollStateRef.current = "scrolling";
-        scheduleNativeScrollEndFallback();
-      }
-    };
-    const onScrollEnd = () => {
-      if (nativeScrollStateRef.current !== "scrolling") {
-        schedulePositionReconcile(false);
-        return;
-      }
-      clearNativeScrollFallbackTimer();
-      nativeScrollStateRef.current = "settled";
-      // Chromium also sends scrollend when an offset write finishes, such as
-      // the list correcting a row measured above the viewport mid-wheel. A
-      // wheel gesture ends when its input goes quiet instead: the quiet timer
-      // settles it, and further movement marks the scroll as live again.
-      if (wheelGestureTravelRef.current !== null && momentumTimerRef.current !== null) return;
-      settleUserGesture();
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    scroller.addEventListener("scrollend", onScrollEnd, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      scroller.removeEventListener("scrollend", onScrollEnd);
-    };
-  }, [
-    claimScrollbarDragIfEligible,
+    settleUserGesture,
     clearNativeScrollFallbackTimer,
     scheduleNativeScrollEndFallback,
+    endGestureWhenMomentumSettles,
     schedulePositionReconcile,
-    settleUserGesture,
-    timelineViewportElement,
-    userGestureActive,
-  ]);
+  });
 
   const reconcilePosition = useCallback(
     (restoreSavedOffset = false, allowDisclosureEndRejoin = false) => {
@@ -893,83 +601,37 @@ export function useTimelineScrollController(options: UseTimelineScrollController
     schedulePositionReconcile(false);
   }, [markListLoaded, schedulePositionReconcile]);
 
-  useLayoutEffect(() => {
-    const scroller = mountedListRef.current?.getScrollableNode();
-    if (!scroller) return;
-    let lastClientHeight = scroller.clientHeight;
-    // Align end immediately when the viewport box itself resizes (e.g. mobile
-    // composer growing a line or keyboard toggling) so the bottom stays pinned
-    // before paint, while still queueing one frame for full reconciliation.
-    const observer = new ResizeObserver(() => {
-      const nextClientHeight = scroller.clientHeight;
-      const viewportHeightChanged =
-        nextClientHeight > 0 && Math.abs(nextClientHeight - lastClientHeight) > 0.5;
-      lastClientHeight = nextClientHeight;
-      if (
-        viewportHeightChanged &&
-        disclosureAnchorRef.current === null &&
-        !mountedListRef.current?.getState?.().isProgrammaticScrollActive &&
-        shouldSnapTimelineToEndOnResize({
-          followEnd: followEndRef.current,
-          userGestureActive: userGestureActive(),
-          olderNavigationIntent: olderNavigationIntentRef.current,
-          manualFollowSuppressed: manualFollowSuppressedRef.current,
-        })
-      ) {
-        const before = scroller.scrollTop;
-        followTimelineEnd(scroller);
-        if (Math.abs(scroller.scrollTop - before) > 0.5) {
-          programmaticScrollTopRef.current = scroller.scrollTop;
-        }
-      }
-      schedulePositionReconcile(false);
-    });
-    observer.observe(scroller);
-    return () => observer.disconnect();
-  }, [schedulePositionReconcile, timelineViewportElement, userGestureActive]);
-
-  useLayoutEffect(() => {
-    if (disclosureAnchorRef.current) reconcilePositionRef.current();
-    else schedulePositionReconcile(false);
-  }, [rows, disclosureAnchored, followEnd, schedulePositionReconcile]);
-
-  useLayoutEffect(() => {
-    const scroller = mountedListRef.current?.getScrollableNode();
-    if (!scroller) return;
-    // Row positions can commit after the list owner's layout effect without
-    // changing the content height again. Restore the anchor or live end in the
-    // mutation microtask so committed row positions settle before paint.
-    const observer = new MutationObserver(() => {
-      if (disclosureAnchorRef.current || readingAnchorRef.current) {
-        reconcilePositionRef.current();
-      } else if (
-        scroller.clientHeight > 0 &&
-        !mountedListRef.current?.getState?.().isProgrammaticScrollActive &&
-        shouldSnapTimelineToEndOnResize({
-          followEnd: followEndRef.current,
-          userGestureActive: userGestureActive(),
-          olderNavigationIntent: olderNavigationIntentRef.current,
-          manualFollowSuppressed: manualFollowSuppressedRef.current,
-        })
-      ) {
-        const before = scroller.scrollTop;
-        followTimelineEnd(scroller);
-        if (Math.abs(scroller.scrollTop - before) > 0.5) {
-          programmaticScrollTopRef.current = scroller.scrollTop;
-        }
-      }
-      if (disclosureLayoutPendingRef.current || followEndRef.current) {
-        schedulePositionReconcile(false);
-      }
-    });
-    observer.observe(scroller, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["style"],
-    });
-    return () => observer.disconnect();
-  }, [schedulePositionReconcile, timelineViewportElement, userGestureActive]);
+  const { minimapHasPersistentGutter, minimapHitStripWidth } = useTimelineViewportObservers({
+    timelineViewportElement,
+    rows,
+    disclosureAnchored,
+    followEnd,
+    rendersTimelineList,
+    userScrolling,
+    olderHistoryLoading,
+    mountedListRef,
+    followEndRef,
+    manualFollowSuppressedRef,
+    olderNavigationIntentRef,
+    disclosureAnchorRef,
+    disclosureLayoutPendingRef,
+    readingAnchorRef,
+    programmaticScrollTopRef,
+    reconcilePositionRef,
+    touchActiveRef,
+    pointerActiveRef,
+    nativeScrollStateRef,
+    momentumTimerRef,
+    nativeScrollFallbackTimerRef,
+    userScrollDirectionRef,
+    touchOlderPendingRef,
+    initialSettledRef,
+    restoreVerdictRef,
+    rowsLengthRef,
+    isWorkingRef,
+    userGestureActive,
+    schedulePositionReconcile,
+  });
 
   const gestures = useTimelineScrollGestures({
     timelineViewportElement,
@@ -1009,46 +671,6 @@ export function useTimelineScrollController(options: UseTimelineScrollController
     },
     [cancelPositionReconcile, clearInitialSettleTimers],
   );
-
-  const userScrollingRef = useRef(userScrolling);
-  const olderHistoryLoadingRef = useRef(olderHistoryLoading);
-  useLayoutEffect(() => {
-    userScrollingRef.current = userScrolling;
-    olderHistoryLoadingRef.current = olderHistoryLoading;
-  }, [olderHistoryLoading, userScrolling]);
-
-  useEffect(() => {
-    const scroller = mountedListRef.current?.getScrollableNode();
-    if (!scroller || !isTimelineScrollDiagnosticsEnabled()) return;
-    return installTimelineScrollDiagnostics(scroller, () => ({
-      touch: touchActiveRef.current,
-      pointer: pointerActiveRef.current,
-      native: nativeScrollStateRef.current,
-      momentum: momentumTimerRef.current !== null,
-      fallback: nativeScrollFallbackTimerRef.current !== null,
-      dir: userScrollDirectionRef.current,
-      olderPending: touchOlderPendingRef.current,
-      follow: followEndRef.current,
-      suppressed: manualFollowSuppressedRef.current,
-      olderIntent: olderNavigationIntentRef.current,
-      anchor: readingAnchorRef.current !== null,
-      disclosure: disclosureAnchorRef.current !== null,
-      userScrolling: userScrollingRef.current,
-      settled: initialSettledRef.current,
-      verdict: restoreVerdictRef.current,
-      rows: rowsLengthRef.current,
-      working: isWorkingRef.current,
-      olderLoading: olderHistoryLoadingRef.current,
-      programmatic: mountedListRef.current?.getState?.().isProgrammaticScrollActive ?? null,
-    }));
-  }, [
-    initialSettledRef,
-    isWorkingRef,
-    rendersTimelineList,
-    restoreVerdictRef,
-    rowsLengthRef,
-    timelineViewportElement,
-  ]);
 
   const previousRouteThreadKeyRef = useRef(routeThreadKey);
   const previousFollowEndRef = useRef(followEnd);
@@ -1102,40 +724,6 @@ export function useTimelineScrollController(options: UseTimelineScrollController
     },
     [clearNativeScrollFallbackTimer],
   );
-
-  useEffect(() => {
-    const doc = timelineViewportElement?.ownerDocument ?? document;
-    const onVisibilityChange = () => {
-      if (doc.visibilityState === "visible") schedulePositionReconcile(false);
-    };
-    doc.addEventListener("visibilitychange", onVisibilityChange);
-    return () => doc.removeEventListener("visibilitychange", onVisibilityChange);
-  }, [schedulePositionReconcile, timelineViewportElement]);
-
-  useEffect(() => {
-    if (!timelineViewportElement) {
-      return;
-    }
-
-    const measure = () => {
-      const viewportWidth = timelineViewportElement.getBoundingClientRect().width;
-      const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(viewportWidth);
-      setMinimapHasPersistentGutter((current) =>
-        current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
-      );
-      setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth));
-    };
-
-    const frame = requestAnimationFrame(measure);
-
-    const observer = new ResizeObserver(measure);
-    observer.observe(timelineViewportElement);
-
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [timelineViewportElement, rows.length]);
 
   const timelineShouldFollowEnd = followEnd && !manualFollowSuppressed;
 

@@ -1,30 +1,11 @@
 import type {
   EnvironmentId,
   VmAgent,
-  VmAgentCollaborationSnapshot,
-  VmAgentDelegationListItem,
   VmAgentDelegationId,
-  VmAgentDelegationMessage,
-  VmAgentDelegationStatus,
   VmAgentDelegationSummary,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
-import {
-  BotIcon,
-  CheckCircle2Icon,
-  ChevronLeftIcon,
-  CircleDashedIcon,
-  CircleDotIcon,
-  Clock3Icon,
-  FileTextIcon,
-  MessageSquareIcon,
-  RotateCwIcon,
-  SendIcon,
-  SparklesIcon,
-  StopCircleIcon,
-  UsersIcon,
-} from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BotIcon, RotateCwIcon, UsersIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
@@ -40,306 +21,38 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "~/components/ui/alert-dialog";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { Textarea } from "~/components/ui/textarea";
 
-import { BoundedCollaborationText } from "./BoundedCollaborationText";
-const TERMINAL_DELEGATION_STATUSES = new Set<VmAgentDelegationStatus>([
-  "completed",
-  "failed",
-  "cancelled",
-  "expired",
-]);
+import { AgentCollaborationDetailPane } from "./AgentCollaborationDetailPane";
+import {
+  agentDelegationsFor,
+  commandError,
+  DELEGATION_STATUS_DISPLAY,
+  delegationActivityMessages,
+  delegationDirection,
+  delegationHistoryLoadState,
+  delegationStatusActivity,
+  emptyDelegationListCopy,
+  hasEarlierAfterDelegationPage,
+  mergeDelegationMessages,
+  type DelegationCancellationTarget,
+  type DelegationHistoryRequest,
+  type LoadedDelegationHistory,
+} from "./agentCollaborationHelpers";
 
-const DELEGATION_STATUS_DISPLAY: Record<
-  VmAgentDelegationStatus,
-  {
-    readonly label: string;
-    readonly variant: "secondary" | "success" | "warning" | "error" | "info";
-  }
-> = {
-  "pending-approval": { label: "Needs approval", variant: "warning" },
-  queued: { label: "Queued", variant: "secondary" },
-  running: { label: "In progress", variant: "info" },
-  "waiting-input": { label: "Needs your reply", variant: "warning" },
-  completed: { label: "Done", variant: "success" },
-  failed: { label: "Failed", variant: "error" },
-  cancelled: { label: "Cancelled", variant: "secondary" },
-  expired: { label: "Timed out", variant: "error" },
-};
-
-const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
-  "browser.preview": "Browser",
-  "workspace.consult": "Consult",
-  "workspace.tasks": "Tasks",
-};
-
-/** Up to three friendly labels for known capability ids; unknown ids stay hidden. */
-export function capabilityChips(capabilities: ReadonlyArray<string>): ReadonlyArray<string> {
-  const labels: Array<string> = [];
-  for (const capability of capabilities) {
-    const label = CAPABILITY_LABELS[capability];
-    if (label === undefined || labels.includes(label)) continue;
-    labels.push(label);
-    if (labels.length >= 3) break;
-  }
-  return labels;
-}
-
-const commandError = (cause: Cause.Cause<unknown>, fallback: string) => {
-  const squashed = Cause.squash(cause);
-  return squashed instanceof Error && squashed.message.trim().length > 0
-    ? squashed.message
-    : fallback;
-};
-
-export type DelegationCancellationTarget = Readonly<{
-  delegationId: VmAgentDelegationId;
-  title: string;
-}>;
-
-/** Snapshot the work item the user chose before the confirmation dialog opens. */
-export function captureDelegationCancellation(
-  summary: Pick<VmAgentDelegationSummary, "delegation">,
-): DelegationCancellationTarget {
-  return {
-    delegationId: summary.delegation.delegationId,
-    title: summary.delegation.title,
-  };
-}
-
-export function agentDelegationsFor(
-  snapshot: VmAgentCollaborationSnapshot | null,
-  vmAgentId: string,
-): ReadonlyArray<VmAgentDelegationSummary> {
-  return (snapshot?.delegations ?? []).filter(
-    ({ delegation }) =>
-      delegation.rootVmAgentId === vmAgentId ||
-      delegation.sourceVmAgentId === vmAgentId ||
-      delegation.targetVmAgentId === vmAgentId,
-  );
-}
-
-export function delegationRole(
-  delegation: Pick<
-    VmAgentDelegationListItem,
-    "rootVmAgentId" | "sourceVmAgentId" | "targetVmAgentId"
-  >,
-  vmAgentId: string,
-): string {
-  if (delegation.rootVmAgentId === vmAgentId) return "Root agent";
-  if (delegation.sourceVmAgentId === vmAgentId) return "Source agent";
-  if (delegation.targetVmAgentId === vmAgentId) return "Target agent";
-  return "Collaborator";
-}
-
-function targetLabel(summary: VmAgentDelegationSummary): string {
-  if (summary.delegation.target.kind === "ephemeral") {
-    return summary.delegation.target.label ?? "One-off helper";
-  }
-  return (
-    summary.targetAgent?.name ??
-    summary.delegation.targetAgentSnapshot?.name ??
-    `Agent ${summary.delegation.target.vmAgentId}`
-  );
-}
-
-/** "to Scout" when this agent handed work off, "from Scout" when it received it. */
-function delegationDirection(summary: VmAgentDelegationSummary, vmAgentId: string): string {
-  if (summary.delegation.targetVmAgentId === vmAgentId) {
-    return `from ${summary.sourceAgent?.name ?? summary.delegation.sourceAgentSnapshot.name}`;
-  }
-  return `to ${targetLabel(summary)}`;
-}
-
-function senderLabel(
-  message: Pick<VmAgentDelegationMessage, "sender">,
-  summary: VmAgentDelegationSummary,
-): string {
-  switch (message.sender) {
-    case "source-agent":
-      return summary.sourceAgent?.name ?? summary.delegation.sourceAgentSnapshot.name;
-    case "target-agent":
-      return targetLabel(summary);
-    case "user":
-      return "You";
-    case "system":
-      return "System";
-  }
-}
-
-const normalizedCollaborationText = (value: string): string =>
-  value.replaceAll(/\s+/gu, " ").trim();
-
-/** The durable brief is already rendered above the activity stream. */
-export function delegationActivityMessages(
-  messages: ReadonlyArray<VmAgentDelegationMessage>,
-  brief: string,
-): ReadonlyArray<VmAgentDelegationMessage> {
-  const normalizedBrief = normalizedCollaborationText(brief);
-  return messages.filter(
-    (message, index) =>
-      !(
-        index === 0 &&
-        message.sender === "source-agent" &&
-        normalizedCollaborationText(message.text) === normalizedBrief
-      ),
-  );
-}
-
-export function delegationStatusActivity(status: VmAgentDelegationStatus): {
-  readonly title: string;
-  readonly detail: string;
-  readonly tone: "neutral" | "info" | "warning" | "success" | "error";
-} {
-  switch (status) {
-    case "pending-approval":
-      return {
-        title: "Waiting for approval",
-        detail: "This handoff will start after it is approved in the root chat.",
-        tone: "warning",
-      };
-    case "queued":
-      return {
-        title: "Waiting for collaborator",
-        detail: "The task is queued and will start when capacity is available.",
-        tone: "neutral",
-      };
-    case "running":
-      return {
-        title: "Work in progress",
-        detail: "The collaborator is actively working through the brief.",
-        tone: "info",
-      };
-    case "waiting-input":
-      return {
-        title: "Waiting for your reply",
-        detail: "The collaborator needs an answer before work can continue.",
-        tone: "warning",
-      };
-    case "completed":
-      return {
-        title: "Handoff completed",
-        detail: "The collaborator finished this bounded task.",
-        tone: "success",
-      };
-    case "failed":
-      return {
-        title: "Handoff failed",
-        detail: "The collaborator could not complete this task.",
-        tone: "error",
-      };
-    case "cancelled":
-      return {
-        title: "Handoff stopped",
-        detail: "This delegated task was cancelled.",
-        tone: "neutral",
-      };
-    case "expired":
-      return {
-        title: "Handoff timed out",
-        detail: "The delegated task reached its time limit.",
-        tone: "error",
-      };
-  }
-}
-
-function ActivityTimelineRow(props: {
-  readonly icon: typeof SparklesIcon;
-  readonly title: string;
-  readonly timestamp: string;
-  readonly detail?: string;
-  readonly children?: ReactNode;
-  readonly emphasized?: boolean;
-}) {
-  const Icon = props.icon;
-  return (
-    <article className="relative grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] gap-3 pb-5 last:pb-0">
-      <span className="relative z-10 flex size-8 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-xs">
-        <Icon className="size-3.5" aria-hidden />
-      </span>
-      <div
-        className={cn(
-          "min-w-0 pt-1",
-          props.emphasized && "rounded-xl border bg-muted/15 px-3 py-2.5",
-        )}
-      >
-        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-          <span className="font-medium text-foreground">{props.title}</span>
-          <span className="text-[11px] text-muted-foreground">{props.timestamp}</span>
-        </p>
-        {props.detail ? (
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{props.detail}</p>
-        ) : null}
-        {props.children}
-      </div>
-    </article>
-  );
-}
-
-export function mergeDelegationMessages(
-  ...pages: ReadonlyArray<ReadonlyArray<VmAgentDelegationMessage>>
-): ReadonlyArray<VmAgentDelegationMessage> {
-  const bySequence = new Map<number, VmAgentDelegationMessage>();
-  for (const page of pages) {
-    for (const message of page) bySequence.set(message.sequence, message);
-  }
-  return Array.from(bySequence.values()).sort((left, right) => left.sequence - right.sequence);
-}
-
-export function hasEarlierAfterDelegationPage(input: {
-  readonly beforeSequence: number;
-  readonly page: ReadonlyArray<VmAgentDelegationMessage>;
-  readonly mergedMessageCount: number;
-  readonly totalMessageCount: number;
-  readonly serverValue: boolean | undefined;
-}): boolean {
-  // Pre-pagination hosts strip `beforeSequence` and return the newest page
-  // again. Treat a page with no sequence below the requested cursor as terminal
-  // so the UI cannot offer a permanently ineffective "Show earlier" action.
-  const cursorAdvanced = input.page.some((message) => message.sequence < input.beforeSequence);
-  if (!cursorAdvanced) return false;
-  return input.serverValue ?? input.totalMessageCount > input.mergedMessageCount;
-}
-
-interface LoadedDelegationHistory {
-  readonly messages: ReadonlyArray<VmAgentDelegationMessage>;
-  readonly hasEarlierMessages: boolean;
-}
-
-interface DelegationHistoryRequest {
-  readonly delegationId: VmAgentDelegationId;
-  readonly beforeSequence: number;
-}
-
-export function delegationHistoryLoadState(
-  request: Pick<DelegationHistoryRequest, "delegationId"> | null,
-  selectedDelegationId: string | null,
-  query: { readonly isPending: boolean; readonly hasError: boolean },
-): { readonly selectedRequest: boolean; readonly isLoading: boolean; readonly hasError: boolean } {
-  const selectedRequest = request?.delegationId === selectedDelegationId;
-  return {
-    selectedRequest,
-    isLoading: selectedRequest && query.isPending,
-    hasError: selectedRequest && query.hasError,
-  };
-}
-
-export function emptyDelegationListCopy(hasMoreDelegations: boolean): {
-  readonly title: string;
-  readonly detail: string;
-} {
-  return hasMoreDelegations
-    ? {
-        title: "Handoff history is bounded",
-        detail: "Some older handoffs are outside this live view.",
-      }
-    : {
-        title: "No handoffs yet",
-        detail: "Delegated work, questions, and results will appear here.",
-      };
-}
+export {
+  agentDelegationsFor,
+  capabilityChips,
+  captureDelegationCancellation,
+  delegationActivityMessages,
+  delegationHistoryLoadState,
+  delegationRole,
+  delegationStatusActivity,
+  emptyDelegationListCopy,
+  hasEarlierAfterDelegationPage,
+  mergeDelegationMessages,
+  type DelegationCancellationTarget,
+} from "./agentCollaborationHelpers";
 
 const DelegationList = memo(function DelegationList(props: {
   readonly delegations: ReadonlyArray<VmAgentDelegationSummary>;
@@ -730,337 +443,44 @@ export function AgentCollaborationPanel(props: {
           )}
         </div>
 
-        <section
-          className={cn(
-            "min-h-0 min-w-0 flex-col bg-background @3xl/collaboration:flex",
-            mobileDetailOpen ? "flex" : "hidden",
-          )}
-        >
-          {selectedSummary && selectedStatus && statusActivity ? (
-            <>
-              <header className="flex min-w-0 shrink-0 items-start gap-3 border-b px-4 py-3.5">
-                <Button
-                  ref={detailBackButtonRef}
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  className="shrink-0 @3xl/collaboration:hidden"
-                  aria-label="Back to handoffs"
-                  onClick={() => {
-                    pendingResponsiveFocus.current = "list";
-                    setMobileDetailOpen(false);
-                  }}
-                >
-                  <ChevronLeftIcon />
-                </Button>
-                <div className="min-w-0 flex-1">
-                  <h3 className="line-clamp-2 break-words text-base font-semibold leading-snug tracking-tight">
-                    {selectedSummary.delegation.title}
-                  </h3>
-                  <p className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <Badge size="sm" variant={selectedStatus.variant}>
-                      {selectedStatus.label}
-                    </Badge>
-                    <span className="truncate">
-                      {delegationDirection(selectedSummary, props.agent.vmAgentId)}
-                    </span>
-                    <span aria-hidden>·</span>
-                    <span className="inline-flex items-center gap-1 tabular-nums">
-                      <Clock3Icon className="size-3" aria-hidden />
-                      {formatRelativeTimeLabel(selectedSummary.delegation.updatedAt)}
-                    </span>
-                  </p>
-                </div>
-                {!TERMINAL_DELEGATION_STATUSES.has(selectedSummary.delegation.status) ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="shrink-0 text-muted-foreground"
-                    disabled={pendingOperation !== null}
-                    onClick={() =>
-                      setCancelConfirmation(captureDelegationCancellation(selectedSummary))
-                    }
-                  >
-                    <StopCircleIcon /> {isCancelling ? "Stopping…" : "Stop"}
-                  </Button>
-                ) : null}
-              </header>
-
-              <p className="sr-only" aria-live="polite">
-                {selectedSummary.delegation.title}: {selectedStatus.label}
-              </p>
-
-              <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-3.5">
-                <section className="min-w-0 rounded-xl border bg-muted/10 p-4 shadow-xs">
-                  <div className="flex items-center gap-2 text-xs font-medium">
-                    <FileTextIcon className="size-3.5 text-muted-foreground" aria-hidden />
-                    <span>Brief</span>
-                  </div>
-                  <BoundedCollaborationText
-                    key={`brief:${selectedDelegationKey}`}
-                    text={briefText}
-                    className="mt-2 text-xs leading-relaxed"
-                    maxCharacters={340}
-                    maxLines={2}
-                    collapsedLabel="View full brief"
-                    expandedMaxHeightClassName="max-h-64"
-                  />
-                  <div className="mt-3 flex min-w-0 flex-wrap gap-2 border-t pt-3 text-[11px] text-muted-foreground">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md border bg-background/55 px-2 py-1">
-                      <BotIcon className="size-3 shrink-0" aria-hidden />
-                      <span className="truncate">{targetLabel(selectedSummary)}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-md border bg-background/55 px-2 py-1 tabular-nums">
-                      <MessageSquareIcon className="size-3" aria-hidden />
-                      {selectedSummary.delegation.messageCount}{" "}
-                      {selectedSummary.delegation.messageCount === 1 ? "update" : "updates"}
-                    </span>
-                  </div>
-                </section>
-
-                {detailQuery.error ? (
-                  <div
-                    role="alert"
-                    className="mt-3 flex min-w-0 items-center gap-3 rounded-lg border p-3"
-                  >
-                    <span className="min-w-0 flex-1 break-words text-xs text-destructive">
-                      {detailQuery.error}
-                    </span>
-                    <Button type="button" size="xs" variant="outline" onClick={detailQuery.refresh}>
-                      <RotateCwIcon /> Retry
-                    </Button>
-                  </div>
-                ) : null}
-
-                {historyQuery.error && historyLoadState.selectedRequest ? (
-                  <div
-                    role="alert"
-                    className="mt-3 flex min-w-0 items-center gap-3 rounded-lg border p-3"
-                  >
-                    <span className="min-w-0 flex-1 break-words text-xs text-destructive">
-                      Earlier messages could not be loaded. {historyQuery.error}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={historyQuery.refresh}
-                    >
-                      <RotateCwIcon /> Retry
-                    </Button>
-                  </div>
-                ) : null}
-
-                <section className="mt-5 min-w-0" aria-label="Handoff activity">
-                  {hasEarlierMessages && messages.length > 0 && !historyLoadState.hasError ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      className="mb-3 ml-11 text-muted-foreground"
-                      disabled={historyLoadState.isLoading}
-                      onClick={() => {
-                        const oldest = messages[0];
-                        if (oldest === undefined) return;
-                        setHistoryRequest({
-                          delegationId: oldest.delegationId,
-                          beforeSequence: oldest.sequence,
-                        });
-                      }}
-                    >
-                      {historyLoadState.isLoading
-                        ? "Loading earlier activity…"
-                        : "Show earlier activity"}
-                    </Button>
-                  ) : null}
-
-                  <div className="relative min-w-0 before:absolute before:bottom-4 before:left-[0.975rem] before:top-4 before:w-px before:bg-border">
-                    <ActivityTimelineRow
-                      icon={SparklesIcon}
-                      title="Task delegated"
-                      timestamp={formatRelativeTimeLabel(selectedSummary.delegation.createdAt)}
-                      detail={`This bounded task was delegated ${delegationDirection(selectedSummary, props.agent.vmAgentId)}.`}
-                    />
-                    <ActivityTimelineRow
-                      icon={FileTextIcon}
-                      title="Brief received"
-                      timestamp={formatRelativeTimeLabel(
-                        selectedSummary.delegation.startedAt ??
-                          selectedSummary.delegation.createdAt,
-                      )}
-                      detail={`${targetLabel(selectedSummary)} received the task details and constraints.`}
-                    />
-
-                    {activityMessages.map((message) => (
-                      <ActivityTimelineRow
-                        key={message.messageId}
-                        icon={message.kind === "question" ? CircleDotIcon : MessageSquareIcon}
-                        title={`${
-                          message.kind === "question"
-                            ? "Question from"
-                            : message.kind === "answer"
-                              ? "Answer from"
-                              : "Update from"
-                        } ${senderLabel(message, selectedSummary)}`}
-                        timestamp={formatRelativeTimeLabel(message.createdAt)}
-                      >
-                        <div className="mt-2 min-w-0 rounded-lg border bg-muted/10 px-3 py-2.5">
-                          <BoundedCollaborationText
-                            text={message.text}
-                            maxCharacters={700}
-                            maxLines={6}
-                            collapsedLabel="Show full update"
-                            expandedMaxHeightClassName="max-h-64"
-                          />
-                          {message.delivery === "pending" ? (
-                            <p className="mt-1 text-[10px] text-muted-foreground">Sending…</p>
-                          ) : null}
-                        </div>
-                      </ActivityTimelineRow>
-                    ))}
-
-                    <ActivityTimelineRow
-                      icon={
-                        statusActivity.tone === "success"
-                          ? CheckCircle2Icon
-                          : statusActivity.tone === "error"
-                            ? StopCircleIcon
-                            : statusActivity.tone === "info"
-                              ? CircleDotIcon
-                              : CircleDashedIcon
-                      }
-                      title={statusActivity.title}
-                      timestamp={formatRelativeTimeLabel(selectedSummary.delegation.updatedAt)}
-                      detail={statusActivity.detail}
-                      emphasized
-                    >
-                      {waitingQuestion ? (
-                        <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/8 p-3">
-                          <BoundedCollaborationText
-                            key={`question:${waitingQuestion.messageId}`}
-                            text={waitingQuestion.text}
-                            maxCharacters={600}
-                            maxLines={5}
-                            collapsedLabel="Show full question"
-                          />
-                        </div>
-                      ) : null}
-
-                      {selectedSummary.delegation.status === "pending-approval" ? (
-                        <Button type="button" size="xs" className="mt-2" onClick={props.onOpenChat}>
-                          Review in chat
-                        </Button>
-                      ) : null}
-
-                      {(detail?.delegation.result ?? selectedSummary.delegation.resultPreview) ? (
-                        <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 p-3">
-                          <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                            Completed result
-                          </p>
-                          <BoundedCollaborationText
-                            key={`result:${selectedDelegationKey}`}
-                            text={
-                              detail?.delegation.result?.summary ??
-                              selectedSummary.delegation.resultPreview?.text ??
-                              ""
-                            }
-                            className="mt-1"
-                            maxCharacters={700}
-                            maxLines={7}
-                            collapsedLabel="Show full result"
-                            expandedMaxHeightClassName="max-h-64"
-                          />
-                        </div>
-                      ) : null}
-
-                      {(detail?.delegation.error ?? selectedSummary.delegation.errorPreview) ? (
-                        <div className="mt-2 rounded-lg border border-destructive/30 bg-destructive/7 p-3">
-                          <BoundedCollaborationText
-                            key={`error:${selectedDelegationKey}`}
-                            text={
-                              detail?.delegation.error ??
-                              selectedSummary.delegation.errorPreview?.text ??
-                              ""
-                            }
-                            className="text-destructive"
-                            maxCharacters={500}
-                            maxLines={6}
-                            collapsedLabel="Show full error"
-                          />
-                        </div>
-                      ) : null}
-                    </ActivityTimelineRow>
-                  </div>
-
-                  {detail === null && !detailQuery.error ? (
-                    <p className="ml-11 mt-3 text-xs text-muted-foreground">
-                      Loading recent activity…
-                    </p>
-                  ) : null}
-                </section>
-              </div>
-
-              {!TERMINAL_DELEGATION_STATUSES.has(selectedSummary.delegation.status) ? (
-                <div className="min-w-0 shrink-0 border-t bg-background p-3">
-                  <div className="flex min-w-0 items-end gap-2 rounded-xl border bg-muted/10 p-1.5 shadow-xs">
-                    <label
-                      htmlFor={`delegation-reply-${selectedDelegationKey}`}
-                      className="sr-only"
-                    >
-                      {selectedSummary.delegation.status === "waiting-input"
-                        ? "Answer the collaborator’s question"
-                        : "Send a follow-up to the collaborator"}
-                    </label>
-                    <Textarea
-                      id={`delegation-reply-${selectedDelegationKey}`}
-                      rows={1}
-                      maxLength={20_000}
-                      value={currentMessageDraft}
-                      unstyled
-                      className="min-w-0 flex-1 [&_[data-slot=textarea]]:!min-h-9 [&_[data-slot=textarea]]:max-h-24 [&_[data-slot=textarea]]:resize-none [&_[data-slot=textarea]]:overflow-y-auto [&_[data-slot=textarea]]:px-2 [&_[data-slot=textarea]]:py-2"
-                      placeholder={
-                        selectedSummary.delegation.status === "waiting-input"
-                          ? "Answer their question…"
-                          : "Send a follow-up…"
-                      }
-                      onChange={(event) =>
-                        setMessageDrafts((current) => ({
-                          ...current,
-                          [selectedSummary.delegation.delegationId]: event.target.value,
-                        }))
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key !== "Enter" ||
-                          event.shiftKey ||
-                          event.nativeEvent.isComposing
-                        ) {
-                          return;
-                        }
-                        event.preventDefault();
-                        void submitMessage();
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="shrink-0"
-                      disabled={!currentMessageDraft.trim() || pendingOperation !== null}
-                      onClick={() => void submitMessage()}
-                    >
-                      <SendIcon /> {isSending ? "Sending…" : "Send"}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
-              Select a handoff to see its conversation.
-            </div>
-          )}
-        </section>
+        <AgentCollaborationDetailPane
+          mobileDetailOpen={mobileDetailOpen}
+          vmAgentId={props.agent.vmAgentId}
+          detailBackButtonRef={detailBackButtonRef}
+          selectedSummary={selectedSummary}
+          selectedDelegationKey={selectedDelegationKey}
+          selectedStatus={selectedStatus}
+          statusActivity={statusActivity}
+          detail={detail}
+          detailError={detailQuery.error}
+          onRefreshDetail={detailQuery.refresh}
+          historyError={historyQuery.error}
+          historyLoadState={historyLoadState}
+          onRefreshHistory={historyQuery.refresh}
+          onRequestEarlierHistory={setHistoryRequest}
+          messages={messages}
+          hasEarlierMessages={hasEarlierMessages}
+          briefText={briefText}
+          activityMessages={activityMessages}
+          waitingQuestion={waitingQuestion}
+          currentMessageDraft={currentMessageDraft}
+          isOperationPending={pendingOperation !== null}
+          isSending={isSending}
+          isCancelling={isCancelling}
+          onBackToList={() => {
+            pendingResponsiveFocus.current = "list";
+            setMobileDetailOpen(false);
+          }}
+          onRequestCancel={setCancelConfirmation}
+          onOpenChat={props.onOpenChat}
+          onDraftChange={(delegationId, nextValue) =>
+            setMessageDrafts((current) => ({
+              ...current,
+              [delegationId]: nextValue,
+            }))
+          }
+          onSubmitMessage={() => void submitMessage()}
+        />
       </div>
 
       <AlertDialog

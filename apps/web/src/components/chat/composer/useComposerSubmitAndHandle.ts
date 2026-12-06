@@ -8,22 +8,7 @@ import type {
   ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import { isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
-import { isCredentialRequestQuestion } from "@t3tools/shared/credentialRequest";
-import {
-  isResponseApprovalQuestion,
-  RESPONSE_APPROVAL_DISMISS_CHOICE,
-} from "@t3tools/shared/responseApprovalPrompt";
-import {
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { randomUUID } from "~/lib/utils";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   clampCollapsedComposerCursor,
   type ComposerTrigger,
@@ -35,30 +20,15 @@ import {
   shouldSubmitComposerOnEnter,
 } from "../../../composer-logic";
 import type { ComposerImageAttachment, DraftId } from "../../../composerDraftStore";
-import {
-  buildQuotedPrompt,
-  composerQuoteTargetKey,
-  useComposerQuoteStore,
-} from "../../../composerQuote";
-import { hasTransferableComposerContent } from "../../../composerTransferClipboard";
 import type { ElementContextDraft } from "../../../lib/elementContext";
-import {
-  type TerminalContextDraft,
-  type TerminalContextSelection,
-  insertInlineTerminalContextPlaceholder,
-} from "../../../lib/terminalContext";
+import type { TerminalContextDraft } from "../../../lib/terminalContext";
 import type { PendingUserInputDraftAnswer } from "../../../pendingUserInput";
-import { resolveVoiceTranscriptInputUpdate } from "../../../pushToTalkTranscription";
 import type { ReviewCommentContext } from "../../../reviewCommentContext";
 import type { PendingApproval, PendingUserInput } from "../../../session-logic";
 import type { SessionPhase, Thread } from "../../../types";
 import { deriveComposerSendState } from "../../ChatView.logic";
 import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditor";
-import {
-  type ComposerFooterLayoutMode,
-  resolveComposerFooterLayoutMode,
-  shouldUseCompactComposerPrimaryActions,
-} from "../../composerFooterLayout";
+import type { ComposerFooterLayoutMode } from "../../composerFooterLayout";
 import type { ComposerCommandItem } from "../ComposerCommandMenu";
 import type { ComposerSendUnavailableReason } from "../ComposerPrimaryActions";
 import type { ActiveComposerTextTarget } from "../composerInputTarget";
@@ -67,17 +37,24 @@ import {
   resolveFollowUpSuggestionPreview,
   useFollowUpSuggestion,
 } from "../followUpSuggestion";
+import { resolveProcessingComposerEnterAction } from "../mobileComposerPresentation";
 import {
-  resolveProcessingComposerEnterAction,
-  shouldSendComposerWhileProcessing,
-} from "../mobileComposerPresentation";
-import { shouldDismissMobileKeyboardOnSubmit } from "../mobileComposerViewport";
+  deriveComposerFooterActionLayoutKey,
+  deriveComposerPendingPrimaryAction,
+  deriveComposerSubmitPresentationState,
+} from "./composerSubmitPresentation";
 import type {
   ChatComposerHandle,
   ChatComposerProps,
   ComposerSnapshot,
   PendingPrimaryActionState,
 } from "./composerTypes";
+import { useComposerImperativeHandle } from "./useComposerImperativeHandle";
+import {
+  useComposerFooterLayout,
+  useComposerMobileKeyboardDismiss,
+  useComposerPendingQuote,
+} from "./useComposerViewportAndQuoteEffects";
 
 export interface UseComposerSubmitAndHandleParams {
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -310,7 +287,6 @@ export function useComposerSubmitAndHandle(
     setComposerDraftPrompt,
     insertComposerDraftTerminalContext,
     resolveTextTarget,
-    applyPromptReplacement,
     readComposerSnapshot,
     insertComposerTextAtEnd,
     onSend,
@@ -320,10 +296,6 @@ export function useComposerSubmitAndHandle(
     scheduleComposerFocus,
   } = params;
 
-  const [composerFooterLayoutMode, setComposerFooterLayoutMode] =
-    useState<ComposerFooterLayoutMode>("full");
-  const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
-  const mobileKeyboardDismissFrameRef = useRef<number | null>(null);
   const activePendingUserInput = pendingUserInputs[0] ?? null;
 
   // ------------------------------------------------------------------
@@ -355,45 +327,31 @@ export function useComposerSubmitAndHandle(
     [nonPersistedComposerImageIds],
   );
 
-  const showNoProviderInlineNotice =
-    noProviderAvailable &&
-    !isComposerApprovalState &&
-    !activePendingProgress &&
-    !projectSelectionRequired &&
-    !isConnecting &&
-    environmentUnavailable === null;
-  const hasComposerHeader =
-    isComposerApprovalState ||
-    pendingUserInputs.length > 0 ||
-    (showPlanFollowUpPrompt && activeProposedPlan !== null);
-  const showCollapsedMobilePromptRow =
-    isComposerCollapsedMobile && !isComposerApprovalState && pendingUserInputs.length === 0;
-
-  const composerFooterHasWideActions =
-    showPlanFollowUpPrompt || activePendingProgress !== null || settingsUpdateLabel !== null;
-  const showPlanSidebarToggle = Boolean(activePlan || sidebarProposedPlan || planSidebarOpen);
-  const composerFooterActionLayoutKey = useMemo(() => {
-    if (activePendingProgress) {
-      return `pending:${activePendingProgress.questionIndex}:${activePendingProgress.isLastQuestion}:${activePendingIsResponding}`;
-    }
-    if (isInterruptible) {
-      return `running:${hasQueuedSendNow}:${composerSendState.hasSendableContent}`;
-    }
-    if (showPlanFollowUpPrompt) {
-      return composerSendState.hasSendableContent ? "plan:send" : "plan:implement";
-    }
-    return `idle:${composerSendState.hasSendableContent}:${isSendBusy}:${isConnecting}:${isPreparingWorktree}`;
-  }, [
-    activePendingIsResponding,
-    activePendingProgress,
-    composerSendState.hasSendableContent,
-    isConnecting,
-    isPreparingWorktree,
-    isSendBusy,
-    isInterruptible,
-    hasQueuedSendNow,
-    showPlanFollowUpPrompt,
-  ]);
+  const composerFooterActionLayoutKey = useMemo(
+    () =>
+      deriveComposerFooterActionLayoutKey({
+        activePendingProgress,
+        activePendingIsResponding,
+        isInterruptible,
+        hasQueuedSendNow,
+        hasSendableContent: composerSendState.hasSendableContent,
+        showPlanFollowUpPrompt,
+        isSendBusy,
+        isConnecting,
+        isPreparingWorktree,
+      }),
+    [
+      activePendingIsResponding,
+      activePendingProgress,
+      composerSendState.hasSendableContent,
+      isConnecting,
+      isPreparingWorktree,
+      isSendBusy,
+      isInterruptible,
+      hasQueuedSendNow,
+      showPlanFollowUpPrompt,
+    ],
+  );
 
   // ------------------------------------------------------------------
   // Follow-up suggestion
@@ -435,36 +393,12 @@ export function useComposerSubmitAndHandle(
 
   const pendingPrimaryAction = useMemo<PendingPrimaryActionState | null>(
     () =>
-      activePendingProgress
-        ? {
-            questionIndex: activePendingProgress.questionIndex,
-            isLastQuestion: activePendingProgress.isLastQuestion,
-            canAdvance: activePendingProgress.canAdvance,
-            isResponding: activePendingIsResponding,
-            isComplete: Boolean(activePendingResolvedAnswers),
-            ...(isActionApprovalQuestion(activePendingProgress.activeQuestion)
-              ? {
-                  submitLabel:
-                    activePendingProgress.customAnswer.trim().length > 0
-                      ? "Request changes"
-                      : "Approve",
-                }
-              : isResponseApprovalQuestion(activePendingProgress.activeQuestion)
-                ? {
-                    submitLabel:
-                      activePendingProgress.customAnswer.trim().length > 0
-                        ? "Send reply"
-                        : activePendingDraftAnswers[
-                              activePendingProgress.activeQuestion?.id ?? ""
-                            ]?.selectedOptionLabels?.includes(RESPONSE_APPROVAL_DISMISS_CHOICE)
-                          ? "Dismiss"
-                          : "Approve",
-                  }
-                : isCredentialRequestQuestion(activePendingProgress.activeQuestion)
-                  ? { submitLabel: "Send reply" }
-                  : {}),
-          }
-        : null,
+      deriveComposerPendingPrimaryAction({
+        activePendingProgress,
+        activePendingIsResponding,
+        activePendingResolvedAnswers,
+        activePendingDraftAnswers,
+      }),
     [
       activePendingDraftAnswers,
       activePendingIsResponding,
@@ -472,63 +406,56 @@ export function useComposerSubmitAndHandle(
       activePendingResolvedAnswers,
     ],
   );
-  const sendWhileRunning = shouldSendComposerWhileProcessing({
-    isProcessing: isInterruptible || phase === "running" || phase === "connecting",
-    hasCurrentEditorText: currentEditorHasText,
-    hasPendingComposerContent: composerSendState.hasSendableContent,
+
+  const {
+    showNoProviderInlineNotice,
+    hasComposerHeader,
+    showCollapsedMobilePromptRow,
+    composerFooterHasWideActions,
+    showPlanSidebarToggle,
+    sendWhileRunning,
+    hasCurrentSendableContent,
+    canSendEmptyResume,
+    queuedPromotionDisabled,
+    collapsedComposerShowsStop,
+    collapsedComposerPrimaryActionDisabled,
+    collapsedComposerPrimaryActionLabel,
+    showMobilePendingAnswerActions,
+    showComposerCutButton,
+    isEnvironmentUnavailable,
+    unavailableReason,
+  } = deriveComposerSubmitPresentationState({
+    noProviderAvailable,
+    isComposerApprovalState,
+    activePendingProgress,
+    projectSelectionRequired,
+    isConnecting,
+    environmentUnavailable,
+    pendingUserInputs,
+    showPlanFollowUpPrompt,
+    activeProposedPlan,
+    isComposerCollapsedMobile,
+    settingsUpdateLabel,
+    activePlan,
+    sidebarProposedPlan,
+    planSidebarOpen,
+    isInterruptible,
+    phase,
+    currentEditorHasText,
+    hasSendableContent: composerSendState.hasSendableContent,
+    isServerThread,
+    activeThread,
+    hasQueuedSendNow,
+    isPromotingQueued,
+    isSendBusy,
+    isSendDisabled,
+    isInterrupting,
+    isMobileViewport,
+    activePendingApproval,
+    pendingPrimaryAction,
+    prompt,
+    composerImageCount: composerImages.length,
   });
-  const hasCurrentSendableContent = composerSendState.hasSendableContent || currentEditorHasText;
-  const canSendEmptyResume =
-    isServerThread &&
-    ((activeThread?.messages.length ?? 0) > 0 || (activeThread?.latestTurn ?? null) !== null) &&
-    !isInterruptible &&
-    !showPlanFollowUpPrompt &&
-    !hasQueuedSendNow &&
-    pendingUserInputs.length === 0;
-  const queuedPromotionDisabled =
-    isPromotingQueued ||
-    isSendBusy ||
-    isSendDisabled ||
-    isConnecting ||
-    noProviderAvailable ||
-    projectSelectionRequired ||
-    environmentUnavailable !== null;
-  const collapsedComposerShowsStop = isInterruptible && !sendWhileRunning;
-  const collapsedComposerPrimaryActionDisabled = collapsedComposerShowsStop
-    ? isInterrupting
-    : isSendBusy ||
-      isSendDisabled ||
-      isConnecting ||
-      noProviderAvailable ||
-      projectSelectionRequired ||
-      environmentUnavailable !== null ||
-      (!hasCurrentSendableContent && !canSendEmptyResume);
-  const collapsedComposerPrimaryActionLabel = collapsedComposerShowsStop
-    ? isInterrupting
-      ? "Stopping generation"
-      : "Stop generation"
-    : !hasCurrentSendableContent && canSendEmptyResume
-      ? "Resume conversation"
-      : "Send message";
-  const showMobilePendingAnswerActions =
-    isMobileViewport &&
-    !isComposerCollapsedMobile &&
-    !activePendingApproval &&
-    pendingPrimaryAction !== null;
-  const showComposerCutButton =
-    !isComposerApprovalState &&
-    pendingUserInputs.length === 0 &&
-    hasTransferableComposerContent(prompt, composerImages.length);
-  const isEnvironmentUnavailable =
-    environmentUnavailable !== null || noProviderAvailable || projectSelectionRequired;
-  const unavailableReason: ComposerSendUnavailableReason | null =
-    environmentUnavailable !== null
-      ? "environment-disconnected"
-      : noProviderAvailable
-        ? "no-provider"
-        : projectSelectionRequired
-          ? "project-required"
-          : null;
 
   // ------------------------------------------------------------------
   // Sync refs back to parent
@@ -617,128 +544,32 @@ export function useComposerSubmitAndHandle(
   ]);
 
   // ------------------------------------------------------------------
-  // Footer responsive layout observation
+  // Footer responsive layout & mobile keyboard dismissal
   // ------------------------------------------------------------------
-  useLayoutEffect(() => {
-    const composerForm = composerFormRef.current;
-    if (!composerForm) return;
-    const measureComposerFormWidth = () => composerForm.clientWidth;
-    const measureFooterLayout = () => {
-      const composerFormWidth = measureComposerFormWidth();
-      const footerLayoutMode = resolveComposerFooterLayoutMode(composerFormWidth, {
-        hasWideActions: composerFooterHasWideActions,
-      });
-      const primaryActionsCompact = shouldUseCompactComposerPrimaryActions(composerFormWidth, {
-        hasWideActions: composerFooterHasWideActions,
-      });
-      return {
-        primaryActionsCompact,
-        footerLayoutMode,
-      };
-    };
-
-    const initialLayout = measureFooterLayout();
-    setIsComposerPrimaryActionsCompact(initialLayout.primaryActionsCompact);
-    setComposerFooterLayoutMode(initialLayout.footerLayoutMode);
-    if (typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(() => {
-      const nextLayout = measureFooterLayout();
-      setIsComposerPrimaryActionsCompact((previous) =>
-        previous === nextLayout.primaryActionsCompact ? previous : nextLayout.primaryActionsCompact,
-      );
-      setComposerFooterLayoutMode((previous) =>
-        previous === nextLayout.footerLayoutMode ? previous : nextLayout.footerLayoutMode,
-      );
-    });
-
-    observer.observe(composerForm);
-    return () => {
-      observer.disconnect();
-    };
-  }, [
+  const { composerFooterLayoutMode, isComposerPrimaryActionsCompact } = useComposerFooterLayout({
+    composerFormRef,
     activeThreadId,
     composerFooterActionLayoutKey,
     composerFooterHasWideActions,
-    composerFormRef,
-  ]);
-
-  // ------------------------------------------------------------------
-  // Mobile keyboard dismissal & submit
-  // ------------------------------------------------------------------
-  const blurFocusedComposerElement = useCallback(() => {
-    if (!isMobileViewport) return;
-    composerEditorRef.current?.blur();
-    const composerForm = composerFormRef.current;
-    const activeElement = document.activeElement;
-    if (
-      composerForm &&
-      activeElement instanceof HTMLElement &&
-      composerForm.contains(activeElement)
-    ) {
-      activeElement.blur();
-    }
-    setIsComposerFocused(false);
-  }, [composerEditorRef, composerFormRef, isMobileViewport, setIsComposerFocused]);
-
-  const dismissMobileKeyboardOnSubmit = shouldDismissMobileKeyboardOnSubmit({
-    isMobileViewport,
-    submitBlocked:
-      isSendBusy ||
-      isSendDisabled ||
-      isConnecting ||
-      noProviderAvailable ||
-      environmentUnavailable !== null,
-    hasSubmitAction: activePendingProgress
-      ? activePendingProgress.isLastQuestion && Boolean(activePendingResolvedAnswers)
-      : showPlanFollowUpPrompt || hasCurrentSendableContent,
   });
 
-  const dismissMobileKeyboardAfterSend = useCallback(() => {
-    if (!dismissMobileKeyboardOnSubmit) return;
-    if (composerBlurFrameRef.current !== null) {
-      window.cancelAnimationFrame(composerBlurFrameRef.current);
-      composerBlurFrameRef.current = null;
-    }
-    if (mobileKeyboardDismissFrameRef.current !== null) {
-      window.cancelAnimationFrame(mobileKeyboardDismissFrameRef.current);
-    }
-
-    const virtualKeyboard = (
-      navigator as Navigator & {
-        virtualKeyboard?: { hide: () => void };
-      }
-    ).virtualKeyboard;
-    try {
-      virtualKeyboard?.hide();
-    } catch {
-      // WebKit has no VirtualKeyboard API; the explicit editor blur remains
-      // the portable path and is guarded through the post-submit rerenders.
-    }
-    blurFocusedComposerElement();
-    let remainingFrames = 2;
-    const guardAgainstFocusRestoration = () => {
-      mobileKeyboardDismissFrameRef.current = null;
-      blurFocusedComposerElement();
-      remainingFrames -= 1;
-      if (remainingFrames > 0) {
-        mobileKeyboardDismissFrameRef.current = window.requestAnimationFrame(
-          guardAgainstFocusRestoration,
-        );
-      }
-    };
-    mobileKeyboardDismissFrameRef.current = window.requestAnimationFrame(
-      guardAgainstFocusRestoration,
-    );
-  }, [blurFocusedComposerElement, composerBlurFrameRef, dismissMobileKeyboardOnSubmit]);
-
-  useEffect(() => {
-    return () => {
-      if (mobileKeyboardDismissFrameRef.current !== null) {
-        window.cancelAnimationFrame(mobileKeyboardDismissFrameRef.current);
-      }
-    };
-  }, []);
+  const { dismissMobileKeyboardOnSubmit, dismissMobileKeyboardAfterSend } =
+    useComposerMobileKeyboardDismiss({
+      isMobileViewport,
+      isSendBusy,
+      isSendDisabled,
+      isConnecting,
+      noProviderAvailable,
+      environmentUnavailable,
+      activePendingProgress,
+      activePendingResolvedAnswers,
+      showPlanFollowUpPrompt,
+      hasCurrentSendableContent,
+      composerEditorRef,
+      composerFormRef,
+      composerBlurFrameRef,
+      setIsComposerFocused,
+    });
 
   // The keyboard used to also be dismissed here, from a pointerdown/touchstart
   // capture handler, to keep the blur inside the originating gesture — mobile
@@ -797,65 +628,20 @@ export function useComposerSubmitAndHandle(
     submitComposer(undefined, { allowEmptyResume: true });
   }, [submitComposer]);
 
-  // Applies a "Quote" from the transcript context menu. The store names the
-  // chat pane that owned the selection so a side-chat quote cannot land in the
-  // main composer, and the store clears on read so a remount cannot duplicate it.
-  const pendingQuote = useComposerQuoteStore((state) => state.pending);
-  const quoteTargetKey = composerQuoteTargetKey(composerDraftTarget);
-  useEffect(() => {
-    if (pendingQuote === null) return;
-    const selection = useComposerQuoteStore.getState().takeQuote({
-      targetKey: quoteTargetKey,
-      acceptUntargeted: acceptUntargetedQuotes,
-    });
-    if (selection === null) return;
-    const target = resolveTextTarget();
-    const current = target.kind === "blocked" ? promptRef.current : target.currentText;
-    const { prompt: nextPrompt } = buildQuotedPrompt({ prompt: current, selection });
-    if (nextPrompt === current) return;
-    const nextExpandedCursor = nextPrompt.length;
-    const nextCursor = collapseExpandedComposerCursor(nextPrompt, nextExpandedCursor);
-    promptRef.current = nextPrompt;
-    if (target.kind === "pending-user-input") {
-      onChangeActivePendingUserInputCustomAnswer(
-        target.questionId,
-        nextPrompt,
-        nextCursor,
-        nextExpandedCursor,
-        false,
-      );
-      setComposerCursor(nextCursor);
-      setComposerTrigger(detectComposerTrigger(nextPrompt, nextExpandedCursor));
-      clearComposerHighlightedItem();
-    } else {
-      setComposerDraftPrompt(composerDraftTarget, nextPrompt);
-    }
-    // Let the draft render reach the editor before moving the caret, otherwise
-    // focus lands on the stale value. The quote always ends with a blank line,
-    // so the end of the prompt is exactly where the reply should start.
-    if (isComposerCollapsedMobile && target.kind !== "blocked") {
-      expandMobileComposerRef.current();
-    } else if (target.kind !== "blocked") {
-      window.requestAnimationFrame(() => {
-        composerEditorRef.current?.focusAtEnd();
-      });
-    }
-  }, [
-    acceptUntargetedQuotes,
-    clearComposerHighlightedItem,
+  useComposerPendingQuote({
     composerDraftTarget,
+    acceptUntargetedQuotes,
+    isComposerCollapsedMobile,
+    promptRef,
     composerEditorRef,
     expandMobileComposerRef,
-    isComposerCollapsedMobile,
-    onChangeActivePendingUserInputCustomAnswer,
-    pendingQuote,
-    promptRef,
-    quoteTargetKey,
     resolveTextTarget,
-    setComposerCursor,
+    onChangeActivePendingUserInputCustomAnswer,
     setComposerDraftPrompt,
+    setComposerCursor,
     setComposerTrigger,
-  ]);
+    clearComposerHighlightedItem,
+  });
 
   // ------------------------------------------------------------------
   // Command key handling
@@ -940,175 +726,43 @@ export function useComposerSubmitAndHandle(
   // ------------------------------------------------------------------
   // Imperative handle
   // ------------------------------------------------------------------
-  useImperativeHandle(
+  useComposerImperativeHandle({
     composerRef,
-    () => ({
-      focusAtEnd: () => {
-        composerEditorRef.current?.focusAtEnd();
-      },
-      focusAt: (cursor: number) => {
-        composerEditorRef.current?.focusAt(cursor);
-      },
-      insertTextAtEnd: insertComposerTextAtEnd,
-      addFiles: (files: readonly File[]) => {
-        addComposerFiles(files);
-        scheduleComposerFocus();
-      },
-      applyVoiceTranscript: (transcript: string) => {
-        const pendingQuestionId = activePendingProgress?.activeQuestion?.id ?? null;
-        const update = resolveVoiceTranscriptInputUpdate({
-          currentPrompt:
-            activePendingProgress?.activeQuestion === null || activePendingProgress === null
-              ? promptRef.current
-              : activePendingProgress.customAnswer,
-          transcript,
-          pendingQuestionId,
-        });
-        const nextExpandedCursor = update.prompt.length;
-        const nextCursor = collapseExpandedComposerCursor(update.prompt, nextExpandedCursor);
-
-        promptRef.current = update.prompt;
-        if (update.target.kind === "pending-user-input") {
-          onChangeActivePendingUserInputCustomAnswer(
-            update.target.questionId,
-            update.prompt,
-            nextCursor,
-            nextExpandedCursor,
-            false,
-          );
-        } else {
-          setPrompt(update.prompt);
-        }
-        clearComposerHighlightedItem();
-        setComposerCursor(nextCursor);
-        setComposerTrigger(null);
-        return update;
-      },
-      openModelPicker: () => {
-        setIsComposerModelPickerOpen(true);
-      },
-      toggleModelPicker: () => {
-        setIsComposerModelPickerOpen((open) => !open);
-      },
-      isModelPickerOpen: () => isComposerModelPickerOpen,
-      openNoSlopDialog: (initialRole = "") => {
-        setNoSlopDialogState({ open: true, initialRole });
-      },
-      readSnapshot: () => {
-        return readComposerSnapshot();
-      },
-      resetCursorState: (options?: {
-        cursor?: number;
-        prompt?: string;
-        detectTrigger?: boolean;
-      }) => {
-        const promptForState = options?.prompt ?? promptRef.current;
-        const cursor = clampCollapsedComposerCursor(promptForState, options?.cursor ?? 0);
-        syncEditorTextPresence(promptForState);
-        clearComposerHighlightedItem();
-        setComposerCursor(cursor);
-        setComposerTrigger(
-          options?.detectTrigger
-            ? detectComposerTrigger(
-                promptForState,
-                expandCollapsedComposerCursor(promptForState, cursor),
-              )
-            : null,
-        );
-      },
-      addTerminalContext: (selection: TerminalContextSelection) => {
-        if (!activeThread) return;
-        const snapshot = composerEditorRef.current?.readSnapshot() ?? {
-          value: promptRef.current,
-          cursor: composerCursor,
-          expandedCursor: expandCollapsedComposerCursor(promptRef.current, composerCursor),
-          terminalContextIds: composerTerminalContexts.map((context) => context.id),
-        };
-        const insertion = insertInlineTerminalContextPlaceholder(
-          snapshot.value,
-          snapshot.expandedCursor,
-        );
-        const nextCollapsedCursor = collapseExpandedComposerCursor(
-          insertion.prompt,
-          insertion.cursor,
-        );
-        const inserted = insertComposerDraftTerminalContext(
-          composerDraftTarget,
-          insertion.prompt,
-          {
-            id: randomUUID(),
-            threadId: activeThread.id,
-            createdAt: new Date().toISOString(),
-            ...selection,
-          },
-          insertion.contextIndex,
-        );
-        if (!inserted) return;
-        promptRef.current = insertion.prompt;
-        setComposerCursor(nextCollapsedCursor);
-        setComposerTrigger(detectComposerTrigger(insertion.prompt, insertion.cursor));
-        window.requestAnimationFrame(() => {
-          composerEditorRef.current?.focusAt(nextCollapsedCursor);
-        });
-      },
-      getSendContext: () => ({
-        prompt: promptRef.current,
-        images: composerImagesRef.current,
-        hasPendingImageDrops: hasPendingImageDropsForDraft(),
-        terminalContexts: composerTerminalContextsRef.current,
-        elementContexts: composerElementContextsRef.current,
-        previewAnnotations: composerPreviewAnnotations,
-        reviewComments: composerReviewComments,
-        selectedPromptEffort,
-        selectedModelOptionsForDispatch,
-        selectedModelSelection,
-        providerAvailable: !noProviderAvailable,
-        selectedProvider,
-        selectedModel,
-        selectedProviderModels,
-      }),
-    }),
-    [
-      activePendingProgress,
-      activeThread,
-      addComposerFiles,
-      clearComposerHighlightedItem,
-      composerDraftTarget,
-      composerCursor,
-      composerEditorRef,
-      composerTerminalContexts,
-      hasPendingImageDropsForDraft,
-      insertComposerDraftTerminalContext,
-      promptRef,
-      composerImagesRef,
-      composerTerminalContextsRef,
-      composerElementContextsRef,
-      composerPreviewAnnotations,
-      composerReviewComments,
-      isConnecting,
-      isComposerApprovalState,
-      pendingUserInputs.length,
-      projectSelectionRequired,
-      applyPromptReplacement,
-      isComposerModelPickerOpen,
-      readComposerSnapshot,
-      selectedModel,
-      selectedModelOptionsForDispatch,
-      selectedModelSelection,
-      noProviderAvailable,
-      onChangeActivePendingUserInputCustomAnswer,
-      setComposerCursor,
-      setComposerTrigger,
-      setIsComposerModelPickerOpen,
-      setNoSlopDialogState,
-      setPrompt,
-      syncEditorTextPresence,
-      selectedPromptEffort,
-      selectedProvider,
-      selectedProviderModels,
-      scheduleComposerFocus,
-    ],
-  );
+    composerEditorRef,
+    composerDraftTarget,
+    activeThread,
+    activePendingProgress,
+    composerCursor,
+    composerTerminalContexts,
+    composerPreviewAnnotations,
+    composerReviewComments,
+    promptRef,
+    composerImagesRef,
+    composerTerminalContextsRef,
+    composerElementContextsRef,
+    isComposerModelPickerOpen,
+    noProviderAvailable,
+    selectedPromptEffort,
+    selectedModelOptionsForDispatch,
+    selectedModelSelection,
+    selectedProvider,
+    selectedModel,
+    selectedProviderModels,
+    insertComposerTextAtEnd,
+    addComposerFiles,
+    scheduleComposerFocus,
+    onChangeActivePendingUserInputCustomAnswer,
+    setPrompt,
+    clearComposerHighlightedItem,
+    setComposerCursor,
+    setComposerTrigger,
+    setIsComposerModelPickerOpen,
+    setNoSlopDialogState,
+    readComposerSnapshot,
+    syncEditorTextPresence,
+    insertComposerDraftTerminalContext,
+    hasPendingImageDropsForDraft,
+  });
 
   return {
     composerFooterLayoutMode,

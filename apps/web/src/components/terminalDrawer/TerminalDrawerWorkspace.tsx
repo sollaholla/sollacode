@@ -2,59 +2,40 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ResolvedKeybindingsConfig, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import { terminalCommandProviderDriver } from "@t3tools/shared/terminalProvider";
-import {
-  type ComponentType,
-  type DragEvent as ReactDragEvent,
-  Fragment,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  type SetStateAction,
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { useLatestRef } from "~/hooks/useLatestRef";
+import { type ComponentType, type ReactNode, useCallback, useMemo, useState } from "react";
 import { cn } from "~/lib/utils";
 import type { TerminalContextSelection } from "~/lib/terminalContext";
 import { useIsMobile } from "../../hooks/useMediaQuery";
-import { TERMINAL_GROUP_DRAG_MIME, TERMINAL_PANE_DRAG_MIME } from "../../lib/terminalFileDrop";
 import { useKnownTerminalSessions } from "../../state/terminalSessions";
-import {
-  layoutLeafIds,
-  MIN_PANE_FRACTION,
-  normalizeGroupLayout,
-  type PaneDropZone,
-  paneDropZoneForPoint,
-} from "../../terminalPaneLayout";
+import { normalizeGroupLayout, type PaneDropZone } from "../../terminalPaneLayout";
 import {
   type TerminalGroupListPlacement,
   type TerminalSidebarPlacement,
   useTerminalUiStateStore,
 } from "../../terminalUiStateStore";
-import {
-  isBrowserPaneId,
-  MAX_TERMINALS_PER_GROUP,
-  type TerminalPaneLayout,
-  type ThreadTerminalGroup,
-} from "../../types";
+import { isBrowserPaneId, MAX_TERMINALS_PER_GROUP, type ThreadTerminalGroup } from "../../types";
 import { TerminalLaunchPad, type TerminalLaunchProvider } from "../terminal/TerminalLaunchPad";
-import {
-  canSplitTerminalGroup,
-  clampDrawerHeight,
-  EMPTY_TERMINAL_IDS,
-} from "../ThreadTerminalDrawer.logic";
+import { canSplitTerminalGroup, EMPTY_TERMINAL_IDS } from "../ThreadTerminalDrawer.logic";
 import { TerminalGroupSidebar } from "./TerminalGroupSidebar";
 import {
-  type SidebarDropTarget,
   TerminalFloatingActions,
-  TerminalPaneDropOverlay,
   TerminalPaneHeader,
   TerminalTabStrip,
 } from "./TerminalPaneChrome";
+import {
+  type PaneDropTargetState,
+  TerminalPaneFrame,
+  TerminalPaneLayoutTree,
+} from "./TerminalPaneLayoutTree";
 import type { TerminalLaunchLocation, TerminalViewportProps } from "./terminalViewportHelpers";
+import {
+  normalizeTerminalIds,
+  resolveActiveTerminalGroupIndex,
+  resolveTerminalGroups,
+  useTerminalDrawerHeight,
+  useTerminalSidebarDrag,
+  useTerminalSplitDividerDrag,
+} from "./useTerminalDrawerLayoutState";
 
 export interface ThreadTerminalDrawerProps {
   mode?: "drawer" | "panel";
@@ -210,51 +191,20 @@ export function TerminalDrawerWorkspace({
     () => new Set(locallyOpeningTerminalIds),
     [locallyOpeningTerminalIds],
   );
-  const controlledDrawerHeight = clampDrawerHeight(height);
-  const [drawerHeightState, setDrawerHeightState] = useState(() => ({
+  const {
+    drawerHeight,
+    resizeEpoch,
+    handleResizePointerDown,
+    handleResizePointerMove,
+    handleResizePointerEnd,
+  } = useTerminalDrawerHeight({
     threadId,
-    height: controlledDrawerHeight,
-  }));
-  const drawerHeight =
-    drawerHeightState.threadId === threadId ? drawerHeightState.height : controlledDrawerHeight;
-  const setDrawerHeight = useCallback(
-    (update: SetStateAction<number>) => {
-      setDrawerHeightState((current) => {
-        const currentHeight =
-          current.threadId === threadId ? current.height : controlledDrawerHeight;
-        const nextHeight = typeof update === "function" ? update(currentHeight) : update;
-        return nextHeight === currentHeight && current.threadId === threadId
-          ? current
-          : { threadId, height: nextHeight };
-      });
-    },
-    [controlledDrawerHeight, threadId],
-  );
-  const setDrawerHeightFromWindowResize = useEffectEvent((nextHeight: number) => {
-    setDrawerHeight(nextHeight);
+    height,
+    visible,
+    onHeightChange,
   });
-  const [resizeEpoch, setResizeEpoch] = useState(0);
-  const drawerHeightRef = useRef(drawerHeight);
-  const lastSyncedHeightRef = useRef(controlledDrawerHeight);
-  const onHeightChangeRef = useRef(onHeightChange);
-  const resizeStateRef = useRef<{
-    pointerId: number;
-    startY: number;
-    startHeight: number;
-  } | null>(null);
-  const didResizeDuringDragRef = useRef(false);
 
-  const normalizedTerminalIds = useMemo(() => {
-    const normalizedIds: string[] = [];
-    const seen = new Set<string>();
-    for (const id of terminalIds) {
-      const trimmedId = id.trim();
-      if (trimmedId.length === 0 || seen.has(trimmedId)) continue;
-      seen.add(trimmedId);
-      normalizedIds.push(trimmedId);
-    }
-    return normalizedIds;
-  }, [terminalIds]);
+  const normalizedTerminalIds = useMemo(() => normalizeTerminalIds(terminalIds), [terminalIds]);
 
   const resolvedActiveTerminalId =
     normalizedTerminalIds.length === 0
@@ -263,94 +213,20 @@ export function TerminalDrawerWorkspace({
         ? activeTerminalId
         : (normalizedTerminalIds[0] ?? "");
 
-  const resolvedTerminalGroups = useMemo(() => {
-    if (normalizedTerminalIds.length === 0) {
-      return [];
-    }
-    const validTerminalIdSet = new Set(normalizedTerminalIds);
-    const assignedTerminalIds = new Set<string>();
-    const usedGroupIds = new Set<string>();
-    const nextGroups: ThreadTerminalGroup[] = [];
+  const resolvedTerminalGroups = useMemo(
+    () => resolveTerminalGroups(normalizedTerminalIds, terminalGroups),
+    [normalizedTerminalIds, terminalGroups],
+  );
 
-    const assignUniqueGroupId = (groupId: string): string => {
-      if (!usedGroupIds.has(groupId)) {
-        usedGroupIds.add(groupId);
-        return groupId;
-      }
-      let suffix = 2;
-      while (usedGroupIds.has(`${groupId}-${suffix}`)) {
-        suffix += 1;
-      }
-      const uniqueGroupId = `${groupId}-${suffix}`;
-      usedGroupIds.add(uniqueGroupId);
-      return uniqueGroupId;
-    };
-
-    for (const terminalGroup of terminalGroups) {
-      const nextTerminalIds: string[] = [];
-      const seenGroupTerminalIds = new Set<string>();
-      for (const id of terminalGroup.terminalIds) {
-        const terminalId = id.trim();
-        if (terminalId.length === 0) continue;
-        if (seenGroupTerminalIds.has(terminalId)) continue;
-        seenGroupTerminalIds.add(terminalId);
-        if (!validTerminalIdSet.has(terminalId)) continue;
-        if (assignedTerminalIds.has(terminalId)) continue;
-        nextTerminalIds.push(terminalId);
-      }
-      if (nextTerminalIds.length === 0) continue;
-
-      for (const terminalId of nextTerminalIds) {
-        assignedTerminalIds.add(terminalId);
-      }
-
-      const baseGroupId =
-        terminalGroup.id.trim().length > 0
-          ? terminalGroup.id.trim()
-          : `group-${nextTerminalIds[0] ?? normalizedTerminalIds[0] ?? ""}`;
-      nextGroups.push({
-        id: assignUniqueGroupId(baseGroupId),
-        terminalIds: nextTerminalIds,
-        ...(terminalGroup.splitDirection === "vertical"
-          ? { splitDirection: "vertical" as const }
-          : {}),
-        ...(terminalGroup.paneSizes && terminalGroup.paneSizes.length === nextTerminalIds.length
-          ? { paneSizes: [...terminalGroup.paneSizes] }
-          : {}),
-        ...(terminalGroup.layout ? { layout: terminalGroup.layout } : {}),
-      });
-    }
-
-    for (const terminalId of normalizedTerminalIds) {
-      if (assignedTerminalIds.has(terminalId)) continue;
-      nextGroups.push({
-        id: assignUniqueGroupId(`group-${terminalId}`),
-        terminalIds: [terminalId],
-      });
-    }
-
-    const terminalOrderIndex = new Map(
-      normalizedTerminalIds.map((id, index) => [id, index] as const),
-    );
-    nextGroups.sort((left, right) => {
-      const rank = (ids: readonly string[]) =>
-        Math.min(...ids.map((id) => terminalOrderIndex.get(id) ?? Number.POSITIVE_INFINITY));
-      return rank(left.terminalIds) - rank(right.terminalIds);
-    });
-
-    return nextGroups;
-  }, [normalizedTerminalIds, terminalGroups]);
-
-  const resolvedActiveGroupIndex = useMemo(() => {
-    const indexById = resolvedTerminalGroups.findIndex(
-      (terminalGroup) => terminalGroup.id === activeTerminalGroupId,
-    );
-    if (indexById >= 0) return indexById;
-    const indexByTerminal = resolvedTerminalGroups.findIndex((terminalGroup) =>
-      terminalGroup.terminalIds.includes(resolvedActiveTerminalId),
-    );
-    return indexByTerminal >= 0 ? indexByTerminal : 0;
-  }, [activeTerminalGroupId, resolvedActiveTerminalId, resolvedTerminalGroups]);
+  const resolvedActiveGroupIndex = useMemo(
+    () =>
+      resolveActiveTerminalGroupIndex(
+        resolvedTerminalGroups,
+        activeTerminalGroupId,
+        resolvedActiveTerminalId,
+      ),
+    [activeTerminalGroupId, resolvedActiveTerminalId, resolvedTerminalGroups],
+  );
 
   const visibleTerminalIds =
     resolvedTerminalGroups[resolvedActiveGroupIndex]?.terminalIds ??
@@ -371,144 +247,36 @@ export function TerminalDrawerWorkspace({
         : undefined,
     [activeTerminalGroup],
   );
-  const [splitSizesDraft, setSplitSizesDraft] = useState<{
-    groupId: string;
-    pathKey: string;
-    sizes: number[];
-  } | null>(null);
-  const splitSizesDraftRef = useLatestRef(splitSizesDraft);
-  const splitDividerDragRef = useRef<{
-    pointerId: number;
-    path: number[];
-    pathKey: string;
-    index: number;
-    direction: "horizontal" | "vertical";
-    startCoord: number;
-    startSizes: number[];
-    containerSpan: number;
-  } | null>(null);
-  const handleSplitDividerPointerDown =
-    (path: number[], index: number, direction: "horizontal" | "vertical", sizes: number[]) =>
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
-      const container = event.currentTarget.parentElement;
-      if (!container) return;
-      const bounds = container.getBoundingClientRect();
-      const containerSpan = direction === "vertical" ? bounds.height : bounds.width;
-      if (containerSpan <= 0) return;
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      splitDividerDragRef.current = {
-        pointerId: event.pointerId,
-        path,
-        pathKey: path.join("."),
-        index,
-        direction,
-        startCoord: direction === "vertical" ? event.clientY : event.clientX,
-        startSizes: [...sizes],
-        containerSpan,
-      };
-    };
-  const handleSplitDividerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = splitDividerDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const coord = drag.direction === "vertical" ? event.clientY : event.clientX;
-    const deltaFraction = (coord - drag.startCoord) / drag.containerSpan;
-    const sizes = [...drag.startSizes];
-    const nearSize = sizes[drag.index] ?? 0;
-    const farSize = sizes[drag.index + 1] ?? 0;
-    const pairTotal = nearSize + farSize;
-    if (pairTotal <= MIN_PANE_FRACTION * 2) return;
-    const nextNearSize = Math.min(
-      Math.max(nearSize + deltaFraction, MIN_PANE_FRACTION),
-      pairTotal - MIN_PANE_FRACTION,
-    );
-    sizes[drag.index] = nextNearSize;
-    sizes[drag.index + 1] = pairTotal - nextNearSize;
-    setSplitSizesDraft({ groupId: activeGroupIdResolved, pathKey: drag.pathKey, sizes });
-  };
-  const handleSplitDividerPointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = splitDividerDragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    splitDividerDragRef.current = null;
-    const draft = splitSizesDraftRef.current;
-    if (draft && draft.groupId === activeGroupIdResolved && draft.pathKey === drag.pathKey) {
-      onSplitSizesChange?.(activeGroupIdResolved, drag.path, draft.sizes);
-    }
-    setSplitSizesDraft(null);
-  };
-  const draggedTerminalIdRef = useRef<string | null>(null);
-  const draggedGroupIdRef = useRef<string | null>(null);
-  const [paneDropTarget, setPaneDropTarget] = useState<{
-    terminalId: string;
-    zone: PaneDropZone;
-  } | null>(null);
-  const [sidebarDropTarget, setSidebarDropTargetState] = useState<SidebarDropTarget | null>(null);
-  const sidebarDropTargetRef = useRef<SidebarDropTarget | null>(null);
-  const setSidebarDropTarget = (update: SetStateAction<SidebarDropTarget | null>) => {
-    setSidebarDropTargetState((current) => {
-      const next = typeof update === "function" ? update(current) : update;
-      sidebarDropTargetRef.current = next;
-      return next;
-    });
-  };
+  const {
+    splitSizesDraft,
+    handleSplitDividerPointerDown,
+    handleSplitDividerPointerMove,
+    handleSplitDividerPointerEnd,
+  } = useTerminalSplitDividerDrag({
+    activeGroupIdResolved,
+    onSplitSizesChange,
+  });
+  const [paneDropTarget, setPaneDropTarget] = useState<PaneDropTargetState | null>(null);
+  const {
+    draggedTerminalIdRef,
+    draggedGroupIdRef,
+    sidebarDropTarget,
+    setSidebarDropTarget,
+    clearSidebarDrag,
+    clearTerminalDrag,
+    groupCanAcceptTerminal,
+    beginTerminalDrag,
+    beginGroupDrag,
+    commitSidebarDrop,
+  } = useTerminalSidebarDrag({
+    onMoveTerminalToGroup,
+    onReorderTerminalGroups,
+  });
   const canDragSidebarTerminals = onMoveTerminalToGroup !== undefined;
   // Groups still exist in the data (a group is the set of panes a split shows
   // together) but the list never shows them: one flat list of terminals,
   // no headers, no group drag. Grouping was a concept nobody asked for.
   const canDragSidebarGroups = false;
-  const clearSidebarDrag = () => {
-    draggedGroupIdRef.current = null;
-    setSidebarDropTarget(null);
-  };
-  const clearTerminalDrag = () => {
-    draggedTerminalIdRef.current = null;
-    clearSidebarDrag();
-  };
-  const groupCanAcceptTerminal = (group: ThreadTerminalGroup, terminalId: string) =>
-    group.terminalIds.includes(terminalId) || group.terminalIds.length < MAX_TERMINALS_PER_GROUP;
-  const beginTerminalDrag = (event: ReactDragEvent, terminalId: string) => {
-    draggedTerminalIdRef.current = terminalId;
-    draggedGroupIdRef.current = null;
-    event.dataTransfer.setData(TERMINAL_PANE_DRAG_MIME, terminalId);
-    event.dataTransfer.effectAllowed = "move";
-  };
-  const beginGroupDrag = (event: ReactDragEvent, groupId: string) => {
-    draggedGroupIdRef.current = groupId;
-    draggedTerminalIdRef.current = null;
-    event.dataTransfer.setData(TERMINAL_GROUP_DRAG_MIME, groupId);
-    event.dataTransfer.effectAllowed = "move";
-  };
-  const commitSidebarDrop = () => {
-    const target = sidebarDropTargetRef.current;
-    const draggedTerminalId = draggedTerminalIdRef.current;
-    const draggedGroupId = draggedGroupIdRef.current;
-    draggedTerminalIdRef.current = null;
-    clearSidebarDrag();
-    if (!target) {
-      return;
-    }
-    if (draggedTerminalId && onMoveTerminalToGroup) {
-      if (target.kind === "terminal") {
-        onMoveTerminalToGroup(draggedTerminalId, target.groupId, {
-          type: target.placement,
-          terminalId: target.terminalId,
-        });
-        return;
-      }
-      onMoveTerminalToGroup(draggedTerminalId, target.groupId, { type: "end" });
-      return;
-    }
-    if (draggedGroupId && onReorderTerminalGroups && target.kind === "group") {
-      if (target.placement === "into" || target.groupId === draggedGroupId) {
-        return;
-      }
-      onReorderTerminalGroups(draggedGroupId, {
-        type: target.placement,
-        groupId: target.groupId,
-      });
-    }
-  };
   const isTabLayout = isNarrowScreen || paneLayout === "tabs";
   const hasTerminalSidebar = !isTabLayout && normalizedTerminalIds.length > 1;
   const isSplitView = !isTabLayout && visibleTerminalIds.length > 1;
@@ -666,108 +434,6 @@ export function TerminalDrawerWorkspace({
     onClose: () => onCloseTerminal(terminalId),
   });
 
-  useEffect(() => {
-    onHeightChangeRef.current = onHeightChange;
-  }, [onHeightChange]);
-
-  useEffect(() => {
-    drawerHeightRef.current = drawerHeight;
-  }, [drawerHeight]);
-
-  const syncHeight = useCallback((nextHeight: number) => {
-    const clampedHeight = clampDrawerHeight(nextHeight);
-    if (lastSyncedHeightRef.current === clampedHeight) return;
-    lastSyncedHeightRef.current = clampedHeight;
-    onHeightChangeRef.current(clampedHeight);
-  }, []);
-
-  useEffect(() => {
-    lastSyncedHeightRef.current = controlledDrawerHeight;
-  }, [controlledDrawerHeight, threadId]);
-
-  const handleResizePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    didResizeDuringDragRef.current = false;
-    resizeStateRef.current = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
-      startHeight: drawerHeightRef.current,
-    };
-  }, []);
-
-  const handleResizePointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const resizeState = resizeStateRef.current;
-      if (!resizeState || resizeState.pointerId !== event.pointerId) return;
-      event.preventDefault();
-      const clampedHeight = clampDrawerHeight(
-        resizeState.startHeight + (resizeState.startY - event.clientY),
-      );
-      if (clampedHeight === drawerHeightRef.current) {
-        return;
-      }
-      didResizeDuringDragRef.current = true;
-      drawerHeightRef.current = clampedHeight;
-      setDrawerHeight(clampedHeight);
-    },
-    [setDrawerHeight],
-  );
-
-  const handleResizePointerEnd = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const resizeState = resizeStateRef.current;
-      if (!resizeState || resizeState.pointerId !== event.pointerId) return;
-      resizeStateRef.current = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-      if (!didResizeDuringDragRef.current) {
-        return;
-      }
-      syncHeight(drawerHeightRef.current);
-      setResizeEpoch((value) => value + 1);
-    },
-    [syncHeight],
-  );
-
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-
-    const onWindowResize = () => {
-      const clampedHeight = clampDrawerHeight(drawerHeightRef.current);
-      const changed = clampedHeight !== drawerHeightRef.current;
-      if (changed) {
-        setDrawerHeightFromWindowResize(clampedHeight);
-        drawerHeightRef.current = clampedHeight;
-      }
-      if (!resizeStateRef.current) {
-        syncHeight(clampedHeight);
-      }
-      setResizeEpoch((value) => value + 1);
-    };
-    window.addEventListener("resize", onWindowResize);
-    return () => {
-      window.removeEventListener("resize", onWindowResize);
-    };
-  }, [syncHeight, visible]);
-
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-    setResizeEpoch((value) => value + 1);
-  }, [visible]);
-
-  useEffect(() => {
-    return () => {
-      syncHeight(drawerHeightRef.current);
-    };
-  }, [syncHeight]);
-
   if (normalizedTerminalIds.length === 0) {
     return (
       <aside
@@ -816,202 +482,40 @@ export function TerminalDrawerWorkspace({
   }
 
   const activeTerminalLaunchLocation = resolveTerminalLaunchLocation(resolvedActiveTerminalId);
+  const geometrySurface = focusOwner ?? (isPanel ? "right-panel" : "drawer");
 
-  const renderTerminalPane = (terminalId: string): ReactNode => {
-    const terminalLaunchLocation = resolveTerminalLaunchLocation(terminalId);
-    const dropZone = paneDropTarget?.terminalId === terminalId ? paneDropTarget.zone : null;
-    return (
-      <div
-        data-terminal-pane-id={terminalId}
-        data-active={terminalId === resolvedActiveTerminalId ? "true" : undefined}
-        className={`relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[8px] border transition-[border-color,box-shadow] ${
-          terminalId === resolvedActiveTerminalId
-            ? "border-gold-500/70 shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_28%,transparent),0_0_28px_-6px_color-mix(in_srgb,var(--gold-500)_55%,transparent)]"
-            : "border-[var(--line)]"
-        }`}
-        onMouseDown={() => {
-          if (terminalId !== resolvedActiveTerminalId) {
-            onActiveTerminalChange(terminalId);
-          }
-        }}
-        {...(onMoveTerminal
-          ? {
-              onDragOver: (event: ReactDragEvent<HTMLDivElement>) => {
-                if (!event.dataTransfer.types.includes(TERMINAL_PANE_DRAG_MIME)) {
-                  return;
-                }
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-                if (draggedTerminalIdRef.current === terminalId) {
-                  setPaneDropTarget((current) => (current === null ? current : null));
-                  return;
-                }
-                const bounds = event.currentTarget.getBoundingClientRect();
-                const zone = paneDropZoneForPoint({
-                  x: event.clientX - bounds.left,
-                  y: event.clientY - bounds.top,
-                  width: bounds.width,
-                  height: bounds.height,
-                });
-                setPaneDropTarget((current) =>
-                  current?.terminalId === terminalId && current.zone === zone
-                    ? current
-                    : { terminalId, zone },
-                );
-              },
-              onDragLeave: (event: ReactDragEvent<HTMLDivElement>) => {
-                if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  return;
-                }
-                setPaneDropTarget((current) =>
-                  current?.terminalId === terminalId ? null : current,
-                );
-              },
-              onDrop: (event: ReactDragEvent<HTMLDivElement>) => {
-                const draggedTerminalId =
-                  event.dataTransfer.getData(TERMINAL_PANE_DRAG_MIME) ||
-                  draggedTerminalIdRef.current;
-                const zone =
-                  paneDropTarget?.terminalId === terminalId ? paneDropTarget.zone : "center";
-                draggedTerminalIdRef.current = null;
-                setPaneDropTarget(null);
-                if (!draggedTerminalId || draggedTerminalId === terminalId) {
-                  return;
-                }
-                event.preventDefault();
-                onMoveTerminal(activeGroupIdResolved, draggedTerminalId, terminalId, zone);
-              },
-            }
-          : {})}
-      >
-        {showPaneHeaders ? (
-          <TerminalPaneHeader
-            {...paneHeaderProps(terminalId)}
-            draggable={onMoveTerminal !== undefined}
-            onDragStart={(event) => {
-              beginTerminalDrag(event, terminalId);
-            }}
-            onDragEnd={() => {
-              draggedTerminalIdRef.current = null;
-              setPaneDropTarget(null);
-              clearSidebarDrag();
-            }}
-          />
-        ) : null}
-        {isBrowserPaneId(terminalId) ? (
-          <div className="min-h-0 flex-1 overflow-hidden">
-            {renderBrowserPane ? (
-              renderBrowserPane()
-            ) : (
-              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                Browser is not available here.
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1 p-1">
-            <ViewportComponent
-              threadRef={threadRef}
-              threadId={threadId}
-              terminalId={terminalId}
-              terminalLabel={terminalLabelById.get(terminalId) ?? "Terminal"}
-              cwd={terminalLaunchLocation.cwd}
-              {...(terminalLaunchLocation.worktreePath !== undefined
-                ? { worktreePath: terminalLaunchLocation.worktreePath }
-                : {})}
-              {...(terminalLaunchLocation.runtimeEnv
-                ? { runtimeEnv: terminalLaunchLocation.runtimeEnv }
-                : {})}
-              onSessionExited={() => onCloseTerminal(terminalId)}
-              onAddTerminalContext={onAddTerminalContext}
-              focusRequestId={focusRequestId}
-              autoFocus={terminalId === resolvedActiveTerminalId}
-              surfaceVisible={visible}
-              geometrySurface={focusOwner ?? (isPanel ? "right-panel" : "drawer")}
-              locallyOpening={locallyOpeningTerminalIdSet.has(terminalId)}
-              resizeEpoch={resizeEpoch}
-              {...(nudgeEpoch !== undefined ? { nudgeEpoch } : {})}
-              drawerHeight={drawerHeight}
-              keybindings={keybindings}
-            />
-          </div>
-        )}
-        {dropZone ? <TerminalPaneDropOverlay zone={dropZone} /> : null}
-      </div>
-    );
-  };
-
-  const renderLayoutNode = (node: TerminalPaneLayout, path: number[]): ReactNode => {
-    if (node.kind === "terminal") {
-      return renderTerminalPane(node.terminalId);
-    }
-    const pathKey = path.join(".");
-    const draftSizes =
-      splitSizesDraft &&
-      splitSizesDraft.groupId === activeGroupIdResolved &&
-      splitSizesDraft.pathKey === pathKey &&
-      splitSizesDraft.sizes.length === node.children.length
-        ? splitSizesDraft.sizes
-        : null;
-    const sizes =
-      draftSizes ??
-      (node.sizes && node.sizes.length === node.children.length
-        ? node.sizes
-        : node.children.map(() => 1 / node.children.length));
-    return (
-      <div
-        className={`flex h-full min-h-0 w-full min-w-0 overflow-hidden ${
-          node.direction === "vertical" ? "flex-col" : "flex-row"
-        }`}
-      >
-        {node.children.map((child, index) => {
-          const childKey =
-            child.kind === "terminal"
-              ? child.terminalId
-              : `split:${layoutLeafIds(child)[0] ?? index}`;
-          return (
-            <Fragment key={childKey}>
-              {index > 0 ? (
-                // Dragging only makes sense when the container can persist
-                // the fractions; otherwise render a plain separator instead
-                // of a divider that snaps back.
-                <div
-                  className={`z-10 shrink-0 bg-border/70 ${
-                    node.direction === "vertical" ? "h-1 w-full" : "h-full w-1"
-                  } ${
-                    onSplitSizesChange
-                      ? `transition-colors hover:bg-gold-500/70 ${
-                          node.direction === "vertical" ? "cursor-row-resize" : "cursor-col-resize"
-                        }`
-                      : ""
-                  }`}
-                  {...(onSplitSizesChange
-                    ? {
-                        onPointerDown: handleSplitDividerPointerDown(
-                          path,
-                          index - 1,
-                          node.direction,
-                          sizes,
-                        ),
-                        onPointerMove: handleSplitDividerPointerMove,
-                        onPointerUp: handleSplitDividerPointerEnd,
-                        onPointerCancel: handleSplitDividerPointerEnd,
-                      }
-                    : {})}
-                />
-              ) : null}
-              <div
-                className="flex min-h-0 min-w-0"
-                style={{ flexGrow: sizes[index] ?? 1, flexShrink: 1, flexBasis: 0 }}
-              >
-                {renderLayoutNode(child, [...path, index])}
-              </div>
-            </Fragment>
-          );
-        })}
-      </div>
-    );
-  };
+  const renderTerminalPane = (terminalId: string): ReactNode => (
+    <TerminalPaneFrame
+      terminalId={terminalId}
+      resolvedActiveTerminalId={resolvedActiveTerminalId}
+      activeGroupIdResolved={activeGroupIdResolved}
+      showPaneHeaders={showPaneHeaders}
+      paneHeaderProps={paneHeaderProps}
+      resolveTerminalLaunchLocation={resolveTerminalLaunchLocation}
+      terminalLabelById={terminalLabelById}
+      locallyOpeningTerminalIdSet={locallyOpeningTerminalIdSet}
+      ViewportComponent={ViewportComponent}
+      threadRef={threadRef}
+      threadId={threadId}
+      focusRequestId={focusRequestId}
+      visible={visible}
+      geometrySurface={geometrySurface}
+      resizeEpoch={resizeEpoch}
+      nudgeEpoch={nudgeEpoch}
+      drawerHeight={drawerHeight}
+      keybindings={keybindings}
+      renderBrowserPane={renderBrowserPane}
+      paneDropTarget={paneDropTarget}
+      setPaneDropTarget={setPaneDropTarget}
+      draggedTerminalIdRef={draggedTerminalIdRef}
+      beginTerminalDrag={beginTerminalDrag}
+      clearSidebarDrag={clearSidebarDrag}
+      onActiveTerminalChange={onActiveTerminalChange}
+      onCloseTerminal={onCloseTerminal}
+      onAddTerminalContext={onAddTerminalContext}
+      onMoveTerminal={onMoveTerminal}
+    />
+  );
 
   return (
     <aside
@@ -1073,7 +577,17 @@ export function TerminalDrawerWorkspace({
         <div className={`flex h-full min-h-0 ${hasTerminalSidebar ? "gap-1.5" : ""}`}>
           <div className="min-w-0 flex-1">
             {isSplitView && activeGroupLayout ? (
-              renderLayoutNode(activeGroupLayout, [])
+              <TerminalPaneLayoutTree
+                node={activeGroupLayout}
+                path={[]}
+                activeGroupIdResolved={activeGroupIdResolved}
+                splitSizesDraft={splitSizesDraft}
+                canResizeSplits={onSplitSizesChange !== undefined}
+                handleSplitDividerPointerDown={handleSplitDividerPointerDown}
+                handleSplitDividerPointerMove={handleSplitDividerPointerMove}
+                handleSplitDividerPointerEnd={handleSplitDividerPointerEnd}
+                renderTerminalPane={renderTerminalPane}
+              />
             ) : isBrowserPaneId(resolvedActiveTerminalId) ? (
               renderTerminalPane(resolvedActiveTerminalId)
             ) : (

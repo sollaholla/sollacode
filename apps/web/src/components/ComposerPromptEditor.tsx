@@ -1,16 +1,6 @@
 import { LexicalComposer, type InitialConfigType } from "@lexical/react/LexicalComposer";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
-import { ContentEditable } from "@lexical/react/LexicalContentEditable";
-import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
-import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
-import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
-import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
-import {
-  type EnvironmentId,
-  type ServerProviderSkill,
-  type ServerProviderSlashCommand,
-} from "@t3tools/contracts";
-import { $getRoot, $getSelection, $isRangeSelection, type EditorState } from "lexical";
+import { $getRoot, type EditorState } from "lexical";
 import {
   useCallback,
   useEffect,
@@ -27,35 +17,16 @@ import {
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
 } from "~/composer-logic";
-import {
-  formatTerminalContextLabel,
-  isTerminalContextExpired,
-  type TerminalContextDraft,
-} from "~/lib/terminalContext";
-import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadShells } from "../state/threads";
 import {
-  COMPOSER_DICTATION_SETTLE_MS,
-  COMPOSER_REPLACING_INPUT_TYPES,
   isComposerStaleEcho,
   NO_EMITTED_ECHOES,
   rememberComposerEmittedValue,
-  resolveComposerBeforeInput,
   resolveComposerControlledSync,
   resolveComposerDictationFlush,
   type ComposerEmittedEcho,
 } from "./composerDictationSync";
-import {
-  ComposerChipSelectionPlugin,
-  ComposerCommandKeyPlugin,
-  ComposerHomeEndKeyPlugin,
-  ComposerInlineTokenArrowPlugin,
-  ComposerInlineTokenBackspacePlugin,
-  ComposerInlineTokenPastePlugin,
-  ComposerInlineTokenSelectionNormalizePlugin,
-  ComposerSurroundSelectionPlugin,
-} from "./composerEditor/ComposerLexicalPlugins";
 import {
   $readExpandedSelectionOffsetFromEditorState,
   $readSelectionOffsetFromEditorState,
@@ -68,130 +39,37 @@ import {
   ComposerMentionNode,
   ComposerReferenceEnvironmentContext,
   ComposerSkillNode,
-  ComposerTerminalContextActionsContext,
   ComposerTerminalContextNode,
   skillMetadataByName,
   skillSignature,
   terminalContextSignature,
 } from "./composerEditor/composerNodes";
 import {
+  type ComposerPromptEditorProps,
+  currentBrowserNeedsNativeComposer,
+  LexicalComposerView,
+  NativeIOSComposerView,
+  NO_PROVIDER_SLASH_COMMANDS,
+} from "./composerEditor/ComposerPromptEditorChrome";
+import {
+  $readLexicalComposerSnapshot,
+  useLexicalComposerDictationGuard,
+} from "./composerEditor/useLexicalComposerDictationGuard";
+import {
   mergeNativeComposerText,
   nativeComposerOffsetToPromptOffset,
   projectNativeComposerPrompt,
   promptOffsetToNativeComposerOffset,
-  shouldUseNativeIOSComposer,
 } from "./composerNativeInput";
-import {
-  ComposerProviderSlashCommandPlugin,
-  useNativeComposerSlashCommandOverlay,
-} from "./ComposerProviderSlashCommands";
+import { useNativeComposerSlashCommandOverlay } from "./ComposerProviderSlashCommands";
+
+export {
+  ComposerFollowUpSuggestion,
+  type ComposerPromptEditorHandle,
+} from "./composerEditor/ComposerPromptEditorChrome";
 
 const COMPOSER_EDITOR_HMR_KEY = `composer-editor-${Math.random().toString(36).slice(2)}`;
-
-/**
- * Turns off Safari's inline predictions, the grey completion it paints inside
- * a field. Clearing the composer on send left that grey word behind on top of
- * the hint, and it sits exactly where the drafted follow-up shows. The
- * keyboard's suggestion bar is unaffected. Spread: the attribute has no React
- * typing yet.
- */
-const NO_INLINE_PREDICTIONS: Record<string, string> = { writingsuggestions: "false" };
-
-export interface ComposerPromptEditorHandle {
-  blur: () => void;
-  focus: () => void;
-  focusAt: (cursor: number) => void;
-  focusAtEnd: () => void;
-  readSnapshot: () => {
-    value: string;
-    cursor: number;
-    expandedCursor: number;
-    terminalContextIds: string[];
-  };
-}
-
-interface ComposerPromptEditorProps {
-  value: string;
-  cursor: number;
-  /** Where the chat being written in lives; chat and project mentions resolve here. */
-  environmentId?: EnvironmentId | null;
-  terminalContexts: ReadonlyArray<TerminalContextDraft>;
-  skills: ReadonlyArray<ServerProviderSkill>;
-  /** The provider's slash commands; a message that opens with one shows it as a link. */
-  providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand>;
-  disabled: boolean;
-  placeholder: string;
-  className?: string;
-  ariaDescribedBy?: string | undefined;
-  ariaInvalid?: boolean | undefined;
-  onRemoveTerminalContext: (contextId: string) => void;
-  onChange: (
-    nextValue: string,
-    nextCursor: number,
-    expandedCursor: number,
-    cursorAdjacentToMention: boolean,
-    terminalContextIds: string[],
-  ) => void;
-  onTextPresenceChange?: (hasText: boolean) => void;
-  onCommandKeyDown?: (
-    key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
-    event: KeyboardEvent,
-  ) => boolean;
-  onPaste: React.ClipboardEventHandler<HTMLElement>;
-  editorRef: React.RefObject<ComposerPromptEditorHandle | null>;
-}
-
-export function ComposerFollowUpSuggestion(props: { suggestion: string; onAccept: () => void }) {
-  return (
-    <div
-      data-testid="composer-follow-up-suggestion"
-      className="mb-2 flex min-w-0 items-start gap-2 rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2"
-    >
-      <div
-        role="region"
-        aria-label="Suggested reply"
-        tabIndex={0}
-        data-chat-composer-scroll-container="true"
-        className="max-h-24 min-w-0 flex-1 touch-pan-y overflow-y-auto overscroll-y-contain whitespace-pre-wrap wrap-break-word text-[14px] leading-relaxed text-muted-foreground select-text [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {props.suggestion}
-      </div>
-      <button
-        type="button"
-        aria-label="Use this suggestion"
-        title="Use this suggestion (Tab from the end of the draft)"
-        className="relative inline-flex min-h-6 shrink-0 items-center rounded-md border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={props.onAccept}
-      >
-        Use suggestion
-      </button>
-    </div>
-  );
-}
-
-const NO_PROVIDER_SLASH_COMMANDS: ReadonlyArray<ServerProviderSlashCommand> = [];
 const NATIVE_COMPOSER_MIN_HEIGHT_PX = 70;
-
-function ComposerEditorViewport({ children }: { readonly children: React.ReactNode }) {
-  return (
-    <div
-      className="max-h-50 touch-pan-y overflow-y-auto overscroll-y-contain"
-      data-chat-composer-scroll-container="true"
-    >
-      <div className="relative grid grid-cols-1">{children}</div>
-    </div>
-  );
-}
-
-function currentBrowserNeedsNativeComposer(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return shouldUseNativeIOSComposer({
-    userAgent: navigator.userAgent,
-    platform: navigator.platform,
-    maxTouchPoints: navigator.maxTouchPoints,
-  });
-}
 
 /**
  * Mobile WebKit does not expose iOS keyboard dictation as a composition and
@@ -429,168 +307,63 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
     [focusAt, readSnapshot],
   );
 
+  const handleNativePaste = useCallback(
+    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      onPaste(event);
+      if (event.defaultPrevented || event.clipboardData.files.length > 0 || !props.environmentId) {
+        return;
+      }
+      // A copied chat id pastes as that chat's mention, as in the
+      // desktop editor.
+      const link = environmentThreadShells.chatLinkForPastedId(
+        appAtomRegistry,
+        props.environmentId,
+        event.clipboardData.getData("text/plain"),
+      );
+      if (link === null) return;
+      event.preventDefault();
+      const element = event.currentTarget;
+      const prompt = readSnapshot().value;
+      const start = nativeComposerOffsetToPromptOffset(prompt, element.selectionStart);
+      const end = nativeComposerOffsetToPromptOffset(prompt, element.selectionEnd);
+      const precedingChar = prompt.slice(start - 1, start);
+      const inserted = `${precedingChar.length > 0 && !/\s/.test(precedingChar) ? " " : ""}${link} `;
+      const nextPrompt = prompt.slice(0, start) + inserted + prompt.slice(end);
+      const nextCursor = start + inserted.length;
+      // echo-exempt: the paste was cancelled, so the textarea does not
+      // hold this text yet. The prop coming back must rewrite it.
+      onChangeRef.current(
+        nextPrompt,
+        collapseExpandedComposerCursor(nextPrompt, nextCursor),
+        nextCursor,
+        true,
+        snapshotRef.current.terminalContextIds,
+      );
+    },
+    [onPaste, props.environmentId, readSnapshot],
+  );
+
   return (
-    <div className="relative" data-composer-prompt-editor="true" data-native-ios-editor="true">
-      {terminalContexts.length > 0 ? (
-        <div className="mb-2 flex flex-wrap gap-1.5" data-native-composer-contexts="true">
-          {terminalContexts.map((context) => (
-            <span
-              key={context.id}
-              className={cn(
-                "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-accent/40 px-1.5 py-0.5 text-[12px] font-medium leading-tight text-foreground",
-                isTerminalContextExpired(context) &&
-                  "border-destructive/35 bg-destructive/8 text-destructive",
-              )}
-            >
-              <span className="truncate">{formatTerminalContextLabel(context)}</span>
-              <button
-                type="button"
-                className="relative inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label={`Remove ${formatTerminalContextLabel(context)}`}
-                onClick={() => onRemoveTerminalContext(context.id)}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
-      {/* Keep the native input for keyboard and selection, but pan the whole
-          editor viewport so WebKit scrolls the text and its overlays together. */}
-      <ComposerEditorViewport>
-        {hasInlineMentions ? (
-          <div
-            aria-hidden="true"
-            data-native-composer-inline-mentions="true"
-            className={cn(
-              "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-transparent select-none",
-              className,
-            )}
-          >
-            {displayedProjection.spans.map((span) => {
-              const text = nativeText.slice(span.nativeStart, span.nativeEnd);
-              if (span.kind === "text" || span.kind === "terminal") return text;
-              return (
-                <span
-                  key={span.start}
-                  data-composer-reference-kind={span.kind}
-                  className="box-decoration-clone rounded bg-accent/60"
-                >
-                  {text}
-                </span>
-              );
-            })}
-            {/* Retain the textarea's final blank line when it ends in a newline. */}
-            {"​"}
-          </div>
-        ) : null}
-        {slashCommandOverlay.overlay(className)}
-        {showsPlaceholder ? (
-          // Drawn here rather than through the textarea's placeholder: Safari
-          // on iOS can leave the box blank after a sent message clears it.
-          <div
-            aria-hidden="true"
-            data-testid="composer-placeholder"
-            className={cn(
-              "pointer-events-none col-start-1 row-start-1 min-w-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none",
-              className,
-              "pe-8",
-            )}
-          >
-            {placeholder}
-          </div>
-        ) : null}
-        {/* No `defaultValue`. React rewrites a textarea's default text on
-            every update, and text filled into a box nobody has typed in yet
-            (a used suggestion) arrived that way, so the field stayed "not
-            dirty". iOS WebKit then reset the caret to the start on every
-            render, so a tap could not move it. The layout effect above
-            writes `value`, which marks the field dirty. */}
-        <textarea
-          ref={textareaRef}
-          disabled={disabled}
-          aria-label="Message composer"
-          aria-placeholder={placeholder || undefined}
-          aria-describedby={props.ariaDescribedBy}
-          aria-invalid={props.ariaInvalid || undefined}
-          data-testid="composer-editor"
-          autoCapitalize="sentences"
-          autoCorrect="on"
-          spellCheck
-          {...NO_INLINE_PREDICTIONS}
-          rows={1}
-          className={cn(
-            "relative col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start resize-none overflow-hidden whitespace-pre-wrap wrap-break-word bg-transparent text-[16px] leading-relaxed text-foreground outline-none touch-auto",
-            slashCommandOverlay.active && "text-transparent caret-foreground",
-            className,
-            // Keeps the hint clear of the emoji button floating at the top right.
-            nativeText.length === 0 && "pe-8",
-          )}
-          onInput={(event) =>
-            emitTextareaSnapshot(
-              event.currentTarget,
-              true,
-              "isComposing" in event.nativeEvent && event.nativeEvent.isComposing === true,
-            )
-          }
-          onCompositionEnd={(event) => emitTextareaSnapshot(event.currentTarget, true)}
-          onClick={(event) => slashCommandOverlay.onClick(event)}
-          onSelect={(event) => emitTextareaSnapshot(event.currentTarget, false)}
-          onKeyDown={(event) => {
-            if (
-              event.key !== "ArrowDown" &&
-              event.key !== "ArrowUp" &&
-              event.key !== "Enter" &&
-              event.key !== "Tab"
-            ) {
-              return;
-            }
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-            if (onCommandKeyDown?.(event.key, event.nativeEvent)) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
-          }}
-          onPaste={(event) => {
-            onPaste(event);
-            if (
-              event.defaultPrevented ||
-              event.clipboardData.files.length > 0 ||
-              !props.environmentId
-            ) {
-              return;
-            }
-            // A copied chat id pastes as that chat's mention, as in the
-            // desktop editor.
-            const link = environmentThreadShells.chatLinkForPastedId(
-              appAtomRegistry,
-              props.environmentId,
-              event.clipboardData.getData("text/plain"),
-            );
-            if (link === null) return;
-            event.preventDefault();
-            const element = event.currentTarget;
-            const prompt = readSnapshot().value;
-            const start = nativeComposerOffsetToPromptOffset(prompt, element.selectionStart);
-            const end = nativeComposerOffsetToPromptOffset(prompt, element.selectionEnd);
-            const precedingChar = prompt.slice(start - 1, start);
-            const inserted = `${precedingChar.length > 0 && !/\s/.test(precedingChar) ? " " : ""}${link} `;
-            const nextPrompt = prompt.slice(0, start) + inserted + prompt.slice(end);
-            const nextCursor = start + inserted.length;
-            // echo-exempt: the paste was cancelled, so the textarea does not
-            // hold this text yet. The prop coming back must rewrite it.
-            onChangeRef.current(
-              nextPrompt,
-              collapseExpandedComposerCursor(nextPrompt, nextCursor),
-              nextCursor,
-              true,
-              snapshotRef.current.terminalContextIds,
-            );
-          }}
-        />
-      </ComposerEditorViewport>
-      {slashCommandOverlay.infoPopover}
-    </div>
+    <NativeIOSComposerView
+      textareaRef={textareaRef}
+      terminalContexts={terminalContexts}
+      displayedProjection={displayedProjection}
+      nativeText={nativeText}
+      hasInlineMentions={hasInlineMentions}
+      slashCommandOverlay={slashCommandOverlay}
+      showsPlaceholder={showsPlaceholder}
+      disabled={disabled}
+      placeholder={placeholder}
+      className={className}
+      ariaDescribedBy={props.ariaDescribedBy}
+      ariaInvalid={props.ariaInvalid}
+      onRemoveTerminalContext={onRemoveTerminalContext}
+      onInput={(element, isComposing) => emitTextareaSnapshot(element, true, isComposing)}
+      onCompositionEnd={(element) => emitTextareaSnapshot(element, true)}
+      onSelect={(element) => emitTextareaSnapshot(element, false)}
+      onCommandKeyDown={onCommandKeyDown}
+      onPaste={handleNativePaste}
+    />
   );
 }
 
@@ -678,78 +451,15 @@ function ComposerPromptEditorInner({
     });
   }, [editor]);
 
-  useEffect(() => {
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    const endSettleWindow = () => {
-      if (settleTimer !== null) clearTimeout(settleTimer);
-      settleTimer = setTimeout(() => {
-        settleTimer = null;
-        // Re-run the controlled sync now that the input method has let go.
-        setDictationSettleEpoch((epoch) => epoch + 1);
-      }, COMPOSER_DICTATION_SETTLE_MS);
-    };
+  const handleDictationSettle = useCallback(() => {
+    setDictationSettleEpoch((epoch) => epoch + 1);
+  }, []);
 
-    const onCompositionStart = () => {
-      dictationRef.current.composing = true;
-    };
-    const onCompositionEnd = () => {
-      dictationRef.current.composing = false;
-      dictationRef.current.settleUntil = performance.now() + COMPOSER_DICTATION_SETTLE_MS;
-      endSettleWindow();
-    };
-    // macOS delivers dictation's post-processing pass as a replacement that can
-    // land just after compositionend, so it extends the window too.
-    const replacingInputTypes: ReadonlySet<string> = new Set(COMPOSER_REPLACING_INPUT_TYPES);
-    const onBeforeInputReplacement = (event: Event) => {
-      const inputEvent = event as InputEvent;
-      const inputType = inputEvent.inputType;
-      if (!replacingInputTypes.has(inputType)) return;
-      if (inputType === "insertReplacementText" || inputType === "insertFromComposition") {
-        dictationRef.current.settleUntil = performance.now() + COMPOSER_DICTATION_SETTLE_MS;
-        endSettleWindow();
-      }
-
-      // Runs in the capture phase, ahead of Lexical. By then the selection has
-      // been widened to whatever the input method is revising, so an event that
-      // carries no replacement text deletes that whole span and leaves its
-      // spaces behind.
-      const decision = resolveComposerBeforeInput({
-        inputType,
-        dataTransferText:
-          inputEvent.dataTransfer === null ? null : inputEvent.dataTransfer.getData("text/plain"),
-        data: inputEvent.data,
-      });
-      if (decision.kind === "allow") return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (decision.kind === "block") return;
-      editor.update(() => {
-        const selection = $getSelection();
-        if (!$isRangeSelection(selection)) return;
-        selection.insertText(decision.text);
-      });
-    };
-
-    let attached: HTMLElement | null = null;
-    const detach = (element: HTMLElement | null) => {
-      element?.removeEventListener("compositionstart", onCompositionStart);
-      element?.removeEventListener("compositionend", onCompositionEnd);
-      element?.removeEventListener("beforeinput", onBeforeInputReplacement, true);
-    };
-    const unregister = editor.registerRootListener((rootElement, prevRootElement) => {
-      detach(prevRootElement);
-      rootElement?.addEventListener("compositionstart", onCompositionStart);
-      rootElement?.addEventListener("compositionend", onCompositionEnd);
-      rootElement?.addEventListener("beforeinput", onBeforeInputReplacement, true);
-      attached = rootElement;
-    });
-    return () => {
-      detach(attached);
-      if (settleTimer !== null) clearTimeout(settleTimer);
-      dictationRef.current = { composing: false, settleUntil: 0 };
-      unregister();
-    };
-  }, [editor]);
+  useLexicalComposerDictationGuard({
+    editor,
+    dictationRef,
+    onSettle: handleDictationSettle,
+  });
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -891,27 +601,7 @@ function ComposerPromptEditorInner({
   } => {
     let snapshot = snapshotRef.current;
     editor.getEditorState().read(() => {
-      const nextValue = $getRoot().getTextContent();
-      const fallbackCursor = clampCollapsedComposerCursor(nextValue, snapshotRef.current.cursor);
-      const nextCursor = clampCollapsedComposerCursor(
-        nextValue,
-        $readSelectionOffsetFromEditorState(fallbackCursor),
-      );
-      const fallbackExpandedCursor = clampExpandedCursor(
-        nextValue,
-        snapshotRef.current.expandedCursor,
-      );
-      const nextExpandedCursor = clampExpandedCursor(
-        nextValue,
-        $readExpandedSelectionOffsetFromEditorState(fallbackExpandedCursor),
-      );
-      const terminalContextIds = collectTerminalContextIds($getRoot());
-      snapshot = {
-        value: nextValue,
-        cursor: nextCursor,
-        expandedCursor: nextExpandedCursor,
-        terminalContextIds,
-      };
+      snapshot = $readLexicalComposerSnapshot(snapshotRef.current);
     });
     snapshotRef.current = snapshot;
     emittedEchoesRef.current = rememberComposerEmittedValue(
@@ -947,54 +637,37 @@ function ComposerPromptEditorInner({
 
   const handleEditorChange = useCallback((editorState: EditorState) => {
     editorState.read(() => {
-      const nextValue = $getRoot().getTextContent();
-      const fallbackCursor = clampCollapsedComposerCursor(nextValue, snapshotRef.current.cursor);
-      const nextCursor = clampCollapsedComposerCursor(
-        nextValue,
-        $readSelectionOffsetFromEditorState(fallbackCursor),
-      );
-      const fallbackExpandedCursor = clampExpandedCursor(
-        nextValue,
-        snapshotRef.current.expandedCursor,
-      );
-      const nextExpandedCursor = clampExpandedCursor(
-        nextValue,
-        $readExpandedSelectionOffsetFromEditorState(fallbackExpandedCursor),
-      );
-      const terminalContextIds = collectTerminalContextIds($getRoot());
+      const nextSnapshot = $readLexicalComposerSnapshot(snapshotRef.current);
       const previousSnapshot = snapshotRef.current;
       if (
-        previousSnapshot.value === nextValue &&
-        previousSnapshot.cursor === nextCursor &&
-        previousSnapshot.expandedCursor === nextExpandedCursor &&
-        previousSnapshot.terminalContextIds.length === terminalContextIds.length &&
-        previousSnapshot.terminalContextIds.every((id, index) => id === terminalContextIds[index])
+        previousSnapshot.value === nextSnapshot.value &&
+        previousSnapshot.cursor === nextSnapshot.cursor &&
+        previousSnapshot.expandedCursor === nextSnapshot.expandedCursor &&
+        previousSnapshot.terminalContextIds.length === nextSnapshot.terminalContextIds.length &&
+        previousSnapshot.terminalContextIds.every(
+          (id, index) => id === nextSnapshot.terminalContextIds[index],
+        )
       ) {
         return;
       }
       if (isApplyingControlledUpdateRef.current) {
         return;
       }
-      snapshotRef.current = {
-        value: nextValue,
-        cursor: nextCursor,
-        expandedCursor: nextExpandedCursor,
-        terminalContextIds,
-      };
+      snapshotRef.current = nextSnapshot;
       emittedEchoesRef.current = rememberComposerEmittedValue(
         emittedEchoesRef.current,
-        nextValue,
+        nextSnapshot.value,
         performance.now(),
       );
       const cursorAdjacentToMention =
-        isCollapsedCursorAdjacentToInlineToken(nextValue, nextCursor, "left") ||
-        isCollapsedCursorAdjacentToInlineToken(nextValue, nextCursor, "right");
+        isCollapsedCursorAdjacentToInlineToken(nextSnapshot.value, nextSnapshot.cursor, "left") ||
+        isCollapsedCursorAdjacentToInlineToken(nextSnapshot.value, nextSnapshot.cursor, "right");
       onChangeRef.current(
-        nextValue,
-        nextCursor,
-        nextExpandedCursor,
+        nextSnapshot.value,
+        nextSnapshot.cursor,
+        nextSnapshot.expandedCursor,
         cursorAdjacentToMention,
-        terminalContextIds,
+        nextSnapshot.terminalContextIds,
       );
     });
   }, []);
@@ -1006,62 +679,20 @@ function ComposerPromptEditorInner({
   );
 
   return (
-    <ComposerTerminalContextActionsContext value={terminalContextActions}>
-      <div className="relative" data-composer-prompt-editor="true">
-        <ComposerEditorViewport>
-          <PlainTextPlugin
-            contentEditable={
-              <ContentEditable
-                className={cn(
-                  "col-start-1 row-start-1 block min-h-17.5 w-full min-w-0 self-start whitespace-pre-wrap wrap-break-word bg-transparent text-[16px] leading-relaxed text-foreground focus:outline-none sm:text-[14px]",
-                  className,
-                )}
-                data-testid="composer-editor"
-                {...NO_INLINE_PREDICTIONS}
-                aria-label="Message composer"
-                aria-placeholder={placeholder}
-                aria-describedby={ariaDescribedBy}
-                aria-invalid={ariaInvalid || undefined}
-                placeholder={() => null}
-                onCompositionEnd={(event) => handleVisibleEditorInput(event.currentTarget)}
-                onCompositionUpdate={(event) => handleVisibleEditorInput(event.currentTarget)}
-                onInput={(event) => handleVisibleEditorInput(event.currentTarget)}
-                onPaste={onPaste}
-              />
-            }
-            placeholder={
-              terminalContexts.length > 0 ? null : (
-                <div
-                  aria-hidden="true"
-                  data-testid="composer-placeholder"
-                  className={cn(
-                    "pointer-events-none absolute inset-x-0 top-0 overflow-hidden whitespace-pre-wrap wrap-break-word text-[16px] leading-relaxed text-muted-foreground select-none sm:text-[14px]",
-                    className,
-                    // Stays clear of the emoji button floating at the top right,
-                    // which hid words of the hint on phones.
-                    "pe-8",
-                  )}
-                >
-                  {placeholder}
-                </div>
-              )
-            }
-            ErrorBoundary={LexicalErrorBoundary}
-          />
-        </ComposerEditorViewport>
-        <OnChangePlugin onChange={handleEditorChange} />
-        <ComposerCommandKeyPlugin {...(onCommandKeyDown ? { onCommandKeyDown } : {})} />
-        <ComposerSurroundSelectionPlugin terminalContexts={terminalContexts} skills={skills} />
-        <ComposerHomeEndKeyPlugin />
-        <ComposerInlineTokenArrowPlugin />
-        <ComposerInlineTokenSelectionNormalizePlugin />
-        <ComposerInlineTokenBackspacePlugin />
-        <ComposerInlineTokenPastePlugin />
-        <ComposerChipSelectionPlugin />
-        <ComposerProviderSlashCommandPlugin commands={providerSlashCommands} />
-        <HistoryPlugin />
-      </div>
-    </ComposerTerminalContextActionsContext>
+    <LexicalComposerView
+      terminalContextActions={terminalContextActions}
+      terminalContexts={terminalContexts}
+      skills={skills}
+      providerSlashCommands={providerSlashCommands}
+      placeholder={placeholder}
+      className={className}
+      ariaDescribedBy={ariaDescribedBy}
+      ariaInvalid={ariaInvalid}
+      onVisibleEditorInput={handleVisibleEditorInput}
+      onPaste={onPaste}
+      onEditorChange={handleEditorChange}
+      onCommandKeyDown={onCommandKeyDown}
+    />
   );
 }
 

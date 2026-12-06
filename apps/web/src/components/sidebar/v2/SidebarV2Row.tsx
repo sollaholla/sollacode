@@ -1,13 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
-import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import {
-  resolveThreadProviderDriverKind,
-  type ProviderDescriptorLike,
-} from "@t3tools/shared/providerDriver";
-import { terminalCommandProviderDriver } from "@t3tools/shared/terminalProvider";
+import type { ProviderDescriptorLike } from "@t3tools/shared/providerDriver";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
@@ -21,69 +15,21 @@ import {
   ServerIcon,
   Undo2Icon,
 } from "lucide-react";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { memo, useState } from "react";
 
-import {
-  selectThreadTerminalUiState,
-  useTerminalUiStateStore,
-} from "../../../terminalUiStateStore";
-import { useOpenPrLink } from "../../../lib/openPullRequestLink";
-import { useUiStateStore } from "../../../uiStateStore";
-import { useThreadSelectionStore } from "../../../threadSelectionStore";
-import { useEnvironment } from "../../../state/environments";
-import { vcsEnvironment } from "../../../state/vcs";
-import { useEnvironmentQuery } from "../../../state/query";
-import { parseTimestampDate } from "../../../timestampFormat";
 import type { SidebarThreadSummary } from "../../../types";
 import { buildThreadRouteParams } from "../../../threadRoutes";
 import { cn } from "~/lib/utils";
-import {
-  hasUnseenCompletion,
-  resolveAutoResumeStartedAt,
-  resolveSidebarV2Status,
-  resolveWorkingStartedAt,
-} from "../../Sidebar.logic";
-import { resolveLocalCheckoutBranchMismatch } from "../../BranchToolbar.logic";
-import {
-  prStatusIndicator,
-  resolveThreadPr,
-  settledPrHoverColorClass,
-  ThreadProvenanceIndicators,
-} from "../../ThreadStatusIndicators";
+import { ThreadProvenanceIndicators } from "../../ThreadStatusIndicators";
 import type { SnoozePreset } from "../../Sidebar.snooze";
-import {
-  swipeActionForDirection,
-  type SidebarSwipeAction,
-  type SidebarSwipeDirection,
-} from "../../sidebarRowSwipe";
-import { useSidebarRowSwipe } from "../../useSidebarRowSwipe";
-import { useOnScreenKeyboard } from "../../../hooks/useOnScreenKeyboard";
-import {
-  useScrollResilientRowPress,
-  type RowPressActivationEvent,
-} from "../../../hooks/useScrollResilientRowPress";
-import { useTouchLongPress } from "../../../hooks/useTouchLongPress";
+import type { RowPressActivationEvent } from "../../../hooks/useScrollResilientRowPress";
 import { ProjectFavicon } from "../../ProjectFavicon";
 import { ProviderInstanceIcon } from "../../chat/ProviderInstanceIcon";
-import { getTriggerDisplayModelLabel } from "../../chat/providerIconUtils";
 import type { ProviderInstanceEntry } from "../../../providerInstances";
 import { ThreadServersIndicator } from "../../preview/ThreadServersIndicator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 import type { WorkingSideChatActivity } from "../../../sideChat";
-import { useKnownTerminalSessions } from "../../../state/terminalSessions";
-import { deriveWorkingTerminalActivity } from "../../../terminalActivity";
 import { TerminalSessionIcon } from "../../chat/TerminalSessionIcon";
-import { useConnectionLossShown } from "../../../hooks/useConnectionLossShown";
 import {
   JumpHintBadge,
   latestTurnDiff,
@@ -95,6 +41,8 @@ import {
   WorkingActivityCounts,
   WorkingDuration,
 } from "./SidebarV2RowParts";
+import { useSidebarV2RowInteractions } from "./useSidebarV2RowInteractions";
+import { useSidebarV2RowModel } from "./useSidebarV2RowModel";
 
 export interface SidebarV2RowProps {
   thread: SidebarThreadSummary;
@@ -164,189 +112,43 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     variant,
     variantAction,
   } = props;
-  const threadRef = useMemo(
-    () => scopeThreadRef(thread.environmentId, thread.id),
-    [thread.environmentId, thread.id],
-  );
-  const threadKey = scopedThreadKey(threadRef);
-  const lastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
-  const openPrLink = useOpenPrLink();
 
-  // Same semantics as v1 (never-visited counts as read): flipping the beta
-  // flag must not light up every historical thread as unread.
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  // Connection actions still use live reachability; activity uses the retained snapshot.
-  const rowEnvironment = useEnvironment(thread.environmentId);
-  // Display only: a brief reconnect does not flash the row as unreachable.
-  const environmentUnreachable = useConnectionLossShown(rowEnvironment?.connection);
-  const knownTerminals = useKnownTerminalSessions({
-    environmentId: thread.environmentId,
-    threadId: thread.id,
-  });
-  const terminalActivity = useMemo(
-    () => deriveWorkingTerminalActivity(knownTerminals),
-    [knownTerminals],
-  );
-  const hasWorkingTerminal = terminalActivity !== null;
-  useEffect(() => {
-    onTerminalWorkingChange(threadKey, hasWorkingTerminal);
-  }, [hasWorkingTerminal, onTerminalWorkingChange, threadKey]);
-  const ownStatus = resolveSidebarV2Status({ ...thread, environmentUnreachable });
-  // A turn that backgrounds a task settles, and the server parks the
-  // continuation until the task exits. The conversation keeps reading
-  // "Working" through that wait, but the sidebar had no signal for it — the
-  // turn is complete and the session is idle — so the row went blank on a
-  // thread that was plainly still in motion. The parked obligation is that
-  // signal.
-  const hasParkedContinuation = thread.pendingWork?.kind === "agent-continuation";
-  const promotedStatus =
-    ownStatus === "ready" &&
-    (props.sideChatActivity !== null ||
-      props.startupResumeStartedAt !== null ||
-      hasParkedContinuation ||
-      terminalActivity !== null)
-      ? "working"
-      : ownStatus;
-  const status = promotedStatus;
-  // Only a row promoted to working by queued server work may call itself
-  // auto-resuming; a thread running its own turn is just working.
-  const autoResumeStartedAt = resolveAutoResumeStartedAt({
-    ownStatus,
+  const {
+    threadRef,
+    isSelected,
+    isUnread,
+    terminalActivity,
+    status,
+    workingStartedAt,
+    isWoke,
+    isInFlight,
+    shouldRecede,
+    topStatus,
+    gitStatus,
+    branchMismatch,
+    pr,
+    prStatus,
+    settledPrHoverClass,
+    modelInstanceId,
+    driverKind,
+    isTerminalSurface,
+    soleTerminalSession,
+    soleTerminalDriverKind,
+    modelLabel,
+    isRemote,
+  } = useSidebarV2RowModel({
+    thread,
+    wokeAt: props.wokeAt,
+    isActive: props.isActive,
+    currentEnvironmentId: props.currentEnvironmentId,
+    projectCwd: props.projectCwd,
+    providerEntryByInstanceId: props.providerEntryByInstanceId,
+    fallbackProviders: props.fallbackProviders,
+    onChangeRequestState,
+    onTerminalWorkingChange,
+    sideChatActivity: props.sideChatActivity,
     startupResumeStartedAt: props.startupResumeStartedAt,
-    nowMs: Date.now(),
   });
-  const ownWorkingStartedAt = ownStatus === "working" ? resolveWorkingStartedAt(thread) : null;
-  const workingStartedAt =
-    [
-      ownWorkingStartedAt,
-      props.sideChatActivity?.startedAt ?? null,
-      terminalActivity?.startedAt ?? null,
-      autoResumeStartedAt,
-    ]
-      .filter((value): value is string => value !== null && !Number.isNaN(Date.parse(value)))
-      .toSorted((left, right) => Date.parse(left) - Date.parse(right))[0] ?? null;
-  // A woken thread reappears at its original position (the sort is
-  // deliberately static), so the pill has to carry the weight. Snoozing is
-  // an explicit act, so unlike Done, a never-visited woke thread still
-  // shows the pill; visiting clears it. An unparseable visit timestamp
-  // counts as never-visited — corrupt local data must not eat the wake
-  // signal.
-  const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
-  const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
-  const isWoke = wokeAtDate !== null && (lastVisitedDate === null || lastVisitedDate < wokeAtDate);
-  // In-flight rows (working, or waiting on approval/input) fade as a whole:
-  // there is nothing for the user to do yet, so prominence is reserved for
-  // rows that need a human — done (unread), read-but-unsettled, failed, and
-  // freshly woken. The status label keeps its hue, so waiting rows stay
-  // findable. In-flight rows recede the same as read-ready ones (inbox-zero:
-  // working threads aren't your problem yet) — only the colored status label
-  // stands out.
-  const isInFlight = status === "working" || status === "approval" || status === "input";
-  const shouldRecede =
-    (status === "ready" || isInFlight) && !isUnread && !isWoke && !props.isActive && !isSelected;
-  // Status hues follow the system-wide convention set by sidebar v1 and the
-  // mobile Live Activity/widgets (amber approval, indigo input, sky working)
-  // so a thread reads the same color everywhere it surfaces.
-  const topStatus =
-    status === "working"
-      ? {
-          label: autoResumeStartedAt !== null ? "Auto-resuming" : "Working",
-          icon: "working" as const,
-          className:
-            "animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400",
-        }
-      : status === "approval"
-        ? {
-            label: "Approval",
-            icon: null,
-            className: "text-amber-700 dark:text-amber-300",
-          }
-        : status === "input"
-          ? {
-              label: "Input",
-              icon: null,
-              className: "text-blue-600 dark:text-blue-300",
-            }
-          : status === "paused" || status === "failed"
-            ? {
-                label: "Paused",
-                icon: status === "paused" ? ("pause" as const) : null,
-                className: "text-amber-700 dark:text-amber-300",
-              }
-            : isWoke
-              ? {
-                  label: "Woke",
-                  icon: "woke" as const,
-                  className: "text-amber-700 dark:text-amber-300",
-                }
-              : isUnread
-                ? {
-                    label: "Done",
-                    icon: "done" as const,
-                    className: "text-emerald-700 dark:text-emerald-300",
-                  }
-                : null;
-
-  const gitCwd = thread.worktreePath ?? props.projectCwd;
-  const gitStatus = useEnvironmentQuery(
-    (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: thread.environmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
-  );
-  const branchMismatch = resolveLocalCheckoutBranchMismatch({
-    effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
-    activeWorktreePath: thread.worktreePath,
-    activeThreadBranch: thread.branch,
-    currentGitBranch: gitStatus.data?.refName ?? null,
-  });
-  const pr = resolveThreadPr({
-    threadBranch: thread.branch,
-    gitStatus: gitStatus.data,
-  });
-  const prStatus = prStatusIndicator(pr, gitStatus.data?.sourceControlProvider);
-  const settledPrHoverClass = pr ? settledPrHoverColorClass(pr.state) : undefined;
-  // Report the PR state up: the parent partitions rows with effectiveSettled,
-  // and a merged/closed PR auto-settles a thread — data only rows have.
-  const prState = pr?.state ?? null;
-  useEffect(() => {
-    onChangeRequestState(threadKey, prState);
-  }, [onChangeRequestState, prState, threadKey]);
-
-  const modelInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
-  const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
-  const driverKind =
-    providerEntry?.driverKind ??
-    resolveThreadProviderDriverKind({
-      instanceId: modelInstanceId,
-      fallbackProviders: props.fallbackProviders,
-      sessionProviderName: thread.session?.providerName,
-      model: thread.modelSelection.model,
-    });
-  // A terminal-mode thread's trailing icon describes the terminal surface,
-  // not the chat model: one agent-CLI pane wears that agent's logo, anything
-  // else (several panes, a plain shell) wears the terminal glyph. Chat-mode
-  // threads keep the provider icon.
-  const threadTerminalUiState = useTerminalUiStateStore((state) =>
-    selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef),
-  );
-  const isTerminalSurface = threadTerminalUiState.mainSurface === "terminal";
-  const soleTerminalSession = knownTerminals.length === 1 ? knownTerminals[0] : null;
-  const soleTerminalDriverKind = soleTerminalSession
-    ? terminalCommandProviderDriver(soleTerminalSession.state.summary?.label)
-    : null;
-  const selectedModel = providerEntry?.models.find(
-    (model) => model.slug === thread.modelSelection.model,
-  );
-  const modelLabel = selectedModel
-    ? getTriggerDisplayModelLabel(selectedModel)
-    : thread.modelSelection.model;
-
-  const isRemote =
-    props.currentEnvironmentId !== null && thread.environmentId !== props.currentEnvironmentId;
 
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const [branchTooltipOpen, setBranchTooltipOpen] = useState(false);
@@ -367,252 +169,58 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     />
   );
 
-  const handleClick = useCallback(
-    (event: RowPressActivationEvent) => {
-      onThreadClick(event, threadRef);
-    },
-    [onThreadClick, threadRef],
-  );
   const hasCompletedCheckmark = variant === "card" && topStatus?.icon === "done";
-  const openContextMenuAt = useCallback(
-    (position: { x: number; y: number }) => {
-      onContextMenu(threadRef, position, hasCompletedCheckmark);
-    },
-    [hasCompletedCheckmark, onContextMenu, threadRef],
-  );
-  const handleKeyDown = useCallback(
-    (event: ReactKeyboardEvent) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      onThreadActivate(threadRef);
-    },
-    [onThreadActivate, threadRef],
-  );
-  const handleDoubleClick = useCallback(
-    (event: ReactMouseEvent) => {
-      if (isRenaming || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-        return;
-      }
-      if (
-        (event.target as HTMLElement).closest(
-          "button:not([data-sidebar-row-trigger]), a:not([data-sidebar-row-trigger]), input",
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      onStartRename(threadRef, thread.title);
-    },
-    [isRenaming, onStartRename, thread.title, threadRef],
-  );
-  const renameCommittedRef = useRef(false);
-  useEffect(() => {
-    if (isRenaming) renameCommittedRef.current = false;
-  }, [isRenaming]);
-  const handleRenameKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      event.stopPropagation();
-      if (event.key === "Enter") {
-        event.preventDefault();
-        renameCommittedRef.current = true;
-        onCommitRename(threadRef, renamingTitle, thread.title);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        renameCommittedRef.current = true;
-        onCancelRename();
-      }
-    },
-    [onCancelRename, onCommitRename, renamingTitle, thread.title, threadRef],
-  );
-  const handleRenameBlur = useCallback(() => {
-    if (!renameCommittedRef.current) {
-      onCommitRename(threadRef, renamingTitle, thread.title);
-    }
-  }, [onCommitRename, renamingTitle, thread.title, threadRef]);
-  const handleSettleClick = useCallback(
-    (event: ReactMouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onSettle(threadRef);
-    },
-    [onSettle, threadRef],
-  );
-  const handleUnsettleClick = useCallback(
-    (event: ReactMouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onUnsettle(threadRef);
-    },
-    [onUnsettle, threadRef],
-  );
-  const handleUnsnoozeClick = useCallback(
-    (event: ReactMouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onUnsnooze(threadRef);
-    },
-    [onUnsnooze, threadRef],
-  );
-  const handleSnoozePreset = useCallback(
-    (preset: SnoozePreset) => {
-      onSnooze(threadRef, preset);
-    },
-    [onSnooze, threadRef],
-  );
-  // While the snooze popover is open the pointer leaves the row, which
-  // would fade the hover actions out from under the open menu; pin them.
-  const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
-  // Snooze is offered only where it can succeed: capability-gated and never
-  // on blocked-on-you work or queued turns (the server rejects both).
-  const showSnoozeButton =
-    props.snoozeSupported && canSnooze(thread, { now: new Date().toISOString() });
-  // If the thread becomes blocked while the popover is open, the button
-  // unmounts without firing onOpenChange(false). Deriving the flag keeps a
-  // stale true from permanently hiding the status label / pinning the
-  // hover actions, and the effect clears the raw state so the popover
-  // doesn't resurrect if the button later remounts.
-  const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
-  useEffect(() => {
-    if (!showSnoozeButton) setSnoozeMenuOpen(false);
-  }, [showSnoozeButton]);
-  const handlePrClick = useCallback(
-    (event: ReactMouseEvent<HTMLElement>) => {
-      if (pr?.url) openPrLink(event, pr.url);
-    },
-    [openPrLink, pr],
-  );
+  const {
+    handleKeyDown,
+    handleDoubleClick,
+    handleRenameKeyDown,
+    handleRenameBlur,
+    handleSettleClick,
+    handleUnsettleClick,
+    handleUnsnoozeClick,
+    handleSnoozePreset,
+    snoozeMenuOpen,
+    setSnoozeMenuOpen,
+    showSnoozeButton,
+    handlePrClick,
+    swipeEnabled,
+    swipeState,
+    onClickCapture,
+    handleContextMenu,
+    handleRowPointerDown,
+    handleRowPointerMove,
+    handleRowPointerUp,
+    handleRowPointerCancel,
+    handleRowClick,
+    swipeStyle,
+    swipeRowClassName,
+  } = useSidebarV2RowInteractions({
+    thread,
+    threadRef,
+    variantAction,
+    settlementSupported: props.settlementSupported,
+    snoozeSupported: props.snoozeSupported,
+    hasCompletedCheckmark,
+    prUrl: pr?.url,
+    isRenaming,
+    renamingTitle,
+    onThreadClick,
+    onThreadActivate,
+    onStartRename,
+    onCommitRename,
+    onCancelRename,
+    onContextMenu,
+    onSettle,
+    onUnsettle,
+    onSnooze,
+    onUnsnooze,
+  });
 
-  // Slide-to-act replaces the hover-revealed row buttons where there is no
-  // hover to reveal them with. The buttons stay for pointer devices, where
-  // they are precise and already discoverable.
-  const swipeEnabled = useOnScreenKeyboard();
-  const swipeCapabilities = useMemo(
-    () => ({
-      variantAction,
-      settlementSupported: props.settlementSupported,
-      snoozeSupported: props.snoozeSupported,
-      canSnoozeNow: showSnoozeButton,
-    }),
-    [props.settlementSupported, props.snoozeSupported, showSnoozeButton, variantAction],
-  );
-  const handleSwipeCommit = useCallback(
-    (action: SidebarSwipeAction) => {
-      if (action === "settle") onSettle(threadRef);
-      else if (action === "unsettle") onUnsettle(threadRef);
-      else if (action === "unsnooze") onUnsnooze(threadRef);
-      // Snoozing needs a duration. Committing a fixed one would quietly drop
-      // the four presets, and on touch there is no other route to them now the
-      // button is gone, so the swipe opens the same menu the button did.
-      else setSnoozeMenuOpen(true);
-    },
-    [onSettle, onUnsettle, onUnsnooze, threadRef],
-  );
-  const resolveSwipeAction = useCallback(
-    (direction: SidebarSwipeDirection) => swipeActionForDirection(direction, swipeCapabilities),
-    [swipeCapabilities],
-  );
-  const swipe = useSidebarRowSwipe<SidebarSwipeAction>({
-    enabled: swipeEnabled,
-    resolveAction: resolveSwipeAction,
-    onCommit: handleSwipeCommit,
-  });
-  const { consumeSuppressedClick } = swipe;
-  const scrollResilientPress = useScrollResilientRowPress({
-    disabled: isRenaming,
-    shouldSuppressFallback: () => consumeSuppressedClick(),
-    onFallbackActivate: handleClick,
-  });
-  const longPress = useTouchLongPress((point) => {
-    swipe.cancel();
-    scrollResilientPress.cancel();
-    openContextMenuAt(point);
-  });
-  const handleContextMenu = useCallback(
-    (event: ReactMouseEvent) => {
-      event.preventDefault();
-      scrollResilientPress.cancel();
-      if (longPress.claimContextMenu()) return;
-      openContextMenuAt({ x: event.clientX, y: event.clientY });
-    },
-    [longPress, openContextMenuAt, scrollResilientPress],
-  );
-  const handleRowPointerDown = useCallback(
-    (event: ReactPointerEvent) => {
-      swipe.handlers.onPointerDown(event);
-      if (
-        isRenaming ||
-        (event.target instanceof Element && event.target.closest("input, textarea"))
-      ) {
-        return;
-      }
-      scrollResilientPress.onPointerDown(event);
-      longPress.onPointerDown(event);
-    },
-    [isRenaming, longPress, scrollResilientPress, swipe.handlers],
-  );
-  const handleRowPointerMove = useCallback(
-    (event: ReactPointerEvent) => {
-      longPress.onPointerMove(event);
-      swipe.handlers.onPointerMove(event);
-    },
-    [longPress, swipe.handlers],
-  );
-  const handleRowPointerUp = useCallback(
-    (event: ReactPointerEvent) => {
-      longPress.onPointerUp();
-      swipe.handlers.onPointerUp(event);
-    },
-    [longPress, swipe.handlers],
-  );
-  const handleRowPointerCancel = useCallback(
-    (event: ReactPointerEvent) => {
-      longPress.onPointerCancel();
-      swipe.handlers.onPointerCancel(event);
-    },
-    [longPress, swipe.handlers],
-  );
-  const handleRowClick = useCallback(
-    (event: ReactMouseEvent) => {
-      if (event.button !== 0 || event.altKey) {
-        return;
-      }
-      if (scrollResilientPress.consumeNativeClick(event)) {
-        event.preventDefault();
-        return;
-      }
-      // A row that slid must not also open the thread it slid.
-      if (consumeSuppressedClick()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      event.preventDefault();
-      handleClick(event);
-    },
-    [consumeSuppressedClick, handleClick, scrollResilientPress],
-  );
-  const swipeStyle =
-    swipe.state.offset === 0
-      ? undefined
-      : {
-          transform: `translateX(${swipe.state.offset}px)`,
-        };
-  const swipeRowClassName = swipeEnabled
-    ? cn(
-        // Vertical scrolling stays the browser's; only the horizontal axis is
-        // ours to claim.
-        "touch-pan-y",
-        // Springs back when released, but follows the finger exactly while it
-        // is down — a transition mid-drag reads as lag.
-        !swipe.state.dragging && "transition-transform duration-200",
-      )
-    : undefined;
-  const swipeAffordance = <SidebarRowSwipeAffordance state={swipe.state} />;
+  const swipeAffordance = <SidebarRowSwipeAffordance state={swipeState} />;
   // The card row's list item carries py-0.5; without matching it the plate
   // stands 4px proud of the row it is revealed behind and bleeds into the gap.
   const swipeAffordanceCard = (
-    <SidebarRowSwipeAffordance state={swipe.state} insetClassName="inset-y-0.5" />
+    <SidebarRowSwipeAffordance state={swipeState} insetClassName="inset-y-0.5" />
   );
 
   // All Sidebar V2 rows share one surface model. Live threads used to look
@@ -710,7 +318,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                   swipeRowClassName,
                 )}
                 style={swipeStyle}
-                onClickCapture={longPress.onClickCapture}
+                onClickCapture={onClickCapture}
                 onDoubleClick={handleDoubleClick}
                 onContextMenu={handleContextMenu}
                 onPointerDown={handleRowPointerDown}
@@ -997,7 +605,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
               data-testid="sidebar-v2-row-card"
               className={cn(rowSurfaceClassName, swipeRowClassName)}
               style={swipeStyle}
-              onClickCapture={longPress.onClickCapture}
+              onClickCapture={onClickCapture}
               onDoubleClick={handleDoubleClick}
               onContextMenu={handleContextMenu}
               onPointerDown={handleRowPointerDown}

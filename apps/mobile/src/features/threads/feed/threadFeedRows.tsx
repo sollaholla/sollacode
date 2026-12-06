@@ -1,0 +1,293 @@
+import {
+  describeFoldedThought,
+  SHORT_INLINE_THOUGHT_MAX_CHARS,
+} from "@t3tools/client-runtime/state/thread-activity";
+import {
+  describeInterruptedTasks,
+  extractTrailingInterruptedTasksNotice,
+} from "@t3tools/shared/interruptedTasksNotice";
+import { formatElapsed } from "@t3tools/shared/orchestrationTiming";
+import { userInputQuestionExcerpt } from "@t3tools/shared/userMessagePresentation";
+import { memo, useEffect, useState } from "react";
+import { Markdown } from "react-native-nitro-markdown";
+import { Pressable, type ColorValue, View } from "react-native";
+
+import { SymbolView } from "../../../components/AppSymbol";
+import { AppText as Text } from "../../../components/AppText";
+import {
+  hasNativeSelectableMarkdownText,
+  SelectableMarkdownText,
+  type SelectableMarkdownSkill,
+} from "../../../native/SelectableMarkdownText";
+import { parseReviewCommentMessageSegments } from "../../review/reviewCommentSelection";
+import type { MarkdownStyleSet, MarkdownStyleSets } from "./threadFeedMarkdown";
+import { ReviewCommentCard, type ReviewCommentColors } from "./threadFeedReviewComment";
+
+// Entering animations must only play for rows born just now — LegendList
+// remounts rows when they scroll back into view, and replaying an entrance for
+// old content would be its own kind of jank.
+const FRESH_ENTRY_WINDOW_MS = 3_000;
+
+export function isFreshTimestamp(input: string): boolean {
+  const timestamp = Date.parse(input);
+  return Number.isFinite(timestamp) && Date.now() - timestamp < FRESH_ENTRY_WINDOW_MS;
+}
+
+/**
+ * A model's own working (Gemini's thinking, DeepSeek's reasoning): one quiet
+ * line previewing it, opening in place to the whole thought. Raw thinking runs
+ * to thousands of words a turn, which drawn in full buries the replies.
+ */
+export function FoldedThoughtRow(props: {
+  readonly text: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly markdownStyles: MarkdownStyleSets;
+  readonly iconSubtleColor: string | ColorValue;
+  readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
+  readonly onMarkdownLinkPress: (href: string) => void;
+}) {
+  const thoughtStyles = props.markdownStyles.assistant;
+  const { excerpt, hasHiddenContent } = describeFoldedThought(props.text);
+  const canExpand =
+    props.expanded || hasHiddenContent || excerpt.length > SHORT_INLINE_THOUGHT_MAX_CHARS;
+  if (!canExpand) {
+    return (
+      <View className="mb-2 px-1">
+        <View
+          accessibilityLabel={`Thought: ${excerpt}`}
+          className="min-h-9 flex-row items-center gap-1.5"
+        >
+          <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
+          {excerpt.length > 0 ? (
+            <Text className="min-w-0 flex-1 font-sans text-sm text-foreground-muted">
+              {excerpt}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+  if (props.expanded) {
+    return (
+      <View className="mb-2 px-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Hide thought"
+          accessibilityState={{ expanded: true }}
+          hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
+          onPress={props.onToggle}
+          className="flex-row items-start gap-2 py-0.5 active:opacity-75"
+        >
+          <View className="mt-0.5 flex-row items-center gap-1">
+            <SymbolView
+              name="brain"
+              size={14}
+              tintColor={props.iconSubtleColor}
+              type="monochrome"
+            />
+            <SymbolView
+              name="chevron.down"
+              size={12}
+              tintColor={props.iconSubtleColor}
+              type="monochrome"
+            />
+          </View>
+          <View className="min-w-0 flex-1 border-l border-neutral-200 pl-3 dark:border-white/[0.1]">
+            {hasNativeSelectableMarkdownText() ? (
+              <SelectableMarkdownText
+                markdown={props.text}
+                skills={props.skills}
+                textStyle={thoughtStyles.nativeTextStyle}
+                onLinkPress={props.onMarkdownLinkPress}
+              />
+            ) : (
+              <Markdown
+                options={{ gfm: true }}
+                renderers={thoughtStyles.renderers}
+                styles={thoughtStyles.styles}
+                theme={thoughtStyles.theme}
+              >
+                {props.text}
+              </Markdown>
+            )}
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View className="mb-2 px-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Thought: ${excerpt}`}
+        accessibilityState={{ expanded: false }}
+        onPress={props.onToggle}
+        hitSlop={4}
+        className="min-h-9 flex-row items-center gap-2"
+      >
+        <View className="flex-row items-center gap-1">
+          <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
+          <SymbolView
+            name="chevron.right"
+            size={12}
+            tintColor={props.iconSubtleColor}
+            type="monochrome"
+          />
+        </View>
+        {excerpt.length > 0 ? (
+          <Text
+            className="min-w-0 flex-1 font-sans text-sm text-foreground-muted"
+            numberOfLines={1}
+          >
+            {excerpt}
+          </Text>
+        ) : null}
+      </Pressable>
+    </View>
+  );
+}
+
+export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
+  readonly startedAt: string;
+  /** Replaces the elapsed label, as on web. */
+  readonly label: string | null;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    // A label has no elapsed time to keep current.
+    if (props.label !== null) return;
+    const intervalId = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => clearInterval(intervalId);
+  }, [props.label, props.startedAt]);
+
+  const durationLabel = formatElapsed(props.startedAt, new Date(nowMs).toISOString()) ?? "0s";
+
+  return (
+    <View className="mb-4 flex-row items-center gap-2 px-1.5 py-1">
+      <View className="flex-row items-center gap-1">
+        <View className="h-1 w-1 rounded-full bg-neutral-400 dark:bg-neutral-500" />
+        <View className="h-1 w-1 rounded-full bg-neutral-400/80 dark:bg-neutral-500/80" />
+        <View className="h-1 w-1 rounded-full bg-neutral-400/60 dark:bg-neutral-500/60" />
+      </View>
+      <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
+        {props.label === null ? `Working for ${durationLabel}` : `${props.label}…`}
+      </Text>
+    </View>
+  );
+});
+
+export function AnsweredQuestionQuote({ question }: { readonly question: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const excerpt = userInputQuestionExcerpt(question);
+  return (
+    <View className="border-l-2 border-foreground/20 pl-2">
+      {excerpt !== null ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityHint={expanded ? "Collapse original question" : "Expand original question"}
+          onPress={() => setExpanded((open) => !open)}
+        >
+          <Text className="text-xs text-foreground-muted">{expanded ? question : excerpt}</Text>
+        </Pressable>
+      ) : (
+        <Text className="text-xs text-foreground-muted">{question}</Text>
+      )}
+    </View>
+  );
+}
+
+export function UserMessageContent(props: {
+  readonly text: string;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly reviewCommentColors: ReviewCommentColors;
+  readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
+  readonly onLinkPress: (href: string) => void;
+}) {
+  const interrupted = extractTrailingInterruptedTasksNotice(props.text);
+  const visibleText = interrupted.promptText;
+  const segments = parseReviewCommentMessageSegments(visibleText);
+  const hasReviewComment = segments.some((segment) => segment.kind === "review-comment");
+  const interruptedBadge =
+    interrupted.titles.length > 0 ? (
+      <Text className="mt-1 text-[11px] font-t3-medium text-amber-700 dark:text-amber-400">
+        {describeInterruptedTasks(interrupted.titles)}
+      </Text>
+    ) : null;
+  if (!hasReviewComment) {
+    if (hasNativeSelectableMarkdownText()) {
+      return (
+        <View className="gap-1">
+          <SelectableMarkdownText
+            markdown={visibleText}
+            skills={props.skills}
+            textStyle={props.markdownStyles.nativeTextStyle}
+            preserveSoftBreaks
+            onLinkPress={props.onLinkPress}
+          />
+          {interruptedBadge}
+        </View>
+      );
+    }
+    return (
+      <View className="gap-1">
+        <Markdown
+          options={{ gfm: true }}
+          renderers={props.markdownStyles.renderers}
+          styles={props.markdownStyles.styles}
+          theme={props.markdownStyles.theme}
+        >
+          {visibleText}
+        </Markdown>
+        {interruptedBadge}
+      </View>
+    );
+  }
+
+  return (
+    <View className="w-full gap-2">
+      {segments.map((segment) => {
+        if (segment.kind === "review-comment") {
+          return (
+            <ReviewCommentCard
+              key={segment.comment.id}
+              comment={segment.comment}
+              colors={props.reviewCommentColors}
+            />
+          );
+        }
+
+        const text = segment.text.trim();
+        if (text.length === 0) {
+          return null;
+        }
+
+        return hasNativeSelectableMarkdownText() ? (
+          <SelectableMarkdownText
+            key={segment.id}
+            markdown={text}
+            skills={props.skills}
+            textStyle={props.markdownStyles.nativeTextStyle}
+            preserveSoftBreaks
+            onLinkPress={props.onLinkPress}
+          />
+        ) : (
+          <Markdown
+            key={segment.id}
+            options={{ gfm: true }}
+            renderers={props.markdownStyles.renderers}
+            styles={props.markdownStyles.styles}
+            theme={props.markdownStyles.theme}
+          >
+            {text}
+          </Markdown>
+        );
+      })}
+      {interruptedBadge}
+    </View>
+  );
+}

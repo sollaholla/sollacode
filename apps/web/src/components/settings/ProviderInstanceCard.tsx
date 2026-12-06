@@ -1,20 +1,10 @@
 "use client";
 
 import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
-import {
-  ArrowUpCircleIcon,
-  ChevronDownIcon,
-  CopyIcon,
-  DownloadIcon,
-  ExternalLinkIcon,
-  LoaderIcon,
-  PlusIcon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react";
+import { ChevronDownIcon, ExternalLinkIcon, Trash2Icon } from "lucide-react";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -25,7 +15,6 @@ import {
 } from "@t3tools/contracts";
 
 import { cn } from "../../lib/utils";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import {
   AlertDialog,
@@ -38,20 +27,20 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import { DraftInput } from "../ui/draft-input";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { ScrollArea } from "../ui/scroll-area";
 import { Switch } from "../ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
-import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { DriverOption } from "./providerDriverMeta";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
+import { ProviderEnvironmentSection } from "./ProviderEnvironmentSection";
+import {
+  ProviderInstallPopover,
+  ProviderUpdateAdvisoryPopover,
+} from "./ProviderInstanceActionPopovers";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import {
   describeProviderStatus,
@@ -67,49 +56,6 @@ import {
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
 import { ProviderUninstallSection } from "./ProviderUninstallSection";
-
-const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-
-const isInvalidEnvironmentVariableName = (name: string): boolean => {
-  const trimmed = name.trim();
-  return trimmed.length > 0 && !ENVIRONMENT_VARIABLE_NAME_PATTERN.test(trimmed);
-};
-
-const environmentFingerprint = (
-  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
-): string =>
-  JSON.stringify(
-    environment.map((variable) => [
-      variable.name,
-      variable.value,
-      variable.sensitive,
-      variable.valueRedacted ?? null,
-    ]),
-  );
-
-let environmentVariableDraftId = 0;
-const nextEnvironmentVariableDraftId = () => `provider-env-${environmentVariableDraftId++}`;
-
-type EnvironmentDraftRow = {
-  readonly id: string;
-  readonly name: string;
-  readonly value: string;
-  readonly sensitive: boolean;
-  readonly valueRedacted?: boolean;
-};
-
-function makeEnvironmentDraftRow(
-  variable: ProviderInstanceEnvironmentVariable,
-  index: number,
-): EnvironmentDraftRow {
-  return {
-    id: `${index}:${variable.name}`,
-    name: variable.name,
-    value: variable.value,
-    sensitive: variable.sensitive,
-    ...(variable.valueRedacted !== undefined ? { valueRedacted: variable.valueRedacted } : {}),
-  };
-}
 
 /**
  * Read a string[] at `key` from the opaque config blob, filtering out
@@ -184,187 +130,6 @@ function ProviderAuthEmail(props: {
         hideTooltip="Click to hide email"
       />
     </span>
-  );
-}
-
-function ProviderEnvironmentSection(props: {
-  readonly environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>;
-  readonly onChange: (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) => void;
-}) {
-  const [rows, setRows] = useState<ReadonlyArray<EnvironmentDraftRow>>(() =>
-    props.environment.map(makeEnvironmentDraftRow),
-  );
-  // What this table last handed to the parent. The parent echoes it back as
-  // `environment`, and that echo must not reset the draft — but a value that
-  // arrived from anywhere else (reset to defaults, another client) must, or
-  // the table keeps showing rows the settings no longer contain.
-  const publishedFingerprintRef = useRef(environmentFingerprint(props.environment));
-  const incomingFingerprint = environmentFingerprint(props.environment);
-  useEffect(() => {
-    if (incomingFingerprint === publishedFingerprintRef.current) return;
-    publishedFingerprintRef.current = incomingFingerprint;
-    setRows(props.environment.map(makeEnvironmentDraftRow));
-  }, [incomingFingerprint, props.environment]);
-
-  const publishRows = (nextRows: ReadonlyArray<EnvironmentDraftRow>) => {
-    // A row whose name is not a valid variable name is flagged inline and
-    // left out of what is saved. Bailing out entirely, as this used to,
-    // silently stopped persisting every other row's edits for as long as one
-    // name was mid-edit — with nothing on screen to say so.
-    const published: ProviderInstanceEnvironmentVariable[] = [];
-    for (const row of nextRows) {
-      const name = row.name.trim();
-      if (!ENVIRONMENT_VARIABLE_NAME_PATTERN.test(name)) continue;
-      const { id: _id, ...rest } = row;
-      published.push({ ...rest, name });
-    }
-    publishedFingerprintRef.current = environmentFingerprint(published);
-    props.onChange(published);
-  };
-
-  const updateVariable = (id: string, patch: Partial<Omit<EnvironmentDraftRow, "id">>) => {
-    const nextRows = rows.map((row) =>
-      row.id === id
-        ? {
-            ...row,
-            ...patch,
-            ...(patch.value !== undefined ? { valueRedacted: false } : {}),
-          }
-        : row,
-    );
-    setRows(nextRows);
-    publishRows(nextRows);
-  };
-
-  const removeVariable = (id: string) => {
-    const nextRows = rows.filter((row) => row.id !== id);
-    setRows(nextRows);
-    publishRows(nextRows);
-  };
-
-  return (
-    <div className="grid gap-2">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-xs font-medium text-foreground">Environment variables</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-7 gap-1.5 px-2 text-xs"
-          onClick={() =>
-            setRows([
-              ...rows,
-              {
-                id: nextEnvironmentVariableDraftId(),
-                name: "",
-                value: "",
-                sensitive: true,
-              },
-            ])
-          }
-        >
-          <PlusIcon className="size-3" />
-          Add
-        </Button>
-      </div>
-      {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          Add variables to pass API keys, base URLs, or other per-instance CLI settings.
-        </p>
-      ) : (
-        <div className="overflow-hidden rounded-md border border-border/70">
-          <Table>
-            <TableHeader className="bg-muted/25 text-[11px] text-muted-foreground">
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Variable</TableHead>
-                <TableHead>Value</TableHead>
-                <TableHead className="w-20">Sensitive</TableHead>
-                <TableHead className="w-12 text-right">
-                  <span className="sr-only">Options</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((variable, index) => (
-                <TableRow
-                  key={variable.id}
-                  className="border-border/60 odd:bg-muted/20 even:bg-background/20"
-                >
-                  <TableCell>
-                    <DraftInput
-                      value={variable.name}
-                      onCommit={(name) => updateVariable(variable.id, { name: name.trim() })}
-                      placeholder="VARIABLE_NAME"
-                      spellCheck={false}
-                      aria-label={`Environment variable name ${index + 1}`}
-                      aria-invalid={isInvalidEnvironmentVariableName(variable.name) || undefined}
-                    />
-                    {isInvalidEnvironmentVariableName(variable.name) ? (
-                      <span
-                        role="alert"
-                        className="mt-1 block text-[11px] leading-snug text-destructive"
-                      >
-                        Not saved: use letters, digits, and underscores, and do not start with a
-                        digit.
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>
-                    <DraftInput
-                      value={variable.valueRedacted ? "" : variable.value}
-                      onCommit={(value) => updateVariable(variable.id, { value })}
-                      type={variable.sensitive ? "password" : undefined}
-                      autoComplete="off"
-                      placeholder={
-                        variable.valueRedacted
-                          ? "Stored secret - enter a new value to replace"
-                          : "Value"
-                      }
-                      spellCheck={false}
-                      aria-label={`Environment variable value ${index + 1}`}
-                    />
-                  </TableCell>
-                  <TableCell className="w-20">
-                    <div className="flex h-8 items-center justify-center">
-                      <Checkbox
-                        checked={variable.sensitive}
-                        onCheckedChange={(checked) => {
-                          const sensitive = Boolean(checked);
-                          updateVariable(variable.id, {
-                            sensitive,
-                            ...(sensitive && variable.valueRedacted === undefined
-                              ? {}
-                              : { valueRedacted: sensitive ? variable.valueRedacted : false }),
-                          });
-                        }}
-                        aria-label={`Mark environment variable ${variable.name || index + 1} as sensitive`}
-                      />
-                    </div>
-                  </TableCell>
-                  <TableCell className="w-12">
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="ghost"
-                        className="size-8 text-muted-foreground hover:text-destructive"
-                        onClick={() => removeVariable(variable.id)}
-                        aria-label={`Remove environment variable ${variable.name || index + 1}`}
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
-      <span className="text-xs text-muted-foreground">
-        Sensitive values are stored separately and are not returned to the app after saving.
-      </span>
-    </div>
   );
 }
 
@@ -521,7 +286,6 @@ export function ProviderInstanceCard({
     .filter(([, supported]) => !supported)
     .map(([label]) => label);
   const updateOutcome = describeProviderUpdateOutcome(liveProvider?.updateState);
-  const updateCommand = versionAdvisory?.updateCommand ?? null;
   const installOffer = getProviderInstallPresentation(liveProvider, { driverInstalled });
   const installOutcome = describeProviderUpdateOutcome(liveProvider?.installState);
   const uninstallPlan = getProviderUninstallPresentation(liveProvider);
@@ -540,24 +304,6 @@ export function ProviderInstanceCard({
   const cliName =
     driverOption?.label || liveProvider?.displayName?.trim() || String(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
-  const { copyToClipboard } = useCopyToClipboard<{ providerName: string }>({
-    onCopy: ({ providerName }) => {
-      toastManager.add({
-        type: "success",
-        title: `${providerName} update command copied`,
-        description: "Run it in a terminal when you are ready to update.",
-      });
-    },
-    onError: (error, { providerName }) => {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: `Could not copy ${providerName} update command`,
-          description: error.message,
-        }),
-      );
-    },
-  });
 
   // Narrow `instance.driver` for callers that key on the closed
   // `ProviderDriverKind` union (e.g. `normalizeModelSlug`'s alias table). Custom
@@ -768,191 +514,22 @@ export function ProviderInstanceCard({
               {titleHeadNode}
               {versionCodeNode}
               {installOffer && onRunInstall ? (
-                <Popover>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="h-6 gap-1 rounded-sm px-1.5 text-[11px]"
-                        aria-label={`Install ${displayName}`}
-                      >
-                        {isInstalling ? (
-                          <LoaderIcon className="animate-spin" aria-hidden />
-                        ) : (
-                          <DownloadIcon className="size-3" aria-hidden />
-                        )}
-                        {isInstalling ? "Installing" : "Install"}
-                      </Button>
-                    }
-                  />
-                  <PopoverPopup
-                    side="bottom"
-                    align="start"
-                    className="w-[min(21rem,calc(100vw-1.5rem))] [--popup-width:min(21rem,calc(100vw-1.5rem))]"
-                  >
-                    <div className="grid min-w-0 gap-3">
-                      <div className="grid gap-0.5">
-                        <p className="text-[13px] font-semibold leading-tight text-foreground">
-                          Install {displayName}
-                        </p>
-                        <p className="text-xs leading-snug text-muted-foreground">
-                          Solla Code runs this on the environment host and enables the provider once
-                          installed. The CLI still needs its own sign-in afterwards.
-                        </p>
-                      </div>
-                      {installOutcome ? (
-                        <p
-                          role={installOutcome.tone === "error" ? "alert" : "status"}
-                          className={cn(
-                            "rounded-md px-2 py-1.5 text-xs leading-snug",
-                            installOutcome.tone === "error"
-                              ? "border border-destructive/30 bg-destructive/5 text-destructive"
-                              : "bg-muted/60 text-muted-foreground",
-                          )}
-                        >
-                          {installOutcome.text}
-                        </p>
-                      ) : null}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="default"
-                        className="w-full"
-                        disabled={isInstalling}
-                        onClick={onRunInstall}
-                      >
-                        {isInstalling ? <LoaderIcon className="animate-spin" /> : <DownloadIcon />}
-                        {isInstalling ? "Installing" : "Install now"}
-                      </Button>
-                      {installOffer.installCommand ? (
-                        <>
-                          <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                            <span aria-hidden className="h-px flex-1 bg-border" />
-                            or, install manually using
-                            <span aria-hidden className="h-px flex-1 bg-border" />
-                          </div>
-                          <div className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 pr-0.5 pl-2">
-                            <ScrollArea scrollFade className="h-8 min-w-0 flex-1 rounded-none">
-                              <code className="flex h-full w-max items-center whitespace-nowrap pr-3 font-mono text-[11px] text-foreground">
-                                {installOffer.installCommand}
-                              </code>
-                            </ScrollArea>
-                          </div>
-                        </>
-                      ) : null}
-                    </div>
-                  </PopoverPopup>
-                </Popover>
+                <ProviderInstallPopover
+                  displayName={displayName}
+                  installOffer={installOffer}
+                  installOutcome={installOutcome}
+                  isInstalling={isInstalling}
+                  onRunInstall={onRunInstall}
+                />
               ) : null}
               {versionAdvisory ? (
-                <Popover>
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        className={cn(
-                          "size-6 rounded-sm p-0",
-                          versionAdvisory.emphasis === "strong"
-                            ? "text-warning hover:text-warning"
-                            : "text-primary hover:text-primary",
-                        )}
-                        aria-label={`${displayName}: update available`}
-                      >
-                        <ArrowUpCircleIcon className="size-3.5" />
-                      </Button>
-                    }
-                  />
-                  <PopoverPopup
-                    side="bottom"
-                    align="start"
-                    className="w-[min(21rem,calc(100vw-1.5rem))] [--popup-width:min(21rem,calc(100vw-1.5rem))]"
-                  >
-                    <div className="grid min-w-0 gap-3">
-                      <div className="grid gap-0.5">
-                        <p className="text-[13px] font-semibold leading-tight text-foreground">
-                          Update available
-                        </p>
-                        <p
-                          className={cn(
-                            "text-xs leading-snug",
-                            versionAdvisory.emphasis === "strong"
-                              ? "text-warning"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {versionAdvisory.detail}
-                        </p>
-                      </div>
-                      {updateOutcome ? (
-                        <p
-                          role={updateOutcome.tone === "error" ? "alert" : "status"}
-                          className={cn(
-                            "rounded-md px-2 py-1.5 text-xs leading-snug",
-                            updateOutcome.tone === "error"
-                              ? "border border-destructive/30 bg-destructive/5 text-destructive"
-                              : "bg-muted/60 text-muted-foreground",
-                          )}
-                        >
-                          {updateOutcome.text}
-                        </p>
-                      ) : null}
-                      {onRunUpdate ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="default"
-                          className="w-full"
-                          disabled={isUpdating}
-                          onClick={onRunUpdate}
-                        >
-                          {isUpdating ? <LoaderIcon className="animate-spin" /> : <DownloadIcon />}
-                          {isUpdating ? "Updating" : "Update now"}
-                        </Button>
-                      ) : null}
-                      {onRunUpdate && updateCommand ? (
-                        <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                          <span aria-hidden className="h-px flex-1 bg-border" />
-                          or, update manually using
-                          <span aria-hidden className="h-px flex-1 bg-border" />
-                        </div>
-                      ) : null}
-                      {updateCommand ? (
-                        <div className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 pr-0.5 pl-2">
-                          <ScrollArea scrollFade className="h-8 min-w-0 flex-1 rounded-none">
-                            <code className="flex h-full w-max items-center whitespace-nowrap pr-3 font-mono text-[11px] text-foreground">
-                              {updateCommand}
-                            </code>
-                          </ScrollArea>
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  type="button"
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  className="size-6 shrink-0 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-                                  onClick={() =>
-                                    copyToClipboard(updateCommand, {
-                                      providerName: displayName,
-                                    })
-                                  }
-                                  aria-label="Copy update command"
-                                >
-                                  <CopyIcon className="size-3" />
-                                </Button>
-                              }
-                            />
-                            <TooltipPopup side="top">Copy command</TooltipPopup>
-                          </Tooltip>
-                        </div>
-                      ) : null}
-                    </div>
-                  </PopoverPopup>
-                </Popover>
+                <ProviderUpdateAdvisoryPopover
+                  displayName={displayName}
+                  versionAdvisory={versionAdvisory}
+                  updateOutcome={updateOutcome}
+                  isUpdating={isUpdating}
+                  onRunUpdate={onRunUpdate}
+                />
               ) : null}
               {titleTailNode}
             </div>

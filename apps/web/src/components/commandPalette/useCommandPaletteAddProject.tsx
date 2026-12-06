@@ -1,7 +1,5 @@
-import { resolveRemoteProjectDisplayPresentation } from "@t3tools/shared/sensitiveTextRedaction";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
-import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import {
   canPreloadBrowsePath,
   type createBrowseNavigationCoordinator,
@@ -17,17 +15,15 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  type DesktopWslState,
-  type EnvironmentId,
-  PRIMARY_LOCAL_ENVIRONMENT_ID,
-  type ScopedProjectRef,
-  type ServerProvider,
-  type SidebarThreadSortOrder,
+import type {
+  EnvironmentId,
+  ScopedProjectRef,
+  ServerProvider,
+  SidebarThreadSortOrder,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { CornerLeftUpIcon, FolderIcon, FolderPlusIcon, ServerIcon } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { CornerLeftUpIcon, FolderIcon, FolderPlusIcon } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 
 import {
   desktopLocalBackendId,
@@ -47,7 +43,6 @@ import {
 } from "../../lib/projectPaths";
 import { getLatestThreadForProject } from "../../lib/threadSort";
 import { newProjectId } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { filesystemEnvironment } from "../../state/filesystem";
@@ -58,49 +53,34 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
-  applyWslEnvironmentConfiguration,
-  parseWslUncPath,
-  resolveProjectPickerTarget,
-  resolveWslProjectSelection,
-} from "../../wslPaths";
-import { resolveEnvironmentOptionLabel } from "../BranchToolbar.logic";
-import {
   ADDON_ICON_CLASS,
   buildBrowseGroups,
-  type CommandPaletteActionItem,
-  type CommandPaletteSubmenuItem,
   type CommandPaletteView,
   ITEM_ICON_CLASS,
 } from "../CommandPalette.logic";
-import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  buildAddProjectEnvironmentItems,
+  buildAddProjectEnvironmentOptions,
+  buildAddProjectSourceGroupsList,
+} from "./addProjectPaletteGroups";
 import {
   type AddProjectCloneFlow,
   type AddProjectEnvironmentOption,
-  type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
   EMPTY_BROWSE_ENTRIES,
   buildAddProjectRemoteSourceReadiness,
-  errorMessage,
   getEnvironmentBrowsePlatform,
-  getLocalFileManagerName,
-  remoteProjectSourceIcon,
-  remoteProjectSourceLabel,
-  remoteProjectSourcePathHint,
-  remoteProjectSourceProvider,
-  sortAddProjectProviderSources,
 } from "./addProjectRemote";
+import {
+  type RemoteProjectContextDisplay,
+  useCommandPaletteAddProjectClone,
+} from "./useCommandPaletteAddProjectClone";
+import { useCommandPaletteFileManagerPicker } from "./useCommandPaletteFileManagerPicker";
+
+export type { RemoteProjectContextDisplay };
 
 export type BrowseNavigationCoordinator = ReturnType<typeof createBrowseNavigationCoordinator>;
-
-export interface RemoteProjectContextDisplay {
-  readonly title: string;
-  readonly redactTitle: boolean;
-  readonly description: string;
-  readonly redactDescription: boolean;
-  readonly icon: ReactNode;
-}
 
 export interface UseCommandPaletteAddProjectOptions {
   readonly query: string;
@@ -181,51 +161,25 @@ export function useCommandPaletteAddProject({
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
-  const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
-    reportFailure: false,
-  });
   const loadBrowsePath = useAtomQueryRunner(filesystemEnvironment.browse, {
     reportFailure: false,
     reportDefect: false,
-  });
-  const cloneRepository = useAtomCommand(sourceControlEnvironment.cloneRepository, {
-    reportFailure: false,
   });
 
   const [browseGeneration, setBrowseGeneration] = useState(0);
   const [addProjectEnvironmentId, setAddProjectEnvironmentId] = useState<EnvironmentId | null>(
     null,
   );
-  const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
   const [addProjectCloneFlow, setAddProjectCloneFlow] = useState<AddProjectCloneFlow | null>(null);
-  const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] = useState(false);
-  const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
 
-  const addProjectEnvironmentOptions = useMemo(() => {
-    const options = environments.map((environment): AddProjectEnvironmentOption => {
-      const isPrimary = environment.entry.target._tag === "PrimaryConnectionTarget";
-      return {
-        environmentId: environment.environmentId,
-        label: resolveEnvironmentOptionLabel({
-          isPrimary,
-          environmentId: environment.environmentId,
-          runtimeLabel: environment.label,
-        }),
-        isPrimary,
-        isConnected: canCreateProjectInEnvironment(environment.connection.phase),
-        status: connectionStatusText(environment.connection),
-      };
-    });
+  const incrementBrowseGeneration = useCallback(() => {
+    setBrowseGeneration((generation) => generation + 1);
+  }, []);
 
-    options.sort((left, right) => {
-      if (left.isPrimary !== right.isPrimary) {
-        return left.isPrimary ? -1 : 1;
-      }
-      return left.label.localeCompare(right.label);
-    });
-
-    return options;
-  }, [environments]);
+  const addProjectEnvironmentOptions = useMemo(
+    () => buildAddProjectEnvironmentOptions(environments),
+    [environments],
+  );
 
   const defaultAddProjectEnvironmentId =
     addProjectEnvironmentOptions.find((option) => option.isConnected)?.environmentId ?? null;
@@ -399,218 +353,10 @@ export function useCommandPaletteAddProject({
     ],
   );
 
-  const startAddProjectClone = useCallback(
-    (environmentId: EnvironmentId, source: AddProjectRemoteSource): void => {
-      setAddProjectEnvironmentId(environmentId);
-      setAddProjectCloneFlow({ step: "repository", environmentId, source });
-      pushPaletteView({
-        addonIcon: remoteProjectSourceIcon(source, ADDON_ICON_CLASS),
-        groups: [],
-        initialQuery: "",
-      });
-    },
-    [pushPaletteView],
-  );
-
   const openSourceControlSettings = useCallback(() => {
     setOpen(false);
     void navigate({ to: "/settings/source-control" });
   }, [navigate, setOpen]);
-
-  const buildAddProjectSourceGroups = useCallback(
-    (
-      environmentId: EnvironmentId,
-      readinessBySource: AddProjectRemoteSourceReadiness,
-    ): CommandPaletteView["groups"] => {
-      const sourceItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
-        {
-          kind: "action",
-          value: `action:add-project:${environmentId}:local`,
-          searchTerms: ["local", "folder", "directory", "browse"],
-          title: "Local folder",
-          description: "Browse a folder on disk",
-          icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
-          keepOpen: true,
-          run: async () => {
-            await startAddProjectBrowse(environmentId);
-          },
-        },
-      ];
-
-      const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
-        "url",
-        ...sortAddProjectProviderSources(readinessBySource),
-      ];
-
-      for (const source of orderedSources) {
-        const label = remoteProjectSourceLabel(source);
-        const title = source === "url" ? "Git URL" : `${label} repository`;
-        const description =
-          source === "url"
-            ? "Clone from a remote URL"
-            : `Clone ${label} ${remoteProjectSourcePathHint(source)}`;
-        const readiness = readinessBySource[source];
-        const disabledHint = readiness.hint;
-
-        const titleTrailingContent = readiness.ready ? undefined : (
-          <span className="ml-auto">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="h-5 rounded-[.25rem] px-1.5 text-[10px] text-warning-foreground"
-                    onClick={() => {
-                      openSourceControlSettings();
-                    }}
-                  >
-                    Setup Required
-                  </Button>
-                }
-              />
-              <TooltipPopup align="end" side="left">
-                {disabledHint ?? "Open Settings -> Source Control to configure this provider."}
-              </TooltipPopup>
-            </Tooltip>
-          </span>
-        );
-
-        if (!readiness.ready) {
-          sourceItems.push({
-            kind: "action",
-            value: `action:add-project:${environmentId}:${source}:not-ready`,
-            searchTerms: ["clone", "remote", "repository", "repo", "git", label, "setup required"],
-            title,
-            description,
-            disabled: true,
-            icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-            ...(titleTrailingContent ? { titleTrailingContent } : {}),
-            run: async () => {},
-          });
-          continue;
-        }
-
-        sourceItems.push({
-          kind: "action",
-          value: `action:add-project:${environmentId}:${source}`,
-          searchTerms: ["clone", "remote", "repository", "repo", "git", label],
-          title,
-          description,
-          icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-          ...(titleTrailingContent ? { titleTrailingContent } : {}),
-          keepOpen: true,
-          run: async () => {
-            startAddProjectClone(environmentId, source);
-          },
-        });
-      }
-
-      return [{ value: `sources:${environmentId}`, label: "Sources", items: sourceItems }];
-    },
-    [openSourceControlSettings, startAddProjectBrowse, startAddProjectClone],
-  );
-
-  const startAddProjectSourceSelection = useCallback(
-    (environmentId: EnvironmentId): void => {
-      const environment = environments.find(
-        (candidate) => candidate.environmentId === environmentId,
-      );
-      if (!canCreateProjectInEnvironment(environment?.connection.phase)) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Environment unavailable",
-            description: `${environment?.label ?? "The selected environment"} is not connected.`,
-          }),
-        );
-        return;
-      }
-      setAddProjectEnvironmentId(environmentId);
-      setAddProjectCloneFlow(null);
-      pushPaletteView({
-        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
-        groups: buildAddProjectSourceGroups(
-          environmentId,
-          buildAddProjectRemoteSourceReadiness(
-            browseEnvironmentId === environmentId ? sourceControlDiscovery.data : null,
-          ),
-        ),
-      });
-    },
-    [
-      browseEnvironmentId,
-      buildAddProjectSourceGroups,
-      environments,
-      pushPaletteView,
-      sourceControlDiscovery.data,
-    ],
-  );
-
-  const addProjectEnvironmentItems: CommandPaletteActionItem[] = addProjectEnvironmentOptions.map(
-    (option) => ({
-      kind: "action",
-      value: `action:add-project:environment:${option.environmentId}`,
-      searchTerms: [option.label, option.environmentId, option.isPrimary ? "this device" : ""],
-      title: option.label,
-      description: option.isConnected
-        ? option.isPrimary
-          ? "This device"
-          : option.environmentId
-        : option.status,
-      disabled: !option.isConnected,
-      icon: option.isPrimary ? (
-        <FolderPlusIcon className={ITEM_ICON_CLASS} />
-      ) : (
-        <ServerIcon className={ITEM_ICON_CLASS} />
-      ),
-      keepOpen: true,
-      run: async () => {
-        startAddProjectSourceSelection(option.environmentId);
-      },
-    }),
-  );
-
-  const addProjectEnvironmentGroups = useMemo<CommandPaletteView["groups"]>(
-    () => [
-      {
-        value: "environments",
-        label: "Environments",
-        items: addProjectEnvironmentItems,
-      },
-    ],
-    [addProjectEnvironmentItems],
-  );
-
-  const openAddProjectFlow = useCallback(() => {
-    if (addProjectEnvironmentOptions.length > 1 || defaultAddProjectEnvironmentId === null) {
-      pushPaletteView({
-        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
-        groups: addProjectEnvironmentGroups,
-      });
-      return;
-    }
-
-    const environmentId = defaultAddProjectEnvironmentId;
-    if (!environmentId) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Unable to browse projects",
-          description: "No environment is available.",
-        }),
-      );
-      return;
-    }
-
-    void startAddProjectSourceSelection(environmentId);
-  }, [
-    addProjectEnvironmentGroups,
-    addProjectEnvironmentOptions.length,
-    defaultAddProjectEnvironmentId,
-    pushPaletteView,
-    startAddProjectSourceSelection,
-  ]);
 
   const handleAddProjectForEnvironment = useCallback(
     async (input: {
@@ -776,143 +522,129 @@ export function useCommandPaletteAddProject({
     ],
   );
 
-  async function submitAddProjectCloneFlow(destinationPathInput?: string): Promise<void> {
-    if (!addProjectCloneFlow) {
-      return;
-    }
-    if (!canCreateProjectInEnvironment(browseEnvironment?.connection.phase)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Environment unavailable",
-          description: `${browseEnvironment?.label ?? "The selected environment"} is not connected.`,
-        }),
+  const canBrowseEnvironmentCreateProject = canCreateProjectInEnvironment(
+    browseEnvironment?.connection.phase,
+  );
+
+  const {
+    startAddProjectClone,
+    submitAddProjectCloneFlow,
+    remoteProjectContext,
+    isCloneDestinationStep,
+    remoteProjectButtonLabel,
+    isRemoteProjectPending,
+    canSubmitRemoteProjectFlow,
+  } = useCommandPaletteAddProjectClone({
+    query,
+    setQuery,
+    setHighlightedItemValue,
+    incrementBrowseGeneration,
+    pushPaletteView,
+    browseEnvironment,
+    browseEnvironmentPlatform,
+    currentProjectCwdForBrowse,
+    canBrowseEnvironmentCreateProject,
+    addProjectCloneFlow,
+    setAddProjectCloneFlow,
+    setAddProjectEnvironmentId,
+    getAddProjectInitialQueryForEnvironment,
+    handleAddProject,
+  });
+
+  const buildAddProjectSourceGroups = useCallback(
+    (
+      environmentId: EnvironmentId,
+      readinessBySource: AddProjectRemoteSourceReadiness,
+    ): CommandPaletteView["groups"] =>
+      buildAddProjectSourceGroupsList({
+        environmentId,
+        readinessBySource,
+        startAddProjectBrowse,
+        startAddProjectClone,
+        openSourceControlSettings,
+      }),
+    [openSourceControlSettings, startAddProjectBrowse, startAddProjectClone],
+  );
+
+  const startAddProjectSourceSelection = useCallback(
+    (environmentId: EnvironmentId): void => {
+      const environment = environments.find(
+        (candidate) => candidate.environmentId === environmentId,
       );
-      return;
-    }
-
-    if (addProjectCloneFlow.step === "repository") {
-      const rawRepository = query.trim();
-      if (rawRepository.length === 0 || isRemoteProjectLookingUp) {
-        return;
-      }
-
-      const provider = remoteProjectSourceProvider(addProjectCloneFlow.source);
-      if (!provider) {
-        const destinationPath = getAddProjectInitialQueryForEnvironment(
-          addProjectCloneFlow.environmentId,
-        );
-        setAddProjectCloneFlow({
-          step: "confirm",
-          environmentId: addProjectCloneFlow.environmentId,
-          source: addProjectCloneFlow.source,
-          repositoryInput: rawRepository,
-          repository: null,
-          remoteUrl: rawRepository,
-        });
-        setHighlightedItemValue(null);
-        setQuery(destinationPath);
-        setBrowseGeneration((generation) => generation + 1);
-        return;
-      }
-
-      setIsRemoteProjectLookingUp(true);
-      const lookupResult = await lookupRepository({
-        environmentId: addProjectCloneFlow.environmentId,
-        input: {
-          provider,
-          repository: rawRepository,
-        },
-      });
-      setIsRemoteProjectLookingUp(false);
-      if (lookupResult._tag === "Failure") {
-        if (!isAtomCommandInterrupted(lookupResult)) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Repository lookup failed",
-              description: errorMessage(squashAtomCommandFailure(lookupResult)),
-            }),
-          );
-        }
-        return;
-      }
-      const repository = lookupResult.value;
-      const destinationPath = getAddProjectInitialQueryForEnvironment(
-        addProjectCloneFlow.environmentId,
-      );
-      setAddProjectCloneFlow({
-        step: "confirm",
-        environmentId: addProjectCloneFlow.environmentId,
-        source: addProjectCloneFlow.source,
-        repositoryInput: rawRepository,
-        repository,
-        remoteUrl: repository.sshUrl,
-      });
-      setHighlightedItemValue(null);
-      setQuery(destinationPath);
-      setBrowseGeneration((generation) => generation + 1);
-      return;
-    }
-
-    const rawDestination = (destinationPathInput ?? query).trim();
-    if (rawDestination.length === 0 || isRemoteProjectCloning) {
-      return;
-    }
-
-    if (isUnsupportedWindowsProjectPath(rawDestination, browseEnvironmentPlatform)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Clone failed",
-          description: "Windows-style paths are only supported on Windows.",
-        }),
-      );
-      return;
-    }
-
-    if (isExplicitRelativeProjectPath(rawDestination) && !currentProjectCwdForBrowse) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Clone failed",
-          description: "Relative paths require an active project.",
-        }),
-      );
-      return;
-    }
-
-    const destinationPath = resolveProjectPathForDispatch(
-      rawDestination,
-      currentProjectCwdForBrowse,
-    );
-    if (destinationPath.length === 0) {
-      return;
-    }
-
-    setIsRemoteProjectCloning(true);
-    const cloneResult = await cloneRepository({
-      environmentId: addProjectCloneFlow.environmentId,
-      input: {
-        remoteUrl: addProjectCloneFlow.remoteUrl,
-        destinationPath,
-      },
-    });
-    setIsRemoteProjectCloning(false);
-    if (cloneResult._tag === "Failure") {
-      if (!isAtomCommandInterrupted(cloneResult)) {
+      if (!canCreateProjectInEnvironment(environment?.connection.phase)) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Clone failed",
-            description: errorMessage(squashAtomCommandFailure(cloneResult)),
+            title: "Environment unavailable",
+            description: `${environment?.label ?? "The selected environment"} is not connected.`,
           }),
         );
+        return;
       }
+      setAddProjectEnvironmentId(environmentId);
+      setAddProjectCloneFlow(null);
+      pushPaletteView({
+        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+        groups: buildAddProjectSourceGroups(
+          environmentId,
+          buildAddProjectRemoteSourceReadiness(
+            browseEnvironmentId === environmentId ? sourceControlDiscovery.data : null,
+          ),
+        ),
+      });
+    },
+    [
+      browseEnvironmentId,
+      buildAddProjectSourceGroups,
+      environments,
+      pushPaletteView,
+      sourceControlDiscovery.data,
+    ],
+  );
+
+  const addProjectEnvironmentGroups = useMemo<CommandPaletteView["groups"]>(
+    () => [
+      {
+        value: "environments",
+        label: "Environments",
+        items: buildAddProjectEnvironmentItems(
+          addProjectEnvironmentOptions,
+          startAddProjectSourceSelection,
+        ),
+      },
+    ],
+    [addProjectEnvironmentOptions, startAddProjectSourceSelection],
+  );
+
+  const openAddProjectFlow = useCallback(() => {
+    if (addProjectEnvironmentOptions.length > 1 || defaultAddProjectEnvironmentId === null) {
+      pushPaletteView({
+        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+        groups: addProjectEnvironmentGroups,
+      });
       return;
     }
-    await handleAddProject(cloneResult.value.cwd);
-  }
+
+    const environmentId = defaultAddProjectEnvironmentId;
+    if (!environmentId) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: "Unable to browse projects",
+          description: "No environment is available.",
+        }),
+      );
+      return;
+    }
+
+    void startAddProjectSourceSelection(environmentId);
+  }, [
+    addProjectEnvironmentGroups,
+    addProjectEnvironmentOptions.length,
+    defaultAddProjectEnvironmentId,
+    pushPaletteView,
+    startAddProjectSourceSelection,
+  ]);
 
   const browseTo = useCallback(
     async (name: string): Promise<void> => {
@@ -922,11 +654,18 @@ export function useCommandPaletteAddProject({
         () => {
           setHighlightedItemValue(null);
           setQuery(nextQuery);
-          setBrowseGeneration((generation) => generation + 1);
+          incrementBrowseGeneration();
         },
       );
     },
-    [browseNavigation, prefetchBrowsePath, query, setHighlightedItemValue, setQuery],
+    [
+      browseNavigation,
+      incrementBrowseGeneration,
+      prefetchBrowsePath,
+      query,
+      setHighlightedItemValue,
+      setQuery,
+    ],
   );
 
   const browseUp = useCallback(async (): Promise<void> => {
@@ -940,12 +679,13 @@ export function useCommandPaletteAddProject({
       () => {
         setHighlightedItemValue(null);
         setQuery(parentPath);
-        setBrowseGeneration((generation) => generation + 1);
+        incrementBrowseGeneration();
       },
     );
   }, [
     browseNavigation,
     browsePath.parentPath,
+    incrementBrowseGeneration,
     prefetchBrowsePath,
     setHighlightedItemValue,
     setQuery,
@@ -978,28 +718,7 @@ export function useCommandPaletteAddProject({
     [browseGroups],
   );
 
-  const remoteProjectContext = useMemo<RemoteProjectContextDisplay | null>(() => {
-    if (addProjectCloneFlow?.step !== "confirm") {
-      return null;
-    }
-
-    const display = resolveRemoteProjectDisplayPresentation({
-      title: addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput,
-      remoteUrl: addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl,
-    });
-    return {
-      title: display.title,
-      redactTitle: display.redactTitle,
-      description: display.remoteUrl,
-      redactDescription: display.redactRemoteUrl,
-      icon: remoteProjectSourceIcon(addProjectCloneFlow.source, ITEM_ICON_CLASS),
-    };
-  }, [addProjectCloneFlow]);
-
   const hasHighlightedBrowseItem = highlightedItemValue?.startsWith("browse:") ?? false;
-  const canBrowseEnvironmentCreateProject = canCreateProjectInEnvironment(
-    browseEnvironment?.connection.phase,
-  );
   const canSubmitBrowsePath =
     isBrowsing && !relativePathNeedsActiveProject && canBrowseEnvironmentCreateProject;
   const willCreateProjectPath =
@@ -1008,7 +727,6 @@ export function useCommandPaletteAddProject({
     query.trim().length > 0 &&
     !hasHighlightedBrowseItem &&
     (hasTrailingPathSeparator(query) ? !browseResult : exactBrowseEntry === null);
-  const isCloneDestinationStep = addProjectCloneFlow?.step === "confirm";
   const submitActionLabel = isCloneDestinationStep
     ? willCreateProjectPath
       ? "Create & Clone"
@@ -1016,165 +734,28 @@ export function useCommandPaletteAddProject({
     : willCreateProjectPath
       ? "Create & Add"
       : "Add";
-  const remoteProjectButtonLabel = addProjectCloneFlow
-    ? addProjectCloneFlow.source === "url"
-      ? "Continue"
-      : "Lookup"
-    : null;
-  const isRemoteProjectPending = isRemoteProjectLookingUp || isRemoteProjectCloning;
-  const canSubmitRemoteProjectFlow =
-    addProjectCloneFlow?.step === "repository" &&
-    query.trim().length > 0 &&
-    canBrowseEnvironmentCreateProject &&
-    !isRemoteProjectPending;
-  const fileManagerName = getLocalFileManagerName(navigator.platform);
-  const canOpenProjectFromFileManager =
-    isBrowsing &&
-    browseEnvironmentId !== null &&
-    // For a desktop-local (WSL) env, only offer the picker once we have resolved
-    // its desktop pool instance id. Without it pickFolder can't be routed to the
-    // WSL filesystem and would open the primary (Windows) picker, then add the
-    // chosen Windows path against the WSL env -- a wrong-path footgun. Stay
-    // hidden until the bootstrap mapping is available rather than mis-routing.
-    (browseEnvironmentId === primaryEnvironmentId ||
-      (browseEnvironmentIsDesktopLocal && browseDesktopInstanceId !== null)) &&
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined;
-  const fileManagerInitialPath = useMemo(() => {
-    if (!canOpenProjectFromFileManager) {
-      return undefined;
-    }
 
-    const trimmedQuery = query.trim();
-    if (trimmedQuery.length === 0) {
-      return undefined;
-    }
-
-    const initialPath = hasTrailingPathSeparator(query)
-      ? (browseResult?.parentPath ?? trimmedQuery)
-      : browseDirectoryPath || trimmedQuery;
-
-    const resolvedPath = resolveProjectPathForDispatch(initialPath, currentProjectCwdForBrowse);
-    return resolvedPath.length > 0 ? resolvedPath : undefined;
-  }, [
-    browseDirectoryPath,
-    browseResult?.parentPath,
+  const {
+    fileManagerName,
     canOpenProjectFromFileManager,
-    currentProjectCwdForBrowse,
+    isPickingProjectFolder,
+    handleOpenProjectFromFileManager,
+  } = useCommandPaletteFileManagerPicker({
+    isBrowsing,
     query,
-  ]);
-
-  const handleOpenProjectFromFileManager = useCallback(async () => {
-    if (!canOpenProjectFromFileManager || isPickingProjectFolder) {
-      return;
-    }
-    const api = readLocalApi();
-    if (!api) {
-      return;
-    }
-
-    setIsPickingProjectFolder(true);
-    let pickedPath: string | null = null;
-    let desktopWslState: DesktopWslState | null = null;
-    try {
-      desktopWslState =
-        browseEnvironmentId === primaryEnvironmentId && browseEnvironmentPlatform === "Linux"
-          ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
-          : null;
-      // Route the picker to the browsed env's backend filesystem. The desktop
-      // only resolves a "wsl:*" pool instance id, so for a desktop-local env we
-      // pass the bootstrap-mapped instance id (not the catalog environmentId).
-      // A WSL-only primary has no secondary bootstrap, so resolve its instance
-      // id from desktop settings. Windows and combo-mode primaries still omit
-      // the target to preserve the native primary picker. The desktop converts
-      // a WSL UNC selection back to a Linux path before returning.
-      const pickerTargetEnvironmentId = resolveProjectPickerTarget({
-        browseEnvironmentId,
-        primaryEnvironmentId,
-        desktopInstanceId: browseDesktopInstanceId,
-        wslConfiguration: desktopWslState,
-      });
-      const pickerOptions = {
-        ...(fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : {}),
-        ...(pickerTargetEnvironmentId ? { targetEnvironmentId: pickerTargetEnvironmentId } : {}),
-      };
-      pickedPath = await api.dialogs.pickFolder(
-        Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,
-      );
-    } catch {
-      // Ignore picker failures and leave the palette open.
-      setIsPickingProjectFolder(false);
-      return;
-    }
-    setIsPickingProjectFolder(false);
-    if (!pickedPath) {
-      return;
-    }
-    if (parseWslUncPath(pickedPath)) {
-      desktopWslState ??= (await window.desktopBridge?.getWslState().catch(() => null)) ?? null;
-      let primaryRunningDistro: string | null = null;
-      try {
-        const bootstraps =
-          (await window.desktopBridge?.getLocalEnvironmentBootstrapsAsync?.()) ??
-          desktopLocalBootstraps;
-        primaryRunningDistro =
-          bootstraps.find((bootstrap) => bootstrap.id === PRIMARY_LOCAL_ENVIRONMENT_ID)
-            ?.runningDistro ?? null;
-      } catch {
-        // Keep UNC routing strict when the live primary identity cannot be read.
-      }
-      const selection = resolveWslProjectSelection(
-        pickedPath,
-        applyWslEnvironmentConfiguration(
-          environments.flatMap((environment) => {
-            const backendId = desktopLocalBackendId(environment.entry.target);
-            if (!backendId) {
-              return [];
-            }
-
-            const bootstrap = desktopLocalBootstraps.find(
-              (candidate) => candidate.httpBaseUrl === environment.displayUrl,
-            );
-            const runningDistro = bootstrap?.runningDistro ?? null;
-            return [{ environmentId: environment.environmentId, backendId, runningDistro }];
-          }),
-          primaryEnvironmentId,
-          desktopWslState ?? null,
-          primaryRunningDistro,
-        ),
-      );
-      if (!selection) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not add WSL project",
-            description: "Start the matching WSL backend, then choose the folder again.",
-          }),
-        );
-        return;
-      }
-      await handleAddProjectForEnvironment({
-        environmentId: selection.environmentId,
-        rawCwd: selection.linuxPath,
-        platform: "Linux",
-        currentProjectCwd: null,
-      });
-      return;
-    }
-    await handleAddProject(pickedPath);
-  }, [
-    browseDesktopInstanceId,
+    browseDirectoryPath,
+    browseResultParentPath: browseResult?.parentPath,
     browseEnvironmentId,
     browseEnvironmentPlatform,
-    canOpenProjectFromFileManager,
-    desktopLocalBootstraps,
+    browseEnvironmentIsDesktopLocal,
+    browseDesktopInstanceId,
+    primaryEnvironmentId,
+    currentProjectCwdForBrowse,
     environments,
-    fileManagerInitialPath,
+    desktopLocalBootstraps,
     handleAddProject,
     handleAddProjectForEnvironment,
-    isPickingProjectFolder,
-    primaryEnvironmentId,
-  ]);
+  });
 
   const resetCloneFlow = useCallback(() => {
     setAddProjectCloneFlow(null);
