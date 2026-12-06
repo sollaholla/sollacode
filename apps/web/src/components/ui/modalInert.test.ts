@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
 import { syncAriaHiddenInert } from "./modalInert";
 
 afterEach(() => {
@@ -316,5 +317,10 @@ describe("syncAriaHiddenInert", () => {
     expect(portal.inert).toBe(false);
     expect(appRoot.inert).toBe(true);
     expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("disables pointer events on closing and closed dialog backdrops", () => {
+    expect(DIALOG_BACKDROP_CLASS).toContain("data-closed:pointer-events-none");
+    expect(DIALOG_BACKDROP_CLASS).toContain("data-ending-style:pointer-events-none");
   });
 });

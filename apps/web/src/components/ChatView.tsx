@@ -1578,15 +1578,39 @@ function ChatViewContent(props: ChatViewContentProps) {
   const previewPanelOpen =
     visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
   const rightPanelOpen = rightPanelState.isOpen;
-  const prevShouldUsePlanSidebarSheetRef = useRef(shouldUsePlanSidebarSheet);
+  // When crossing from desktop inline panel into narrow sheet mode while the
+  // panel is open, suppress mounting RightPanelSheet open on the transition
+  // frame so Base UI never enters a 0->0 opacity close transition that strands
+  // an invisible backdrop over the viewport.
+  const [sheetEntryTransition, setSheetEntryTransition] = useState<{
+    readonly prevSheetMode: boolean;
+    readonly suppressOpen: boolean;
+  }>(() => ({
+    prevSheetMode: shouldUsePlanSidebarSheet,
+    suppressOpen: false,
+  }));
+  let suppressSheetOpen = sheetEntryTransition.suppressOpen;
+  if (sheetEntryTransition.prevSheetMode !== shouldUsePlanSidebarSheet) {
+    const entering = !sheetEntryTransition.prevSheetMode && shouldUsePlanSidebarSheet;
+    suppressSheetOpen = entering && rightPanelOpen;
+    setSheetEntryTransition({
+      prevSheetMode: shouldUsePlanSidebarSheet,
+      suppressOpen: suppressSheetOpen,
+    });
+  } else if (sheetEntryTransition.suppressOpen && !rightPanelOpen) {
+    suppressSheetOpen = false;
+    setSheetEntryTransition({
+      prevSheetMode: shouldUsePlanSidebarSheet,
+      suppressOpen: false,
+    });
+  }
   useLayoutEffect(() => {
-    const enteredSheetMode = !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
-    prevShouldUsePlanSidebarSheetRef.current = shouldUsePlanSidebarSheet;
-    if (enteredSheetMode && rightPanelOpen && activeThreadRef) {
+    if (suppressSheetOpen && rightPanelOpen && activeThreadRef) {
       useRightPanelStore.getState().close(activeThreadRef);
     }
-  }, [activeThreadRef, rightPanelOpen, shouldUsePlanSidebarSheet]);
-  const visibleRightPanelOpen = !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive;
+  }, [activeThreadRef, rightPanelOpen, suppressSheetOpen]);
+  const visibleRightPanelOpen =
+    !embeddedSideChat && rightPanelOpen && !suppressSheetOpen && !terminalMainSurfaceActive;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
