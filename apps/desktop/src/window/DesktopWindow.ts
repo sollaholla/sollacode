@@ -1,7 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous Electron will-attach-webview guards normalize preload URLs/paths directly.
-import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
-
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -12,11 +8,8 @@ import * as Ref from "effect/Ref";
 import * as Electron from "electron";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
-import { withDesktopRelaunchArguments } from "../app/DesktopLifecycle.logic.ts";
-import { resolveDatabaseCompactionLaunch } from "../backend/databaseCompactionLaunch.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
-import { recordWindowsDesktopShutdown } from "../app/DesktopShutdownDiagnostics.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
@@ -25,28 +18,38 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { MENU_ACTION_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL } from "../ipc/channels.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
-import { SPLASH_LOGO_DATA_URL } from "./splashLogo.ts";
+import {
+  attachMainWindowBoundsPersistence,
+  bindFirstRevealTrigger,
+  getIconOption,
+  getInitialWindowBackgroundColor,
+  getWindowTitleBarOptions,
+  resolveInitialMainWindowBounds,
+  syncWindowAppearance,
+  type RevealSubscription,
+} from "./DesktopWindowGeometry.ts";
+import { makeDesktopWindowOverlays } from "./DesktopWindowOverlays.ts";
+import {
+  attachMainWindowWebContentsPolicies,
+  DEVELOPMENT_LOAD_RETRY_DELAYS_MS,
+  isRetryableDevelopmentRendererLoadFailure,
+  isSameOriginRendererNavigation,
+  withStartupAutoResumeRequest,
+} from "./DesktopWindowSecurity.ts";
 
-const TITLEBAR_HEIGHT = 40;
-const TITLEBAR_COLOR = "#01000000"; // #00000000 does not work correctly on Linux
-const TITLEBAR_LIGHT_SYMBOL_COLOR = "#1f2937";
-const TITLEBAR_DARK_SYMBOL_COLOR = "#f8fafc";
-const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
-const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
-const DEVELOPMENT_RETRYABLE_LOAD_ERROR_CODES = new Set([
-  -2, // ERR_FAILED
-  -7, // ERR_TIMED_OUT
-  -9, // ERR_UNEXPECTED (custom protocol handler rejected)
-  -102, // ERR_CONNECTION_REFUSED
-  -105, // ERR_NAME_NOT_RESOLVED
-  -106, // ERR_INTERNET_DISCONNECTED
-  -118, // ERR_CONNECTION_TIMED_OUT
-]);
-
-type WindowTitleBarOptions = Pick<
-  Electron.BrowserWindowConstructorOptions,
-  "titleBarOverlay" | "titleBarStyle" | "trafficLightPosition"
->;
+export { resolveInitialMainWindowBounds } from "./DesktopWindowGeometry.ts";
+export {
+  buildConnectingSplashDataUrl,
+  buildRecoveryOverlayDataUrl,
+  type DesktopRecoveryReason,
+} from "./DesktopWindowOverlays.ts";
+export {
+  guardPreviewWebviewAttachment,
+  isAllowedPreviewWebviewSrc,
+  isRetryableDevelopmentRendererLoadFailure,
+  isSameOriginRendererNavigation,
+  withStartupAutoResumeRequest,
+} from "./DesktopWindowSecurity.ts";
 
 type DesktopWindowRuntimeServices =
   | DesktopEnvironment.DesktopEnvironment
@@ -61,107 +64,6 @@ type DesktopWindowRuntimeServices =
 export type DesktopWindowError =
   | ElectronWindow.ElectronWindowCreateError
   | PreviewManager.PreviewManagerError;
-
-export function isAllowedPreviewWebviewSrc(src: unknown): boolean {
-  if (src === undefined || src === null || src === "") {
-    return true;
-  }
-  if (typeof src !== "string") {
-    return false;
-  }
-  const trimmed = src.trim();
-  if (trimmed === "" || trimmed.toLowerCase() === "about:blank") {
-    return true;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function normalizePreloadCandidate(value: string, platform: NodeJS.Platform): string | null {
-  const trimmed = value.trim();
-  if (trimmed === "") {
-    return null;
-  }
-  let filePath = trimmed;
-  if (trimmed.toLowerCase().startsWith("file:")) {
-    try {
-      filePath = NodeURL.fileURLToPath(trimmed);
-    } catch {
-      return null;
-    }
-  }
-  const resolved = NodePath.resolve(filePath);
-  return platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-function isAllowedPreviewWebviewPreload(
-  candidate: unknown,
-  allowedPreloadPath: string,
-  platform: NodeJS.Platform,
-): boolean {
-  if (candidate === undefined || candidate === null || candidate === "") {
-    return true;
-  }
-  if (typeof candidate !== "string") {
-    return false;
-  }
-  const normalizedCandidate = normalizePreloadCandidate(candidate, platform);
-  const normalizedAllowed = normalizePreloadCandidate(allowedPreloadPath, platform);
-  return (
-    normalizedCandidate !== null &&
-    normalizedAllowed !== null &&
-    normalizedCandidate === normalizedAllowed
-  );
-}
-
-/**
- * Enforces Electron Security Checklist #12 before any `<webview>` guest attaches:
- * requires an owned preview partition, an allowed `about:blank`/`http(s):` src,
- * an empty or exact allowlisted picker preload path, and hardened webPreferences.
- */
-export function guardPreviewWebviewAttachment(input: {
-  readonly event: { preventDefault: () => void };
-  readonly webPreferences: Electron.WebPreferences;
-  readonly params: Record<string, string>;
-  readonly isBrowserPartition: (partition: string) => boolean;
-  readonly allowedPreloadPath: string;
-  readonly platform: NodeJS.Platform;
-}): boolean {
-  const { event, webPreferences, params, platform } = input;
-  if (typeof params.partition !== "string" || !input.isBrowserPartition(params.partition)) {
-    delete webPreferences.preload;
-    event.preventDefault();
-    return false;
-  }
-  if (!isAllowedPreviewWebviewSrc(params.src)) {
-    delete webPreferences.preload;
-    event.preventDefault();
-    return false;
-  }
-  if (
-    !isAllowedPreviewWebviewPreload(webPreferences.preload, input.allowedPreloadPath, platform) ||
-    !isAllowedPreviewWebviewPreload(params.preload, input.allowedPreloadPath, platform)
-  ) {
-    delete webPreferences.preload;
-    event.preventDefault();
-    return false;
-  }
-
-  webPreferences.sandbox = true;
-  webPreferences.nodeIntegration = false;
-  webPreferences.nodeIntegrationInSubFrames = false;
-  webPreferences.contextIsolation = true;
-  // This must be applied to the guest itself. Disabling throttling on the
-  // host BrowserWindow keeps its renderer alive, but a background webview
-  // otherwise still suspends auth hydration and reports a hidden page
-  // until the user focuses the window, owning thread, and preview tab.
-  webPreferences.backgroundThrottling = false;
-  return true;
-}
 
 export class DesktopWindow extends Context.Service<
   DesktopWindow,
@@ -196,218 +98,6 @@ export class DesktopWindow extends Context.Service<
 const { logInfo: logWindowInfo, logWarning: logWindowWarning } =
   makeComponentLogger("desktop-window");
 
-function getIconOption(
-  iconPaths: DesktopAssets.DesktopIconPaths,
-  platform: NodeJS.Platform,
-): { icon: string } | Record<string, never> {
-  if (platform === "darwin") return {}; // macOS uses .icns from app bundle
-  const ext = platform === "win32" ? "ico" : "png";
-  return Option.match(iconPaths[ext], {
-    onNone: () => ({}),
-    onSome: (icon) => ({ icon }),
-  });
-}
-
-function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
-  return shouldUseDarkColors ? "#0a0a0a" : "#ffffff";
-}
-
-type DisplayBounds = Pick<Electron.Rectangle, "x" | "y" | "width" | "height">;
-
-function windowFitsWithinDisplay(
-  windowBounds: DesktopAppSettings.DesktopWindowBounds,
-  displayBounds: DisplayBounds,
-): boolean {
-  return (
-    windowBounds.x >= displayBounds.x &&
-    windowBounds.y >= displayBounds.y &&
-    windowBounds.x + windowBounds.width <= displayBounds.x + displayBounds.width &&
-    windowBounds.y + windowBounds.height <= displayBounds.y + displayBounds.height
-  );
-}
-
-function windowBoundsEqual(
-  left: DesktopAppSettings.DesktopWindowBounds,
-  right: DesktopAppSettings.DesktopWindowBounds,
-): boolean {
-  return (
-    left.x === right.x &&
-    left.y === right.y &&
-    left.width === right.width &&
-    left.height === right.height
-  );
-}
-
-export function resolveInitialMainWindowBounds(
-  persistedBounds: DesktopAppSettings.DesktopWindowBounds | null,
-  displays: readonly DisplayBounds[],
-): DesktopAppSettings.DesktopWindowBounds | typeof DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE {
-  if (
-    persistedBounds !== null &&
-    displays.some((display) => windowFitsWithinDisplay(persistedBounds, display))
-  ) {
-    return persistedBounds;
-  }
-  return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
-}
-
-// A self-contained "Connecting to WSL" splash, shown immediately in wsl-only
-// mode while the WSL backend (which serves the renderer) cold-boots. Inlined as
-// a data URL so it needs no bundled asset and no backend — pure CSS, no JS.
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/gu, (char) =>
-    char === "&"
-      ? "&amp;"
-      : char === "<"
-        ? "&lt;"
-        : char === ">"
-          ? "&gt;"
-          : char === '"'
-            ? "&quot;"
-            : "&#39;",
-  );
-}
-
-export function buildConnectingSplashDataUrl(
-  shouldUseDarkColors: boolean,
-  displayName: string,
-  // Set when the backend has slow work to do before it answers, such as a
-  // database compaction scheduled from Settings, so a long start does not look hung.
-  notice?: { readonly label: string; readonly detail: string },
-): string {
-  const background = getInitialWindowBackgroundColor(shouldUseDarkColors);
-  const label = shouldUseDarkColors ? "#9ca3af" : "#6b7280";
-  const accent = shouldUseDarkColors ? "#f8fafc" : "#1f2937";
-  const track = shouldUseDarkColors ? "rgba(248,250,252,0.18)" : "rgba(31,41,55,0.18)";
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>html,body{margin:0;height:100%}body{background:${background};color:${label};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;-webkit-user-select:none;user-select:none;-webkit-app-region:drag}.logo{width:72px;height:72px;border-radius:18px;-webkit-user-drag:none}.spinner{width:26px;height:26px;border:3px solid ${track};border-top-color:${accent};border-radius:50%;animation:spin .8s linear infinite}.label{font-size:13px}.detail{font-size:12px;opacity:.8;max-width:280px;text-align:center;line-height:1.4;margin-top:-10px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><img class="logo" src="${SPLASH_LOGO_DATA_URL}" alt=""><div class="spinner"></div><div class="label">${notice === undefined ? `Starting ${escapeHtml(displayName)}…` : escapeHtml(notice.label)}</div>${notice === undefined ? "" : `<div class="detail">${escapeHtml(notice.detail)}</div>`}</body></html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-}
-
-const RECOVERY_RESTART_URL = "solla-recovery://restart";
-const RECOVERY_WAIT_URL = "solla-recovery://wait";
-
-export type DesktopRecoveryReason = "unresponsive" | "oom" | "crashed";
-
-export function buildRecoveryOverlayDataUrl(
-  shouldUseDarkColors: boolean,
-  displayName: string,
-  reason: DesktopRecoveryReason,
-): string {
-  const background = shouldUseDarkColors ? "#111113" : "#ffffff";
-  const foreground = shouldUseDarkColors ? "#f4f4f5" : "#18181b";
-  const muted = shouldUseDarkColors ? "#a1a1aa" : "#71717a";
-  const border = shouldUseDarkColors ? "#303036" : "#e4e4e7";
-  const accent = "#f5b82e";
-  const title = reason === "unresponsive" ? "The interface stopped responding" : "Memory overload";
-  const detail =
-    reason === "oom"
-      ? `${displayName}'s interface ran out of memory. Your threads are saved and can resume after a restart.`
-      : reason === "crashed"
-        ? `${displayName}'s interface closed unexpectedly. Your threads are saved and can resume after a restart.`
-        : `${displayName} may be recovering from heavy memory pressure. You can wait, or restart without losing saved thread history.`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><style>html,body{margin:0;height:100%}body{box-sizing:border-box;background:${background};color:${foreground};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;-webkit-user-select:none;user-select:none}.card{width:100%;box-sizing:border-box}.mark{width:42px;height:42px;border-radius:14px;background:color-mix(in srgb,${accent} 18%,transparent);color:${accent};display:grid;place-items:center;font-size:24px;font-weight:700;margin-bottom:18px}.title{font-size:20px;line-height:1.25;font-weight:700}.detail{color:${muted};font-size:13px;line-height:1.5;margin-top:9px}.actions{display:flex;gap:10px;margin-top:24px}.button{box-sizing:border-box;flex:1;text-align:center;text-decoration:none;border:1px solid ${border};border-radius:12px;padding:11px 14px;color:${foreground};font-size:13px;font-weight:650}.primary{background:${accent};border-color:${accent};color:#231900}</style></head><body><main class="card"><div class="mark">!</div><div class="title">${escapeHtml(title)}</div><div class="detail">${escapeHtml(detail)}</div><div class="actions"><a class="button" href="${RECOVERY_WAIT_URL}">Keep waiting</a><a class="button primary" href="${RECOVERY_RESTART_URL}">Restart ${escapeHtml(displayName)}</a></div></main></body></html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-}
-
-export function isSameOriginRendererNavigation(input: {
-  readonly applicationUrl: string;
-  readonly navigationUrl: string;
-}): boolean {
-  try {
-    return new URL(input.applicationUrl).origin === new URL(input.navigationUrl).origin;
-  } catch {
-    return false;
-  }
-}
-
-const AUTO_RESUME_ARGUMENT = "--auto-resume";
-const AUTO_RESUME_QUERY_PARAMETER = "solla_auto_resume";
-
-export function withStartupAutoResumeRequest(
-  applicationUrl: string,
-  argv: readonly string[] = process.argv,
-): string {
-  if (!argv.includes(AUTO_RESUME_ARGUMENT)) {
-    return applicationUrl;
-  }
-
-  const url = new URL(applicationUrl);
-  url.searchParams.set(AUTO_RESUME_QUERY_PARAMETER, "1");
-  return url.toString();
-}
-
-export function isRetryableDevelopmentRendererLoadFailure(input: {
-  readonly applicationUrl: string;
-  readonly errorCode: number;
-  readonly isMainFrame: boolean;
-  readonly validatedUrl: string;
-}): boolean {
-  return (
-    input.isMainFrame &&
-    DEVELOPMENT_RETRYABLE_LOAD_ERROR_CODES.has(input.errorCode) &&
-    isSameOriginRendererNavigation({
-      applicationUrl: input.applicationUrl,
-      navigationUrl: input.validatedUrl,
-    })
-  );
-}
-
-function getWindowTitleBarOptions(
-  shouldUseDarkColors: boolean,
-  platform: NodeJS.Platform,
-): WindowTitleBarOptions {
-  if (platform === "darwin") {
-    return {
-      titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 16, y: 18 },
-    };
-  }
-
-  return {
-    titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: TITLEBAR_COLOR,
-      height: TITLEBAR_HEIGHT,
-      symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
-    },
-  };
-}
-
-function syncWindowAppearance(
-  window: Electron.BrowserWindow,
-  shouldUseDarkColors: boolean,
-  platform: NodeJS.Platform,
-): Effect.Effect<void> {
-  return Effect.sync(() => {
-    if (window.isDestroyed()) {
-      return;
-    }
-
-    window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
-    const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
-    if (typeof titleBarOverlay === "object") {
-      window.setTitleBarOverlay(titleBarOverlay);
-    }
-  });
-}
-
-type RevealSubscription = (listener: () => void) => void;
-
-function bindFirstRevealTrigger(
-  subscribers: readonly RevealSubscription[],
-  reveal: () => void,
-): void {
-  let revealed = false;
-  const fire = () => {
-    if (revealed) return;
-    revealed = true;
-    reveal();
-  };
-  for (const subscribe of subscribers) {
-    subscribe(fire);
-  }
-}
-
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const assets = yield* DesktopAssets.DesktopAssets;
@@ -432,144 +122,23 @@ export const make = Effect.gen(function* () {
   const runPromise = Effect.runPromiseWith(context);
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
 
-  let recoveryRestartRequested = false;
-  const requestRecoveryRestart = () => {
-    if (recoveryRestartRequested) return;
-    recoveryRestartRequested = true;
-    recordWindowsDesktopShutdown(environment, {
-      event: "quit-requested",
-      source: "renderer-recovery",
-    });
-    if (environment.isDevelopment) {
-      Electron.app.exit(75);
-      return;
-    }
-    Electron.app.relaunch({
-      execPath: process.execPath,
-      args: [...withDesktopRelaunchArguments(process.argv.slice(1))],
-    });
-    // The registered before-quit handler performs a bounded backend drain.
-    Electron.app.quit();
-  };
-  let nativeRecoveryDialogOpen = false;
-  const showNativeRecoveryDialog = (
-    parent: Electron.BrowserWindow,
-    reason: DesktopRecoveryReason,
-  ) => {
-    if (nativeRecoveryDialogOpen) return;
-    nativeRecoveryDialogOpen = true;
-    const message =
-      reason === "unresponsive"
-        ? "Solla Code's interface stopped responding."
-        : "Solla Code's interface closed while under memory pressure.";
-    void Electron.dialog
-      .showMessageBox(parent, {
-        type: "warning",
-        title: "Solla Code recovery",
-        message,
-        detail: "Saved thread history is preserved. Restarting will resume active work.",
-        buttons: ["Restart Solla Code", "Keep waiting"],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      })
-      .then((result) => {
-        if (result.response === 0) requestRecoveryRestart();
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        nativeRecoveryDialogOpen = false;
-      });
-  };
-
-  const showRecoveryOverlay = Effect.fn("desktop.window.showRecoveryOverlay")(function* (
-    parent: Electron.BrowserWindow,
-    reason: DesktopRecoveryReason,
-  ) {
-    const existing = yield* Ref.get(recoveryWindowRef);
-    if (Option.isSome(existing) && !existing.value.isDestroyed()) {
-      existing.value.show();
-      existing.value.focus();
-      return;
-    }
-
-    const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
-    const recovery = yield* electronWindow.create({
-      parent,
-      modal: true,
-      width: 460,
-      height: 300,
-      minWidth: 360,
-      minHeight: 260,
-      show: false,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      autoHideMenuBar: true,
-      backgroundColor: shouldUseDarkColors ? "#111113" : "#ffffff",
-      title: `${environment.displayName} recovery`,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    });
-    yield* electronWindow.markAuxiliary(recovery);
-    yield* Ref.set(recoveryWindowRef, Option.some(recovery));
-    recovery.on("closed", () => {
-      void runPromise(Ref.set(recoveryWindowRef, Option.none()));
-    });
-    recovery.once("ready-to-show", () => {
-      if (!recovery.isDestroyed()) recovery.show();
-    });
-    recovery.webContents.on("will-navigate", (event, navigationUrl) => {
-      if (navigationUrl !== RECOVERY_RESTART_URL && navigationUrl !== RECOVERY_WAIT_URL) return;
-      event.preventDefault();
-      if (navigationUrl === RECOVERY_RESTART_URL) {
-        requestRecoveryRestart();
-        return;
-      }
-      if (!recovery.isDestroyed()) recovery.close();
-    });
-    yield* Effect.tryPromise({
-      try: () =>
-        recovery.loadURL(
-          buildRecoveryOverlayDataUrl(shouldUseDarkColors, environment.displayName, reason),
-        ),
-      catch: (cause) =>
-        new ElectronWindow.ElectronWindowOperationError({
-          operation: "reveal-window",
-          platform: environment.platform,
-          windowId: recovery.id,
-          channel: null,
-          cause,
-        }),
-    });
+  const {
+    showNativeRecoveryDialog,
+    showRecoveryOverlay,
+    closeRecoveryOverlay,
+    dismissConnectingSplash,
+    withoutSplash,
+    showConnectingSplash,
+  } = makeDesktopWindowOverlays({
+    environment,
+    electronTheme,
+    electronWindow,
+    splashWindowRef,
+    recoveryWindowRef,
+    runPromise,
+    logWindowInfo,
+    logWindowWarning,
   });
-
-  const dismissConnectingSplash = Effect.gen(function* () {
-    const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
-    if (Option.isSome(splash) && !splash.value.isDestroyed()) {
-      splash.value.close();
-    }
-  });
-
-  // currentMainOrFirst / focusedMainOrFirst fall back to "any first window",
-  // which during WSL-only boot is the connecting splash. The splash is never
-  // registered via setMain, so it must be treated as "no real main window" --
-  // otherwise ensureMain/activate/dispatchMenuAction latch onto it and never
-  // open (or retry) the real main. That is the failure the pool's swallowed
-  // post-readiness window-open error would otherwise strand the user in:
-  // splash up, backend ready, no main, and activation only re-reveals splash.
-  const withoutSplash = (window: Option.Option<Electron.BrowserWindow>) =>
-    Ref.get(splashWindowRef).pipe(
-      Effect.map((splash) =>
-        Option.isSome(splash) && Option.isSome(window) && window.value === splash.value
-          ? Option.none<Electron.BrowserWindow>()
-          : window,
-      ),
-    );
 
   const currentMainWindow = electronWindow.currentMainOrFirst.pipe(Effect.flatMap(withoutSplash));
   const focusedMainWindow = electronWindow.focusedMainOrFirst.pipe(Effect.flatMap(withoutSplash));
@@ -642,284 +211,35 @@ export const make = Effect.gen(function* () {
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
     }
-    let boundsPersistFiber: Fiber.Fiber<void, never> | undefined;
-    let pendingBoundsPersistFiber: Fiber.Fiber<void, never> | undefined;
-    let boundsPersistenceEnabled = persistedBounds === null || restoredPersistedBounds;
-    const readPersistableBounds = (): DesktopAppSettings.DesktopWindowBounds | null => {
-      if (window.isDestroyed()) {
-        return null;
-      }
-      const bounds =
-        window.isFullScreen() || window.isMaximized() || window.isMinimized()
-          ? window.getNormalBounds()
-          : window.getBounds();
-      return DesktopAppSettings.normalizeMainWindowBounds({
-        x: Math.round(bounds.x),
-        y: Math.round(bounds.y),
-        width: Math.round(bounds.width),
-        height: Math.round(bounds.height),
-      });
-    };
-    const fallbackWindowBounds = boundsPersistenceEnabled ? null : readPersistableBounds();
-    const fallbackWindowMaximized = persistedSettings.mainWindowMaximized;
-    const persistCurrentBounds = (): Fiber.Fiber<void, never> | undefined => {
-      if (!boundsPersistenceEnabled) {
-        return pendingBoundsPersistFiber;
-      }
-      const bounds = readPersistableBounds();
-      if (bounds === null) {
-        return pendingBoundsPersistFiber;
-      }
-      pendingBoundsPersistFiber = runFork(
-        desktopSettings.setMainWindowBounds(bounds, window.isMaximized()).pipe(
-          Effect.asVoid,
-          Effect.catch((error) =>
-            logWindowWarning("failed to persist main window bounds", {
-              message: error.message,
-            }),
-          ),
-        ),
-      );
-      return pendingBoundsPersistFiber;
-    };
-    const scheduleBoundsPersist = () => {
-      if (!boundsPersistenceEnabled) {
-        const currentBounds = readPersistableBounds();
-        if (
-          currentBounds === null ||
-          (fallbackWindowBounds !== null &&
-            windowBoundsEqual(currentBounds, fallbackWindowBounds) &&
-            window.isMaximized() === fallbackWindowMaximized)
-        ) {
-          return;
-        }
-      }
-      boundsPersistenceEnabled = true;
-      if (boundsPersistFiber !== undefined) {
-        const fiber = boundsPersistFiber;
-        boundsPersistFiber = undefined;
-        runFork(Fiber.interrupt(fiber));
-      }
-      boundsPersistFiber = runFork(
-        Effect.sleep(MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              boundsPersistFiber = undefined;
-              void persistCurrentBounds();
-            }),
-          ),
-        ),
-      );
-    };
-    const clearBoundsPersist = () => {
-      if (boundsPersistFiber === undefined) {
-        return;
-      }
-      const fiber = boundsPersistFiber;
-      boundsPersistFiber = undefined;
-      runFork(Fiber.interrupt(fiber));
-    };
-    const flushBoundsPersist = Effect.sync(() => {
-      clearBoundsPersist();
-      return persistCurrentBounds();
-    }).pipe(
-      Effect.flatMap((fiber) =>
-        fiber === undefined ? Effect.void : Fiber.join(fiber).pipe(Effect.asVoid),
-      ),
-    );
-    flushMainWindowBounds = flushBoundsPersist;
 
     yield* previewManager.setMainWindow(window);
-    const allowedPreviewPreloadPath = NodePath.resolve(
-      NodePath.dirname(environment.preloadPath),
-      "preview-pick-preload.cjs",
-    );
-    window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-      guardPreviewWebviewAttachment({
-        event,
-        webPreferences,
-        params,
-        isBrowserPartition: (partition) => previewManager.isBrowserPartition(partition),
-        allowedPreloadPath: allowedPreviewPreloadPath,
-        platform: environment.platform,
-      });
-    });
 
-    window.webContents.on("context-menu", (event, params) => {
-      event.preventDefault();
-
-      const menuTemplate: Electron.MenuItemConstructorOptions[] = [];
-
-      if (params.misspelledWord) {
-        for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
-          menuTemplate.push({
-            label: suggestion,
-            click: () => window.webContents.replaceMisspelling(suggestion),
-          });
-        }
-        if (params.dictionarySuggestions.length === 0) {
-          menuTemplate.push({ label: "No suggestions", enabled: false });
-        }
-        menuTemplate.push({ type: "separator" });
-      }
-
-      if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
-        menuTemplate.push(
-          {
-            label: "Copy Link",
-            click: () => {
-              void runPromise(electronShell.copyText(params.linkURL));
-            },
-          },
-          { type: "separator" },
-        );
-      }
-
-      if (params.mediaType === "image") {
-        menuTemplate.push({
-          label: "Copy Image",
-          click: () => window.webContents.copyImageAt(params.x, params.y),
-        });
-        menuTemplate.push({ type: "separator" });
-      }
-
-      // Quoting only makes sense for a transcript selection, so it is offered
-      // whenever text is selected outside an editable field — inside the
-      // composer the selection is already the user's own draft.
-      if (params.selectionText.trim().length > 0 && !params.isEditable) {
-        menuTemplate.push(
-          {
-            label: "Quote",
-            click: () => {
-              if (window.isDestroyed()) return;
-              window.webContents.send(MENU_ACTION_CHANNEL, "quote-selection");
-            },
-          },
-          { type: "separator" },
-        );
-      }
-
-      menuTemplate.push(
-        { role: "cut", enabled: params.editFlags.canCut },
-        { role: "copy", enabled: params.editFlags.canCopy },
-        { role: "paste", enabled: params.editFlags.canPaste },
-        { role: "selectAll", enabled: params.editFlags.canSelectAll },
-      );
-
-      void runPromise(electronMenu.popupTemplate({ window, template: menuTemplate }));
-    });
-
-    window.webContents.setWindowOpenHandler(({ url }) => {
-      if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
-      }
-      return { action: "deny" };
-    });
-
-    // Electron defaults to granting every permission a renderer asks for. Now
-    // that the app can hold the microphone open for a whole orchestrator
-    // conversation, be explicit: allow what the app actually uses, and deny
-    // everything else rather than inheriting a blanket yes.
-    //
-    // `clipboard-sanitized-write` is the permission behind
-    // `navigator.clipboard.writeText()` — not `clipboard-write`, which is not a
-    // valid Electron permission name. Denying it broke every copy button in the
-    // app with "Write permission denied". Async clipboard writes consult the
-    // permission *check* handler as well as the request handler, so both have to
-    // allow it; see the same pairing in `preview/BrowserSession.ts`.
-    const allowedRendererPermissions: ReadonlySet<string> = new Set([
-      "clipboard-read",
-      "clipboard-sanitized-write",
-      // Element fullscreen is a permission in Electron; denying it turns the
-      // remote-control viewer's fullscreen button into a silent no-op.
-      "fullscreen",
-      // Pointer lock backs the remote-control mouse-look mirror (a game on
-      // the host capturing the cursor); denied, the request quietly fails and
-      // relative motion never engages.
-      "pointerLock",
-    ]);
-    // Agent alerts and incoming agent calls are renderer notifications. Only
-    // the app's own pages may raise them, never another page in this session.
-    // Scheme and host, not `URL.origin`: the app's custom scheme has an opaque
-    // origin, which would make every custom-scheme URL look the same.
-    const isApplicationPage = (candidate: string | undefined): boolean => {
-      if (!candidate) return false;
-      try {
-        const application = new URL(applicationUrl);
-        const page = new URL(candidate);
-        return page.protocol === application.protocol && page.host === application.host;
-      } catch {
-        return false;
-      }
-    };
-    const isAudioOnlyMediaRequest = (details: unknown): boolean => {
-      const requested = (details as { mediaTypes?: ReadonlyArray<string> }).mediaTypes ?? [];
-      // The app never captures video, so a video request is a signal something
-      // unexpected is happening.
-      return requested.every((type) => type === "audio");
-    };
-    window.webContents.session.setPermissionRequestHandler(
-      (webContents, permission, callback, details) => {
-        const candidateUrl = details.requestingUrl || webContents?.getURL?.();
-        if (!isApplicationPage(candidateUrl)) {
-          callback(false);
-          return;
-        }
-        if (permission === "media") {
-          callback(isAudioOnlyMediaRequest(details));
-          return;
-        }
-        if (permission === "notifications") {
-          callback(isApplicationPage(details.requestingUrl));
-          return;
-        }
-        callback(allowedRendererPermissions.has(permission));
-      },
-    );
-    window.webContents.session.setPermissionCheckHandler(
-      (webContents, permission, requestingOrigin, details) => {
-        const candidateOrigin = requestingOrigin || webContents?.getURL?.();
-        if (!isApplicationPage(candidateOrigin)) return false;
-        if (permission === "notifications") return isApplicationPage(requestingOrigin);
-        if (permission === "media") {
-          // Only an explicit video check is refused. Chromium also runs this
-          // check with `mediaType: "unknown"` — device enumeration, label
-          // exposure — and answering no there tells the app the microphone is
-          // unavailable. The request handler above is the real gate for capture,
-          // so this stays deliberately permissive rather than risking a mute.
-          const mediaType = (details as { mediaType?: string } | undefined)?.mediaType;
-          return mediaType !== "video";
-        }
-        return allowedRendererPermissions.has(permission);
-      },
-    );
-    window.webContents.on("will-navigate", (event, url) => {
-      if (
-        isSameOriginRendererNavigation({
-          applicationUrl,
-          navigationUrl: url,
-        })
-      ) {
-        return;
-      }
-
-      event.preventDefault();
-      if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-        void runPromise(electronShell.openExternal(url));
-      }
+    attachMainWindowWebContentsPolicies({
+      window,
+      applicationUrl,
+      preloadPath: environment.preloadPath,
+      platform: environment.platform,
+      previewManager,
+      electronMenu,
+      electronShell,
+      runPromise,
     });
 
     window.on("page-title-updated", (event) => {
       event.preventDefault();
       window.setTitle(environment.displayName);
     });
-    window.on("resize", scheduleBoundsPersist);
-    window.on("move", scheduleBoundsPersist);
-    window.on("maximize", scheduleBoundsPersist);
-    window.on("unmaximize", scheduleBoundsPersist);
-    window.on("close", () => {
-      runFork(flushBoundsPersist);
+
+    const { clearBoundsPersist, flushBoundsPersist } = attachMainWindowBoundsPersistence({
+      window,
+      persistedBounds,
+      restoredPersistedBounds,
+      persistedMaximized: persistedSettings.mainWindowMaximized,
+      desktopSettings,
+      runFork,
+      logWindowWarning,
     });
+    flushMainWindowBounds = flushBoundsPersist;
 
     if (environment.platform === "darwin") {
       window.on("enter-full-screen", () => {
@@ -1082,16 +402,7 @@ export const make = Effect.gen(function* () {
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       void runPromise(electronWindow.clearMain(Option.some(window)));
-      void runPromise(
-        Ref.getAndSet(recoveryWindowRef, Option.none()).pipe(
-          Effect.tap((recovery) =>
-            Option.isSome(recovery) && !recovery.value.isDestroyed()
-              ? Effect.sync(() => recovery.value.close())
-              : Effect.void,
-          ),
-          Effect.asVoid,
-        ),
-      );
+      void runPromise(closeRecoveryOverlay);
     });
 
     return window;
@@ -1125,71 +436,6 @@ export const make = Effect.gen(function* () {
     if (Option.isSome(existingWindow)) return;
     yield* createMain;
   }).pipe(Effect.withSpan("desktop.window.createMainIfBackendReady"));
-
-  const showConnectingSplash = Effect.gen(function* () {
-    // Only when nothing is shown yet: no real window, no existing splash.
-    const existingSplash = yield* Ref.get(splashWindowRef);
-    if (Option.isSome(existingSplash)) return;
-    const existingWindow = yield* electronWindow.currentMainOrFirst;
-    if (Option.isSome(existingWindow)) return;
-
-    const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
-    const splash = yield* electronWindow.create({
-      width: 360,
-      height: 300,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      frame: false,
-      center: true,
-      show: false,
-      skipTaskbar: false,
-      backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-      title: environment.displayName,
-      webPreferences: {
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
-    });
-    // The splash is a transient surface, not the app. Without this tag its
-    // dismissal is an ordinary window close, and on Windows a window close
-    // quits the app - so revealing the real main window would immediately kill
-    // the process that just finished starting.
-    yield* electronWindow.markAuxiliary(splash);
-    yield* Ref.set(splashWindowRef, Option.some(splash));
-    splash.once("closed", () => {
-      void runPromise(Ref.set(splashWindowRef, Option.none()));
-    });
-    splash.once("ready-to-show", () => {
-      if (!splash.isDestroyed()) {
-        splash.show();
-      }
-    });
-    const compacting =
-      resolveDatabaseCompactionLaunch({ stateDir: environment.stateDir, argv: process.argv }) ===
-      "compact";
-    void splash.loadURL(
-      buildConnectingSplashDataUrl(
-        shouldUseDarkColors,
-        environment.displayName,
-        compacting
-          ? {
-              label: "Compacting the database…",
-              detail: `${environment.displayName} opens when it finishes. This can take a few minutes.`,
-            }
-          : undefined,
-      ),
-    );
-    yield* logWindowInfo("connecting splash shown");
-  }).pipe(
-    // The splash is best-effort UX — never let it fail startup.
-    Effect.catch((error) =>
-      logWindowWarning("failed to show connecting splash", { message: error.message }),
-    ),
-    Effect.withSpan("desktop.window.showConnectingSplash"),
-  );
 
   return DesktopWindow.of({
     createMain,
