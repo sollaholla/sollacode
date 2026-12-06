@@ -517,7 +517,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
         props.showMobilePendingAnswerActions && "hidden sm:flex",
       )}
     >
-      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:-mx-1 max-md:-my-2 max-md:min-h-11 max-md:gap-1.5 max-md:px-1 max-md:py-2 pointer-coarse:-mx-1 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-1.5 pointer-coarse:px-1 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-2 max-md:min-h-11 max-md:gap-1.5 max-md:px-0 max-md:py-2 pointer-coarse:mx-0 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-1.5 pointer-coarse:px-0 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {!props.canOpenProviderModelPicker ? (
           <Button
             type="button"
@@ -534,18 +534,27 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
               props.composerFooterLayoutMode === "full"
                 ? "px-2 sm:px-3"
-                : "max-sm:h-11 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
+                : "max-sm:h-11 max-sm:gap-1 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
             )}
           >
             <CircleAlertIcon className="size-3.5 shrink-0 sm:size-4" />
-            <span className="max-sm:max-w-[7.5rem] truncate text-xs">
-              {props.composerFooterLayoutMode === "full"
-                ? props.activeThreadProviderDisplayName
-                  ? `${props.activeThreadProviderDisplayName} unavailable`
-                  : "Configure providers"
-                : props.activeThreadProviderDisplayName
-                  ? `${props.activeThreadProviderDisplayName} · Off`
-                  : "Providers"}
+            <span className="truncate text-xs max-sm:text-[11px]">
+              {props.composerFooterLayoutMode === "full" ? (
+                props.activeThreadProviderDisplayName ? (
+                  `${props.activeThreadProviderDisplayName} unavailable`
+                ) : (
+                  "Configure providers"
+                )
+              ) : (
+                <>
+                  <span className="sm:hidden">Setup</span>
+                  <span className="hidden sm:inline">
+                    {props.activeThreadProviderDisplayName
+                      ? `${props.activeThreadProviderDisplayName} · Off`
+                      : "Providers"}
+                  </span>
+                </>
+              )}
             </span>
           </Button>
         ) : (
