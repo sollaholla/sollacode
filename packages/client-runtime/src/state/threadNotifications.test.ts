@@ -5,14 +5,20 @@ import {
   ProviderInstanceId,
   ThreadId,
   TurnId,
+  type VmAgentAttentionStreamItem,
   VmAgentId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
+import { PrimaryConnectionTarget } from "../connection/model.ts";
+import type { EnvironmentCatalogState } from "./connections.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import {
   combineInboxAttention,
   countUnloadedInboxItems,
+  createInboxNotificationAtoms,
   getThreadNotifications,
   isThreadNotificationHighlightActive,
   loadOlderInboxItems,
@@ -319,5 +325,106 @@ describe("thread notifications", () => {
         pendingInputRequestId: null,
       }),
     ).toBe(true);
+  });
+
+  it("derives inbox attention and notifications across catalog environments via createInboxNotificationAtoms", () => {
+    const secondHost = EnvironmentId.make("other-studio");
+    const agent = VmAgentId.make("agent");
+    const alertItem = {
+      id: "alert-1",
+      kind: "agent-alert" as const,
+      vmAgentId: agent,
+      threadId: base.id,
+      title: "Build done",
+      preview: "Ready to review.",
+      occurredAt: time,
+    };
+
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          environmentId,
+          {
+            target: new PrimaryConnectionTarget({
+              environmentId,
+              label: "Studio Mac",
+              httpBaseUrl: "https://example.test",
+              wsBaseUrl: "wss://example.test",
+            }),
+            profile: Option.none(),
+          },
+        ],
+        [
+          secondHost,
+          {
+            target: new PrimaryConnectionTarget({
+              environmentId: secondHost,
+              label: "Acme Host",
+              httpBaseUrl: "https://acme.example.test",
+              wsBaseUrl: "wss://acme.example.test",
+            }),
+            profile: Option.none(),
+          },
+        ],
+      ]),
+    });
+
+    const primaryAttentionAtom = Atom.make<
+      AsyncResult.AsyncResult<VmAgentAttentionStreamItem, never>
+    >(
+      AsyncResult.success<VmAgentAttentionStreamItem>({
+        type: "snapshot",
+        agents: [],
+        items: [alertItem],
+        inboxTotal: 3,
+      }),
+    );
+    const secondaryAttentionAtom = Atom.make<
+      AsyncResult.AsyncResult<VmAgentAttentionStreamItem, never>
+    >(
+      AsyncResult.success<VmAgentAttentionStreamItem>({
+        type: "resync-required",
+        reason: "slow-consumer",
+      }),
+    );
+
+    const { inboxAttentionAtom, inboxNotificationsAtom } = createInboxNotificationAtoms({
+      labelPrefix: "mobileInbox",
+      catalogValueAtom: catalogAtom,
+      threadShellsAtom: Atom.make<ReadonlyArray<EnvironmentThreadShell>>([base]),
+      attentionAtom: (id) => (id === environmentId ? primaryAttentionAtom : secondaryAttentionAtom),
+    });
+
+    expect(inboxAttentionAtom.label?.[0]).toBe("mobileInbox-attention");
+    expect(inboxNotificationsAtom.label?.[0]).toBe("mobileInbox-notifications");
+
+    const registry = AtomRegistry.make();
+    try {
+      const attention = registry.get(inboxAttentionAtom);
+      expect(attention.get(environmentId)).toEqual({
+        items: [alertItem],
+        total: 3,
+      });
+      expect(attention.has(secondHost)).toBe(false);
+
+      const notifications = registry.get(inboxNotificationsAtom);
+      expect(notifications.map((entry) => [entry.kind, entry.title, entry.chatTitle])).toEqual([
+        ["agent-alert", "Build done", "Review"],
+      ]);
+
+      // Falls back to items.length when inboxTotal is omitted.
+      registry.set(
+        primaryAttentionAtom,
+        AsyncResult.success<VmAgentAttentionStreamItem>({
+          type: "snapshot",
+          agents: [],
+          items: [alertItem],
+        }),
+      );
+      expect(registry.get(inboxAttentionAtom).get(environmentId)?.total).toBe(1);
+    } finally {
+      registry.dispose();
+    }
   });
 });

@@ -4,11 +4,15 @@ import {
   type EnvironmentId,
   type ThreadId,
   type VmAgentAttentionItem,
+  type VmAgentAttentionStreamItem,
   type VmAgentInboxCursor,
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
+import type { EnvironmentCatalogState } from "./connections.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadUsageLocked } from "./threadActivity.ts";
 
@@ -296,4 +300,62 @@ export async function loadOlderInboxItems(
     }
   }
   return { pages: byEnvironment, failed };
+}
+
+/**
+ * Derives live per-environment agent attention snapshots across every
+ * registered environment in the catalog.
+ */
+export function createInboxAttentionAtom<E>(input: {
+  readonly labelPrefix?: string;
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly attentionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<VmAgentAttentionStreamItem, E>>;
+}) {
+  const labelPrefix = input.labelPrefix ?? "inbox";
+  return Atom.make((get) => {
+    const attention = new Map<EnvironmentId, InboxAttention>();
+    for (const environmentId of get(input.catalogValueAtom).entries.keys()) {
+      const result = get(input.attentionAtom(environmentId));
+      const snapshot = Option.getOrNull(AsyncResult.value(result));
+      if (snapshot?.type === "snapshot" && snapshot.items) {
+        attention.set(environmentId, {
+          items: snapshot.items,
+          total: snapshot.inboxTotal ?? snapshot.items.length,
+        });
+      }
+    }
+    return attention;
+  }).pipe(Atom.withLabel(`${labelPrefix}-attention`));
+}
+
+/**
+ * Shared client inbox attention and derived thread notification atoms.
+ */
+export function createInboxNotificationAtoms<E>(input: {
+  readonly labelPrefix?: string;
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly threadShellsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly attentionAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<VmAgentAttentionStreamItem, E>>;
+}) {
+  const labelPrefix = input.labelPrefix ?? "inbox";
+  const inboxAttentionAtom = createInboxAttentionAtom({
+    labelPrefix,
+    catalogValueAtom: input.catalogValueAtom,
+    attentionAtom: input.attentionAtom,
+  });
+  const inboxNotificationsAtom = Atom.make((get) => {
+    const live = get(inboxAttentionAtom);
+    return getThreadNotifications(
+      get(input.threadShellsAtom),
+      new Map([...live].map(([environmentId, attention]) => [environmentId, attention.items])),
+    );
+  }).pipe(Atom.withLabel(`${labelPrefix}-notifications`));
+  return {
+    inboxAttentionAtom,
+    inboxNotificationsAtom,
+  };
 }

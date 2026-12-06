@@ -1,3 +1,10 @@
+/**
+ * Maximum grace window for an unadopted queued turn start before both server
+ * decider and client-runtime settled checks treat it as stale rather than
+ * active work.
+ */
+export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
+
 type LatestTurnTiming = {
   readonly turnId: string | null;
   readonly startedAt: string | null;

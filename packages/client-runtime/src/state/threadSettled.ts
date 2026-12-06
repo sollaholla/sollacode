@@ -1,3 +1,4 @@
+import { QUEUED_TURN_START_GRACE_MS } from "@t3tools/shared/orchestrationTiming";
 import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { type OrchestrationThreadShell } from "@t3tools/contracts";
@@ -35,7 +36,7 @@ export function threadLastActivityAt(shell: OrchestrationThreadShell): string | 
  * messages with no latestTurn at all), not pending work. Without this bound
  * such threads would be permanently unsettleable.
  */
-export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
+export { QUEUED_TURN_START_GRACE_MS };
 
 /**
  * A user message no turn has picked up yet: the turn.start command was
