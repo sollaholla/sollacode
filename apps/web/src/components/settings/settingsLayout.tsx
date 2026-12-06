@@ -31,13 +31,15 @@ export function SettingsSection({
 }) {
   return (
     <section {...sectionProps} className={cn("space-y-2.5", className)}>
-      <div className="flex min-h-7 items-center justify-between gap-4 px-1">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-foreground [&>svg]:size-4 [&>svg]:text-gold-600 dark:[&>svg]:text-gold-400">
+      <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-1">
+        <h2 className="flex shrink-0 items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-foreground [&>svg]:size-4 [&>svg]:text-gold-600 dark:[&>svg]:text-gold-400">
           {icon}
           {title}
         </h2>
         {headerAction ? (
-          <div className="flex min-h-7 items-center justify-end">{headerAction}</div>
+          <div className="flex min-h-7 flex-wrap items-center justify-end gap-y-1">
+            {headerAction}
+          </div>
         ) : null}
       </div>
       <div className="settings-section-body relative overflow-visible text-foreground">

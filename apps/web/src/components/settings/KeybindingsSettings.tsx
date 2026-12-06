@@ -136,7 +136,7 @@ function ExpandableHeaderSearch({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
                 onClick={() => onOpenChange(true)}
                 aria-label="Search keybindings"
               >
@@ -840,9 +840,9 @@ function KeybindingTableRow({
   };
 
   return (
-    <div className="grid grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] items-center px-4 py-1.5 text-sm even:bg-muted/15 hover:bg-accent/40">
-      <div className="min-w-0 pr-4">
-        <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex flex-col gap-2 px-3 py-2.5 text-sm even:bg-muted/15 hover:bg-accent/40 md:grid md:grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] md:items-center md:gap-0 md:px-4 md:py-1.5">
+      <div className="min-w-0 md:pr-4">
+        <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -858,13 +858,13 @@ function KeybindingTableRow({
           </Tooltip>
         </div>
       </div>
-      <div className="flex min-w-0 items-center gap-2 pr-4">
+      <div className="flex min-w-0 items-center gap-2 md:pr-4">
         {showPill ? (
           <button
             type="button"
             onClick={() => setDraft({ isRecording: true })}
             aria-label={`Edit shortcut for ${commandLabel(row.command)}`}
-            className="group inline-flex h-7 items-center gap-1.5 rounded-md border border-transparent px-1.5 outline-none transition-colors hover:border-border/70 hover:bg-background focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24"
+            className="group relative inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-1.5 outline-none transition-colors hover:border-border/70 hover:bg-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:h-7"
           >
             <KeybindingPill value={row.key} />
             <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground/0 transition-opacity group-hover:text-muted-foreground group-focus-visible:text-muted-foreground">
@@ -899,11 +899,14 @@ function KeybindingTableRow({
           </Button>
         ) : null}
       </div>
-      <div className="pr-4">
+      <div className="flex items-center gap-2 md:block md:pr-4">
+        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+          When
+        </span>
         <Popover>
           <PopoverTrigger
             className={cn(
-              "inline-flex h-7 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24",
+              "relative inline-flex h-8 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabel(row.command)}`}
@@ -1020,8 +1023,8 @@ function NewKeybindingTableRow({
   };
 
   return (
-    <div className="grid grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] items-center px-4 py-1.5 text-sm even:bg-muted/15 hover:bg-accent/40">
-      <div className="min-w-0 pr-4">
+    <div className="flex flex-col gap-2 px-3 py-2.5 text-sm even:bg-muted/15 hover:bg-accent/40 md:grid md:grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] md:items-center md:gap-0 md:px-4 md:py-1.5">
+      <div className="min-w-0 md:pr-4">
         <Select
           value={commandDraft}
           onValueChange={(value) => setCommandDraft(value as KeybindingCommand)}
@@ -1045,7 +1048,7 @@ function NewKeybindingTableRow({
           </SelectContent>
         </Select>
       </div>
-      <div className="flex min-w-0 items-center gap-2 pr-4">
+      <div className="flex min-w-0 items-center gap-2 md:pr-4">
         <Input
           data-keybinding-capture=""
           aria-label={`Keybinding for ${commandLabelText}`}
@@ -1069,11 +1072,14 @@ function NewKeybindingTableRow({
           {isSaving ? "Saving" : "Save"}
         </Button>
       </div>
-      <div className="pr-4">
+      <div className="flex items-center gap-2 md:block md:pr-4">
+        <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground md:hidden">
+          When
+        </span>
         <Popover>
           <PopoverTrigger
             className={cn(
-              "inline-flex h-7 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24",
+              "relative inline-flex h-8 w-full min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-input bg-background px-2.5 text-left font-mono text-[12px] text-foreground shadow-xs/5 outline-none transition-colors hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:h-7",
               !whenDraftExpression && "text-muted-foreground",
             )}
             aria-label={`Edit when clause for ${commandLabelText}`}
@@ -1268,7 +1274,7 @@ export function KeybindingsSettingsPanel() {
         id="setting-keybindings"
         title="Keybindings"
         headerAction={
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2 md:gap-1.5">
             <ExpandableHeaderSearch
               query={query}
               onChange={setQuery}
@@ -1284,7 +1290,7 @@ export function KeybindingsSettingsPanel() {
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                    className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
                     onClick={() => setIsAddingBinding(true)}
                     aria-label="Add keybinding"
                   >
@@ -1301,7 +1307,7 @@ export function KeybindingsSettingsPanel() {
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                    className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
                     disabled={!keybindingsConfigPath}
                     onClick={openKeybindingsFile}
                     aria-label="Open keybindings.json"
@@ -1331,13 +1337,13 @@ export function KeybindingsSettingsPanel() {
           hideScrollbars
           className="w-full max-w-full rounded-none"
         >
-          <div className="grid min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
+          <div className="hidden min-w-[680px] grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] border-b border-border/70 bg-muted/25 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground md:grid">
             <div>Command</div>
             <div>Keybinding</div>
             <div>When</div>
             <div>Status</div>
           </div>
-          <div className="min-w-[680px] divide-y divide-border/60">
+          <div className="divide-y divide-border/60 md:min-w-[680px]">
             {isAddingBinding ? (
               <NewKeybindingTableRow
                 commandOptions={commandOptions}

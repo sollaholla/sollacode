@@ -6,7 +6,6 @@ import {
   useState,
   type CSSProperties,
   type ComponentPropsWithoutRef,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { useLocation, useParams } from "@tanstack/react-router";
@@ -226,34 +225,26 @@ function ToastDescriptionAndExpandable({
   const collapseLabel = labels.collapse ?? "Hide details";
 
   const toggle = () => setOpen((v) => !v);
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      toggle();
-    }
-  };
 
   return (
     <>
       <Tooltip>
         <TooltipTrigger
           render={
-            <div
+            <button
+              type="button"
               aria-label={open ? collapseLabel : expandLabel}
               aria-expanded={open}
               className={cn(
-                "group flex min-w-0 w-full cursor-pointer select-none items-start gap-1.5 rounded-sm text-left outline-none ring-offset-background",
+                "group flex min-w-0 w-full cursor-pointer select-none items-start gap-1.5 rounded-sm bg-transparent p-0 text-left outline-none ring-offset-background",
                 "transition-colors hover:bg-muted/40",
                 "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               )}
               onClick={toggle}
-              onKeyDown={onKeyDown}
-              role="button"
-              tabIndex={0}
             />
           }
         >
-          <div className="min-w-0 flex-1">
+          <span className="block min-w-0 flex-1">
             <Toast.Description
               className={cn(
                 "min-w-0 select-none wrap-break-word text-muted-foreground",
@@ -262,7 +253,7 @@ function ToastDescriptionAndExpandable({
               )}
               data-slot="toast-description"
             />
-          </div>
+          </span>
           {open ? (
             <ChevronUpIcon
               aria-hidden

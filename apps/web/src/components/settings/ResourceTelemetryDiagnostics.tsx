@@ -193,7 +193,7 @@ function SourceStatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
+        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
         tone === "neutral" && "border-border/70 bg-muted/45 text-muted-foreground",
         tone === "default" &&
           "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -219,14 +219,22 @@ function SourceStatusBadge({
 function LastSampleLabel({ sampledAt }: { sampledAt: DateTime.Utc | null }) {
   useRelativeTimeTick();
   if (!sampledAt) {
-    return <span className="text-[11px] text-muted-foreground">Waiting for sample</span>;
+    return (
+      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+        Waiting for sample
+      </span>
+    );
   }
   const relative = formatRelativeTime(DateTime.formatIso(sampledAt));
   if (!relative) {
-    return <span className="text-[11px] text-muted-foreground">Waiting for sample</span>;
+    return (
+      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+        Waiting for sample
+      </span>
+    );
   }
   return (
-    <span className="text-[11px] text-muted-foreground">
+    <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
       Updated <span className="font-mono tabular-nums">{relative.value}</span>
       {relative.suffix ? ` ${relative.suffix}` : ""}
     </span>
@@ -247,16 +255,16 @@ function IconStat({
   tone?: "default" | "warning" | "danger";
 }) {
   return (
-    <div className="group min-w-0 px-4 py-4 sm:px-5">
-      <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.11em] text-muted-foreground">
-        <span className="text-muted-foreground transition-colors group-hover:text-foreground">
+    <div className="group min-w-0 px-3 py-3.5 sm:px-5 sm:py-4">
+      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase leading-tight tracking-[0.08em] text-muted-foreground sm:gap-2 sm:tracking-[0.11em]">
+        <span className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
           {icon}
         </span>
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 break-words">{label}</span>
       </div>
       <div
         className={cn(
-          "mt-2.5 truncate font-mono text-2xl font-semibold tracking-[-0.05em] tabular-nums text-foreground",
+          "mt-2 truncate font-mono text-xl font-semibold tracking-[-0.04em] tabular-nums text-foreground sm:mt-2.5 sm:text-2xl sm:tracking-[-0.05em]",
           tone === "warning" && "text-amber-700 dark:text-amber-300",
           tone === "danger" && "text-destructive",
         )}
@@ -264,7 +272,9 @@ function IconStat({
         {value}
       </div>
       {detail ? (
-        <div className="mt-1.5 truncate text-[10px] text-muted-foreground">{detail}</div>
+        <div className="mt-1.5 break-words text-[10px] leading-snug text-muted-foreground">
+          {detail}
+        </div>
       ) : null}
     </div>
   );
@@ -948,7 +958,7 @@ export function ResourceTelemetryDiagnostics() {
         title="Resource monitor"
         icon={<ActivityIcon className="size-4 text-muted-foreground" />}
         headerAction={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {snapshot ? (
               <SourceStatusBadge label="Native" status={snapshot.health.native.status} />
             ) : null}
@@ -959,7 +969,7 @@ export function ResourceTelemetryDiagnostics() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0"
+                    className="size-9 rounded-sm p-0 md:size-6"
                     disabled={telemetry.isPending}
                     onClick={telemetry.refresh}
                     aria-label="Refresh resource telemetry"
