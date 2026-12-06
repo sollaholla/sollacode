@@ -830,7 +830,13 @@ function resolveTextureInfo(
   };
 }
 
-export function parseGlb(input: ArrayBuffer | Uint8Array): ParsedGlbScene {
+interface ValidatedGlbContainer {
+  readonly bytes: Uint8Array;
+  readonly gltf: RawGltfJson;
+  readonly binChunkBytes: Uint8Array | null;
+}
+
+function readValidatedGlbContainer(input: ArrayBuffer | Uint8Array): ValidatedGlbContainer {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.byteLength < 12) {
     throw new GlbParseError("invalid_header", "This file is too small to be a valid GLB model.");
@@ -908,6 +914,21 @@ export function parseGlb(input: ArrayBuffer | Uint8Array): ParsedGlbScene {
       unsupportedRequired.join(", "),
     );
   }
+
+  return { bytes, gltf, binChunkBytes };
+}
+
+/**
+ * Lightweight header + JSON metadata check for GLB 2.0 containers. Validates
+ * magic, version, chunk bounds, JSON parseability, and required extensions
+ * without decoding geometry or allocating vertex buffers.
+ */
+export function validateGlbHeader(input: ArrayBuffer | Uint8Array): void {
+  readValidatedGlbContainer(input);
+}
+
+export function parseGlb(input: ArrayBuffer | Uint8Array): ParsedGlbScene {
+  const { bytes, gltf, binChunkBytes } = readValidatedGlbContainer(input);
 
   // Decode buffers (BIN chunk and any inline data: URIs).
   const rawBuffers = gltf.buffers ?? [];

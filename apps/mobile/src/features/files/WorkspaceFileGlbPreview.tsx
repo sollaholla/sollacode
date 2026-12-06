@@ -4,8 +4,7 @@ import {
   GlbDownloadError,
   type GlbDownloadProgress,
 } from "@t3tools/client-runtime/state/glb-download";
-import { bytesToBase64 } from "@t3tools/shared/base64";
-import { GlbParseError, parseGlb, type ParsedGlbScene } from "@t3tools/shared/glbParser";
+import { GlbParseError, validateGlbHeader } from "@t3tools/shared/glbParser";
 import { fetch as expoFetch } from "expo/fetch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, useColorScheme, View } from "react-native";
@@ -13,9 +12,15 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 
 import { AppText as Text } from "../../components/AppText";
 import { EmptyState } from "../../components/EmptyState";
+import {
+  iterGlbBase64Chunks,
+  MOBILE_GLB_CHUNK_BYTES,
+  planGlbCacheEviction,
+  type CachedGlbEntry,
+} from "./workspaceFileGlbPreview.logic";
 
 const MOBILE_GLB_AUTO_LOAD_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB on mobile links
-const BASE64_CHUNK_CHARS = 256 * 1024;
+const CHUNKS_PER_EVENT_LOOP_YIELD = 4;
 
 type MobileGlbPhase =
   | { readonly kind: "waiting-url" }
@@ -29,8 +34,8 @@ type MobileGlbPhase =
     }
   | {
       readonly kind: "ready";
-      readonly bytes: Uint8Array;
-      readonly scene: ParsedGlbScene;
+      readonly transferId: number;
+      readonly byteLength: number;
     };
 
 /**
@@ -52,14 +57,14 @@ function buildMobileGlbViewerHtml(isDark: boolean): string {
   http-equiv="Content-Security-Policy"
   content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
   html,body,#c{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:${bg};color:${fg};font-family:-apple-system,system-ui,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
   .hud{position:fixed;left:10px;top:10px;display:flex;gap:6px;pointer-events:none}
   .pill{font-size:11px;padding:3px 8px;border-radius:8px;background:${pillBg};border:1px solid ${pillBorder};backdrop-filter:blur(6px)}
   .gold{color:#d9a93a;font-weight:600}
-  .bar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px;padding:4px 8px;border-radius:999px;background:${pillBg};border:1px solid ${pillBorder};backdrop-filter:blur(8px)}
-  button{background:transparent;color:${fg};border:0;font-size:12px;font-weight:500;padding:6px 10px;border-radius:999px}
+  .bar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;padding:4px;border-radius:999px;background:${pillBg};border:1px solid ${pillBorder};backdrop-filter:blur(8px)}
+  button{background:transparent;color:${fg};border:0;font-size:13px;font-weight:500;min-height:44px;min-width:44px;padding:10px 14px;border-radius:999px}
   button.on{background:rgba(217,169,58,0.18);color:#d9a93a}
 </style>
 </head>
@@ -67,9 +72,9 @@ function buildMobileGlbViewerHtml(isDark: boolean): string {
 <canvas id="c"></canvas>
 <div class="hud"><span id="backend" class="pill gold">GPU</span><span id="stats" class="pill"></span></div>
 <div class="bar">
-  <button id="btnReset">Reset</button>
-  <button id="btnWire">Wireframe</button>
-  <button id="btnGrid" class="on">Grid</button>
+  <button id="btnReset" type="button">Reset</button>
+  <button id="btnWire" type="button" aria-pressed="false">Wireframe</button>
+  <button id="btnGrid" type="button" class="on" aria-pressed="true">Grid</button>
 </div>
 <script>
 (function(){
@@ -224,16 +229,27 @@ void main(){
   const endP = e => { pts.delete(e.pointerId); if(pts.size<2) pinch=null; };
   canvas.addEventListener("pointerup", endP); canvas.addEventListener("pointercancel", endP);
   document.getElementById("btnReset").onclick = () => { yaw=0.68; pitch=0.32; tgt=[...center]; dist=(radius/Math.sin(0.366))*1.22; schedule(); };
-  document.getElementById("btnWire").onclick = function(){ wireframe=!wireframe; this.classList.toggle("on",wireframe); schedule(); };
-  document.getElementById("btnGrid").onclick = function(){ showGrid=!showGrid; this.classList.toggle("on",showGrid); schedule(); };
+  document.getElementById("btnWire").onclick = function(){ wireframe=!wireframe; this.classList.toggle("on",wireframe); this.setAttribute("aria-pressed",String(wireframe)); schedule(); };
+  document.getElementById("btnGrid").onclick = function(){ showGrid=!showGrid; this.classList.toggle("on",showGrid); this.setAttribute("aria-pressed",String(showGrid)); schedule(); };
 
-  let b64Chunks = [];
-  window.__sollaGlbChunk = (chunk) => { b64Chunks.push(chunk); };
+  let transferBytes = null, transferOffset = 0;
+  window.__sollaGlbStart = (totalBytes) => {
+    transferBytes = new Uint8Array(totalBytes);
+    transferOffset = 0;
+  };
+  window.__sollaGlbChunk = (chunk) => {
+    if (!transferBytes) return;
+    const binStr = atob(chunk);
+    for (let i = 0; i < binStr.length; i++) {
+      transferBytes[transferOffset++] = binStr.charCodeAt(i);
+    }
+  };
   window.__sollaGlbCommit = () => {
     try {
-      const binStr = atob(b64Chunks.join("")); b64Chunks = [];
-      const bytes = new Uint8Array(binStr.length);
-      for(let i=0;i<binStr.length;i++) bytes[i]=binStr.charCodeAt(i);
+      const bytes = transferBytes;
+      transferBytes = null;
+      transferOffset = 0;
+      if (!bytes) return;
       loadGlb(bytes);
     } catch (e) { post({ type: "error", message: String(e && e.message || e) }); }
   };
@@ -376,6 +392,46 @@ void main(){
 </html>`;
 }
 
+async function writeBoundedGlbCacheFile(
+  fileName: string,
+  bytes: Uint8Array,
+): Promise<string | null> {
+  try {
+    const { Directory, File, Paths } = await import("expo-file-system");
+    const cacheDir = new Directory(Paths.cache, "glb-previews");
+    if (!cacheDir.exists) {
+      cacheDir.create({ intermediates: true, idempotent: true });
+    }
+    const sanitized = fileName.replace(/[^A-Za-z0-9._-]/gu, "_").replace(/^\.+/u, "");
+    const safeName =
+      sanitized.length > 0 && sanitized !== "." && sanitized !== ".." ? sanitized : "model.glb";
+    const file = new File(cacheDir, safeName);
+    file.write(bytes);
+
+    // Prune older preview files so repeated model previews cannot fill device storage.
+    const entries: Array<CachedGlbEntry> = [];
+    for (const item of cacheDir.list()) {
+      if (item instanceof File) {
+        entries.push({
+          name: item.name,
+          sizeBytes: item.size ?? 0,
+          modifiedAtMs: item.modificationTime ?? 0,
+        });
+      }
+    }
+    for (const staleName of planGlbCacheEviction({ entries, preserveName: safeName })) {
+      try {
+        new File(cacheDir, staleName).delete();
+      } catch {
+        // Ignore individual cache cleanup failures.
+      }
+    }
+    return file.uri;
+  } catch {
+    return null;
+  }
+}
+
 export function WorkspaceFileGlbPreview(props: {
   readonly uri: string | null;
   readonly fileName: string;
@@ -390,31 +446,46 @@ export function WorkspaceFileGlbPreview(props: {
   const [webViewError, setWebViewError] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const webViewRef = useRef<WebView>(null);
-  const pushedBytesRef = useRef<Uint8Array | null>(null);
+  // Hold downloaded bytes outside React state and release them once the
+  // WebView finishes uploading to GPU and the bounded cache copy exists.
+  const bytesRef = useRef<Uint8Array | null>(null);
+  const cachedFileUriRef = useRef<string | null>(null);
+  const transferIdRef = useRef(0);
+  const pushedTransferKeyRef = useRef<string | null>(null);
 
   const html = useMemo(() => buildMobileGlbViewerHtml(isDark), [isDark]);
 
-  // Reset the boot handshake and pushed-bytes cache whenever the theme changes
+  // Reset the boot handshake and transfer marker whenever the theme changes
   // (remounting the WebView) or we leave the ready phase so the freshly loaded
   // WebView always receives the GLB payload after posting "boot".
   useEffect(() => {
     setWebViewBooted(false);
-    pushedBytesRef.current = null;
+    pushedTransferKeyRef.current = null;
   }, [isDark]);
 
   useEffect(() => {
     if (phase.kind !== "ready") {
       setWebViewBooted(false);
-      pushedBytesRef.current = null;
+      pushedTransferKeyRef.current = null;
     }
   }, [phase.kind]);
 
   useEffect(() => {
+    return () => {
+      bytesRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (props.uri === null) {
+      bytesRef.current = null;
+      cachedFileUriRef.current = null;
       setPhase({ kind: "waiting-url" });
       return;
     }
     const controller = new AbortController();
+    bytesRef.current = null;
+    cachedFileUriRef.current = null;
     setWebViewError(null);
     setPhase({ kind: "downloading", progress: null });
 
@@ -436,8 +507,21 @@ export function WorkspaceFileGlbPreview(props: {
           },
         });
         if (controller.signal.aborted) return;
-        const scene = parseGlb(downloaded.bytes);
-        setPhase({ kind: "ready", bytes: downloaded.bytes, scene });
+        // Validate container header + required extensions only; the WebView
+        // performs the single geometry/texture upload to GPU.
+        validateGlbHeader(downloaded.bytes);
+        bytesRef.current = downloaded.bytes;
+        cachedFileUriRef.current = await writeBoundedGlbCacheFile(props.fileName, downloaded.bytes);
+        if (controller.signal.aborted) {
+          bytesRef.current = null;
+          return;
+        }
+        transferIdRef.current += 1;
+        setPhase({
+          kind: "ready",
+          transferId: transferIdRef.current,
+          byteLength: downloaded.bytes.byteLength,
+        });
       } catch (error) {
         if (controller.signal.aborted) return;
         if (error instanceof GlbDownloadError) {
@@ -476,23 +560,50 @@ export function WorkspaceFileGlbPreview(props: {
     })();
 
     return () => controller.abort();
-  }, [allowLarge, attemptEpoch, props.uri]);
+  }, [allowLarge, attemptEpoch, props.fileName, props.uri]);
 
   useEffect(() => {
     if (!webViewBooted || phase.kind !== "ready" || !webViewRef.current) return;
-    if (pushedBytesRef.current === phase.bytes) return;
-    pushedBytesRef.current = phase.bytes;
+    const transferKey = `${phase.transferId}:${isDark ? "dark" : "light"}`;
+    if (pushedTransferKeyRef.current === transferKey) return;
+    pushedTransferKeyRef.current = transferKey;
 
-    const encoded = bytesToBase64(phase.bytes);
-    for (let offset = 0; offset < encoded.length; offset += BASE64_CHUNK_CHARS) {
-      const slice = encoded.slice(offset, offset + BASE64_CHUNK_CHARS);
-      webViewRef.current.injectJavaScript(`window.__sollaGlbChunk(${JSON.stringify(slice)});true;`);
-    }
-    webViewRef.current.injectJavaScript("window.__sollaGlbCommit();true;");
-  }, [phase, webViewBooted]);
+    let cancelled = false;
+    void (async () => {
+      let bytes = bytesRef.current;
+      if (bytes === null && cachedFileUriRef.current !== null) {
+        try {
+          const { File } = await import("expo-file-system");
+          bytes = await new File(cachedFileUriRef.current).bytes();
+        } catch {
+          bytes = null;
+        }
+      }
+      if (cancelled || bytes === null || !webViewRef.current) return;
+      webViewRef.current.injectJavaScript(`window.__sollaGlbStart(${bytes.byteLength});true;`);
+      let chunkIndex = 0;
+      for (const slice of iterGlbBase64Chunks(bytes, MOBILE_GLB_CHUNK_BYTES)) {
+        if (cancelled || !webViewRef.current) return;
+        webViewRef.current.injectJavaScript(
+          `window.__sollaGlbChunk(${JSON.stringify(slice)});true;`,
+        );
+        chunkIndex += 1;
+        if (chunkIndex % CHUNKS_PER_EVENT_LOOP_YIELD === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+      if (cancelled || !webViewRef.current) return;
+      webViewRef.current.injectJavaScript("window.__sollaGlbCommit();true;");
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isDark, phase, webViewBooted]);
 
   const handleRetry = useCallback(() => {
-    pushedBytesRef.current = null;
+    pushedTransferKeyRef.current = null;
+    bytesRef.current = null;
     setWebViewError(null);
     setAttemptEpoch((n) => n + 1);
     void props.onRefresh?.();
@@ -502,20 +613,14 @@ export function WorkspaceFileGlbPreview(props: {
     if (phase.kind !== "ready" || sharing) return;
     setSharing(true);
     try {
-      const [{ Directory, File, Paths }, Sharing] = await Promise.all([
-        import("expo-file-system"),
-        import("expo-sharing"),
-      ]);
-      const cacheDir = new Directory(Paths.cache, "glb-previews");
-      if (!cacheDir.exists) {
-        cacheDir.create({ intermediates: true, idempotent: true });
+      const Sharing = await import("expo-sharing");
+      let fileUri = cachedFileUriRef.current;
+      if (fileUri === null && bytesRef.current !== null) {
+        fileUri = await writeBoundedGlbCacheFile(props.fileName, bytesRef.current);
+        cachedFileUriRef.current = fileUri;
       }
-      const sanitized = props.fileName.replace(/[^A-Za-z0-9._-]/gu, "_").replace(/^\.+/u, "");
-      const safeName =
-        sanitized.length > 0 && sanitized !== "." && sanitized !== ".." ? sanitized : "model.glb";
-      const file = new File(cacheDir, safeName);
-      file.write(phase.bytes);
-      await Sharing.shareAsync(file.uri, {
+      if (fileUri === null) return;
+      await Sharing.shareAsync(fileUri, {
         mimeType: "model/gltf-binary",
         UTI: "public.3d-content",
         dialogTitle: props.fileName,
@@ -525,13 +630,21 @@ export function WorkspaceFileGlbPreview(props: {
     } finally {
       setSharing(false);
     }
-  }, [phase, props.fileName, sharing]);
+  }, [phase.kind, props.fileName, sharing]);
 
   const handleWebMessage = useCallback((event: WebViewMessageEvent) => {
     try {
       const msg = JSON.parse(event.nativeEvent.data) as { type?: string; message?: string };
-      if (msg.type === "boot") setWebViewBooted(true);
-      else if (msg.type === "error") setWebViewError(msg.message ?? "3D viewer failed to render.");
+      if (msg.type === "boot") {
+        setWebViewBooted(true);
+      } else if (msg.type === "ready") {
+        // Release the JS-heap copy once GPU buffers are uploaded and disk cache exists.
+        if (cachedFileUriRef.current !== null) {
+          bytesRef.current = null;
+        }
+      } else if (msg.type === "error") {
+        setWebViewError(msg.message ?? "3D viewer failed to render.");
+      }
     } catch {
       // Ignore malformed messages.
     }
@@ -621,7 +734,7 @@ export function WorkspaceFileGlbPreview(props: {
         accessibilityRole="button"
         disabled={sharing}
         onPress={() => void handleOpenInNativeViewer()}
-        className="absolute right-3 top-3 rounded-full border border-border bg-card/90 px-3 py-1.5 active:opacity-75"
+        className="absolute right-3 top-3 min-h-11 justify-center rounded-full border border-border bg-card/90 px-4 py-2.5 active:opacity-75"
       >
         <Text className="text-xs font-t3-medium text-foreground">
           {sharing ? "Opening…" : "Quick Look / Share"}
