@@ -1,0 +1,561 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
+import {
+  CommandId,
+  MessageId,
+  type ModelSelection,
+  type OrchestrationProjectShell,
+  type OrchestrationThreadShell,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+  ThreadId,
+  type TurnId,
+} from "@t3tools/contracts";
+import * as Crypto from "effect/Crypto";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+
+import {
+  clampInteractionMode,
+  clampRuntimeMode,
+  defaultChildInteractionMode,
+  isInteractionModeEscalation,
+  isRuntimeModeMorePermissive,
+  startedChatRuntimeMode,
+} from "../../runtimeModeCeiling.ts";
+import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { beginAskWait, endAskWait, noteAskAnswered } from "../../../spawnedChats/askWaits.ts";
+import {
+  ASK_WINDOW_MS,
+  type ConsultActor,
+  type ConsultAskLog,
+  type ConsultDirectReplyRegistry,
+  type ConsultDirectReplyWaiter,
+  type ConsultWaitRegistry,
+  consultResult,
+  DEFAULT_WAIT_MS,
+  DELEGATION_WORKER_THREAD_PREFIX,
+  directReplyKey,
+  failed,
+  isInternalProject,
+  MAX_ASKS_PER_WINDOW,
+  MAX_OPEN_CREATED_THREADS,
+  MAX_RELAY_DEPTH,
+  MAX_WAIT_MS,
+  owningAgentOf,
+  readActorUpstream,
+  readConsultShell,
+  REPLY_READ_LIMIT,
+  requireTarget,
+  resolveCaller,
+  resolveMaxChars,
+  senderLabelOf,
+  sliceConsultText,
+  titleFromQuestion,
+  wakesReplyWait,
+} from "./context.ts";
+import {
+  WorkspaceConsultFailedError,
+  WorkspaceConsultInvalidInputError,
+  WorkspaceConsultNotFoundError,
+  WorkspaceConsultRefusedError,
+  type WorkspaceConsultInput,
+} from "./types.ts";
+
+export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
+  actor: ConsultActor,
+  input: WorkspaceConsultInput,
+  askLog: ConsultAskLog,
+  waits: ConsultWaitRegistry,
+  directReplies: ConsultDirectReplyRegistry,
+) {
+  const question = input.question;
+  if (question === undefined || question.trim().length === 0) {
+    return yield* new WorkspaceConsultInvalidInputError({
+      action: input.action,
+      missing: "question",
+    });
+  }
+  const projection = yield* ProjectionSnapshotQuery;
+  const engine = yield* OrchestrationEngineService;
+  const crypto = yield* Crypto.Crypto;
+
+  const randomId = crypto.randomUUIDv4.pipe(
+    Effect.mapError(() =>
+      failed("generating command identifiers")(new Error("id generation failed")),
+    ),
+  );
+
+  const shell = yield* readConsultShell;
+  const caller = yield* resolveCaller(actor, shell.threads);
+  const callerThread = shell.threads.find((thread) => thread.id === actor.threadId);
+  const callerRuntimeMode: RuntimeMode =
+    actor.kind === "remote"
+      ? (actor.runtimeMode ?? "approval-required")
+      : (callerThread?.runtimeMode ?? "approval-required");
+  const callerInteractionMode: ProviderInteractionMode =
+    actor.kind === "remote"
+      ? (actor.interactionMode ?? "default")
+      : (callerThread?.interactionMode ?? "default");
+  const senderThreadTitle =
+    actor.kind === "remote"
+      ? actor.label
+      : senderLabelOf(actor.threadId, callerThread, caller.agent?.name);
+  const upstream = yield* readActorUpstream(actor, waits);
+  // The orchestrator speaks for the person, but not while it is carrying out
+  // a request from another computer: its messages keep that sender, so the
+  // approval rules treat the work the same as if it had come directly.
+  const relayedFrom =
+    actor.kind === "local" && isOrchestratorThreadId(actor.threadId)
+      ? [...upstream.senders].find((id) => parseRemoteThreadId(id) !== null)
+      : undefined;
+  const senderThreadId =
+    actor.kind === "remote" ? actor.senderThreadId : (relayedFrom ?? actor.threadId);
+
+  // Either continue an existing conversation, or open a fresh thread in a
+  // project so the exchange stays self-contained.
+  let destination:
+    | { readonly kind: "thread"; readonly thread: OrchestrationThreadShell }
+    | {
+        readonly kind: "project";
+        readonly project: OrchestrationProjectShell;
+        readonly modelSelection: ModelSelection;
+      };
+  if (input.threadId !== undefined) {
+    const target = yield* requireTarget(actor, shell.threads, input.threadId, caller.family, {
+      allowArchived: false,
+    });
+    // A stopped agent stays idle until the person starts it; a question
+    // must not wake it, or one of its side chats, behind their back.
+    const targetAgent = yield* owningAgentOf(target.id).pipe(
+      Effect.mapError(failed("checking the asked agent")),
+    );
+    if (
+      Option.isSome(targetAgent) &&
+      (targetAgent.value.status === "stopped" || targetAgent.value.status === "stopping")
+    ) {
+      return yield* new WorkspaceConsultRefusedError({
+        reason: `${targetAgent.value.name} is stopped, so it cannot answer. The person can start it again from its chat.`,
+      });
+    }
+    destination = { kind: "thread", thread: target };
+  } else {
+    if (input.projectId === undefined) {
+      return yield* new WorkspaceConsultInvalidInputError({
+        action: input.action,
+        missing: "projectId or threadId",
+      });
+    }
+    const projectId = input.projectId;
+    const project = shell.projects.find(
+      (candidate) => candidate.id === projectId && !isInternalProject(candidate.id),
+    );
+    if (!project) {
+      return yield* new WorkspaceConsultNotFoundError({ kind: "project", id: projectId });
+    }
+    // Delegated work stays one generation deep: a worker, or work a
+    // delegation reached, may ask existing threads, but opening new ones
+    // would let it fan out unbounded work. A named agent's own chat is not
+    // delegated work merely because a delegation to it is still queued.
+    if (upstream.delegated || actor.threadId.startsWith(DELEGATION_WORKER_THREAD_PREFIX)) {
+      return yield* new WorkspaceConsultRefusedError({
+        reason:
+          "Delegated work cannot open new conversations. Ask an existing thread with threadId instead.",
+      });
+    }
+    // Only threads `ask` itself opens count: side chats and delegated
+    // workers also record their creator, but they are not conversations
+    // opened in a project.
+    const openCreated = shell.threads.filter(
+      (thread) =>
+        thread.createdByThreadId === actor.threadId &&
+        thread.archivedAt === null &&
+        thread.isSideChat !== true &&
+        !isInternalProject(thread.projectId),
+    ).length;
+    if (openCreated >= MAX_OPEN_CREATED_THREADS) {
+      return yield* new WorkspaceConsultRefusedError({
+        reason: `This chat already has ${openCreated} open conversations it opened with ask. Continue one of them with threadId, or ask the person to archive some.`,
+      });
+    }
+    const modelSelection =
+      project.defaultModelSelection ?? shell.threads[0]?.modelSelection ?? null;
+    if (modelSelection === null) {
+      return yield* new WorkspaceConsultFailedError({
+        operation: "choosing a model for the new conversation",
+        detail: "the project has no default model",
+      });
+    }
+    destination = { kind: "project", project, modelSelection };
+  }
+
+  // Wait for the reply, but never indefinitely: the caller gets the thread
+  // id either way and can poll `read_thread`.
+  const waitMs = Math.min(MAX_WAIT_MS, Math.max(0, Math.trunc(input.waitMs ?? DEFAULT_WAIT_MS)));
+
+  // Direct-reply handoff: if the target chat is currently blocked in a live
+  // waiting `ask` for our answer and we call back with `waitMs: 0`, resolve
+  // its live wait directly instead of rejecting with a loop error or
+  // interrupting its turn.
+  if (destination.kind === "thread" && waitMs === 0) {
+    const candidates =
+      actor.kind === "local" ? [actor.threadId, ...caller.family] : [actor.threadId];
+    const seenCandidates = new Set<ThreadId>();
+    for (const candidate of candidates) {
+      if (seenCandidates.has(candidate)) continue;
+      seenCandidates.add(candidate);
+      const key = directReplyKey(candidate, destination.thread.id);
+      const waiters = directReplies.get(key);
+      if (waiters === undefined) continue;
+      while (waiters.length > 0) {
+        const waiter = waiters.shift()!;
+        if (waiters.length === 0) directReplies.delete(key);
+        const delivered = yield* Deferred.succeed(waiter.deferred, question);
+        if (delivered) {
+          return consultResult({
+            action: "ask",
+            status: `Delivered your reply directly to "${destination.thread.title}" (it was waiting on your answer).`,
+            threadId: destination.thread.id,
+            answered: true,
+          });
+        }
+      }
+    }
+  }
+
+  // Loop guard: at most MAX_RELAY_DEPTH chats may be blocked waiting along
+  // one chain, and a chat never asks back one that is waiting on it
+  // (A asking B while answering B). Only live waits count: a sender whose
+  // ask was send-only, or whose wait has already returned, holds nothing
+  // open, so a long-running chat is not locked out by its own history.
+  if (destination.kind === "thread" && upstream.chats.has(destination.thread.id)) {
+    return yield* new WorkspaceConsultRefusedError({
+      reason: `"${destination.thread.title}" is waiting on this chat's answer, so asking it back would loop.${waitMs > 0 ? " Pass waitMs 0 to deliver your answer directly, or reply in this chat instead." : " Reply in this chat instead."}`,
+    });
+  }
+  if (upstream.depth >= MAX_RELAY_DEPTH) {
+    return yield* new WorkspaceConsultRefusedError({
+      reason: `This request is already ${upstream.depth} chats deep, each waiting on the next. Answer with what you have instead of asking another chat.`,
+    });
+  }
+
+  // Guard against steering into an already-running higher-privilege turn
+  // (a running turn keeps its active session sandbox even if a steered
+  // message carries a stricter mode).
+  if (
+    destination.kind === "thread" &&
+    destination.thread.latestTurn?.state === "running" &&
+    (isRuntimeModeMorePermissive(destination.thread.runtimeMode, callerRuntimeMode) ||
+      isInteractionModeEscalation(destination.thread.interactionMode, callerInteractionMode))
+  ) {
+    return yield* new WorkspaceConsultRefusedError({
+      reason: `"${destination.thread.title}" is currently running a higher-access turn (${destination.thread.runtimeMode}/${destination.thread.interactionMode}) that exceeds this chat's ceiling (${callerRuntimeMode}/${callerInteractionMode}). Wait for it to finish before asking it.`,
+    });
+  }
+
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);
+  if (recentAsks.length >= MAX_ASKS_PER_WINDOW) {
+    return yield* new WorkspaceConsultRefusedError({
+      reason: `This chat has asked other chats ${recentAsks.length} times in the last 10 minutes. Wait a few minutes before asking again; poll read_thread for replies already on their way.`,
+    });
+  }
+  for (const [threadId, times] of askLog) {
+    if (times.every((at) => nowMs - at >= ASK_WINDOW_MS)) askLog.delete(threadId);
+  }
+  askLog.set(actor.threadId, [...recentAsks, nowMs]);
+
+  // A waiting ask blocks this chat's turn right here in this process, so
+  // the block is registered where every depth walk can see it, under the
+  // sender id the question's message records, and released however the
+  // wait ends: a reply, the timeout, or the asking fiber dying. A
+  // send-only ask registers nothing.
+  const registeredAsWaiting = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    waitMs === 0
+      ? self
+      : Effect.suspend(() => {
+          waits.set(senderThreadId, (waits.get(senderThreadId) ?? 0) + 1);
+          return self;
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              const open = waits.get(senderThreadId) ?? 0;
+              if (open > 1) waits.set(senderThreadId, open - 1);
+              else waits.delete(senderThreadId);
+            }),
+          ),
+        );
+  type AskReplyOutcome =
+    | { readonly kind: "message"; readonly id: MessageId; readonly text: string }
+    | { readonly kind: "direct"; readonly text: string }
+    | null;
+  const askAndAwaitReply = Effect.gen(function* () {
+    const askedAt = DateTime.formatIso(now);
+    let targetId: ThreadId;
+    // The turn already on the thread before we ask. Its reply answered an
+    // earlier message, unless it was running and our question joined it.
+    let priorTurnId: TurnId | null = null;
+    let priorTurnWasRunning = false;
+    if (destination.kind === "thread") {
+      targetId = destination.thread.id;
+    } else {
+      targetId = ThreadId.make(yield* randomId);
+    }
+
+    const directReplyDeferred = waitMs > 0 ? yield* Deferred.make<string>() : null;
+    const directWaiter: ConsultDirectReplyWaiter | null =
+      directReplyDeferred === null ? null : { deferred: directReplyDeferred };
+    const directKey = directReplyKey(targetId, senderThreadId);
+    const withDirectReplyWaiter = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+      directWaiter === null
+        ? self
+        : Effect.suspend(() => {
+            const list = directReplies.get(directKey) ?? [];
+            list.push(directWaiter);
+            directReplies.set(directKey, list);
+            return self;
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                const list = directReplies.get(directKey);
+                if (list === undefined) return;
+                const index = list.indexOf(directWaiter);
+                if (index >= 0) list.splice(index, 1);
+                if (list.length === 0) directReplies.delete(directKey);
+              }),
+            ),
+          );
+
+    return yield* withDirectReplyWaiter(
+      Effect.gen(function* () {
+        if (destination.kind === "thread") {
+          const target = destination.thread;
+          priorTurnId = target.latestTurn?.turnId ?? null;
+          priorTurnWasRunning = target.latestTurn?.state === "running";
+          const dispatchedRuntimeMode = clampRuntimeMode(target.runtimeMode, callerRuntimeMode);
+          const dispatchedInteractionMode = clampInteractionMode(
+            target.interactionMode,
+            callerInteractionMode,
+          );
+          yield* engine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make(yield* randomId),
+              threadId: targetId,
+              message: {
+                messageId: MessageId.make(yield* randomId),
+                role: "user",
+                senderThreadId,
+                senderThreadTitle,
+                text: question,
+                attachments: [],
+              },
+              runtimeMode: dispatchedRuntimeMode,
+              interactionMode: dispatchedInteractionMode,
+              createdAt: askedAt,
+            })
+            .pipe(Effect.mapError(failed("asking the conversation")));
+        } else {
+          const { project, modelSelection } = destination;
+          // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
+          // thread never widens past its starter and never silently
+          // receives `full-access` in another project.
+          const consultedRuntimeMode = startedChatRuntimeMode(callerRuntimeMode);
+          const consultedInteractionMode = defaultChildInteractionMode(
+            callerInteractionMode,
+            "default",
+          );
+          yield* engine
+            .dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(yield* randomId),
+              threadId: targetId,
+              projectId: project.id,
+              title: input.title ?? titleFromQuestion(question),
+              createdByThreadId: actor.threadId,
+              // A chat on another computer has no browser here: the project's is used.
+              ...(actor.kind === "local"
+                ? {
+                    browserProfileThreadId: callerThread?.browserProfileThreadId ?? actor.threadId,
+                  }
+                : {}),
+              modelSelection,
+              interactionMode: consultedInteractionMode,
+              // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
+              // thread never widens past its starter and never silently
+              // receives `full-access` in another project.
+              runtimeMode: consultedRuntimeMode,
+              branch: null,
+              worktreePath: null,
+              createdAt: askedAt,
+            })
+            .pipe(Effect.mapError(failed("opening a conversation")));
+          yield* engine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.make(yield* randomId),
+              threadId: targetId,
+              message: {
+                messageId: MessageId.make(yield* randomId),
+                role: "user",
+                senderThreadId,
+                senderThreadTitle,
+                text: question,
+                attachments: [],
+              },
+              modelSelection,
+              titleSeed: input.title ?? titleFromQuestion(question),
+              runtimeMode: consultedRuntimeMode,
+              interactionMode: consultedInteractionMode,
+              createdAt: askedAt,
+            })
+            .pipe(Effect.mapError(failed("asking the question")));
+        }
+
+        /**
+         * One look at the asked thread: `some(reply)` once its reply has settled,
+         * `some(null)` when it settled with nothing to say, `none` while it is
+         * still working. A reply counts once the turn carrying it settles and it
+         * was written after the question, so a question steered into a running
+         * turn is answered by that turn.
+         */
+        const checkReply = Effect.gen(function* (): Effect.fn.Return<
+          Option.Option<AskReplyOutcome>,
+          WorkspaceConsultFailedError
+        > {
+          const current = yield* projection
+            .getThreadShellById(targetId)
+            .pipe(Effect.mapError(failed("waiting for the reply")));
+          if (Option.isNone(current)) return Option.some(null);
+          const latest = current.value.latestTurn;
+          if (latest === null || latest.state === "running") return Option.none();
+          // The prior turn carries the answer only when it was running when we
+          // asked and finished normally; an interrupted one handed our question
+          // to a turn of its own.
+          const priorTurn = latest.turnId === priorTurnId;
+          if (priorTurn && (!priorTurnWasRunning || latest.state !== "completed")) {
+            return Option.none();
+          }
+          const detail = yield* projection
+            .getThreadDetailById(targetId, { messageLimit: REPLY_READ_LIMIT, activityLimit: 0 })
+            .pipe(Effect.mapError(failed("reading the reply")));
+          if (Option.isNone(detail)) return Option.none();
+          const replies = detail.value.messages.filter(
+            (message) =>
+              message.role === "assistant" &&
+              !message.streaming &&
+              message.text.trim().length > 0 &&
+              message.createdAt >= askedAt,
+          );
+          const reply =
+            replies.findLast((message) => message.turnId === latest.turnId) ?? replies.at(-1);
+          if (reply) {
+            // The asker has this turn's reply in hand: a "finished" notice for
+            // a chat it started would only say so again.
+            noteAskAnswered(targetId, actor.threadId, latest.turnId);
+            return Option.some({ kind: "message" as const, id: reply.id, text: reply.text });
+          }
+          // Settled with nothing to say (interrupted, errored): stop waiting.
+          if (!priorTurn && (latest.state === "error" || latest.state === "interrupted")) {
+            return Option.some(null);
+          }
+          return Option.none();
+        });
+
+        // Each event on the thread wakes one re-check; nothing polls on a timer.
+        const awaitReply = Effect.gen(function* () {
+          const wake = yield* Queue.sliding<void>(1);
+          // Subscribe before the first check so a reply landing in between still wakes us.
+          yield* engine.streamDomainEvents.pipe(
+            Stream.filter((event) => wakesReplyWait(event, targetId)),
+            Stream.runForEach(() => Queue.offer(wake, undefined)),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const first = yield* checkReply;
+          if (Option.isSome(first)) return first;
+          const waitForTurnReply = Effect.gen(function* () {
+            while (true) {
+              yield* Queue.take(wake);
+              const next = yield* checkReply;
+              if (Option.isSome(next)) return next.value;
+            }
+          });
+          const waitEffect =
+            directReplyDeferred === null
+              ? waitForTurnReply
+              : Effect.raceFirst(
+                  waitForTurnReply,
+                  Deferred.await(directReplyDeferred).pipe(
+                    Effect.map((text): AskReplyOutcome => ({ kind: "direct", text })),
+                  ),
+                );
+          return yield* waitEffect.pipe(Effect.timeoutOption(Duration.millis(waitMs)));
+        }).pipe(Effect.scoped);
+        const outcome =
+          waitMs === 0
+            ? yield* checkReply
+            : yield* Effect.suspend(() => {
+                beginAskWait(targetId, actor.threadId);
+                return awaitReply;
+              }).pipe(Effect.ensuring(Effect.sync(() => endAskWait(targetId, actor.threadId))));
+        return { targetId, outcome };
+      }),
+    );
+  });
+  const { targetId, outcome } = yield* registeredAsWaiting(askAndAwaitReply);
+  const resolvedAnswer = Option.getOrNull(outcome);
+  const where = destination.kind === "project" ? "a new conversation" : "that conversation";
+
+  if (resolvedAnswer?.kind === "direct") {
+    return consultResult({
+      action: "ask",
+      status: `Asked ${where} and received a reply.`,
+      threadId: targetId,
+      answered: true,
+      answer: resolvedAnswer.text,
+    });
+  }
+  if (resolvedAnswer?.kind === "message") {
+    const sliced = sliceConsultText(resolvedAnswer.text, {
+      threadId: targetId,
+      messageId: resolvedAnswer.id,
+      charOffset: 0,
+      maxChars: resolveMaxChars(input.maxChars),
+    });
+    return consultResult({
+      action: "ask",
+      status: sliced.truncated
+        ? `Asked ${where} and received a reply (${sliced.textChars} chars; truncated at ${sliced.nextCharOffset}). Call read_thread with threadId "${targetId}", messageId "${resolvedAnswer.id}", charOffset ${sliced.nextCharOffset} to read the rest.`
+        : `Asked ${where} and received a reply.`,
+      threadId: targetId,
+      answered: true,
+      answer: sliced.text,
+      ...(sliced.truncated
+        ? {
+            answerMessageId: resolvedAnswer.id,
+            answerTotalChars: sliced.textChars,
+            answerTruncated: true,
+            ...(sliced.nextCharOffset !== undefined
+              ? { answerNextCharOffset: sliced.nextCharOffset }
+              : {}),
+          }
+        : {}),
+    });
+  }
+
+  return consultResult({
+    action: "ask",
+    status: Option.isSome(outcome)
+      ? `Asked ${where}, but it ended without a reply, so it may have failed. read_thread shows how far it got.`
+      : `Asked ${where}; it is still working. Poll read_thread with this threadId for the reply.`,
+    threadId: targetId,
+    answered: false,
+  });
+});

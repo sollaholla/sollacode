@@ -1,0 +1,223 @@
+// @effect-diagnostics nodeBuiltinImport:off - Executable discovery and containment checks use Node fs/path/module APIs directly.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  normalizeContainmentPath,
+} from "@t3tools/shared/fileView";
+
+import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
+import { type CanonicalSensitiveHostOptions } from "../../sensitiveHostOptions.ts";
+
+export interface HostLspSpec {
+  readonly languageIds: ReadonlyArray<string>;
+  readonly serverName: string;
+  readonly commands: ReadonlyArray<{ readonly bin: string; readonly args: ReadonlyArray<string> }>;
+  readonly installHint: string;
+}
+
+export const HOST_LSP_SPECS: ReadonlyArray<HostLspSpec> = [
+  {
+    languageIds: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+    serverName: "TypeScript Service",
+    commands: [{ bin: "typescript-language-server", args: ["--stdio"] }],
+    installHint: "Uses workspace TypeScript automatically (or install typescript-language-server).",
+  },
+  {
+    languageIds: ["python"],
+    serverName: "Pyright / PyLSP",
+    commands: [
+      { bin: "basedpyright-langserver", args: ["--stdio"] },
+      { bin: "pyright-langserver", args: ["--stdio"] },
+      { bin: "pylsp", args: [] },
+    ],
+    installHint: "Install pyright (npm i -g pyright) or python-lsp-server on host.",
+  },
+  {
+    languageIds: ["rust"],
+    serverName: "rust-analyzer",
+    commands: [{ bin: "rust-analyzer", args: [] }],
+    installHint: "Install rust-analyzer via rustup component add rust-analyzer.",
+  },
+  {
+    languageIds: ["go"],
+    serverName: "gopls",
+    commands: [{ bin: "gopls", args: ["serve"] }],
+    installHint: "Install gopls via go install golang.org/x/tools/gopls@latest.",
+  },
+  {
+    languageIds: ["c", "cpp", "objective-c"],
+    serverName: "clangd",
+    commands: [{ bin: "clangd", args: ["--background-index=false"] }],
+    installHint: "Install clangd (macOS Xcode CLT or llvm package).",
+  },
+  {
+    languageIds: ["swift"],
+    serverName: "sourcekit-lsp",
+    commands: [{ bin: "sourcekit-lsp", args: [] }],
+    installHint: "Install Swift toolchain / Xcode Command Line Tools.",
+  },
+];
+
+export const TS_LANGUAGE_IDS = new Set([
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+]);
+
+/**
+ * Executable resolution strictly on trusted host PATH (never untrusted
+ * repository-controlled `<cwd>/node_modules/.bin`).
+ */
+export async function resolveTrustedLspExecutable(
+  bin: string,
+  platform: string,
+  pathEnv: string | undefined = process.env.PATH,
+): Promise<string | null> {
+  const isWin = platform === "win32";
+  const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
+  const pathDirs = (pathEnv ?? "").split(NodePath.delimiter).filter(Boolean);
+
+  for (const dir of pathDirs) {
+    for (const ext of exts) {
+      const fullPath = NodePath.join(dir, `${bin}${ext}`);
+      try {
+        await NodeFSP.access(fullPath, NodeFS.constants.X_OK);
+        return fullPath;
+      } catch {
+        // continue searching
+      }
+    }
+  }
+  return null;
+}
+
+let cachedTypeScriptModulePath: string | null | undefined;
+
+export function resolveTypeScriptModulePath(): string | null {
+  if (cachedTypeScriptModulePath !== undefined) return cachedTypeScriptModulePath;
+  const candidates = [import.meta.url, NodePath.join(process.cwd(), "package.json")];
+  for (const anchor of candidates) {
+    try {
+      const req = NodeModule.createRequire(anchor);
+      cachedTypeScriptModulePath = req.resolve("typescript");
+      return cachedTypeScriptModulePath;
+    } catch {
+      // try next anchor
+    }
+  }
+  cachedTypeScriptModulePath = null;
+  return null;
+}
+
+export async function safeRealpathAsync(p: string): Promise<string> {
+  const resolved = NodePath.resolve(p);
+  let probe = resolved;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = await NodeFSP.realpath(probe);
+      return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
+    } catch {
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) return resolved;
+      tail.push(NodePath.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
+export async function toRelativeWithinRootAsync(
+  root: string,
+  targetPath: string,
+  sensitiveHostOptions: CanonicalSensitiveHostOptions,
+): Promise<string | null> {
+  const [realRoot, realTarget] = await Promise.all([
+    safeRealpathAsync(root),
+    safeRealpathAsync(targetPath),
+  ]);
+  if (!isPathWithinCanonicalRoot(realTarget, realRoot)) return null;
+  if (isHardDeniedSensitiveHostPath(realTarget, sensitiveHostOptions)) return null;
+  if (normalizeContainmentPath(realTarget) === normalizeContainmentPath(realRoot)) return null;
+  const normRoot = normalizeContainmentPath(realRoot, { caseInsensitive: false });
+  const normTarget = normalizeContainmentPath(realTarget, { caseInsensitive: false });
+  const prefixLen = normRoot.endsWith("/") ? normRoot.length : normRoot.length + 1;
+  const rel = normTarget.slice(prefixLen);
+  if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return null;
+  return rel;
+}
+
+export function buildLspSpawnEnv(
+  baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+): NodeJS.ProcessEnv {
+  return scrubServerProcessEnv(baseEnv);
+}
+
+/**
+ * Coalesces concurrent async client startups per key so parallel LSP calls
+ * (e.g. `syncDocument` + `hover` + `complete`) never spawn orphaned duplicate
+ * language-server subprocesses.
+ */
+export function coalesceClientStartup<T>(
+  cache: Map<string, T>,
+  inFlight: Map<string, Promise<T | null>>,
+  key: string,
+  options: {
+    readonly isAlive: (client: T) => boolean;
+    readonly dispose: (client: T) => void;
+    readonly create: () => Promise<T | null>;
+    readonly maxEntries: number;
+    readonly isDisposed?: () => boolean;
+  },
+): Promise<T | null> {
+  const existing = cache.get(key);
+  if (existing && options.isAlive(existing)) {
+    return Promise.resolve(existing);
+  }
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+
+  const startup = (async (): Promise<T | null> => {
+    const stale = cache.get(key);
+    if (stale && !options.isAlive(stale)) {
+      options.dispose(stale);
+      cache.delete(key);
+    }
+    const created = await options.create();
+    if (!created) return null;
+    if (options.isDisposed?.()) {
+      options.dispose(created);
+      return null;
+    }
+    const raced = cache.get(key);
+    if (raced && options.isAlive(raced)) {
+      options.dispose(created);
+      return raced;
+    }
+    if (raced) {
+      options.dispose(raced);
+      cache.delete(key);
+    }
+    while (cache.size >= options.maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      if (oldest) options.dispose(oldest);
+      cache.delete(oldestKey);
+    }
+    cache.set(key, created);
+    return created;
+  })().finally(() => {
+    if (inFlight.get(key) === startup) {
+      inFlight.delete(key);
+    }
+  });
+
+  inFlight.set(key, startup);
+  return startup;
+}
