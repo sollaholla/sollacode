@@ -8,6 +8,7 @@ import {
   AuthVmOperateScope,
   ORCHESTRATION_WS_METHODS,
   type AuthEnvironmentScope,
+  type ServerSettingsPatch,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -49,7 +50,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverCancelProviderAccountSwitch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverUpdateProvider]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverUpdateProvider]: AuthTerminalOperateScope,
   [WS_METHODS.serverUpdateServer]: AuthAccessWriteScope,
   [WS_METHODS.serverUpsertKeybinding]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRemoveKeybinding]: AuthOrchestrationOperateScope,
@@ -273,6 +274,46 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.relayedEnvironmentsPublish]: AuthAccessWriteScope,
   [WS_METHODS.subscribeRelayedEnvironments]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
+
+const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([
+  "binaryPath",
+  "homePath",
+  "shadowHomePath",
+  "launchArgs",
+  "serverUrl",
+  "serverPassword",
+  "apiEndpoint",
+]);
+
+/**
+ * Settings patches that alter host process execution, provider environments,
+ * secret/key storage, or remote security boundaries require `terminal:operate`
+ * so a restricted `orchestration:operate` token cannot escalate to host RCE.
+ */
+export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
+  if (
+    patch.providerInstances !== undefined ||
+    patch.providerApiKeyAccountAction !== undefined ||
+    patch.remoteElevationApproval !== undefined ||
+    patch.passkeyApprovalRequired !== undefined ||
+    patch.shareConnectedComputers !== undefined ||
+    patch.observability !== undefined ||
+    patch.addProjectBaseDirectory !== undefined
+  ) {
+    return true;
+  }
+  if (patch.providers !== undefined) {
+    for (const providerPatch of Object.values(patch.providers)) {
+      if (!providerPatch || typeof providerPatch !== "object") continue;
+      for (const key of Object.keys(providerPatch)) {
+        if (PRIVILEGED_PROVIDER_PATCH_KEYS.has(key)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {
   if (!Object.hasOwn(RPC_REQUIRED_SCOPES, method)) {

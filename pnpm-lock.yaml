@@ -66,7 +66,7 @@ overrides:
 packageExtensionsChecksum: sha256-CUzzeefpj3gNFrCKNBhV9FOaniNbrLdKyIhWQyXuaiE=
 
 patchedDependencies:
-  '@effect/platform-bun@4.0.0-beta.102': 9f7cfa69ef19b624ac7704fe505a6775dc272d734208883f3decc7e5201a3d23
+  '@effect/platform-bun@4.0.0-beta.102': dea9f935778bdb7711e54b37bc7d990acada4b5857a6b7fea258cd068e7dba92
   '@effect/platform-node@4.0.0-beta.102': 68efbb9594ca1a7e8e9c86bb66e2005fee13d4523cfd004b54200cb35042c104
   '@effect/vitest@4.0.0-beta.102': a607339aab944136a084a05f159aa0f5a69776934d4b835dab8f9992f1c13425
   '@expo/metro-config@56.0.14': 8cb08b5bb7051ed9d2dbe46a2c293c5a1e17f1bd6ddf30de27909e18c921ff46
@@ -415,7 +415,7 @@ importers:
         version: 0.3.170(@anthropic-ai/sdk@0.93.0(zod@4.4.3))(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(zod@4.4.3)
       '@effect/platform-bun':
         specifier: 4.0.0-beta.102
-        version: 4.0.0-beta.102(patch_hash=9f7cfa69ef19b624ac7704fe505a6775dc272d734208883f3decc7e5201a3d23)(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(utf-8-validate@6.0.6)
+        version: 4.0.0-beta.102(patch_hash=dea9f935778bdb7711e54b37bc7d990acada4b5857a6b7fea258cd068e7dba92)(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(utf-8-validate@6.0.6)
       '@effect/platform-node':
         specifier: 4.0.0-beta.102
         version: 4.0.0-beta.102(patch_hash=68efbb9594ca1a7e8e9c86bb66e2005fee13d4523cfd004b54200cb35042c104)(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(ioredis@5.11.0)(utf-8-validate@6.0.6)
@@ -10307,7 +10307,7 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@effect/platform-bun@4.0.0-beta.102(patch_hash=9f7cfa69ef19b624ac7704fe505a6775dc272d734208883f3decc7e5201a3d23)(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(utf-8-validate@6.0.6)':
+  '@effect/platform-bun@4.0.0-beta.102(patch_hash=dea9f935778bdb7711e54b37bc7d990acada4b5857a6b7fea258cd068e7dba92)(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(utf-8-validate@6.0.6)':
     dependencies:
       '@effect/platform-node-shared': 4.0.0-beta.102(bufferutil@4.1.0)(effect@4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8))(utf-8-validate@6.0.6)
       effect: 4.0.0-beta.102(patch_hash=51cba4de54c792fecd48f96db89aa18f1408cfbabe0f9be407bae9bdbd626bf8)

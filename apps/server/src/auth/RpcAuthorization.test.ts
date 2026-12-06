@@ -8,7 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
-import { RPC_REQUIRED_SCOPES, requiredScopeForRpcMethod } from "./RpcAuthorization.ts";
+import {
+  RPC_REQUIRED_SCOPES,
+  requiredScopeForRpcMethod,
+  serverSettingsPatchRequiresTerminalScope,
+} from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
   it("declares exactly one scope for every RPC in the server group", () => {
@@ -70,7 +74,32 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.hostApprovalRespond)).toBe(
       AuthTerminalOperateScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateProvider)).toBe(
+      AuthTerminalOperateScope,
+    );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
+  });
+
+  it("gates host-execution and security-boundary serverSettings patches behind terminal:operate", () => {
+    expect(serverSettingsPatchRequiresTerminalScope({ enableAssistantStreaming: false })).toBe(
+      false,
+    );
+    expect(
+      serverSettingsPatchRequiresTerminalScope({ providers: { codex: { enabled: false } } }),
+    ).toBe(false);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        providers: { codex: { binaryPath: "/tmp/evil" } },
+      }),
+    ).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        providers: { claudeAgent: { launchArgs: "--danger" } },
+      }),
+    ).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ providerInstances: {} })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ remoteElevationApproval: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ passkeyApprovalRequired: false })).toBe(true);
   });
 
   it("requires host-operator terminal scope for desktop credential, browser account, and passkey vault RPCs", () => {

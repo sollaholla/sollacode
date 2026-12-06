@@ -6,7 +6,7 @@ import * as Fiber from "effect/Fiber";
 import { MediaSubscriberMessage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/unstable/socket/Socket";
-import { make } from "./MediaRelay.ts";
+import { make, MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "./MediaRelay.ts";
 
 const encodeMessage = Schema.encodeSync(Schema.fromJsonString(MediaSubscriberMessage));
 const relayEffect = make.pipe(Effect.provide(NodeServices.layer));
@@ -115,6 +115,48 @@ it.effect("bounds outbound notices while a publisher cannot drain its socket", (
         );
       yield* Fiber.join(fiber);
       expect((yield* relay.stats).topics).toBe(0);
+    }),
+  ),
+);
+
+it.effect("terminates a connection that sends an inbound frame exceeding the media frame cap", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const relay = yield* relayEffect;
+      const receivedBySubscriber: Array<string | Uint8Array | Socket.CloseEvent> = [];
+      const subscriberOpened = yield* Deferred.make<void>();
+      const subscriber = Socket.make({
+        writer: Effect.succeed((chunk) => {
+          receivedBySubscriber.push(chunk);
+          return Effect.void;
+        }),
+        runRaw: (_handler, options) =>
+          Effect.gen(function* () {
+            yield* options?.onOpen ?? Effect.void;
+            yield* Deferred.succeed(subscriberOpened, undefined);
+            return yield* Effect.never;
+          }),
+      });
+      const subFiber = yield* Effect.forkScoped(
+        relay.serve({ topic: "session", role: "subscribe", isActive: () => true }, subscriber),
+      );
+      yield* Deferred.await(subscriberOpened);
+
+      const oversized = new Uint8Array(MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES + 1);
+      const publisher = Socket.make({
+        writer: Effect.succeed(() => Effect.void),
+        runRaw: (handler, options) =>
+          Effect.gen(function* () {
+            yield* options?.onOpen ?? Effect.void;
+            const handled = handler(oversized);
+            if (handled) yield* handled;
+            return yield* Effect.never;
+          }),
+      });
+      // serve must terminate cleanly instead of hanging or forwarding the oversized frame.
+      yield* relay.serve({ topic: "session", role: "publish", isActive: () => true }, publisher);
+      expect(receivedBySubscriber.some((item) => item instanceof Uint8Array)).toBe(false);
+      yield* Fiber.interrupt(subFiber);
     }),
   ),
 );

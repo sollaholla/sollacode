@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import {
   DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   AuthAccessStreamError,
+  AuthTerminalOperateScope,
   GitCommandError,
   type AuthAccessStreamEvent,
   type DiscoveredLocalServerList,
@@ -67,6 +68,7 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { serverSettingsPatchRequiresTerminalScope } from "../auth/RpcAuthorization.ts";
 import * as ProcessDiagnostics from "../diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "../diagnostics/ProcessResourceMonitor.ts";
 import * as ByteBoundedResyncBuffer from "../stream/ByteBoundedResyncBuffer.ts";
@@ -580,9 +582,10 @@ export const makeServerRpcHandlers = (
       [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
         observeRpcEffect(
           WS_METHODS.serverUpdateSettings,
-          serverSettings
-            .updateSettings(patch)
-            .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+          (serverSettingsPatchRequiresTerminalScope(patch)
+            ? ctx.authorizeEffect(AuthTerminalOperateScope, serverSettings.updateSettings(patch))
+            : serverSettings.updateSettings(patch)
+          ).pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
           {
             "rpc.aggregate": "server",
           },

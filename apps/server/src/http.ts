@@ -1717,6 +1717,17 @@ export const linkPreviewRouteLayer = Layer.mergeAll(
  * `text/plain` and every file response is sandboxed: this route is on the
  * app's origin, and a workspace HTML file must never execute there.
  */
+export function missingFileViewStatus(input: {
+  readonly resolvedTargetPath: string;
+  readonly canonicalRoots: ReadonlyArray<string>;
+}): 403 | 404 {
+  return input.canonicalRoots.some((root) =>
+    isPathWithinCanonicalRoot(input.resolvedTargetPath, root),
+  )
+    ? 404
+    : 403;
+}
+
 export const fileViewRouteLayer = HttpRouter.add(
   "GET",
   `${FILE_VIEW_ROUTE_PREFIX}/*`,
@@ -1741,23 +1752,14 @@ export const fileViewRouteLayer = HttpRouter.add(
     const config = yield* ServerConfig.ServerConfig;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
     const targetPath = path.normalize(requestedPath);
-    const info = yield* fileSystem.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
-    if (info === null) {
-      return HttpServerResponse.text("Not Found", { status: 404, headers: FILE_VIEW_PAGE_HEADERS });
-    }
-
-    const canonicalTarget = yield* fileSystem
-      .realPath(targetPath)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (canonicalTarget === null) {
-      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-    }
+    const resolvedTargetPath = path.resolve(targetPath);
     const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions({
       stateDir: config.stateDir,
       baseDir: config.baseDir,
     });
-    const homeDir = sensitiveOptions.homeDir;
-    if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
+    // Deny hard-denied sensitive paths before `stat` so callers cannot use
+    // 404 vs 403 responses as an existence oracle for host secrets.
+    if (isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)) {
       return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
     }
 
@@ -1787,6 +1789,28 @@ export const fileViewRouteLayer = HttpRouter.add(
       (root) => fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
       { concurrency: 8 },
     );
+
+    const info = yield* fileSystem.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
+    if (info === null) {
+      // Never distinguish nonexistent vs unauthorized paths outside authorized
+      // workspace roots; only return 404 inside an authorized workspace.
+      const status = missingFileViewStatus({ resolvedTargetPath, canonicalRoots });
+      return HttpServerResponse.text(status === 404 ? "Not Found" : "Forbidden", {
+        status,
+        headers: FILE_VIEW_PAGE_HEADERS,
+      });
+    }
+
+    const canonicalTarget = yield* fileSystem
+      .realPath(targetPath)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalTarget === null) {
+      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+    }
+    const homeDir = sensitiveOptions.homeDir;
+    if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
+      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+    }
     const insideWorkspace = canonicalRoots.some((root) =>
       isPathWithinCanonicalRoot(canonicalTarget, root),
     );

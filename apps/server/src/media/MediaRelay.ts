@@ -31,6 +31,9 @@ import {
   type MediaRelayEndpoint,
 } from "./mediaRelayCore.ts";
 
+/** Maximum single inbound WebSocket message allowed on `/ws/media` (4 MiB). */
+export const MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES = 4 * 1024 * 1024;
+
 export type MediaRole = "publish" | "subscribe";
 
 export interface MediaGrant {
@@ -152,8 +155,12 @@ export const make = Effect.gen(function* () {
           (data) => {
             // Synchronous on purpose: a handler that returns an effect is
             // forked per message, and packets must be routed in order.
-            if (grant.isActive()) endpoint?.onMessage(data);
-            else Deferred.doneUnsafe(terminated, Effect.void);
+            if (!grant.isActive() || messageSize(data) > MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES) {
+              closed = true;
+              Deferred.doneUnsafe(terminated, Effect.void);
+              return;
+            }
+            endpoint?.onMessage(data);
           },
           {
             onOpen: Effect.sync(() => {

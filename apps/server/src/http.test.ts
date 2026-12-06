@@ -23,6 +23,7 @@ import {
   isAllowedCookieWebSocketOrigin,
   isLoopbackHostname,
   linkPreviewImageResponseHeaders,
+  missingFileViewStatus,
   MUTABLE_ASSET_CACHE_CONTROL,
   REVISIONED_ASSET_CACHE_CONTROL,
   STATIC_SPA_HTML_SECURITY_HEADERS,
@@ -659,4 +660,26 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
       expect(() => parser.decode(oversized)).toThrow(/exceeded/);
     }).pipe(Effect.provide(boundedRpcJsonLayer)),
   );
+
+  it("returns 403 rather than 404 for missing paths outside authorized workspaces and denies sensitive paths pre-stat", () => {
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/.ssh/nonexistent_key", {
+        homeDir: "/Users/me",
+        stateDir: "/Users/me/.t3/userdata",
+        baseDir: "/Users/me/.t3",
+      }),
+    ).toBe(true);
+    expect(
+      missingFileViewStatus({
+        resolvedTargetPath: "/Users/me/private/missing.txt",
+        canonicalRoots: ["/Users/me/workspace"],
+      }),
+    ).toBe(403);
+    expect(
+      missingFileViewStatus({
+        resolvedTargetPath: "/Users/me/workspace/missing.txt",
+        canonicalRoots: ["/Users/me/workspace"],
+      }),
+    ).toBe(404);
+  });
 });
