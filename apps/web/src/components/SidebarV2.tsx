@@ -3446,7 +3446,7 @@ export default function SidebarV2() {
             type="button"
             aria-label="Search chats, settings and commands"
             aria-haspopup="dialog"
-            className="h-8 max-md:h-11 rounded-md bg-sidebar-control-surface px-[calc(--spacing(2.5)-1px)] font-normal text-sidebar-muted-foreground border border-sidebar-border hover:bg-sidebar-row-hover focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
+            className="h-8 max-md:h-11 rounded-md bg-sidebar-control-surface px-[calc(--spacing(2.5)-1px)] font-normal text-sidebar-muted-foreground border border-input hover:bg-sidebar-row-hover focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
             data-testid="command-palette-trigger"
             onClick={() => openCommandPalette()}
           >

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type MouseEvent,
 } from "react";
 import {
   ActivityIcon,
@@ -30,7 +31,7 @@ import {
   SmartphoneIcon,
   ZapIcon,
 } from "lucide-react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 
 import { cn } from "../../lib/utils";
 import {
@@ -329,26 +330,35 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     onClear: () => setQuery(""),
     onSelect: handleResultClick,
   });
-  const handleSectionClick = useCallback(
-    (to: SettingsSectionPath) => {
+  const handleSectionLinkClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>, to: SettingsSectionPath) => {
+      const isModifiedClick =
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
       if (
         to === "/settings/credentials" &&
         !isSettingsSectionActive(pathname, "/settings/credentials")
       ) {
+        event.preventDefault();
         if (isMobile) {
           setOpenMobile(false);
         }
         setPendingAccountsNav({});
         return;
       }
-      navigateAfterMobileSidebarClose({
-        isMobile,
-        closeMobileSidebar: () => setOpenMobile(false),
-        startTransition,
-        navigate: () => {
-          void navigate({ to, replace: true });
-        },
-      });
+      if (isModifiedClick) {
+        return;
+      }
+      if (isMobile) {
+        event.preventDefault();
+        navigateAfterMobileSidebarClose({
+          isMobile,
+          closeMobileSidebar: () => setOpenMobile(false),
+          startTransition,
+          navigate: () => {
+            void navigate({ to, replace: true });
+          },
+        });
+      }
     },
     [isMobile, navigate, pathname, setOpenMobile],
   );
@@ -484,7 +494,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                             "settings-nav-item h-8 scroll-mt-14 scroll-mb-4 text-[13px]",
                             active && "font-medium",
                           )}
-                          onClick={() => handleSectionClick(item.to)}
+                          render={
+                            <Link
+                              to={item.to}
+                              replace
+                              onClick={(event) => handleSectionLinkClick(event, item.to)}
+                            />
+                          }
                         >
                           <Icon
                             className={cn(

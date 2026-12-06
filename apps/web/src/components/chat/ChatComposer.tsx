@@ -4297,7 +4297,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       type="button"
                       size="xs"
                       variant="outline"
-                      className="h-6 px-2 text-[11px]"
+                      className="h-8 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
                       onClick={() => setIsComposerModelPickerOpen(true)}
                     >
                       Choose provider
@@ -4307,7 +4307,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     type="button"
                     size="xs"
                     variant="outline"
-                    className="h-6 px-2 text-[11px]"
+                    className="h-8 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
                     onClick={props.onManageProviderAccounts}
                   >
                     Provider settings

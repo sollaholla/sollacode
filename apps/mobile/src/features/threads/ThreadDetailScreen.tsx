@@ -204,6 +204,7 @@ export interface ThreadDetailScreenProps {
   /** The composer's mode, which decides what a typed reply does to the plan. */
   readonly composerInteractionMode: ProviderInteractionMode | null;
   readonly onResumeSession: (modelSelection?: ModelSelection) => Promise<void>;
+  readonly onResetSession?: () => Promise<void>;
   readonly onSwitchPausedModel?: (modelSelection: ModelSelection) => Promise<void>;
   /** Other chats in this environment stopped on the same model. */
   readonly otherPausedThreadCount: number;
@@ -1282,6 +1283,9 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                 resuming={props.isResumingSession}
                 disabled={props.connectionStateLabel !== "connected" || props.activeThreadBusy}
                 onResume={(modelSelection) => void props.onResumeSession(modelSelection)}
+                onResetSession={
+                  props.onResetSession ? () => void props.onResetSession!() : undefined
+                }
                 onSwitchModel={
                   props.onSwitchPausedModel
                     ? (modelSelection) => void props.onSwitchPausedModel!(modelSelection)

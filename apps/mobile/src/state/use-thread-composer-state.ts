@@ -636,6 +636,21 @@ export function useThreadComposerState() {
   const resumePausedThreadsOnServer = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
     reportFailure: false,
   });
+  const stopThreadSession = useAtomCommand(threadEnvironment.stopSession, {
+    reportFailure: false,
+  });
+  const onResetSession = useCallback(async () => {
+    if (!selectedThreadShell) return;
+    const result = await stopThreadSession({
+      environmentId: selectedThreadShell.environmentId,
+      input: {
+        threadId: selectedThreadShell.id,
+      },
+    });
+    if (result._tag === "Failure") {
+      setPendingConnectionError("Could not reset the provider session. Please try again.");
+    }
+  }, [selectedThreadShell, stopThreadSession]);
   const switchOtherUsageLockedThreads = useCallback(
     async (choices: ReadonlyArray<MobilePendingUsageLockedChoice>, afterThreadId?: ThreadId) => {
       if (!selectedThreadShell || choices.length === 0) return;
@@ -758,6 +773,7 @@ export function useThreadComposerState() {
     }
   }, [
     onResumeSession,
+    onResetSession,
     onSwitchPausedModel,
     otherPausedThreads,
     resumePausedThreadsOnServer,
@@ -1325,6 +1341,7 @@ export function useThreadComposerState() {
     recentlyClosedProposedPlan,
     onReopenProposedPlan,
     onResumeSession,
+    onResetSession,
     onSwitchPausedModel,
     otherPausedThreadCount: otherPausedThreads.length,
     onResumeAllPaused,

@@ -253,7 +253,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --surface-tile: #ececef;
   --surface-hover: #e6e6e9;
   --line: rgb(0 0 0 / 9%);
-  --line-strong: rgb(0 0 0 / 15%);
+  --line-strong: rgb(0 0 0 / 46%);
   --text-1: #18181b;
   --text-2: #3f3f46;
   --text-3: #52525b;
@@ -273,7 +273,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --surface-tile: #151517;
   --surface-hover: #1b1b1e;
   --line: rgb(255 255 255 / 8%);
-  --line-strong: rgb(255 255 255 / 14%);
+  --line-strong: rgb(255 255 255 / 38%);
   --text-1: #f4f4f5;
   --text-2: #b8b8c0;
   --text-3: #8f8f99;
@@ -2063,7 +2063,7 @@ label:has(> select#reasoning-effort) select {
    assistant turn boxes, so every surface in the thread shares one edge. */
 .dark .chat-composer-glass-shell {
   --chat-composer-glass-surface: var(--card);
-  --chat-composer-outline: var(--line);
+  --chat-composer-outline: var(--line-strong);
   --chat-composer-highlight: transparent;
 }
 
@@ -2092,7 +2092,7 @@ label:has(> select#reasoning-effort) select {
    scheme, so these unscoped rules only need to match the dark ones. */
 .chat-composer-glass-shell {
   --chat-composer-glass-surface: var(--card);
-  --chat-composer-outline: var(--line);
+  --chat-composer-outline: var(--line-strong);
   --chat-composer-highlight: transparent;
 }
 

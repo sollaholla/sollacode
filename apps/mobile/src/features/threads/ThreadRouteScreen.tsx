@@ -907,6 +907,7 @@ function ThreadRouteContent(
           onReopenProposedPlan={composer.onReopenProposedPlan}
           composerInteractionMode={composer.interactionMode}
           onResumeSession={composer.onResumeSession}
+          onResetSession={composer.onResetSession}
           onSwitchPausedModel={composer.onSwitchPausedModel}
           otherPausedThreadCount={composer.otherPausedThreadCount}
           onResumeAllPaused={composer.onResumeAllPaused}

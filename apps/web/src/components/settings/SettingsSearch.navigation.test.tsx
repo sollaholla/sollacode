@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, type HTMLAttributes } from "react";
+import { act, cloneElement, isValidElement, type HTMLAttributes, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -10,14 +10,38 @@ const { navigate, closeSettings } = vi.hoisted(() => ({
   navigate: vi.fn(),
   closeSettings: vi.fn(),
 }));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigate,
+  Link: ({
+    to,
+    replace: _replace,
+    children,
+    ...props
+  }: HTMLAttributes<HTMLAnchorElement> & { to: string; replace?: boolean }) => (
+    <a href={to} {...props}>
+      {children}
+    </a>
+  ),
+}));
 vi.mock("./closeSettings", () => ({ useCloseSettings: () => closeSettings }));
 vi.mock("../ui/sidebar", () => {
   const Surface = (props: HTMLAttributes<HTMLDivElement>) => <div {...props} />;
   const Item = ({
     isActive: _isActive,
+    render,
+    children,
     ...props
-  }: HTMLAttributes<HTMLButtonElement> & { isActive?: boolean }) => <button {...props} />;
+  }: HTMLAttributes<HTMLElement> & {
+    isActive?: boolean;
+    render?: ReactElement<HTMLAttributes<HTMLElement>>;
+  }) =>
+    isValidElement(render) ? (
+      cloneElement(render, props, children)
+    ) : (
+      <button type="button" {...props}>
+        {children}
+      </button>
+    );
   return {
     SidebarContent: Surface,
     SidebarFooter: Surface,
@@ -141,5 +165,12 @@ describe.each(["desktop", "mobile"])("%s settings search", (surface) => {
       hash: "setting-sign-ins-and-saved-logins",
       replace: true,
     });
+  });
+
+  it("renders desktop settings section items as real anchor links", () => {
+    if (surface !== "desktop") return;
+    const appearanceLink = host.querySelector<HTMLAnchorElement>('a[href="/settings/appearance"]');
+    expect(appearanceLink).not.toBeNull();
+    expect(appearanceLink?.textContent).toContain("Appearance");
   });
 });

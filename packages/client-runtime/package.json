@@ -23,6 +23,10 @@
       "types": "./src/state/threadImages.ts",
       "default": "./src/state/threadImages.ts"
     },
+    "./state/thread-pause-choices": {
+      "types": "./src/state/threadPauseChoices.ts",
+      "default": "./src/state/threadPauseChoices.ts"
+    },
     "./state/image-markup": {
       "types": "./src/state/imageMarkup.ts",
       "default": "./src/state/imageMarkup.ts"
