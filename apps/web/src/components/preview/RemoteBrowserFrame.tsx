@@ -1,16 +1,6 @@
 import { TOUCH_PRESS_MARKER_DELAY_MS } from "@t3tools/client-runtime/preview/click-feedback";
-import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
-import { RemoteClickMarkers, useRemoteClickFeedback } from "./RemoteClickMarkers";
-import {
-  PreviewTabId,
-  type PreviewAgentControl,
-  type PreviewContextMenuTarget,
-  type PreviewRemoteFramePageState,
-  type PreviewRemoteInputAction,
-  type PreviewRemoteInputResult,
-  type PreviewRemoteSnapshotResult,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { PreviewRemoteInputAction } from "@t3tools/contracts";
+import { normalizePreviewPressKey } from "@t3tools/shared/preview";
 import {
   FRAME_TAP_SLOP_PX,
   containedFrameRect,
@@ -19,40 +9,17 @@ import {
   type FramePoint,
   type FrameSize,
 } from "@t3tools/shared/remoteFrameGestures";
-import { RegistryContext } from "@effect/atom-react";
-import { RemotePreviewCommandCoordinator } from "@t3tools/client-runtime/preview/remote-command-coordinator";
-import { mediaChannelUrl } from "@t3tools/client-runtime/media/media-channel-socket";
-import {
-  mergeRemoteSnapshot,
-  remoteSnapshotRequest,
-} from "@t3tools/client-runtime/preview/remote-frame";
-import {
-  REMOTE_FRAME_STREAM_GRACE_MS,
-  planRemoteFrameEvents,
-  remoteFrameRequestSize,
-  remoteFrameShouldPoll,
-  type HeldRemoteFrame,
-} from "@t3tools/client-runtime/preview/remote-frame-feed";
-import { isPublicWebPreviewUrl } from "@t3tools/shared/preview";
-import * as Cause from "effect/Cause";
-import { ClipboardPasteIcon, CopyIcon, KeyboardIcon } from "lucide-react";
 import {
   useCallback,
-  useContext,
   useEffect,
-  useEffectEvent,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
 
-import { toastManager } from "~/components/ui/toast";
+import { useIsomorphicLayoutEffect, useLatestRef } from "~/hooks/useLatestRef";
 import { useOnScreenKeyboard } from "~/hooks/useOnScreenKeyboard";
-import { useServerConfigs } from "~/state/entities";
-import { previewEnvironment } from "~/state/preview";
-import { readPreparedConnection } from "~/state/session";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
 import { TouchActionRadialMenu } from "../remoteControl/TouchActionRadialMenu";
 import {
@@ -62,93 +29,31 @@ import {
   type TouchPoint,
 } from "../remoteControl/touchActionMenu";
 import { remoteViewVisibleRegion } from "../remoteView/remoteViewTransform";
-import {
-  announceArrivingCopy,
-  announceClipboardRead,
-  copyArrivingText,
-  copyTextNow,
-  readThisDeviceClipboard,
-} from "../remoteView/remoteClipboard";
 import { RemoteViewZoomReadout, useRemoteViewZoom } from "../remoteView/RemoteViewZoom";
-import { RemoteAgentCursor } from "./RemoteAgentCursor";
 import { RemoteBrowserContextMenu } from "./RemoteBrowserContextMenu";
-import { RemoteBrowserErrorChip } from "./RemoteBrowserErrorChip";
-import { RemoteSavedLoginPrompt } from "./RemoteSavedLoginPrompt";
-import { RemoteTabAudioButton, useRemoteTabAudio } from "./RemoteTabAudio";
+import { useRemoteClickFeedback } from "./RemoteClickMarkers";
+import { useRemoteTabAudio } from "./RemoteTabAudio";
 import { usePreviewPageVisible } from "./previewPageVisibility";
-import { createRemoteFramePainter, listenToRemoteFrames } from "./remoteFrames/remoteFrameCanvas";
-import { createRemotePreviewMedia, listenToPreviewMedia } from "./remoteMedia/remotePreviewMedia";
 import {
-  createRemoteBrowserTouchGestures,
   attachRemoteKeyboardInput,
+  createRemoteBrowserTouchGestures,
   createRemoteKeyboardQueue,
-  remoteSearchUrl,
   resolveRemotePressKey,
   type RemoteBrowserTouchGesture,
-  type RemoteContextMenuItemId,
 } from "./remoteBrowserInput";
-import { normalizePreviewPressKey } from "@t3tools/shared/preview";
-import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
-
-/** How often the viewer polls for a snapshot when it cannot stream (older servers and desktops). */
-const LIVE_FRAME_INTERVAL_MS = 2_500;
-/** Faster while an agent drives the tab, so its cursor visibly moves with it. */
-const AGENT_FRAME_INTERVAL_MS = 1_000;
-const WHEEL_FLUSH_MS = 140;
-/** Longest paste forwarded in one go; the keyboard queue sends it in type-sized runs. */
-const PASTE_MAX_CHARS = 20_000;
-
-/** Keys forwarded from a physical keyboard while the frame is focused. */
-const FORWARDED_PRESS_KEYS = new Set([
-  "Enter",
-  "Backspace",
-  "Tab",
-  "Escape",
-  "Delete",
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
-
-interface ActiveGesture {
-  readonly pointerId: number;
-  readonly pointerType: string;
-  /** Viewport-absolute origin of the letterboxed content rect. */
-  readonly origin: FramePoint;
-  readonly contentSize: FrameSize;
-  readonly startedAt: number;
-  readonly start: FramePoint;
-  end: FramePoint;
-  maxDistancePx: number;
-  firstMovedAt: number | null;
-}
-
-function commandError(cause: Cause.Cause<unknown>, fallback: string): string {
-  const error = Cause.squash(cause);
-  return error instanceof Error && error.message.trim().length > 0 ? error.message : fallback;
-}
-
-/** What the viewer shows around the picture, from whichever feed drew it. */
-interface RemoteFrameView {
-  readonly width: number;
-  readonly height: number;
-  readonly title: string;
-  readonly url: string;
-  readonly agentPointer: PreviewRemoteSnapshotResult["agentPointer"];
-  readonly pendingDownloadApprovals: PreviewRemoteSnapshotResult["pendingDownloadApprovals"];
-  readonly savedLogins: PreviewRemoteSnapshotResult["savedLogins"];
-}
-
-/** Letterbox the canvas exactly like the fallback image, preserving input geometry. */
-function canvasBox(pane: FrameSize | null, picture: FrameSize | null) {
-  if (pane === null || picture === null) return undefined;
-  return containedFrameRect(pane, picture) ?? undefined;
-}
+import { RemoteBrowserControlStrip } from "./remoteBrowserFrame/RemoteBrowserControlStrip";
+import { RemoteBrowserStageOverlays } from "./remoteBrowserFrame/RemoteBrowserStageOverlays";
+import {
+  FORWARDED_PRESS_KEYS,
+  PASTE_MAX_CHARS,
+  WHEEL_FLUSH_MS,
+  canvasBox,
+  type ActiveGesture,
+  type RemoteBrowserFrameProps,
+  type RemoteFrameView,
+} from "./remoteBrowserFrame/remoteBrowserTypes";
+import { useRemoteBrowserClipboardAndMenu } from "./remoteBrowserFrame/useRemoteBrowserClipboardAndMenu";
+import { useRemoteBrowserFeeds } from "./remoteBrowserFrame/useRemoteBrowserFeeds";
 
 /**
  * The web stand-in for the desktop's embedded browser surface: a live view of
@@ -160,45 +65,13 @@ function canvasBox(pane: FrameSize | null, picture: FrameSize | null) {
  * Compatible hosts send video sized for this viewer. JPEG keyframes and
  * patches cover startup and video failures; older hosts fall back to snapshots.
  */
-export function RemoteBrowserFrame(props: {
-  readonly threadRef: ScopedThreadRef;
-  readonly tabId: string;
-  readonly visible: boolean;
-  /** Who the rendering desktop reports is driving this tab. */
-  readonly agentControl: PreviewAgentControl;
-  /**
-   * An agent controls the tab: the caller covers the frame, and this stops
-   * the keyboard paths a cover cannot (a focused frame, an open keyboard).
-   */
-  readonly inputBlocked?: boolean;
-  /**
-   * Drawn over the page picture, inside its area: what sits at the bottom of
-   * the page stays clear of the control strip below it.
-   */
-  readonly pageOverlay?: ReactNode;
-  /** In-flow ownership controls while the renderer has no page picture. */
-  readonly unavailableControls?: ReactNode;
-  readonly className?: string;
-  /** Opens a URL in a new tab of the desktop browser; the page menu's "in new tab" items. */
-  readonly onOpenInNewTab?: (url: string) => void;
-}) {
+export function RemoteBrowserFrame(props: RemoteBrowserFrameProps) {
   const { threadRef, tabId, visible, agentControl, inputBlocked = false, onOpenInNewTab } = props;
   const { feedback: clickFeedback, markers: clickMarkers } = useRemoteClickFeedback(
     JSON.stringify([threadRef.environmentId, threadRef.threadId, tabId]),
   );
   const pageVisible = usePreviewPageVisible();
-  const frameIntervalRef = useRef(LIVE_FRAME_INTERVAL_MS);
-  useIsomorphicLayoutEffect(() => {
-    frameIntervalRef.current =
-      agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
-  });
-  const [frame, setFrame] = useState<PreviewRemoteSnapshotResult | null>(null);
-  const [frameError, setFrameError] = useState<string | null>(null);
   const [touchMenu, setTouchMenu] = useState<TouchMenuState | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    readonly target: PreviewContextMenuTarget;
-    readonly at: TouchPoint;
-  } | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const tabAudio = useRemoteTabAudio({ threadRef, tabId, visible });
   const tabAudioRef = useLatestRef(tabAudio);
@@ -212,7 +85,6 @@ export function RemoteBrowserFrame(props: {
   // Read by the native wheel listener, which outlives renders.
   const inputBlockedRef = useLatestRef(inputBlocked);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const coordinatorRef = useRef(new RemotePreviewCommandCoordinator());
   // A phone renders the whole desktop page a few inches wide, where a link is
   // smaller than a fingertip. Magnifying it is what makes the mirror clickable
   // at all, so the frame carries the same zoom control as the remote desktop.
@@ -226,132 +98,62 @@ export function RemoteBrowserFrame(props: {
   // closes on the sample that starts the pinch, not one render later.
   const zoomAdjustingRef = useLatestRef(zoomView.pinching);
 
-  // The pushed feed. Painting happens straight on the canvas; React only
-  // hears of a new picture size and new page state.
-  const registry = useContext(RegistryContext);
-  const serverConfigs = useServerConfigs();
-  const streamSupported =
-    typeof ResizeObserver !== "undefined" &&
-    serverConfigs.get(threadRef.environmentId)?.environment.capabilities.remotePreviewFrames ===
-      true;
-  const mediaSupported =
-    typeof ResizeObserver !== "undefined" &&
-    serverConfigs.get(threadRef.environmentId)?.environment.capabilities
-      .remotePreviewMediaChannel === true;
   const mediaCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mediaViewerRef = useRef<ReturnType<typeof createRemotePreviewMedia> | null>(null);
+  const mediaRegionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   // The host only hears where the fingers settled: every step of a pinch would
   // cost it a new crop and a key frame nobody gets to read.
   const settledViewRef = useRef(zoomView.view);
   useIsomorphicLayoutEffect(() => {
     if (!zoomView.pinching) settledViewRef.current = zoomView.view;
   });
-  const [mediaPicture, setMediaPicture] = useState<FrameSize | null>(null);
-  const mediaPictureRef = useLatestRef(mediaPicture);
-  const mediaRegionCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [mediaActive, setMediaActive] = useState(false);
-  const mediaActiveRef = useRef(false);
-  const [streamPicture, setStreamPicture] = useState<{
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  const [streamState, setStreamState] = useState<PreviewRemoteFramePageState | null>(null);
-  const [paneSize, setPaneSize] = useState<{
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  const [streamGeneration, setStreamGeneration] = useState(0);
-  const [pollNeeded, setPollNeeded] = useState(!streamSupported);
-  const pollNeededRef = useLatestRef(pollNeeded);
-  const heldStreamFrameRef = useRef<HeldRemoteFrame | null>(null);
-  const streamTimesRef = useRef<{
-    subscribedAt: number | null;
-    lastPictureAt: number | null;
-    unavailableAt: number | null;
-  }>({ subscribedAt: null, lastPictureAt: null, unavailableAt: null });
-  const reconsiderPolling = useCallback(() => {
-    if (mediaActiveRef.current) {
-      pollNeededRef.current = false;
-      setPollNeeded(false);
-      return;
-    }
-    // Wait for the measured pane to subscribe before starting its grace period.
-    // A bootstrap snapshot here would duplicate the stream's first picture.
-    if (streamSupported && streamTimesRef.current.subscribedAt === null) {
-      pollNeededRef.current = false;
-      setPollNeeded(false);
-      return;
-    }
-    const needed = remoteFrameShouldPoll({
-      streamSupported,
-      ...streamTimesRef.current,
-      now: Date.now(),
-    });
-    pollNeededRef.current = needed;
-    setPollNeeded(needed);
-  }, [streamSupported]);
-  const [painter] = useState(() =>
-    createRemoteFramePainter({
-      onError: () => {
-        heldStreamFrameRef.current = null;
-        streamTimesRef.current.unavailableAt = Date.now();
-        reconsiderPollingRef.current();
-        setStreamGeneration((value) => value + 1);
-      },
-      onPicture: (picture) => {
-        if (mediaActiveRef.current) return;
-        setMediaPicture(null);
-        const first = streamTimesRef.current.lastPictureAt === null;
-        streamTimesRef.current.lastPictureAt = Date.now();
-        streamTimesRef.current.unavailableAt = null;
-        setFrameError(null);
-        setStreamPicture((held) =>
-          held?.width === picture.width && held.height === picture.height ? held : picture,
-        );
-        if (first || pollNeededRef.current) reconsiderPollingRef.current();
-      },
-    }),
-  );
-  const reconsiderPollingRef = useLatestRef(reconsiderPolling);
 
-  // A pushed picture, once there is one, wins over a polled one.
-  const view: RemoteFrameView | null =
-    mediaPicture !== null
-      ? {
-          width: mediaPicture.width,
-          height: mediaPicture.height,
-          title: streamState?.title ?? frame?.title ?? "",
-          url: streamState?.url ?? frame?.url ?? "",
-          agentPointer: streamState?.agentPointer,
-          pendingDownloadApprovals: streamState?.pendingDownloadApprovals,
-          savedLogins: streamState?.savedLogins,
-        }
-      : streamPicture !== null
-        ? {
-            width: streamPicture.width,
-            height: streamPicture.height,
-            title: streamState?.title ?? frame?.title ?? "",
-            url: streamState?.url ?? frame?.url ?? "",
-            agentPointer: streamState?.agentPointer,
-            pendingDownloadApprovals: streamState?.pendingDownloadApprovals,
-            savedLogins: streamState?.savedLogins,
-          }
-        : frame !== null
-          ? {
-              width: frame.screenshot.width,
-              height: frame.screenshot.height,
-              title: frame.title,
-              url: frame.url,
-              agentPointer: frame.agentPointer,
-              pendingDownloadApprovals: frame.pendingDownloadApprovals,
-              savedLogins: frame.savedLogins,
-            }
-          : null;
-  const viewRef = useLatestRef<RemoteFrameView | null>(view);
-  const frameRef = useRef<PreviewRemoteSnapshotResult | null>(null);
-  useIsomorphicLayoutEffect(() => {
-    frameRef.current = frame;
+  const {
+    frame,
+    frameError,
+    mediaSupported,
+    streamSupported,
+    mediaPicture,
+    streamPicture,
+    paneSize,
+    view,
+    painterAttach,
+    capture,
+    dispatchInput,
+    dispatchInputRef,
+  } = useRemoteBrowserFeeds({
+    threadRef,
+    tabId,
+    visible,
+    pageVisible,
+    agentControl,
+    inputBlockedRef,
+    containerRef,
+    clickFeedback,
+    zoomPinching: zoomView.pinching,
+    zoomView: zoomView.view,
+    readMediaCanvases: () => ({
+      canvas: mediaCanvasRef.current,
+      regionCanvas: mediaRegionCanvasRef.current,
+    }),
+    readMediaViewport: (picture) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      const width = Math.max(1, rect?.width ?? 640);
+      const height = Math.max(1, rect?.height ?? 480);
+      const currentView = settledViewRef.current;
+      const region = picture
+        ? remoteViewVisibleRegion({ view: currentView, pane: { width, height }, picture })
+        : null;
+      return {
+        width,
+        height,
+        devicePixelRatio: window.devicePixelRatio || 1,
+        zoom: currentView.zoom,
+        ...(region ? { region } : {}),
+      };
+    },
   });
+  const viewRef = useLatestRef<RemoteFrameView | null>(view);
+
   const gestureRef = useRef<ActiveGesture | null>(null);
   const touchPointerRef = useRef<number | null>(null);
   // Android fires `contextmenu` on a long press; only a mouse's right button
@@ -389,92 +191,6 @@ export function RemoteBrowserFrame(props: {
     return { gestures, actions };
   });
 
-  const captureRemoteSnapshot = useAtomCommand(previewEnvironment.remoteSnapshot, {
-    reportFailure: false,
-  });
-  const sendRemoteInput = useAtomCommand(previewEnvironment.remoteInput, {
-    reportFailure: false,
-  });
-  const getMediaTicket = useAtomCommand(previewEnvironment.mediaTicket, { reportFailure: false });
-  const resolveMediaUrl = useEffectEvent(async (watchId: string) => {
-    const result = await getMediaTicket({
-      environmentId: threadRef.environmentId,
-      input: { watchId },
-    });
-    if (result._tag === "Failure") {
-      throw new Error(commandError(result.cause, "The browser media ticket was unavailable."));
-    }
-    const connection = readPreparedConnection(threadRef.environmentId);
-    if (!connection) throw new Error("The environment is disconnected.");
-    return mediaChannelUrl(connection.socketUrl, result.value.ticket);
-  });
-
-  const capture = useCallback(
-    async (reportError = true): Promise<boolean> => {
-      const coordinated = await coordinatorRef.current.latestCapture(() =>
-        captureRemoteSnapshot({
-          environmentId: threadRef.environmentId,
-          // Names the frame already on screen, so a page that has not moved is
-          // answered without downloading the same JPEG again.
-          input: remoteSnapshotRequest(
-            { threadId: threadRef.threadId, tabId: PreviewTabId.make(tabId) },
-            frameRef.current,
-          ),
-        }),
-      );
-      if (coordinated.status === "stale") return false;
-      const result = coordinated.value;
-      if (result._tag === "Failure") {
-        if (reportError) {
-          setFrameError(
-            commandError(result.cause, "The desktop browser host did not return a rendered frame."),
-          );
-        }
-        return false;
-      }
-      if (!result.value.loading && pollNeededRef.current) {
-        const next = mergeRemoteSnapshot(frameRef.current, result.value);
-        setFrame(next);
-        // Keep the last canvas visible through capture loss until polling has
-        // a valid replacement. A recovered stream claims it again on paint.
-        if (next !== null) {
-          setStreamPicture(null);
-          setMediaPicture(null);
-        }
-      }
-      setFrameError(null);
-      return true;
-    },
-    [captureRemoteSnapshot, threadRef.environmentId, threadRef.threadId, tabId],
-  );
-
-  const dispatchInput = useCallback(
-    async (action: PreviewRemoteInputAction): Promise<PreviewRemoteInputResult | null> => {
-      if (inputBlockedRef.current && action.kind !== "answerDownloadApproval") return null;
-      const clickId = action.kind === "click" ? clickFeedback.submit(action.position) : null;
-      const coordinated = await coordinatorRef.current.queueInput(() =>
-        sendRemoteInput({
-          environmentId: threadRef.environmentId,
-          input: { threadId: threadRef.threadId, tabId: PreviewTabId.make(tabId), action },
-        }),
-      );
-      if (coordinated.status === "stale") return null;
-      const result = coordinated.value;
-      if (clickId !== null) clickFeedback.settle(clickId, result._tag === "Success");
-      if (result._tag === "Failure") {
-        setFrameError(commandError(result.cause, "The desktop browser did not accept the input."));
-        return null;
-      }
-      setFrameError(null);
-      // Show the gesture's effect right away instead of waiting for the poll.
-      // A streaming viewer needs nothing: the desktop pushes the change.
-      if (pollNeededRef.current) await capture(false);
-      return result.value;
-    },
-    [capture, clickFeedback, sendRemoteInput, threadRef.environmentId, threadRef.threadId, tabId],
-  );
-  const dispatchInputRef = useLatestRef(dispatchInput);
-
   const [keyboardQueue] = useState(() =>
     createRemoteKeyboardQueue((entry) =>
       dispatchInputRef.current(
@@ -483,6 +199,15 @@ export function RemoteBrowserFrame(props: {
           : { kind: "press", key: normalizePreviewPressKey(entry.key) },
       ),
     ),
+  );
+
+  const pushText = useCallback(
+    (text: string) => keyboardQueue.push({ kind: "text", text }),
+    [keyboardQueue],
+  );
+  const handlePressKey = useCallback(
+    (key: "Enter" | "Backspace") => keyboardQueue.push({ kind: "key", key }),
+    [keyboardQueue],
   );
 
   useEffect(() => {
@@ -495,240 +220,6 @@ export function RemoteBrowserFrame(props: {
       isBlocked: () => zoomAdjustingRef.current,
     });
   }, [keyboardQueue, touchClient]);
-
-  useEffect(() => {
-    coordinatorRef.current.reset();
-    setFrame(null);
-    setFrameError(null);
-    setContextMenu(null);
-    painter.reset();
-    heldStreamFrameRef.current = null;
-    streamTimesRef.current = { subscribedAt: null, lastPictureAt: null, unavailableAt: null };
-    setStreamPicture(null);
-    setMediaPicture(null);
-    mediaActiveRef.current = false;
-    setMediaActive(false);
-    setStreamState(null);
-    keyboardQueue.clear();
-    touch.gestures.abandon();
-    touch.actions.cancel();
-    touchPointerRef.current = null;
-    gestureRef.current = null;
-    wheelAccumulatorRef.current = { x: 0, y: 0, at: null };
-  }, [keyboardQueue, painter, touch, tabId, threadRef.environmentId, threadRef.threadId]);
-
-  // The picture box, so the desktop sends pictures no larger than this screen shows.
-  useEffect(() => {
-    const element = containerRef.current;
-    if (element === null || typeof ResizeObserver === "undefined") return;
-    const measure = () => {
-      const { width, height } = element.getBoundingClientRect();
-      setPaneSize((held) =>
-        held?.width === width && held.height === height ? held : { width, height },
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  // Zooming in past 1.5x asks for twice the pixels, once the pinch settles.
-  const requestZoom = !zoomView.pinching && zoomView.view.zoom >= 1.5 ? 2 : 1;
-  const request =
-    paneSize === null || paneSize.width === 0 || paneSize.height === 0
-      ? null
-      : remoteFrameRequestSize({
-          boxWidth: paneSize.width,
-          boxHeight: paneSize.height,
-          devicePixelRatio: typeof window === "undefined" ? 1 : window.devicePixelRatio,
-          zoom: requestZoom,
-        });
-  const requestWidth = request?.maxWidth ?? null;
-  const requestHeight = request?.maxHeight ?? null;
-
-  useEffect(() => {
-    const canvas = mediaCanvasRef.current;
-    if (!mediaSupported || !visible || !pageVisible || canvas === null) return;
-    const viewer = createRemotePreviewMedia({
-      canvas,
-      regionCanvas: mediaRegionCanvasRef.current,
-      watch: (handlers) =>
-        listenToPreviewMedia(
-          registry,
-          previewEnvironment.mediaWatch({
-            environmentId: threadRef.environmentId,
-            input: { threadId: threadRef.threadId, tabId: PreviewTabId.make(tabId) },
-          }),
-          handlers,
-        ),
-      resolveUrl: resolveMediaUrl,
-      viewport: () => {
-        const rect = containerRef.current?.getBoundingClientRect();
-        const width = Math.max(1, rect?.width ?? 640);
-        const height = Math.max(1, rect?.height ?? 480);
-        const view = settledViewRef.current;
-        const picture = mediaPictureRef.current;
-        const region = picture
-          ? remoteViewVisibleRegion({ view, pane: { width, height }, picture })
-          : null;
-        return {
-          width,
-          height,
-          devicePixelRatio: window.devicePixelRatio || 1,
-          zoom: view.zoom,
-          ...(region ? { region } : {}),
-        };
-      },
-      onPicture: (picture) => {
-        mediaActiveRef.current = true;
-        setMediaActive(true);
-        setMediaPicture((held) =>
-          held?.width === picture.width && held.height === picture.height ? held : picture,
-        );
-        painter.reset();
-        reconsiderPolling();
-        setFrameError(null);
-      },
-      onState: setStreamState,
-      onFallback: () => {
-        // Retain the last video picture until the image feed has a replacement.
-        mediaActiveRef.current = false;
-        setMediaActive(false);
-        reconsiderPolling();
-      },
-    });
-    mediaViewerRef.current = viewer;
-    return () => {
-      viewer.stop();
-      mediaViewerRef.current = null;
-      mediaActiveRef.current = false;
-      setMediaActive(false);
-    };
-  }, [
-    mediaSupported,
-    pageVisible,
-    painter,
-    reconsiderPolling,
-    registry,
-    tabId,
-    threadRef.environmentId,
-    threadRef.threadId,
-    visible,
-  ]);
-
-  useEffect(() => {
-    if (!zoomView.pinching) mediaViewerRef.current?.updateViewport();
-  }, [paneSize?.width, paneSize?.height, zoomView.pinching, zoomView.view]);
-
-  useEffect(() => {
-    if (
-      !streamSupported ||
-      mediaActive ||
-      !visible ||
-      !pageVisible ||
-      requestWidth === null ||
-      requestHeight === null
-    ) {
-      return;
-    }
-    const tabIdValue = PreviewTabId.make(tabId);
-    const atom = previewEnvironment.remoteFrames({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        tabId: tabIdValue,
-        maxWidth: requestWidth,
-        maxHeight: requestHeight,
-        patches: true,
-        resync: streamGeneration,
-      },
-    });
-    streamTimesRef.current = { subscribedAt: Date.now(), lastPictureAt: null, unavailableAt: null };
-    heldStreamFrameRef.current = null;
-    painter.reset();
-    reconsiderPolling();
-    // No picture within the grace period: poll until one arrives.
-    const graceTimer = setTimeout(() => {
-      reconsiderPolling();
-    }, REMOTE_FRAME_STREAM_GRACE_MS + 50);
-    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = listenToRemoteFrames(registry, atom, {
-      onEvents: (events) => {
-        if (mediaActiveRef.current) return;
-        const batch = planRemoteFrameEvents(heldStreamFrameRef.current, events);
-        heldStreamFrameRef.current = batch.held;
-        if (batch.state !== null) setStreamState(batch.state);
-        if (batch.unavailable !== null) {
-          painter.reset();
-          streamTimesRef.current.unavailableAt = Date.now();
-          reconsiderPolling();
-        }
-        painter.paint(batch.draws);
-        if (batch.resync && resyncTimer === null) {
-          // A patch for a picture this viewer does not hold. Subscribe again,
-          // once the old subscription is gone, for a fresh keyframe.
-          heldStreamFrameRef.current = null;
-          resyncTimer = setTimeout(() => setStreamGeneration((value) => value + 1), 100);
-        }
-      },
-      onFailure: () => {
-        if (mediaActiveRef.current) return;
-        painter.reset();
-        streamTimesRef.current.unavailableAt = Date.now();
-        reconsiderPolling();
-      },
-    });
-    return () => {
-      clearTimeout(graceTimer);
-      if (resyncTimer !== null) clearTimeout(resyncTimer);
-      unsubscribe();
-      painter.reset();
-      streamTimesRef.current.subscribedAt = null;
-    };
-  }, [
-    painter,
-    mediaActive,
-    pageVisible,
-    reconsiderPolling,
-    registry,
-    requestHeight,
-    requestWidth,
-    streamGeneration,
-    streamSupported,
-    tabId,
-    threadRef.environmentId,
-    threadRef.threadId,
-    visible,
-  ]);
-
-  useEffect(() => {
-    reconsiderPolling();
-  }, [reconsiderPolling]);
-
-  useEffect(
-    () => () => {
-      coordinatorRef.current.reset();
-      touch.gestures.abandon();
-      touch.actions.cancel();
-    },
-    [touch],
-  );
-
-  useEffect(() => {
-    if (!visible || !pageVisible || !pollNeeded) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const tick = async () => {
-      await capture();
-      if (active) timer = setTimeout(() => void tick(), frameIntervalRef.current);
-    };
-    void tick();
-    return () => {
-      active = false;
-      if (timer !== null) clearTimeout(timer);
-    };
-  }, [capture, pageVisible, pollNeeded, visible]);
 
   const contentGeometry = useCallback((): {
     readonly origin: FramePoint;
@@ -772,15 +263,38 @@ export function RemoteBrowserFrame(props: {
     [contentGeometry],
   );
 
-  const openContextMenu = useCallback(
-    async (client: TouchPoint) => {
-      const position = pagePoint(client, { clamp: true });
-      if (position === null) return;
-      const result = await dispatchInputRef.current({ kind: "contextMenu", position });
-      // A null menu means the page drew its own, which the next frame shows.
-      if (result?.contextMenu) setContextMenu({ target: result.contextMenu, at: client });
+  const {
+    contextMenu,
+    openContextMenu,
+    closeContextMenu,
+    clearContextMenu,
+    pasteText,
+    pasteFromThisDevice,
+    copySelection,
+    handleContextMenuChoice,
+  } = useRemoteBrowserClipboardAndMenu({
+    dispatchInputRef,
+    pagePoint,
+    pushText,
+    onOpenInNewTab,
+  });
+
+  useEffect(() => {
+    clearContextMenu();
+    keyboardQueue.clear();
+    touch.gestures.abandon();
+    touch.actions.cancel();
+    touchPointerRef.current = null;
+    gestureRef.current = null;
+    wheelAccumulatorRef.current = { x: 0, y: 0, at: null };
+  }, [clearContextMenu, keyboardQueue, touch, tabId, threadRef.environmentId, threadRef.threadId]);
+
+  useEffect(
+    () => () => {
+      touch.gestures.abandon();
+      touch.actions.cancel();
     },
-    [pagePoint],
+    [touch],
   );
 
   const flushScroll = useCallback(() => {
@@ -801,7 +315,7 @@ export function RemoteBrowserFrame(props: {
       deltaY,
       ...(position === null ? {} : { position }),
     });
-  }, [contentGeometry, pagePoint]);
+  }, [contentGeometry, dispatchInputRef, pagePoint]);
 
   /**
    * Adds a scroll in viewport pixels, turned at viewport point `at`; a burst
@@ -1056,7 +570,7 @@ export function RemoteBrowserFrame(props: {
     };
   }, [queueScroll, visible]);
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (inputBlocked) return;
     if (zoomAdjustingRef.current) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -1068,93 +582,6 @@ export function RemoteBrowserFrame(props: {
       keyboardQueue.push({ kind: "key", key });
     }
   };
-
-  const pasteText = (text: string) => {
-    const [head = ""] = splitTextRuns(text, PASTE_MAX_CHARS);
-    keyboardQueue.push({ kind: "text", text: head });
-  };
-
-  const copyWithNotice = async (value: string, what: string): Promise<boolean> => {
-    const copied = await copyTextNow(value);
-    toastManager.add(
-      copied
-        ? { type: "success", title: `${what} copied` }
-        : { type: "error", title: `Could not copy the ${what.toLowerCase()}` },
-    );
-    return copied;
-  };
-
-  const pasteFromThisDevice = async () => {
-    const read = await readThisDeviceClipboard();
-    if (read._tag === "Text") pasteText(read.text);
-    else announceClipboardRead(read);
-  };
-
-  /** The strip's Copy: synchronous inside the tap, for Safari's sake. */
-  const copySelection = () => {
-    const selection = dispatchInputRef
-      .current({ kind: "readSelection" })
-      .then((result) => (result === null ? null : (result.selectionText ?? "")));
-    void copyArrivingText(selection).then((outcome) =>
-      announceArrivingCopy(outcome, "in the desktop tab"),
-    );
-  };
-
-  const handleContextMenuChoice = (item: RemoteContextMenuItemId) => {
-    const menu = contextMenu;
-    setContextMenu(null);
-    if (menu === null) return;
-    const { target } = menu;
-    switch (item) {
-      case "open-link-host":
-        onOpenInNewTab?.(target.linkUrl);
-        return;
-      case "open-link-here":
-        if (isPublicWebPreviewUrl(target.linkUrl))
-          window.open(target.linkUrl, "_blank", "noopener,noreferrer");
-        return;
-      case "copy-link":
-        void copyWithNotice(target.linkUrl, "Link address");
-        return;
-      case "open-media-host":
-        onOpenInNewTab?.(target.srcUrl);
-        return;
-      case "copy-media":
-        void copyWithNotice(target.srcUrl, "Address");
-        return;
-      case "undo":
-      case "redo":
-        void dispatchInputRef.current({ kind: "editCommand", command: item });
-        return;
-      case "select-all":
-        void dispatchInputRef.current({ kind: "editCommand", command: "selectAll" });
-        return;
-      case "cut":
-        void copyWithNotice(target.selectionText, "Text").then((copied) => {
-          if (copied) void dispatchInputRef.current({ kind: "editCommand", command: "delete" });
-        });
-        return;
-      case "copy":
-        void copyWithNotice(target.selectionText, "Text");
-        return;
-      case "paste":
-        void pasteFromThisDevice();
-        return;
-      case "search":
-        onOpenInNewTab?.(remoteSearchUrl(target.selectionText));
-        return;
-      case "back":
-      case "forward":
-      case "reload":
-        void dispatchInputRef.current({ kind: "history", action: item });
-        return;
-      case "copy-page":
-        void copyWithNotice(target.pageUrl, "Page address");
-        return;
-    }
-  };
-
-  const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
   return (
     <div className={cn("flex min-h-0 flex-col bg-background", props.className)}>
@@ -1226,7 +653,7 @@ export function RemoteBrowserFrame(props: {
           >
             <canvas
               className="absolute"
-              ref={painter.attach}
+              ref={painterAttach}
               style={canvasBox(paneSize, streamPicture)}
             />
           </div>
@@ -1241,69 +668,15 @@ export function RemoteBrowserFrame(props: {
             style={zoomView.style}
           />
         ) : null}
-        {view === null ? (
-          <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-white/70">
-            Waiting for the browser page…
-          </div>
-        ) : null}
-        {view ? (
-          <RemoteAgentCursor
-            pointer={view.agentPointer}
-            frame={view}
-            // Waiting for the user means no agent is driving: the cursor dims.
-            controller={agentControl === "agent" ? "agent" : "none"}
-            style={zoomView.style}
-          />
-        ) : null}
-        {view ? (
-          <RemoteClickMarkers markers={clickMarkers} frame={view} style={zoomView.style} />
-        ) : null}
-        {view &&
-        (Boolean(view.pendingDownloadApprovals?.length) ||
-          (!inputBlocked && Boolean(view.savedLogins?.length))) ? (
-          <div className="absolute inset-x-3 top-3 z-50 space-y-2">
-            {view.pendingDownloadApprovals?.map((approval) => (
-              <div
-                key={approval.id}
-                className="rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs text-amber-100"
-              >
-                <p className="font-medium">Allow download from {approval.domain}?</p>
-                <p className="mt-0.5 break-all text-amber-200/80">{approval.fileName}</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {(
-                    [
-                      ["Allow always", "allow-domain"],
-                      ["Allow once", "allow-once"],
-                      ["Deny", "deny"],
-                    ] as const
-                  ).map(([label, decision]) => (
-                    <button
-                      key={decision}
-                      type="button"
-                      className="rounded-md border border-amber-400/40 px-2 py-1 font-medium text-amber-50"
-                      onClick={() => {
-                        void dispatchInput({
-                          kind: "answerDownloadApproval",
-                          approvalId: approval.id,
-                          decision,
-                        });
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-            {!inputBlocked && view.savedLogins?.length ? (
-              <RemoteSavedLoginPrompt
-                logins={view.savedLogins}
-                onFill={(promptId) => void dispatchInput({ kind: "fillSavedLogin", promptId })}
-              />
-            ) : null}
-          </div>
-        ) : null}
-        {view === null ? null : props.pageOverlay}
+        <RemoteBrowserStageOverlays
+          view={view}
+          agentControl={agentControl}
+          inputBlocked={inputBlocked}
+          zoomStyle={zoomView.style}
+          clickMarkers={clickMarkers}
+          pageOverlay={props.pageOverlay}
+          dispatchInput={dispatchInput}
+        />
       </div>
       {view === null ? props.unavailableControls : null}
       {contextMenu ? (
@@ -1318,96 +691,21 @@ export function RemoteBrowserFrame(props: {
       {/* The controls live in this strip, in flow, so nothing floats over the
           page: the picture is pinched, not buttoned. Their pointer-down keeps
           focus put, so tapping one leaves an open keyboard open. */}
-      <div className="relative flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-2">
-        {touchClient ? (
-          <input
-            ref={keyboardInputRef}
-            // Always mounted, never visible: it summons the on-screen keyboard
-            // and receives its text, exactly as the remote desktop viewer's
-            // does. Mobile browsers only raise the keyboard for a focus()
-            // issued synchronously inside the tap, so it cannot mount on
-            // demand. 16px keeps iOS from zooming the page when it focuses.
-            className="absolute bottom-0 left-0 size-px text-[16px] opacity-0"
-            aria-label="Keyboard input for the desktop tab"
-            tabIndex={-1}
-            autoCapitalize="none"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={() => setKeyboardOpen(true)}
-            onBlur={() => setKeyboardOpen(false)}
-          />
-        ) : null}
-        <RemoteViewZoomReadout view={zoomView.view} onReset={zoomView.reset} />
-        <div className="min-w-0 flex-1" />
-        <RemoteBrowserErrorChip error={frameError} onRetry={capture} />
-        <RemoteTabAudioButton state={tabAudio.state} onToggle={tabAudio.toggle} />
-        {touchClient ? (
-          <button
-            aria-label={keyboardOpen ? "Hide keyboard" : "Show keyboard"}
-            aria-pressed={keyboardOpen}
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-sm",
-              keyboardOpen && "bg-accent",
-            )}
-            type="button"
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={() => {
-              if (keyboardOpen) {
-                keyboardInputRef.current?.blur();
-                return;
-              }
-              // Synchronously, inside the tap: a deferred focus raises nothing.
-              keyboardInputRef.current?.focus();
-            }}
-          >
-            <KeyboardIcon className="size-4" />
-            Keyboard
-          </button>
-        ) : null}
-        <button
-          aria-label="Copy the text selected in the desktop tab"
-          title="Copy"
-          className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-sm disabled:opacity-50"
-          type="button"
-          disabled={inputBlocked}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={copySelection}
-        >
-          <CopyIcon className="size-4" />
-        </button>
-        <button
-          aria-label="Paste this device's clipboard into the desktop tab"
-          title="Paste"
-          className="shrink-0 rounded-lg border border-border px-2.5 py-1.5 text-sm disabled:opacity-50"
-          type="button"
-          disabled={inputBlocked}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => void pasteFromThisDevice()}
-        >
-          <ClipboardPasteIcon className="size-4" />
-        </button>
-        <button
-          aria-label="Press Enter in the desktop tab"
-          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"
-          type="button"
-          disabled={inputBlocked}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => keyboardQueue.push({ kind: "key", key: "Enter" })}
-        >
-          ⏎
-        </button>
-        <button
-          aria-label="Press Backspace in the desktop tab"
-          className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm disabled:opacity-50"
-          type="button"
-          disabled={inputBlocked}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => keyboardQueue.push({ kind: "key", key: "Backspace" })}
-        >
-          ⌫
-        </button>
-      </div>
+      <RemoteBrowserControlStrip
+        touchClient={touchClient}
+        keyboardInputRef={keyboardInputRef}
+        keyboardOpen={keyboardOpen}
+        onKeyboardOpenChange={setKeyboardOpen}
+        zoomReadout={<RemoteViewZoomReadout view={zoomView.view} onReset={zoomView.reset} />}
+        frameError={frameError}
+        onRetryCapture={capture}
+        tabAudioState={tabAudio.state}
+        onToggleTabAudio={tabAudio.toggle}
+        inputBlocked={inputBlocked}
+        onCopySelection={copySelection}
+        onPasteFromThisDevice={pasteFromThisDevice}
+        onPressKey={handlePressKey}
+      />
     </div>
   );
 }

@@ -19,6 +19,7 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { composerImageDedupKey as sharedComposerImageDedupKey } from "@t3tools/client-runtime/state/composer-drafts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { type ChatImageAttachment } from "../types";
@@ -564,9 +565,7 @@ export function createEmptyThreadDraft(): ComposerThreadDraftState {
 }
 
 export function composerImageDedupKey(image: ComposerImageAttachment): string {
-  // Keep this independent from File.lastModified so dedupe is stable for hydrated
-  // images reconstructed from localStorage (which get a fresh lastModified value).
-  return `${image.mimeType}\u0000${image.sizeBytes}\u0000${image.name}`;
+  return sharedComposerImageDedupKey(image);
 }
 
 export function terminalContextDedupKey(context: TerminalContextDraft): string {

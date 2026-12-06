@@ -16,6 +16,7 @@ import type {
   EnvironmentConnectionPhase,
 } from "@t3tools/client-runtime/connection";
 import {
+  QUEUED_MESSAGE_PROMOTION_STALE_MS,
   resolveQueuedTurnPromotionOutcome,
   type QueuedTurnPromotionOutcome,
 } from "@t3tools/client-runtime/state/queued-turn-promotion";
@@ -62,8 +63,7 @@ export interface QueuedMessagePromotionState {
 }
 export type QueuedMessagePromotionPhases = Readonly<Record<string, QueuedMessagePromotionState>>;
 
-/** Composer lock for "Sending queued…" if the provider never projects a terminal. */
-export const QUEUED_MESSAGE_PROMOTION_STALE_MS = 20_000;
+export { QUEUED_MESSAGE_PROMOTION_STALE_MS };
 
 export function deriveQueuedGrokMessageIds(input: {
   readonly activeSessionProviderDriver: ProviderDriverKind | null | undefined;
