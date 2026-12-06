@@ -1,4 +1,5 @@
 import { resolveSettingsUpdates } from "@t3tools/client-runtime/state/settings-updates";
+import { partitionWorkLogOverflow } from "@t3tools/client-runtime/state/thread-timeline";
 import { collectWorkLogImages } from "@t3tools/client-runtime/state/work-log-images";
 import { type MessageId, type TurnId } from "@t3tools/contracts";
 import { findConversationBoundaries } from "../../../../orchestrator/conversationBoundary";
@@ -6,6 +7,7 @@ import {
   workEntryIndicatesToolNeutralStatus,
   workLogEntryIsThought,
   workLogEntryIsToolLike,
+  workLogEntryThoughtText,
   type TimelineEntry,
 } from "../../../../session-logic";
 import { type TurnDiffSummary } from "../../../../types";
@@ -19,14 +21,10 @@ import {
   deriveUnsettledTurnId,
   isProviderTransitionWorkEntry,
   isSollaToolUpdateWorkEntry,
+  isWorkLogMarkerActivityKind,
   mergeAdjacentTurnFolds,
-  WORK_LOG_MARKER_KINDS,
 } from "./timelineTurnFolds";
-import {
-  MAX_VISIBLE_WORK_LOG_ENTRIES,
-  type MessagesTimelineRow,
-  type TimelineLatestTurn,
-} from "./timelineTypes";
+import { type MessagesTimelineRow, type TimelineLatestTurn } from "./timelineTypes";
 
 const EMPTY_BOUNDARIES: ReadonlySet<number> = new Set();
 
@@ -192,11 +190,8 @@ export function deriveMessagesTimelineRows(input: {
         });
         continue;
       }
-      if (workLogEntryIsThought(timelineEntry.entry)) {
-        const thoughtText = (timelineEntry.entry.detail ?? "").trim();
-        if (thoughtText.length === 0) {
-          continue;
-        }
+      const thoughtText = workLogEntryThoughtText(timelineEntry.entry);
+      if (thoughtText !== null) {
         const folded = timelineEntry.entry.folded === true;
         const thoughtOwner = foldOwnerByEntryId.get(timelineEntry.id);
         if (thoughtOwner) {
@@ -237,14 +232,14 @@ export function deriveMessagesTimelineRows(input: {
       const visibleGroupedTimelineEntries = groupedTimelineEntries.filter(
         (item) =>
           !workEntryIndicatesToolNeutralStatus(item.entry) &&
-          !(
-            item.entry.sourceActivityKind !== undefined &&
-            WORK_LOG_MARKER_KINDS.has(item.entry.sourceActivityKind)
-          ),
+          !isWorkLogMarkerActivityKind(item.entry.sourceActivityKind),
       );
       if (visibleGroupedTimelineEntries.length > 0) {
         const visibleGroupedEntries = visibleGroupedTimelineEntries.map((item) => item.entry);
-        if (visibleGroupedTimelineEntries.length <= MAX_VISIBLE_WORK_LOG_ENTRIES) {
+        const groupId = `work-group:${timelineEntry.id}`;
+        const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
+        const partition = partitionWorkLogOverflow(visibleGroupedTimelineEntries, expanded);
+        if (!partition.overflowed) {
           const groupOwners = collectWorkFoldOwners(visibleGroupedTimelineEntries);
           if (groupOwners) {
             foldOwnersByRowId.set(timelineEntry.id, groupOwners);
@@ -256,19 +251,7 @@ export function deriveMessagesTimelineRows(input: {
             groupedEntries: visibleGroupedEntries,
           });
         } else {
-          const groupId = `work-group:${timelineEntry.id}`;
-          const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
-          const hiddenTimelineEntries = visibleGroupedTimelineEntries.slice(
-            0,
-            -MAX_VISIBLE_WORK_LOG_ENTRIES,
-          );
-          const visibleTimelineEntries = visibleGroupedTimelineEntries.slice(
-            -MAX_VISIBLE_WORK_LOG_ENTRIES,
-          );
-          const renderedTimelineEntries = expanded
-            ? [...hiddenTimelineEntries, ...visibleTimelineEntries]
-            : visibleTimelineEntries;
-          const hiddenEntries = hiddenTimelineEntries.map((item) => item.entry);
+          const hiddenEntries = partition.hidden.map((item) => item.entry);
           const groupIsAllTools = visibleGroupedEntries.every((entry) =>
             workLogEntryIsToolLike(entry),
           );
@@ -285,13 +268,13 @@ export function deriveMessagesTimelineRows(input: {
             id: toggleId,
             createdAt: timelineEntry.createdAt,
             groupId,
-            hiddenCount: hiddenEntries.length,
+            hiddenCount: partition.hiddenCount,
             images: collectWorkLogImages(hiddenEntries),
             expanded,
             onlyToolEntries: groupIsAllTools,
           });
 
-          for (const item of renderedTimelineEntries) {
+          for (const item of partition.rendered) {
             const owner = foldOwnerByEntryId.get(item.id);
             if (owner) {
               foldOwnersByRowId.set(item.entry.id, new Set([owner]));

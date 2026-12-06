@@ -20,6 +20,21 @@ export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
 }
 
 /**
+ * The thought text of an untitled reasoning row, or null when the entry is
+ * something else.
+ */
+export function workLogEntryThoughtText(entry: WorkLogEntry): string | null {
+  if (entry.sourceActivityKind !== "reasoning.updated") {
+    return null;
+  }
+  if (entry.toolTitle !== undefined) {
+    return null;
+  }
+  const text = entry.detail?.trim() ?? "";
+  return text.length > 0 ? text : null;
+}
+
+/**
  * A thought the model wrote for the reader: an untitled reasoning row whose
  * text is the thought itself.
  *
@@ -36,13 +51,7 @@ export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
  * only "Thinking" (seen live 2026-09-03).
  */
 export function workLogEntryIsThought(entry: WorkLogEntry): boolean {
-  if (entry.sourceActivityKind !== "reasoning.updated") {
-    return false;
-  }
-  if (entry.toolTitle !== undefined) {
-    return false;
-  }
-  return (entry.detail?.trim().length ?? 0) > 0;
+  return workLogEntryThoughtText(entry) !== null;
 }
 
 /** Heuristic: providers often emit successful lifecycle status while error text lives in `detail` / `command`. */

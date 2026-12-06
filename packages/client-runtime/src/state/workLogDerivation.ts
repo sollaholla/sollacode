@@ -75,6 +75,7 @@ export {
   workEntryIndicatesToolSuccess,
   workLogEntryIsThought,
   workLogEntryIsToolLike,
+  workLogEntryThoughtText,
 } from "./workLogDerivation/status.ts";
 export {
   extractChangedFiles,

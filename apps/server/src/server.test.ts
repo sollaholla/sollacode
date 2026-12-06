@@ -849,6 +849,26 @@ const buildAppUnderTest = (options?: {
             getActiveProjectByWorkspaceRoot: () => Effect.succeed(Option.none()),
             getFirstActiveThreadIdByProjectId: () => Effect.succeed(Option.none()),
             getThreadCheckpointContext: () => Effect.succeed(Option.none()),
+            listAuthorizedWorkspaceRoots: () =>
+              (
+                options?.layers?.projectionSnapshotQuery?.getShellSnapshot?.() ??
+                Effect.succeed({
+                  snapshotSequence: 0,
+                  projects: [],
+                  threads: [],
+                  updatedAt: "1970-01-01T00:00:00.000Z",
+                })
+              ).pipe(
+                Effect.map((shell) => ({
+                  snapshotSequence: shell.snapshotSequence,
+                  roots: [
+                    ...shell.projects.map((project) => project.workspaceRoot),
+                    ...shell.threads
+                      .filter((thread) => thread.worktreePath !== null)
+                      .map((thread) => thread.worktreePath!),
+                  ],
+                })),
+              ),
             ...options?.layers?.projectionSnapshotQuery,
           }),
         ),

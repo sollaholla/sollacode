@@ -1,3 +1,4 @@
+import { normalizeCompactToolLabel } from "@t3tools/client-runtime/state/work-log-derivation";
 import type { TurnFileReference } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   type MessageId,
@@ -28,9 +29,7 @@ export function computeMessageDurationStart(
   return result;
 }
 
-export function normalizeCompactToolLabel(value: string): string {
-  return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
-}
+export { normalizeCompactToolLabel };
 
 export function resolveAssistantMessageCopyState({
   text,

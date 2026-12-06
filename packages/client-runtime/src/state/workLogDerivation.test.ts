@@ -8,6 +8,7 @@ import {
   workEntryIndicatesToolSuccess,
   workLogEntryIsThought,
   workLogEntryIsToolLike,
+  workLogEntryThoughtText,
 } from "./workLogDerivation.ts";
 
 function activity(
@@ -94,6 +95,8 @@ describe("workLogDerivation", () => {
 
     expect(entries).toHaveLength(2);
     expect(workLogEntryIsThought(entries[0]!)).toBe(true);
+    expect(workLogEntryThoughtText(entries[0]!)).toBe("Let me check the parser edge case.");
+    expect(workLogEntryThoughtText(entries[1]!)).toBeNull();
     expect(workLogEntryIsToolLike(entries[1]!)).toBe(true);
     expect(workEntryIndicatesToolFailure(entries[1]!)).toBe(true);
     expect(workEntryIndicatesToolSuccess(entries[1]!)).toBe(false);

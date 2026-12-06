@@ -1,85 +1,38 @@
-import { useEnvironment } from "../state/environments";
-import { useArtifactLinkOpener } from "../hooks/useArtifactLinkOpener";
-import { isDesktopOwnedConnectionTarget } from "../connection/desktopLocal";
-import { useAtomValue } from "@effect/atom-react";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
-import { installConptyCursorStability } from "./terminal/cursorStability";
-
-import {
-  stripTerminalMouseReports,
-  routeTerminalInput,
-  stripTerminalUnbuttonedMouseMotionReports,
-} from "../terminalMouseReports";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { Terminal } from "@xterm/xterm";
-import {
-  type DragEvent as ReactDragEvent,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { Terminal } from "@xterm/xterm";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useIsomorphicLayoutEffect, useLatestRef } from "~/hooks/useLatestRef";
+import type { TerminalContextSelection } from "~/lib/terminalContext";
 import { cn } from "~/lib/utils";
-import { type TerminalContextSelection } from "~/lib/terminalContext";
-import { useOpenInPreferredEditor } from "../editorPreferences";
-import { readLocalApi } from "~/localApi";
-import { clientOwnsTerminalGeometry, terminalClientId } from "../terminalClientIdentity";
 import { consumeTerminalGeometryActivation } from "../terminalGeometryActivation";
-import { useAttachedTerminalSession } from "../state/terminalSessions";
 import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
+import type { installConptyCursorStability } from "./terminal/cursorStability";
 import { subscribeTerminalKeyboardInput } from "./terminal/keyboardInput";
-import { TerminalMobileKeyBar } from "./terminal/TerminalMobileKeyBar";
 import { resolveTerminalKeyboardInset } from "./terminal/terminalKeyboardInset";
-import { serverEnvironment } from "../state/server";
-import { previewEnvironment } from "../state/preview";
-import { terminalEnvironment } from "../state/terminal";
-import { useAtomCommand } from "../state/use-atom-command";
-import {
-  canResolveOsFilePaths,
-  classifyTerminalFileDrop,
-  collectTerminalDropInput,
-  resolveOsFilePath,
-  terminalFileDropPreviewsEqual,
-  type TerminalFileDropPreview,
-} from "../lib/terminalFileDrop";
-import {
-  TERMINAL_STALE_TRACKING_RESET,
-  writeSystemMessage,
-  writeTerminalBuffer,
-  fitTerminalSafely,
-  isReportablePtyGeometry,
-  ensureTerminalUserActivityTracking,
-  terminalBufferWritePlan,
-  terminalWriteParsesStaleQueries,
-  shouldFollowInitialTerminalTail,
-  terminalReplayOverlayDisposition,
-  shouldShowInitialTerminalReplayOverlay,
-  createTerminalReplayOverlayGate,
-  createTerminalInitialFollowTail,
-  isMissingTerminalSessionError,
-  createMissingTerminalSessionRecovery,
-  runtimeEnvSignature,
-  terminalThemeFromApp,
-} from "./ThreadTerminalDrawer.logic";
-import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
-import {
-  attachTerminalCustomKeyHandler,
-  attachTerminalSelectionActions,
-  createTerminalOscLinkHandler,
-  createTerminalViewportLayoutController,
-  registerTerminalLinkProvider,
-  type TerminalViewportProps,
-} from "./terminalDrawer/terminalViewportHelpers";
-import { TerminalFileDropOverlay } from "./terminalDrawer/TerminalPaneChrome";
+import { TerminalMobileKeyBar } from "./terminal/TerminalMobileKeyBar";
 import {
   TerminalDrawerWorkspace,
   type ThreadTerminalDrawerProps,
 } from "./terminalDrawer/TerminalDrawerWorkspace";
+import { TerminalFileDropOverlay } from "./terminalDrawer/TerminalPaneChrome";
+import type { TerminalViewportProps } from "./terminalDrawer/terminalViewportHelpers";
+import {
+  mountTerminalViewport,
+  type PreviousTerminalSessionSnapshot,
+  type TerminalKeyboardInputHandle,
+} from "./terminalDrawer/terminalViewportMount";
+import { useTerminalFileDrop } from "./terminalDrawer/useTerminalFileDrop";
+import {
+  useTerminalReplayOverlayState,
+  useTerminalVisibilityRestoreEffects,
+} from "./terminalDrawer/useTerminalReplayOverlay";
+import { useTerminalSessionSync } from "./terminalDrawer/useTerminalSessionSync";
+import { useTerminalViewportSession } from "./terminalDrawer/useTerminalViewportSession";
+import {
+  type createMissingTerminalSessionRecovery,
+  type createTerminalInitialFollowTail,
+  runtimeEnvSignature,
+} from "./ThreadTerminalDrawer.logic";
 
 export function TerminalViewport({
   threadRef,
@@ -158,6 +111,7 @@ export function TerminalViewport({
       document.removeEventListener("focusout", scheduleSync);
     };
   }, []);
+
   const fitAddonRef = useRef<FitAddon | null>(null);
   const scheduleTerminalLayoutRef = useRef<(() => void) | null>(null);
   const refreshTerminalLayoutRef = useRef<(() => void) | null>(null);
@@ -174,103 +128,49 @@ export function TerminalViewport({
    * answer to a question inside replayed history, not to a live one.
    */
   const replayParseInFlightRef = useRef(0);
-  const threadEnvironment = useEnvironment(threadRef.environmentId);
-  const { openArtifactLink } = useArtifactLinkOpener(threadRef.environmentId);
-  const openTerminalArtifactLink = useEffectEvent(openArtifactLink);
-  const isRemoteClient =
-    typeof window !== "undefined" &&
-    (window.desktopBridge === undefined ||
-      (threadEnvironment !== null &&
-        !isDesktopOwnedConnectionTarget(threadEnvironment.entry.target)));
-  const remoteClientRef = useLatestRef(isRemoteClient);
-  const environmentId = threadRef.environmentId;
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const openInPreferredEditor = useOpenInPreferredEditor(
-    environmentId,
-    serverConfig?.availableEditors ?? [],
-  );
-  const openTerminalPath = useEffectEvent((target: string) => openInPreferredEditor(target));
-  const openPreview = useAtomCommand(previewEnvironment.open, {
-    reportFailure: false,
-  });
-  const runTerminalWrite = useAtomCommand(terminalEnvironment.write, {
-    reportFailure: false,
-  });
-  const runTerminalResize = useAtomCommand(terminalEnvironment.resize, {
-    reportFailure: false,
-  });
-  const runTerminalOpen = useAtomCommand(terminalEnvironment.open, {
-    reportFailure: false,
-  });
   const hasHandledExitRef = useRef(false);
   const keybindingsRef = useRef(keybindings);
   const runtimeEnvKey = useMemo(() => runtimeEnvSignature(runtimeEnv), [runtimeEnv]);
-  const handleSessionExited = useEffectEvent(() => {
-    onSessionExited();
-  });
-  const handleAddTerminalContext = useEffectEvent((selection: TerminalContextSelection) => {
-    onAddTerminalContext(selection);
-  });
-  const readTerminalLabel = useEffectEvent(() => terminalLabel);
-  const terminalSession = useAttachedTerminalSession({
-    environmentId,
-    terminal: {
-      threadId,
-      terminalId,
-      cwd,
-      ...(worktreePath !== undefined ? { worktreePath } : {}),
-      ...(runtimeEnv ? { env: runtimeEnv } : {}),
+
+  const onSessionExitedRef = useLatestRef(onSessionExited);
+  const handleSessionExited = useCallback(() => {
+    onSessionExitedRef.current();
+  }, [onSessionExitedRef]);
+  const onAddTerminalContextRef = useLatestRef(onAddTerminalContext);
+  const handleAddTerminalContext = useCallback(
+    (selection: TerminalContextSelection) => {
+      onAddTerminalContextRef.current(selection);
     },
-  });
-  const refreshTerminalSession = useEffectEvent(() => {
-    terminalSession.refresh();
-  });
-  const writeTerminal = useEffectEvent((data: string, claimsGeometry = true) =>
-    runTerminalWrite({
-      environmentId,
-      input: {
-        threadId,
-        terminalId,
-        data,
-        ...(claimsGeometry ? { clientId: terminalClientId() } : {}),
-      },
-    }),
+    [onAddTerminalContextRef],
   );
-  const [fileDropPreview, setFileDropPreview] = useState<TerminalFileDropPreview | null>(null);
-  const openTerminalSession = useEffectEvent(() => {
-    const geometry = fitAddonRef.current?.proposeDimensions();
-    // A pane opened mid-animation can fit a degenerate grid; spawn at the
-    // default size instead and let the settled layout commit the real one.
-    const usable = geometry && isReportablePtyGeometry(geometry) ? geometry : null;
-    return runTerminalOpen({
-      environmentId,
-      input: {
-        threadId,
-        terminalId,
-        cwd,
-        worktreePath: worktreePath ?? null,
-        cols: usable ? usable.cols : 80,
-        rows: usable ? usable.rows : 24,
-        ...(runtimeEnv ? { env: runtimeEnv } : {}),
-        clientId: terminalClientId(),
-      },
-    });
+  const terminalLabelRef = useLatestRef(terminalLabel);
+  const readTerminalLabel = useCallback(() => terminalLabelRef.current, [terminalLabelRef]);
+
+  const {
+    environmentId,
+    remoteClientRef,
+    openTerminalArtifactLink,
+    openTerminalPath,
+    openPreview,
+    terminalSession,
+    refreshTerminalSession,
+    writeTerminal,
+    openTerminalSession,
+    resizeTerminal,
+  } = useTerminalViewportSession({
+    threadRef,
+    threadId,
+    terminalId,
+    cwd,
+    worktreePath,
+    runtimeEnv,
+    fitAddonRef,
   });
-  const resizeTerminal = useEffectEvent((cols: number, rows: number, claimGeometry = false) =>
-    runTerminalResize({
-      environmentId,
-      input: { threadId, terminalId, cols, rows, clientId: terminalClientId(), claimGeometry },
-    }),
-  );
-  const terminalBuffer = terminalSession.buffer;
-  const terminalStreamCursor = terminalSession.streamCursor;
-  const terminalReplayGeometry = terminalSession.replayGeometry;
-  const terminalReplayComplete = terminalSession.replayComplete;
-  const replayRefreshGenerationRef = useRef<object | null>(null);
-  const terminalError = terminalSession.error;
+
   const terminalStatus = terminalSession.status;
   const terminalVersion = terminalSession.version;
   const terminalHasRunningSubprocess = terminalSession.hasRunningSubprocess;
+
   const codexCursorRef = useRef(false);
   useIsomorphicLayoutEffect(() => {
     codexCursorRef.current = terminalSession.summary?.label.trim().toLowerCase() === "codex";
@@ -281,54 +181,25 @@ export function TerminalViewport({
   // id from the pending-open set.
   const locallyOpeningAtMountRef = useRef(locallyOpening);
   const localOpenGeometryClaimPendingRef = useRef(locallyOpening);
-  const [replayOverlayVisible, setReplayOverlayVisible] = useState(() =>
-    shouldShowInitialTerminalReplayOverlay(locallyOpeningAtMountRef.current),
-  );
-  const replayOverlayRevealFrameRef = useRef<number | null>(null);
-  const replayOverlayGateRef = useRef<ReturnType<typeof createTerminalReplayOverlayGate> | null>(
-    null,
-  );
-  const scheduleReplayOverlayReveal = useEffectEvent(() => {
-    if (replayOverlayRevealFrameRef.current !== null) {
-      return;
-    }
-    replayOverlayRevealFrameRef.current = window.requestAnimationFrame(() => {
-      replayOverlayRevealFrameRef.current = null;
-      setReplayOverlayVisible(false);
-    });
-  });
-  const replaceReplayOverlayGate = useEffectEvent((showOverlay: boolean) => {
-    replayOverlayGateRef.current?.dispose();
-    if (replayOverlayRevealFrameRef.current !== null) {
-      window.cancelAnimationFrame(replayOverlayRevealFrameRef.current);
-      replayOverlayRevealFrameRef.current = null;
-    }
-    setReplayOverlayVisible(showOverlay);
-    const gate = createTerminalReplayOverlayGate(scheduleReplayOverlayReveal, {
-      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
-      clearTimeout: (timeoutId) => window.clearTimeout(timeoutId),
-    });
-    replayOverlayGateRef.current = gate;
-    return gate;
-  });
   const surfaceVisibleRef = useLatestRef(surfaceVisible);
-  const visibilityRestorePendingRef = useRef(false);
-  const beginVisibilityRestore = useEffectEvent(() => {
-    if (visibilityRestorePendingRef.current) return;
-    visibilityRestorePendingRef.current = true;
-    replaceReplayOverlayGate(true);
+
+  const {
+    replayOverlayVisible,
+    replayOverlayGateRef,
+    visibilityRestorePendingRef,
+    replaceReplayOverlayGate,
+    beginVisibilityRestore,
+    settleVisibilityRestore,
+    disposeReplayOverlay,
+  } = useTerminalReplayOverlayState({
+    locallyOpeningAtMount: locallyOpeningAtMountRef.current,
+    surfaceVisibleRef,
+    terminalRef,
+    scheduleTerminalLayoutRef,
   });
-  const settleVisibilityRestore = useEffectEvent(() => {
-    if (!visibilityRestorePendingRef.current) return;
-    if (!surfaceVisibleRef.current || document.visibilityState === "hidden") return;
-    visibilityRestorePendingRef.current = false;
-    scheduleTerminalLayoutRef.current?.();
-    const terminal = terminalRef.current;
-    if (terminal) terminal.refresh(0, terminal.rows - 1);
-    replayOverlayGateRef.current?.markInitialReplayParsed();
-  });
+
   const terminalHasRunningSubprocessRef = useLatestRef(terminalHasRunningSubprocess);
-  const keyboardInputRef = useRef<ReturnType<typeof subscribeTerminalKeyboardInput> | null>(null);
+  const keyboardInputRef = useRef<TerminalKeyboardInputHandle | null>(null);
   const serverCols = terminalSession.summary?.cols;
   const serverRows = terminalSession.summary?.rows;
   const serverWindowsPty = terminalSession.summary?.windowsPty;
@@ -353,10 +224,11 @@ export function TerminalViewport({
     // no-op when nothing actually changed.
     scheduleTerminalLayoutRef.current?.();
   }, [serverCols, serverRows, serverGeometryOwner]);
-  const previousSessionRef = useRef({
-    streamCursor: terminalStreamCursor,
-    buffer: terminalBuffer,
-    error: terminalError,
+
+  const previousSessionRef = useRef<PreviousTerminalSessionSnapshot>({
+    streamCursor: terminalSession.streamCursor,
+    buffer: terminalSession.buffer,
+    error: terminalSession.error,
     status: terminalStatus,
     version: terminalVersion,
   });
@@ -368,288 +240,51 @@ export function TerminalViewport({
   useEffect(() => {
     const mount = containerRef.current;
     if (!mount) return;
-
-    ensureTerminalUserActivityTracking();
-    const localApi = readLocalApi();
-
-    const fitAddon = new FitAddon();
-    const terminal = new Terminal({
-      linkHandler: createTerminalOscLinkHandler({
-        localApi,
-        getTerminal: () => terminalRef.current,
-      }),
-      windowsPty: serverWindowsPtyRef.current ?? {},
-      cursorBlink: false,
-      lineHeight: 1,
-      fontSize: 12,
-      scrollback: 5_000,
-      smoothScrollDuration: 0,
-      allowTransparency: false,
-      cursorStyle: "bar",
-      cursorWidth: 2,
-      fontWeight: "400",
-      fontWeightBold: "600",
-      fontFamily:
-        '"JetBrains Mono Variable", "JetBrains Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace',
-      theme: terminalThemeFromApp(mount),
-    });
-    terminal.loadAddon(fitAddon);
-    terminal.open(mount);
-    // Use the GPU renderer for dense terminal grids. The DOM renderer remains
-    // available when WebGL is unsupported or its context is lost.
-    try {
-      const webglAddon = new WebglAddon();
-      webglAddon.onContextLoss(() => {
-        webglAddon.dispose();
-      });
-      terminal.loadAddon(webglAddon);
-    } catch {
-      // WebGL unavailable — fall back to the DOM renderer.
-    }
-    const cursorStability = installConptyCursorStability(terminal, () => codexCursorRef.current);
-    cursorStabilityRef.current = cursorStability;
-    // Parse history at the grid that produced it, before fitting this viewer.
-    // Absolute cursor positions cannot be replayed correctly at a different width.
-    const replayGeometry = serverGeometryRef.current;
-    if (replayGeometry && isReportablePtyGeometry(replayGeometry)) {
-      terminal.resize(replayGeometry.cols, replayGeometry.rows);
-    } else {
-      fitTerminalSafely(fitAddon);
-    }
-
-    terminalRef.current = terminal;
-    fitAddonRef.current = fitAddon;
-    replaceReplayOverlayGate(
-      shouldShowInitialTerminalReplayOverlay(locallyOpeningAtMountRef.current),
-    );
-    previousSessionRef.current = {
-      streamCursor: undefined,
-      buffer: "",
-      status: "closed",
-      error: null,
-      version: 0,
-    };
-    const initialFollowTail = createTerminalInitialFollowTail(() => terminal.scrollToBottom(), {
-      setInterval: (callback, delayMs) => window.setInterval(callback, delayMs),
-      clearInterval: (intervalId) => window.clearInterval(intervalId),
-      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
-      clearTimeout: (timeoutId) => window.clearTimeout(timeoutId),
-    });
-    initialFollowTailRef.current = initialFollowTail;
-    const missingSessionRecovery = createMissingTerminalSessionRecovery({
-      announce: () => writeSystemMessage(terminal, "Terminal session not found — restarting it…"),
-      reopen: async () => (await openTerminalSession())._tag === "Success",
-      refresh: refreshTerminalSession,
-    });
-    missingSessionRecoveryRef.current = missingSessionRecovery;
-
-    const layoutController = createTerminalViewportLayoutController({
-      mount,
-      terminal,
-      terminalRef,
-      fitAddonRef,
-      surfaceVisibleRef,
-      serverGeometryRef,
-      serverGeometryOwnerRef,
-      resizeTerminal,
-    });
-    claimTerminalGeometryRef.current = layoutController.claimGeometry;
-    scheduleTerminalLayoutRef.current = layoutController.schedule;
-    refreshTerminalLayoutRef.current = layoutController.refresh;
-    const resizeObserver =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(() => {
-            layoutController.schedule();
-          });
-    resizeObserver?.observe(mount);
-
-    const sendTerminalInput = async (data: string, fallbackError: string) => {
-      const activeTerminal = terminalRef.current;
-      if (!activeTerminal) return;
-      const result = await writeTerminal(data);
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        writeSystemMessage(activeTerminal, error instanceof Error ? error.message : fallbackError);
-      }
-    };
-
-    attachTerminalCustomKeyHandler({
-      terminal,
-      keybindingsRef,
-      sendTerminalInput,
-    });
-
-    const terminalLinksDisposable = registerTerminalLinkProvider({
-      terminal,
-      terminalRef,
-      cwd,
-      threadRef,
-      localApi,
-      remoteClientRef,
-      openTerminalArtifactLink,
-      openPreview,
-      openTerminalPath,
-    });
-
-    // Stale tracking modes can flood one failed write per mouse-move; echoing
-    // each rejection into the terminal buries the prompt. Print a repeated
-    // failure once per quiet window instead.
-    let lastInputFailure: { message: string; at: number } | null = null;
-    const reportInputFailure = (message: string) => {
-      const now = Date.now();
-      if (
-        lastInputFailure &&
-        lastInputFailure.message === message &&
-        now - lastInputFailure.at < 5_000
-      ) {
-        lastInputFailure.at = now;
-        return;
-      }
-      lastInputFailure = { message, at: now };
-      writeSystemMessage(terminal, message);
-    };
     const usesTouchKeyboard =
       typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
-    const inputDisposable = subscribeTerminalKeyboardInput(terminal, usesTouchKeyboard, (data) => {
-      // Preserve actionable TUI mouse input, but never forward no-button
-      // pointer motion. Multiple attached clients can otherwise produce a
-      // write/repaint loop quickly enough to make the whole terminal UI
-      // unresponsive, including its split and stop controls.
-      const actionableData = stripTerminalUnbuttonedMouseMotionReports(data);
-      // A bare shell never wants mouse/focus reports; dropping them here is
-      // the backstop for tracking modes the local resets could not reach.
-      const mouseFiltered = terminalHasRunningSubprocessRef.current
-        ? actionableData
-        : stripTerminalMouseReports(actionableData);
-      // Only while replayed history is still being parsed: see
-      // `stripTerminalStatusReportReplies`. Reported on a phone, where
-      // unfocusing the pane replays the buffer and filled the prompt with
-      // `]4;1;rgb:…` palette replies that the agent then answered.
-      const routed = routeTerminalInput(mouseFiltered, {
-        replaying: replayParseInFlightRef.current > 0,
-        ownsGeometry: clientOwnsTerminalGeometry(
-          serverGeometryOwnerRef.current,
-          terminalClientId(),
-        ),
-      });
-      const payload = routed.data;
-      if (payload.length === 0) {
-        return;
-      }
-      void (async () => {
-        const result = await writeTerminal(payload, routed.claimsGeometry);
-        if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
-          return;
-        }
-        const error = squashAtomCommandFailure(result);
-        const message = error instanceof Error ? error.message : "Terminal write failed";
-        // The server no longer knows this session (e.g. it restarted under
-        // us). Respawn once instead of rejecting every keystroke forever.
-        if (isMissingTerminalSessionError(message)) {
-          const recovered = await missingSessionRecoveryRef.current?.recover();
-          if (recovered === true) return;
-          reportInputFailure(message);
-          handleSessionExited();
-          return;
-        }
-        reportInputFailure(message);
-      })();
-    });
-
-    keyboardInputRef.current = inputDisposable;
-
-    const selectionActions = attachTerminalSelectionActions({
+    const mounted = mountTerminalViewport({
       mount,
-      terminal,
-      terminalRef,
-      containerRef,
-      localApi,
+      cwd,
+      threadRef,
       terminalId,
+      containerRef,
+      terminalRef,
+      fitAddonRef,
+      cursorStabilityRef,
+      codexCursorRef,
+      scheduleTerminalLayoutRef,
+      refreshTerminalLayoutRef,
+      claimTerminalGeometryRef,
+      initialFollowTailRef,
+      missingSessionRecoveryRef,
+      keyboardInputRef,
+      keybindingsRef,
+      surfaceVisibleRef,
+      terminalHasRunningSubprocessRef,
+      replayParseInFlightRef,
+      serverWindowsPtyRef,
+      serverGeometryRef,
+      serverGeometryOwnerRef,
+      remoteClientRef,
+      locallyOpeningAtMountRef,
+      previousSessionRef,
+      openTerminalArtifactLink,
+      openTerminalPath,
+      openPreview,
+      writeTerminal,
+      openTerminalSession,
+      resizeTerminal,
+      refreshTerminalSession,
+      replaceReplayOverlayGate,
+      disposeReplayOverlay,
       readTerminalLabel,
+      onSessionExited: handleSessionExited,
       onAddTerminalContext: handleAddTerminalContext,
+      subscribeKeyboardInput: (terminal, onInput) =>
+        subscribeTerminalKeyboardInput(terminal, usesTouchKeyboard, onInput),
     });
-
-    const themeObserver = new MutationObserver(() => {
-      const activeTerminal = terminalRef.current;
-      if (!activeTerminal) return;
-      activeTerminal.options.theme = terminalThemeFromApp(containerRef.current);
-      activeTerminal.refresh(0, activeTerminal.rows - 1);
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-color-theme"],
-    });
-
-    layoutController.schedule();
-    const fitTimer = window.setTimeout(layoutController.schedule, 30);
-
-    // Focus schedules a size check without forcing another PTY repaint.
-    const handleWindowFocusNudge = () => {
-      layoutController.schedule();
-    };
-    window.addEventListener("focus", handleWindowFocusNudge);
-    window.addEventListener("blur", handleWindowFocusNudge);
-    const handleLayoutPointerRelease = () => {
-      if (layoutController.hasPendingSettleCommit()) layoutController.schedule();
-    };
-    window.addEventListener("pointerup", handleLayoutPointerRelease);
-    window.addEventListener("pointercancel", handleLayoutPointerRelease);
-    // Becoming the driver happens on the first real interaction after a
-    // focus switch; re-run layout then so this pane reclaims its fit (the
-    // scheduler coalesces to a no-op when nothing changed).
-    const handleUserActivityLayout = () => {
-      layoutController.claimGeometry();
-    };
-    mount.addEventListener("keydown", handleUserActivityLayout, {
-      capture: true,
-      passive: true,
-    });
-    mount.addEventListener("pointerdown", handleUserActivityLayout, {
-      capture: true,
-      passive: true,
-    });
-
     return () => {
-      window.clearTimeout(fitTimer);
-      window.removeEventListener("focus", handleWindowFocusNudge);
-      window.removeEventListener("blur", handleWindowFocusNudge);
-      window.removeEventListener("pointerup", handleLayoutPointerRelease);
-      window.removeEventListener("pointercancel", handleLayoutPointerRelease);
-      mount.removeEventListener("keydown", handleUserActivityLayout, { capture: true });
-      mount.removeEventListener("pointerdown", handleUserActivityLayout, { capture: true });
-      resizeObserver?.disconnect();
-      layoutController.dispose();
-      inputDisposable.dispose();
-      if (keyboardInputRef.current === inputDisposable) keyboardInputRef.current = null;
-      selectionActions.dispose();
-      terminalLinksDisposable.dispose();
-      themeObserver.disconnect();
-      if (scheduleTerminalLayoutRef.current === layoutController.schedule) {
-        scheduleTerminalLayoutRef.current = null;
-      }
-      refreshTerminalLayoutRef.current = null;
-      claimTerminalGeometryRef.current = null;
-      if (initialFollowTailRef.current === initialFollowTail) {
-        initialFollowTailRef.current = null;
-      }
-      if (replayOverlayRevealFrameRef.current !== null) {
-        window.cancelAnimationFrame(replayOverlayRevealFrameRef.current);
-        replayOverlayRevealFrameRef.current = null;
-      }
-      replayOverlayGateRef.current?.dispose();
-      replayOverlayGateRef.current = null;
-      visibilityRestorePendingRef.current = false;
-      initialFollowTail.dispose();
-      if (missingSessionRecoveryRef.current === missingSessionRecovery) {
-        missingSessionRecoveryRef.current = null;
-      }
-      missingSessionRecovery.dispose();
-      terminalRef.current = null;
-      fitAddonRef.current = null;
-      cursorStability.dispose();
-      cursorStabilityRef.current = null;
-      terminal.dispose();
+      mounted.dispose();
     };
   }, [cwd, environmentId, runtimeEnvKey, terminalId, threadId, worktreePath]);
 
@@ -673,245 +308,40 @@ export function TerminalViewport({
     geometrySurface,
   ]);
 
-  useEffect(() => {
-    const handleDocumentVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        beginVisibilityRestore();
-        return;
-      }
-      settleVisibilityRestore();
-    };
-    document.addEventListener("visibilitychange", handleDocumentVisibilityChange);
-    if (document.visibilityState === "hidden") {
-      beginVisibilityRestore();
-    }
-    return () => {
-      document.removeEventListener("visibilitychange", handleDocumentVisibilityChange);
-    };
-  }, [environmentId, terminalId, threadId]);
+  useTerminalVisibilityRestoreEffects({
+    environmentId,
+    terminalId,
+    threadId,
+    surfaceVisible,
+    beginVisibilityRestore,
+    settleVisibilityRestore,
+  });
 
-  useEffect(() => {
-    if (!surfaceVisible) {
-      beginVisibilityRestore();
-      return;
-    }
-    settleVisibilityRestore();
-  }, [surfaceVisible]);
-
-  const staleTrackingResetDoneRef = useRef(false);
-  useEffect(() => {
-    if (terminalRef.current)
-      terminalRef.current.options.windowsPty = serverWindowsPtyRef.current ?? {};
-  }, [serverWindowsPty?.backend, serverWindowsPty?.buildNumber]);
-  useEffect(() => {
-    const terminal = terminalRef.current;
-    const current = {
-      streamCursor: terminalStreamCursor,
-      buffer: terminalBuffer,
-      error: terminalError,
-      status: terminalStatus,
-      version: terminalVersion,
-    };
-    if (!terminal) {
-      previousSessionRef.current = current;
-      return;
-    }
-
-    const previous = previousSessionRef.current;
-    if (current.error !== null && current.error !== previous.error) {
-      replayOverlayGateRef.current?.revealImmediately();
-      if (!isMissingTerminalSessionError(current.error)) {
-        writeSystemMessage(terminal, current.error);
-      }
-    }
-    if (
-      current.version === previous.version &&
-      current.streamCursor?.generation === previous.streamCursor?.generation
-    ) {
-      previousSessionRef.current = current;
-      return;
-    }
-
-    const writePlan = terminalBufferWritePlan(previous.buffer, current.buffer, {
-      previous: previous.streamCursor,
-      current: current.streamCursor,
-    });
-    if (writePlan.kind === "replace" && terminalReplayComplete === false) {
-      // A cached/hidden consumer can miss more bytes than its rolling buffer
-      // retains. Ask for a new screen, never reset xterm with a partial tail.
-      const generation = current.streamCursor?.generation ?? null;
-      if (replayRefreshGenerationRef.current !== generation) {
-        replayRefreshGenerationRef.current = generation;
-        refreshTerminalSession();
-      }
-      return;
-    }
-    replayRefreshGenerationRef.current = null;
-    const replayOverlayDisposition = terminalReplayOverlayDisposition({
-      previousVersion: previous.version,
-      currentVersion: current.version,
-      currentLength: current.buffer.length,
-    });
-    const shouldFollowInitialTail = shouldFollowInitialTerminalTail({
-      previousVersion: previous.version,
-      currentLength: current.buffer.length,
-    });
-    const initialFollowTail = initialFollowTailRef.current;
-    const replayOverlayGate = replayOverlayGateRef.current;
-    const isCatchUpWrite = previous.version > 0 && writePlan.data.length > 0;
-    if (shouldFollowInitialTail) {
-      initialFollowTail?.start();
-    }
-    if (isCatchUpWrite) {
-      replayOverlayGate?.beginCatchUpWrite();
-    }
-    // Replayed bytes carry the foreground program's own OSC colour queries.
-    // Parsing them makes xterm answer questions that were already answered
-    // when they were first asked, and the late replies are typed into
-    // whatever is reading the line now. Mark the window so the input path can
-    // drop them. A live append to a visible pane is NOT marked: xterm emits
-    // its reply synchronously while parsing that very chunk, so marking every
-    // write swallowed every answer a running program was waiting for.
-    const parsesStaleQueries = terminalWriteParsesStaleQueries({
-      writeKind: writePlan.kind,
-      dataLength: writePlan.data.length,
-      previousVersion: previous.version,
-      surfaceVisible: surfaceVisibleRef.current,
-      documentHidden: document.visibilityState === "hidden",
-      visibilityRestorePending: visibilityRestorePendingRef.current,
-    });
-    if (parsesStaleQueries) {
-      replayParseInFlightRef.current += 1;
-    }
-    const endReplayParseWindow = () => {
-      if (parsesStaleQueries && replayParseInFlightRef.current > 0) {
-        replayParseInFlightRef.current -= 1;
-      }
-    };
-    const settleReplayWrite =
-      shouldFollowInitialTail || replayOverlayDisposition === "reveal-after-write" || isCatchUpWrite
-        ? () => {
-            endReplayParseWindow();
-            if (shouldFollowInitialTail) {
-              initialFollowTail?.settle();
-            }
-            if (replayOverlayDisposition === "reveal-after-write") {
-              replayOverlayGate?.markInitialReplayParsed();
-            } else if (isCatchUpWrite) {
-              replayOverlayGate?.endCatchUpWrite();
-            }
-          }
-        : writePlan.data.length > 0
-          ? endReplayParseWindow
-          : undefined;
-    if (writePlan.kind === "append") {
-      if (writePlan.data.length > 0) {
-        terminal.write(writePlan.data, settleReplayWrite);
-      }
-    } else {
-      if (terminalReplayGeometry) {
-        terminal.resize(terminalReplayGeometry.cols, terminalReplayGeometry.rows);
-      }
-      cursorStabilityRef.current?.reset();
-      writeTerminalBuffer(terminal, writePlan.data, () => {
-        settleReplayWrite?.();
-        scheduleTerminalLayoutRef.current?.();
-      });
-      // Legacy logs can contain abandoned tracking; canonical screens carry
-      // the live program's modes and must retain them on passive attachment.
-      if (!terminalReplayGeometry) {
-        terminal.write(TERMINAL_STALE_TRACKING_RESET);
-        staleTrackingResetDoneRef.current = true;
-      }
-    }
-    if (replayOverlayDisposition === "reveal-now") {
-      replayOverlayGate?.revealImmediately();
-    }
-    terminal.clearSelection();
-
-    if (shouldFollowInitialTail) {
-      // Repaint the restored screen locally. Reattachment must not resize
-      // the shared PTY just to provoke another program redraw.
-      window.requestAnimationFrame(() => {
-        refreshTerminalLayoutRef.current?.();
-      });
-    }
-
-    if (current.status === "running") {
-      hasHandledExitRef.current = false;
-    } else if (
-      (current.status === "closed" || current.status === "exited") &&
-      current.status !== previous.status &&
-      !hasHandledExitRef.current
-    ) {
-      hasHandledExitRef.current = true;
-      writeSystemMessage(
-        terminal,
-        current.status === "closed" ? "Terminal closed" : "Process exited",
-      );
-      window.setTimeout(() => {
-        if (hasHandledExitRef.current) {
-          handleSessionExited();
-        }
-      }, 0);
-    }
-
-    previousSessionRef.current = current;
-  }, [
-    autoFocus,
-    terminalBuffer,
-    terminalStreamCursor,
-    terminalReplayGeometry,
-    terminalReplayComplete,
-    terminalError,
-    terminalStatus,
-    terminalVersion,
-    // Recreating xterm must replay the existing snapshot even if no new PTY bytes arrive.
+  useTerminalSessionSync({
     cwd,
     environmentId,
     runtimeEnvKey,
     terminalId,
     threadId,
     worktreePath,
-  ]);
-
-  // A pane whose session no longer exists server-side was explicitly closed
-  // (possibly on another machine): the server refuses to resurrect closed
-  // sessions on attach, so the lookup failure is the close notification for
-  // viewers that missed the live "closed" event (asleep, reconnecting,
-  // restarted). Close the pane instead of leaving a dead error surface —
-  // that is what kept pane layouts permanently diverged between machines.
-  useEffect(() => {
-    const recovery = missingSessionRecoveryRef.current;
-    if (terminalStatus !== "error" || !isMissingTerminalSessionError(terminalError)) {
-      recovery?.reset();
-      return;
-    }
-    // Attaching is passive viewing: a pane closed on another client must stay
-    // closed. Only explicit keyboard input may resurrect a stale session. If
-    // that user-driven reopen is refreshing this failed subscription, let it
-    // finish before deciding the stale pane is gone.
-    if (recovery?.isActive() && terminalSession.isPending) return;
-    handleSessionExited();
-  }, [terminalError, terminalSession.isPending, terminalStatus, terminalVersion]);
-
-  // With only a shell in the foreground, any mouse/focus tracking modes left
-  // over from replayed TUI bytes are stale: xterm would type mouse reports
-  // into the prompt as garbage on every cursor move. Reset the modes locally
-  // once per idle episode (declared after the replay effect so the reset
-  // queues behind replayed bytes). A program that wants tracking re-enables
-  // it itself, and the guard re-arms whenever a subprocess is running.
-  useEffect(() => {
-    if (terminalReplayGeometry || terminalStatus !== "running" || terminalHasRunningSubprocess) {
-      staleTrackingResetDoneRef.current = false;
-      return;
-    }
-    if (staleTrackingResetDoneRef.current) return;
-    const terminal = terminalRef.current;
-    if (!terminal) return;
-    staleTrackingResetDoneRef.current = true;
-    terminal.write(TERMINAL_STALE_TRACKING_RESET);
-  }, [terminalReplayGeometry, terminalHasRunningSubprocess, terminalStatus, terminalVersion]);
+    autoFocus,
+    terminalSession,
+    terminalRef,
+    cursorStabilityRef,
+    scheduleTerminalLayoutRef,
+    refreshTerminalLayoutRef,
+    initialFollowTailRef,
+    missingSessionRecoveryRef,
+    replayOverlayGateRef,
+    replayParseInFlightRef,
+    surfaceVisibleRef,
+    visibilityRestorePendingRef,
+    serverWindowsPtyRef,
+    previousSessionRef,
+    hasHandledExitRef,
+    refreshTerminalSession,
+    onSessionExited: handleSessionExited,
+  });
 
   useEffect(() => {
     if (!autoFocus || replayOverlayVisible) return;
@@ -937,84 +367,12 @@ export function TerminalViewport({
       window.cancelAnimationFrame(frame);
     };
   }, [nudgeEpoch]);
-  const updateFileDropPreview = (preview: TerminalFileDropPreview | null) => {
-    setFileDropPreview((current) =>
-      terminalFileDropPreviewsEqual(current, preview) ? current : preview,
-    );
-  };
-  const classifyCurrentFileDrop = (types: Iterable<string>) =>
-    classifyTerminalFileDrop(Array.from(types), {
-      canResolveOsFilePaths: canResolveOsFilePaths(),
-    });
-  const handleFileDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    const preview = classifyCurrentFileDrop(event.dataTransfer.types);
-    if (preview.kind === "ignore") {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = preview.kind === "accept" ? "copy" : "none";
-    updateFileDropPreview(preview);
-  };
-  const handleFileDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      return;
-    }
-    updateFileDropPreview(null);
-  };
-  const handleFileDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-    const preview = classifyCurrentFileDrop(event.dataTransfer.types);
-    if (preview.kind === "ignore") {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    updateFileDropPreview(null);
-    if (preview.kind !== "accept") {
-      return;
-    }
-    const input = collectTerminalDropInput({
-      types: Array.from(event.dataTransfer.types),
-      files: Array.from(event.dataTransfer.files),
-      getData: (type) => event.dataTransfer.getData(type),
-      resolveFilePath: (file) => resolveOsFilePath(file, window.desktopBridge?.getPathForFile),
-      canResolveOsFilePaths: canResolveOsFilePaths(),
-    });
-    if (input === null || input.length === 0) {
-      const activeTerminal = terminalRef.current;
-      if (activeTerminal) {
-        writeSystemMessage(activeTerminal, "Could not read a file path from that drop.");
-      }
-      return;
-    }
-    void (async () => {
-      const result = await writeTerminal(input);
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const activeTerminal = terminalRef.current;
-        if (!activeTerminal) {
-          return;
-        }
-        const error = squashAtomCommandFailure(result);
-        writeSystemMessage(
-          activeTerminal,
-          error instanceof Error ? error.message : "Failed to type the dropped path",
-        );
-      }
-    })();
-  };
 
-  useEffect(() => {
-    if (fileDropPreview === null) {
-      return;
-    }
-    const clear = () => setFileDropPreview(null);
-    window.addEventListener("dragend", clear);
-    window.addEventListener("drop", clear);
-    return () => {
-      window.removeEventListener("dragend", clear);
-      window.removeEventListener("drop", clear);
-    };
-  }, [fileDropPreview]);
+  const { fileDropPreview, handleFileDragOver, handleFileDragLeave, handleFileDrop } =
+    useTerminalFileDrop({
+      terminalRef,
+      writeTerminal,
+    });
 
   return (
     <div

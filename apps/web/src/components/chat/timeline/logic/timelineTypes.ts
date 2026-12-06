@@ -1,9 +1,13 @@
+import {
+  MAX_VISIBLE_WORK_LOG_ENTRIES,
+  type TimelineLatestTurn,
+} from "@t3tools/client-runtime/state/thread-timeline";
 import { type WorkLogImage } from "@t3tools/client-runtime/state/work-log-images";
-import { type OrchestrationLatestTurn, type TurnId } from "@t3tools/contracts";
+import { type TurnId } from "@t3tools/contracts";
 import { type WorkLogEntry } from "../../../../session-logic";
 import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../../../../types";
 
-export const MAX_VISIBLE_WORK_LOG_ENTRIES = 1;
+export { MAX_VISIBLE_WORK_LOG_ENTRIES, type TimelineLatestTurn };
 export const TIMELINE_CONTENT_MAX_WIDTH = 768;
 export const LOCAL_TIMELINE_DRAW_DISTANCE = 6_000;
 // Wider than the 2 000 it shipped at: iOS Safari has no native scroll
@@ -55,11 +59,6 @@ export interface TimelineDurationMessage {
   updatedAt: string;
   streaming: boolean;
 }
-
-export type TimelineLatestTurn = Pick<
-  OrchestrationLatestTurn,
-  "turnId" | "state" | "startedAt" | "completedAt"
->;
 
 /**
  * Which edges a row draws of the bordered card it shares with its neighbours.

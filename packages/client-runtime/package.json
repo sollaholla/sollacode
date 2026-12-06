@@ -323,6 +323,10 @@
       "types": "./src/state/threadActivity.ts",
       "default": "./src/state/threadActivity.ts"
     },
+    "./state/thread-timeline": {
+      "types": "./src/state/threadTimeline.ts",
+      "default": "./src/state/threadTimeline.ts"
+    },
     "./state/thread-list-v2": {
       "types": "./src/state/threadListV2.ts",
       "default": "./src/state/threadListV2.ts"

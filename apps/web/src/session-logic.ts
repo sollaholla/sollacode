@@ -1,4 +1,3 @@
-import { isClaudeNoResponseLine } from "@t3tools/shared/resumePrompt";
 import {
   compareActivitiesByOrder,
   derivePendingApprovals,
@@ -7,12 +6,17 @@ import {
   type PendingUserInput,
 } from "@t3tools/client-runtime/state/thread-activity";
 import {
+  deriveTimelineEntries as deriveSharedTimelineEntries,
+  type ThreadTimelineEntry,
+} from "@t3tools/client-runtime/state/thread-timeline";
+import {
   deriveWorkLogEntries,
   workEntryIndicatesToolFailure,
   workEntryIndicatesToolNeutralStatus,
   workEntryIndicatesToolSuccess,
   workLogEntryIsThought,
   workLogEntryIsToolLike,
+  workLogEntryThoughtText,
   type WorkLogEntry,
   type WorkLogToolLifecycleStatus,
 } from "@t3tools/client-runtime/state/work-log-derivation";
@@ -51,6 +55,7 @@ export {
   workEntryIndicatesToolSuccess,
   workLogEntryIsThought,
   workLogEntryIsToolLike,
+  workLogEntryThoughtText,
   type PendingApproval,
   type PendingUserInput,
   type WorkLogEntry,
@@ -78,25 +83,7 @@ export interface PanelProposedPlan {
   status: ProposedPlanStatus;
 }
 
-export type TimelineEntry =
-  | {
-      id: string;
-      kind: "message";
-      createdAt: string;
-      message: ChatMessage;
-    }
-  | {
-      id: string;
-      kind: "proposed-plan";
-      createdAt: string;
-      proposedPlan: ProposedPlan;
-    }
-  | {
-      id: string;
-      kind: "work";
-      createdAt: string;
-      entry: WorkLogEntry;
-    };
+export type TimelineEntry = ThreadTimelineEntry<ChatMessage, ProposedPlan>;
 
 export { formatDuration, formatElapsed } from "@t3tools/shared/orchestrationTiming";
 
@@ -243,29 +230,7 @@ export function deriveTimelineEntries(
   proposedPlans: ReadonlyArray<ProposedPlan>,
   workEntries: ReadonlyArray<WorkLogEntry>,
 ): TimelineEntry[] {
-  const messageRows: TimelineEntry[] = messages
-    .filter((message) => !isClaudeNoResponseLine(message))
-    .map((message) => ({
-      id: message.id,
-      kind: "message",
-      createdAt: message.createdAt,
-      message,
-    }));
-  const proposedPlanRows: TimelineEntry[] = proposedPlans.map((proposedPlan) => ({
-    id: proposedPlan.id,
-    kind: "proposed-plan",
-    createdAt: proposedPlan.createdAt,
-    proposedPlan,
-  }));
-  const workRows: TimelineEntry[] = workEntries.map((entry) => ({
-    id: entry.id,
-    kind: "work",
-    createdAt: entry.createdAt,
-    entry,
-  }));
-  return [...messageRows, ...proposedPlanRows, ...workRows].toSorted((a, b) =>
-    a.createdAt.localeCompare(b.createdAt),
-  );
+  return deriveSharedTimelineEntries(messages, proposedPlans, workEntries);
 }
 
 export function inferCheckpointTurnCountByTurnId(
