@@ -49,6 +49,7 @@ import {
   ANTIGRAVITY_THINKING_MAX_CHARS,
   antigravityContextWindowTokens,
 } from "../../antigravityRuntime.ts";
+import { resolveAntigravityHome } from "../../antigravityAccountAuth.ts";
 import type { AntigravityTranscriptCursor } from "../../antigravityLiveOutput.ts";
 
 export interface AntigravityAdapterConfig {
@@ -257,6 +258,8 @@ export interface LiveProcess {
   /** Turn that initiated this process spawn, used to cancel in-flight handshakes if that turn is interrupted. */
   ownerTurn: ActiveTurn | undefined;
   stderr: string;
+  /** Set when host credentials changed; closes the warm process as soon as no turn or background task is active. */
+  recycleAfterIdle: boolean;
   closing: boolean;
   closed: boolean;
 }
@@ -449,7 +452,7 @@ export const makeAntigravityAdapterContext = Effect.fn("AntigravityAdapter.makeC
   const platform = yield* HostProcessPlatform;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const agyHome = config.environment.HOME ?? config.environment.USERPROFILE;
+  const agyHome = resolveAntigravityHome(config.environment, platform);
   const scope = yield* Effect.scope;
   const events = yield* Effect.acquireRelease(
     PubSub.unbounded<ProviderRuntimeEvent>(),

@@ -151,6 +151,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       readonly usage: AntigravityAccountUsage;
       readonly reportedAt: string;
     } | null = null;
+    let recycleWarmSessions: (() => Effect.Effect<void>) | undefined;
 
     const buildSnapshot = (fields: {
       readonly installed: boolean;
@@ -361,7 +362,12 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         let accountUsageStatus: ServerProvider["accountUsageStatus"];
 
         if (authData !== null && authData.loggedIn) {
+          const previousEmail = lastKnownAuth?.email ?? null;
           const resolvedEmail = authData.accountLabel ?? lastKnownAuth?.email ?? null;
+          const accountChanged =
+            previousEmail !== null &&
+            resolvedEmail !== null &&
+            resolvedEmail.toLowerCase() !== previousEmail.toLowerCase();
           if (
             lastKnownUsage !== null &&
             resolvedEmail !== null &&
@@ -371,6 +377,13 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
             lastKnownUsage = null;
           }
           lastKnownAuth = { email: resolvedEmail };
+          if (accountChanged && recycleWarmSessions) {
+            // The host signed into a different account (e.g. from an external
+            // terminal). Recycle warm `agy acp` processes so they do not stay
+            // pinned to the old account or write its refreshed token back over
+            // the OS credential store.
+            yield* recycleWarmSessions().pipe(Effect.ignore);
+          }
           if (authData.accountUsage !== undefined) {
             lastKnownUsage = {
               accountEmail: resolvedEmail,
@@ -393,8 +406,12 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
                   message: "Antigravity did not report quota windows for this account yet.",
                 };
         } else if (authData !== null && authData.unauthenticated) {
+          const wasAuthenticated = lastKnownAuth !== null;
           lastKnownAuth = null;
           lastKnownUsage = null;
+          if (wasAuthenticated && recycleWarmSessions) {
+            yield* recycleWarmSessions().pipe(Effect.ignore);
+          }
           auth = { status: "unauthenticated" };
           accountUsageStatus = {
             state: "unavailable",
@@ -531,6 +548,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       cwd: serverConfig.cwd,
       attachmentsDir: serverConfig.attachmentsDir,
     });
+    recycleWarmSessions = adapter.recycleWarmSessions;
     const textGeneration = yield* makeAntigravityTextGeneration(
       { ...input.config, binaryPath },
       environment,
@@ -542,15 +560,28 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
     });
     const accountAuth: typeof baseAccountAuth = {
       switchAccount: (switchInput) =>
-        baseAccountAuth.switchAccount(switchInput).pipe(
-          Effect.tap((status) =>
-            Effect.sync(() => {
-              const switchedEmail = status.accountLabel ?? null;
-              lastKnownAuth = status.loggedIn ? { email: switchedEmail } : null;
-              lastKnownUsage = null;
-            }),
-          ),
-        ),
+        Effect.gen(function* () {
+          // Close idle warm `agy acp` processes before sign-out/sign-in so none
+          // of them can refresh the old account's OAuth token back into the OS
+          // credential store while the user is signing into the new account.
+          yield* adapter.recycleWarmSessions().pipe(Effect.ignore);
+          const status = yield* baseAccountAuth.switchAccount(switchInput);
+          const switchedEmail = status.accountLabel ?? null;
+          const switchedAt = DateTime.formatIso(yield* DateTime.now);
+          lastKnownAuth = status.loggedIn ? { email: switchedEmail } : null;
+          lastKnownUsage =
+            status.loggedIn && status.accountUsage !== undefined
+              ? {
+                  accountEmail: switchedEmail,
+                  usage: status.accountUsage,
+                  reportedAt: switchedAt,
+                }
+              : null;
+          // Recycle again after sign-in so any process that became idle during
+          // OAuth also closes immediately and active turns are marked to recycle.
+          yield* adapter.recycleWarmSessions().pipe(Effect.ignore);
+          return status;
+        }),
     };
     return {
       instanceId: input.instanceId,

@@ -20,6 +20,7 @@ import {
   SESSION_CLOSE_TIMEOUT,
   conversationId,
   countRunningBackgroundTasks,
+  hasLiveActiveTurn,
   hasObservedCurrentTurnPlannerEnd,
   hasOpenForegroundToolCalls,
   hasPendingInteractions,
@@ -72,6 +73,8 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
       turnRuntime.openReactiveTurn(context, proc, options),
     scheduleReactiveTurnSettle: (context, proc, turn, reason) =>
       turnRuntime.scheduleReactiveTurnSettle(context, proc, turn, reason),
+    closeIdleProcessForRecycle: (context, proc) =>
+      processLifecycle.closeIdleProcessForRecycle(context, proc),
   });
   const eventTranslation = makeEventTranslation(ctx, backgroundPolling, {
     openReactiveTurn: (context, proc, options) =>
@@ -88,7 +91,12 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
 
   const { completeBackgroundTask, stopAllRunningBackgroundTasks, ensureSessionPoller } =
     backgroundPolling;
-  const { closeProcess, applySessionConfiguration, spawnConfiguredProcess } = processLifecycle;
+  const {
+    closeProcess,
+    closeIdleProcessForRecycle,
+    applySessionConfiguration,
+    spawnConfiguredProcess,
+  } = processLifecycle;
   const {
     settleTurn,
     scheduleReactiveTurnSettle,
@@ -189,6 +197,9 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
           yield* Effect.sleep(Duration.millis(150));
           yield* Effect.try(() => globalThis.process.kill(-pgid, "SIGKILL")).pipe(Effect.ignore);
           yield* maybeStopIdlePoller(proc);
+          if (proc.recycleAfterIdle) {
+            yield* closeIdleProcessForRecycle(context, proc).pipe(Effect.ignore);
+          }
           return;
         }
       }
@@ -208,6 +219,9 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
         yield* settleTurn(context, proc.activeTurn, { kind: "interrupted" });
       } else {
         yield* maybeStopIdlePoller(proc);
+        if (proc.recycleAfterIdle) {
+          yield* closeIdleProcessForRecycle(context, proc).pipe(Effect.ignore);
+        }
       }
     });
 
@@ -521,7 +535,12 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
               }
               let proc = context.process;
               let reused = false;
-              if (proc && (proc.closed || !sameLaunchConfig(proc.config, launchConfig))) {
+              if (
+                proc &&
+                (proc.closed ||
+                  proc.recycleAfterIdle ||
+                  !sameLaunchConfig(proc.config, launchConfig))
+              ) {
                 yield* closeProcess(context, proc, { graceful: true });
                 proc = undefined;
               }
@@ -751,6 +770,26 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     });
   });
 
+  const recycleWarmSessions = Effect.fn("AntigravityAdapter.recycleWarmSessions")(function* () {
+    const activeContexts = [...sessions.values()];
+    yield* Effect.forEach(
+      activeContexts,
+      (context) =>
+        Effect.gen(function* () {
+          for (const starting of context.startingProcesses) {
+            starting.recycleAfterIdle = true;
+          }
+          const proc = context.process;
+          if (!proc || proc.closed) return;
+          proc.recycleAfterIdle = true;
+          if (!hasLiveActiveTurn(context, proc) && countRunningBackgroundTasks(proc) === 0) {
+            yield* closeIdleProcessForRecycle(context, proc).pipe(Effect.ignore);
+          }
+        }),
+      { concurrency: "unbounded", discard: true },
+    );
+  });
+
   const stopAll = () => Effect.forEach([...sessions.keys()], stopSession, { discard: true });
   yield* Effect.addFinalizer(() => stopAll().pipe(Effect.ignore));
 
@@ -773,6 +812,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     stopTask,
     stopSession,
     stopAll,
+    recycleWarmSessions,
     listSessions: () =>
       Effect.sync(() =>
         [...sessions.values()].map((context) => ({

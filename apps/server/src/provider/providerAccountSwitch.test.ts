@@ -1,9 +1,20 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it } from "@effect/vitest";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { expect } from "vite-plus/test";
 
-import { providerAccountSwitchInternals } from "./providerAccountSwitch.ts";
+import { PtyAdapter } from "../terminal/PtyAdapter.ts";
+import {
+  make as makeProviderAccountSwitch,
+  providerAccountSwitchInternals,
+} from "./providerAccountSwitch.ts";
+import { ProviderInstanceRegistry } from "./Services/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
 
 describe("provider account switch", () => {
   it("extracts a provider authentication URL from streamed console output", () => {
@@ -68,5 +79,104 @@ describe("provider account switch", () => {
         "browser-code#state\n",
       );
     }),
+  );
+
+  it.live(
+    "recycles warm sessions and refreshes sibling Antigravity instances after switching accounts",
+    () =>
+      Effect.gen(function* () {
+        const primaryId = ProviderInstanceId.make("antigravity");
+        const siblingId = ProviderInstanceId.make("antigravity_secondary");
+        const recycled: ProviderInstanceId[] = [];
+        const refreshed: ProviderInstanceId[] = [];
+        const done = yield* Deferred.make<void>();
+
+        const makeSnapshot = (instanceId: ProviderInstanceId): ServerProvider => ({
+          instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          displayName: String(instanceId),
+          enabled: true,
+          installed: true,
+          version: "1.5.25",
+          status: "ready",
+          auth: { status: "authenticated", email: "former@example.com", type: "Google account" },
+          checkedAt: "2026-12-06T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        });
+
+        const makeMockInstance = (instanceId: ProviderInstanceId) => ({
+          instanceId,
+          driverKind: ProviderDriverKind.make("antigravity"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("antigravity"),
+            continuationKey: `antigravity:instance:${instanceId}`,
+          },
+          displayName: String(instanceId),
+          enabled: true,
+          snapshot: {
+            maintenanceCapabilities: {} as never,
+            getSnapshot: Effect.succeed(makeSnapshot(instanceId)),
+            refresh: Effect.succeed(makeSnapshot(instanceId)),
+            streamChanges: Stream.empty,
+          },
+          adapter: {
+            provider: ProviderDriverKind.make("antigravity"),
+            capabilities: { sessionModelSwitch: "in-session" as const },
+            recycleWarmSessions: () =>
+              Effect.sync(() => {
+                recycled.push(instanceId);
+              }),
+          } as never,
+          textGeneration: {} as never,
+          accountAuth: {
+            switchAccount: () =>
+              Effect.succeed({ loggedIn: true, accountLabel: "selected@example.com" }),
+          },
+        });
+
+        const instances = [makeMockInstance(primaryId), makeMockInstance(siblingId)];
+
+        const service = yield* makeProviderAccountSwitch().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.succeed(PtyAdapter, {
+                spawn: () => Effect.die("unused"),
+              }),
+              Layer.succeed(ProviderInstanceRegistry, {
+                listInstances: Effect.succeed(instances),
+                listUnavailable: Effect.succeed([]),
+                getInstance: (id) =>
+                  Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+                streamChanges: Stream.empty,
+                subscribeChanges: Effect.die("unused"),
+              }),
+              Layer.succeed(ProviderRegistry, {
+                refreshInstance: (id: ProviderInstanceId) =>
+                  Effect.sync(() => {
+                    refreshed.push(id);
+                    if (id === siblingId) {
+                      Deferred.doneUnsafe(done, Effect.void);
+                    }
+                    return [makeSnapshot(primaryId), makeSnapshot(siblingId)];
+                  }),
+              } as never),
+            ),
+          ),
+        );
+
+        const started = yield* service.start(primaryId);
+        yield* Deferred.await(done);
+        // Yield once so `updateState(..., { status: "succeeded" })` commits after sibling refresh.
+        yield* Effect.yieldNow;
+
+        const finalState = yield* service.get({ instanceId: primaryId, switchId: started.id });
+        expect(finalState?.status).toBe("succeeded");
+        expect(finalState?.currentAccountLabel).toBe("selected@example.com");
+        expect(recycled).toEqual([primaryId, siblingId]);
+        expect(refreshed).toEqual([primaryId, siblingId]);
+      }),
   );
 });

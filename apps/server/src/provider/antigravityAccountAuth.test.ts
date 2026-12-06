@@ -21,12 +21,14 @@ import {
   type PtySpawnInput,
 } from "../terminal/PtyAdapter.ts";
 import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   readAntigravityVerificationUrl,
   makeAntigravityAccountAuth,
   antigravityAuthScreen,
   parseAntigravityAuthStatus,
   readAntigravityAuthStatus,
+  resolveAntigravityHome,
   terminateAuthPty,
 } from "./antigravityAccountAuth.ts";
 
@@ -546,4 +548,32 @@ describe("terminateAuthPty", () => {
       expect(pty.signals).toEqual([]);
     }),
   );
+
+  it.effect("escalates to Windows process-tree force-kill when ConPTY close does not exit", () =>
+    Effect.gen(function* () {
+      const pty = fakeChild(new Set());
+      const forceKilledPids: number[] = [];
+      const fiber = yield* Effect.forkChild(
+        terminateAuthPty({ pid: 4321, kill: pty.child.kill }, pty.hasExited, {
+          forceKillWindowsTree: (pid) =>
+            Effect.sync(() => {
+              forceKilledPids.push(pid);
+            }),
+        }).pipe(Effect.provideService(HostProcessPlatform, "win32")),
+      );
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(fiber);
+      expect(pty.signals).toEqual(["SIGTERM"]);
+      expect(forceKilledPids).toEqual([4321]);
+    }),
+  );
+
+  it("prefers USERPROFILE on Windows and HOME on POSIX when resolving AGY home", () => {
+    expect(
+      resolveAntigravityHome({ HOME: "/c/Users/me", USERPROFILE: "C:\\Users\\me" }, "win32"),
+    ).toBe("C:\\Users\\me");
+    expect(
+      resolveAntigravityHome({ HOME: "/Users/me", USERPROFILE: "C:\\Users\\me" }, "darwin"),
+    ).toBe("/Users/me");
+  });
 });

@@ -60,10 +60,14 @@ export interface BackgroundPollingDeps {
     turn: ActiveTurn,
     reason: ReactiveTurnSettleReason,
   ) => Effect.Effect<void>;
+  readonly closeIdleProcessForRecycle: (
+    context: SessionContext,
+    proc: LiveProcess,
+  ) => Effect.Effect<void>;
 }
 
 export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: BackgroundPollingDeps) {
-  const { config, liveOutputPollDuration, fileSystem, path, agyHome, base, emit } = ctx;
+  const { config, liveOutputPollDuration, fileSystem, path, agyHome, scope, base, emit } = ctx;
 
   const announceBackgroundTaskStarted = (
     context: SessionContext,
@@ -981,6 +985,16 @@ export function makeBackgroundPolling(ctx: AntigravityAdapterContext, deps: Back
           }
           yield* emitBackgroundLivenessHeartbeat(context, proc);
           yield* Effect.sleep(liveOutputPollDuration);
+        }
+        if (
+          proc.recycleAfterIdle &&
+          !proc.closed &&
+          !hasLiveActiveTurn(context, proc) &&
+          countRunningBackgroundTasks(proc) === 0
+        ) {
+          yield* deps
+            .closeIdleProcessForRecycle(context, proc)
+            .pipe(Effect.ignore, Effect.forkIn(scope));
         }
       }).pipe(
         Effect.ensuring(

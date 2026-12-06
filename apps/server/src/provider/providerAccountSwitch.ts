@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   ProviderAccountSwitchError,
+  ProviderDriverKind,
   type ProviderAccountSwitchState,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
@@ -355,6 +356,42 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     }).pipe(Effect.scoped);
   });
 
+  const syncAfterAccountSwitch = Effect.fn("ProviderAccountSwitch.syncAfterAccountSwitch")(
+    function* (instanceId: ProviderInstanceId) {
+      const switchedInstance = instanceRegistry
+        ? yield* instanceRegistry.getInstance(instanceId)
+        : undefined;
+      if (switchedInstance?.adapter.recycleWarmSessions) {
+        yield* switchedInstance.adapter.recycleWarmSessions().pipe(Effect.ignore);
+      }
+      const providers = yield* providerRegistry.refreshInstance(instanceId);
+      // Antigravity stores its Google OAuth login in the host OS credential
+      // store, so every enabled Antigravity instance on this machine shares
+      // that login unless isolated. Recycle and refresh sibling instances too
+      // so stale `agy acp` processes cannot revert the credential store.
+      if (
+        instanceRegistry &&
+        switchedInstance?.driverKind === ProviderDriverKind.make("antigravity")
+      ) {
+        const instances = yield* instanceRegistry.listInstances;
+        for (const sibling of instances) {
+          if (
+            sibling.instanceId === instanceId ||
+            !sibling.enabled ||
+            sibling.driverKind !== switchedInstance.driverKind
+          ) {
+            continue;
+          }
+          if (sibling.adapter.recycleWarmSessions) {
+            yield* sibling.adapter.recycleWarmSessions().pipe(Effect.ignore);
+          }
+          yield* providerRegistry.refreshInstance(sibling.instanceId).pipe(Effect.ignore);
+        }
+      }
+      return providers;
+    },
+  );
+
   const runFlow = Effect.fn("ProviderAccountSwitch.runFlow")(function* (input: {
     readonly instanceId: ProviderInstanceId;
     readonly switchId: string;
@@ -418,7 +455,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         return yield* new ProviderAccountSwitchFlowError({
           message: "The provider did not confirm authentication.",
         });
-      yield* providerRegistry.refreshInstance(input.instanceId);
+      yield* syncAfterAccountSwitch(input.instanceId);
       yield* updateState(input.instanceId, input.switchId, {
         status: "succeeded",
         currentAccountLabel: status.accountLabel,
@@ -455,7 +492,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       });
     }
 
-    const providers = yield* providerRegistry.refreshInstance(input.instanceId);
+    const providers = yield* syncAfterAccountSwitch(input.instanceId);
     const refreshed = providers.find((provider) => provider.instanceId === input.instanceId);
     const currentAccountLabel = refreshed ? accountLabel(refreshed) : status.accountLabel;
     yield* updateState(input.instanceId, input.switchId, {

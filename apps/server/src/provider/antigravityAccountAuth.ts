@@ -1,16 +1,20 @@
 import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import headless from "@xterm/headless";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { spawnAndCollect } from "./providerSnapshot.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { PtyAdapter } from "../terminal/PtyAdapter.ts";
-import { parseAntigravityAccountUsage } from "./antigravityUsage.ts";
+import { reapStaleSollaAgyAuthProcesses } from "./antigravityOrphans.ts";
+import { parseAntigravityAccountUsage, type AntigravityAccountUsage } from "./antigravityUsage.ts";
 import type {
   ProviderAccountAuthStatus,
   ProviderInteractiveAccountAuthCapability,
@@ -114,17 +118,36 @@ const removeTempDirectoryBestEffort = (
   }).pipe(Effect.ignore);
 
 const AUTH_PTY_TERMINATE_GRACE_MS = 2_000;
+const AUTH_STATUS_COMMIT_RETRIES = 2;
 
 /**
- * Ends the sign-in terminal for certain. A plain `kill()` sends SIGHUP, and an
- * AGY left mid-sign-in has survived it: six such processes were found alive
- * four days later, parented to launchd. Each still held the old Google login
- * and wrote its refreshed token back into the keychain, so every Switch user
- * was undone within the hour. SIGTERM, then SIGKILL if it is still there.
+ * Resolves AGY's home directory matching Go's `os.UserHomeDir()`:
+ * `USERPROFILE` on Windows (so Git Bash's POSIX `HOME=/c/...` never breaks
+ * onboarding or transcript lookups), and `HOME` on POSIX.
+ */
+export function resolveAntigravityHome(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const home = environment.HOME?.trim();
+  const userProfile = environment.USERPROFILE?.trim();
+  return platform === "win32" ? userProfile || home || undefined : home || userProfile || undefined;
+}
+
+/**
+ * Ends the sign-in terminal for certain. A plain `kill()` sends SIGHUP on POSIX
+ * and a single ConPTY close on Windows; an AGY left mid-sign-in has survived
+ * both and kept refreshing the old Google account's token back into the OS
+ * credential store. On POSIX, escalate SIGTERM -> SIGKILL; on Windows, escalate
+ * with `taskkill.exe /PID <pid> /T /F` because `NodePtyProcess.kill` suppresses
+ * repeat calls after the first ConPTY close.
  */
 export const terminateAuthPty = (
-  child: { readonly kill: (signal?: string) => void },
+  child: { readonly pid?: number | undefined; readonly kill: (signal?: string) => void },
   hasExited: () => boolean,
+  options?: {
+    readonly forceKillWindowsTree?: (pid: number) => Effect.Effect<void>;
+  },
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     if (hasExited()) return;
@@ -142,7 +165,36 @@ export const terminateAuthPty = (
       if (hasExited()) return;
       yield* Effect.sleep("100 millis");
     }
-    if (!hasExited()) signal("SIGKILL");
+    if (hasExited()) return;
+    const platform = yield* HostProcessPlatform;
+    if (
+      platform === "win32" &&
+      typeof child.pid === "number" &&
+      Number.isInteger(child.pid) &&
+      child.pid > 0
+    ) {
+      if (options?.forceKillWindowsTree) {
+        yield* options.forceKillWindowsTree(child.pid).pipe(Effect.ignore);
+        return;
+      }
+      const spawner = Option.getOrUndefined(
+        yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
+      );
+      if (spawner) {
+        yield* spawnAndCollect(
+          "taskkill.exe",
+          ChildProcess.make("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+            forceKillAfter: "2 seconds",
+          }),
+        ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.timeout("3 seconds"),
+          Effect.ignore,
+        );
+        return;
+      }
+    }
+    signal("SIGKILL");
   });
 
 /** Keep native diagnostics in a disposable file and expose only verified account identity. */
@@ -181,7 +233,8 @@ export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(
       const status = parseAntigravityAuthStatus(stdout, diagnostics);
       const accountUsage = parseAntigravityAccountUsage(stdout);
       return {
-        ...status,
+        loggedIn: status.loggedIn,
+        accountLabel: status.accountLabel,
         ...(status.loggedIn && accountUsage !== null ? { accountUsage } : {}),
         unauthenticated:
           /authentication required|not signed in/i.test(result.stdout + result.stderr) ||
@@ -243,12 +296,30 @@ export function antigravityAuthScreen(output: string) {
   };
 }
 
+export interface AntigravityAccountAuthStatus extends ProviderAccountAuthStatus {
+  readonly accountUsage?: AntigravityAccountUsage | undefined;
+}
+
+export interface AntigravityInteractiveAccountAuthCapability extends ProviderInteractiveAccountAuthCapability {
+  readonly switchAccount: (
+    input: Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0],
+  ) => Effect.Effect<
+    AntigravityAccountAuthStatus,
+    Error,
+    | import("effect/Scope").Scope
+    | FileSystem.FileSystem
+    | Path.Path
+    | PtyAdapter
+    | ChildProcessSpawner.ChildProcessSpawner
+  >;
+}
+
 /** A private, scoped PTY carries AGY's native OAuth flow; its output is never logged. */
 export function makeAntigravityAccountAuth(config: {
   binaryPath: string;
   environment: NodeJS.ProcessEnv;
   cwd: string;
-}): ProviderInteractiveAccountAuthCapability {
+}): AntigravityInteractiveAccountAuthCapability {
   type SwitchInput = Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0];
   const attempt = Effect.fn("AntigravityAccountAuth.attempt")(function* (
     input: SwitchInput,
@@ -257,7 +328,8 @@ export function makeAntigravityAccountAuth(config: {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const pty = yield* PtyAdapter;
-    const home = config.environment.HOME ?? config.environment.USERPROFILE;
+    const platform = yield* HostProcessPlatform;
+    const home = resolveAntigravityHome(config.environment, platform);
     if (home) {
       const onboarding = yield* fs
         .readFileString(path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json"))
@@ -488,11 +560,16 @@ export function makeAntigravityAccountAuth(config: {
     // Startup can log the account already in the keyring before OAuth begins.
     const signedIn = readNativeAccount(loginStart < 0 ? "" : diagnostics.slice(loginStart));
     if (signedIn.ineligible) return yield* rejectIneligible;
-    if (
+    for (
+      let commitAttempt = 0;
+      commitAttempt < AUTH_STATUS_COMMIT_RETRIES &&
       signedIn.email &&
-      (!status.loggedIn || status.accountLabel?.toLowerCase() !== signedIn.email.toLowerCase())
+      (!status.loggedIn || status.accountLabel?.toLowerCase() !== signedIn.email.toLowerCase());
+      commitAttempt += 1
     ) {
-      // The host credential store can finish committing after the CLI emits its receipt.
+      // The host credential store (especially Windows Credential Manager) can
+      // finish committing slightly after the CLI emits its receipt.
+      yield* Effect.sleep("250 millis");
       status = yield* readStatus;
     }
     if (!status.loggedIn || !status.accountLabel || !signedIn.email)
@@ -507,6 +584,11 @@ export function makeAntigravityAccountAuth(config: {
   });
   return {
     switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
+      // Clear any abandoned Solla sign-in processes before starting a fresh
+      // OAuth flow so an earlier unkilled PTY cannot overwrite the new token.
+      yield* reapStaleSollaAgyAuthProcesses({ includeLiveParentAuthProcesses: true }).pipe(
+        Effect.ignore,
+      );
       const status = yield* Effect.scoped(attempt(input, true));
       if (status !== null) return status;
       const fresh = yield* Effect.scoped(attempt(input, false));

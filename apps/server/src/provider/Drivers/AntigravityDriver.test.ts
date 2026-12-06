@@ -421,3 +421,80 @@ if (mode === 'signed-out') {
       expect(afterLogout.accountUsageStatus?.state).toBe("unavailable");
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.live(
+  "clears stale usage and updates auth immediately when an external login changes the signed-in account",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-agy-ext-switch-")),
+        ),
+        (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+      );
+      const binaryPath = NodePath.join(dir, "agy");
+      const accountFile = NodePath.join(dir, "account.txt");
+      yield* Effect.promise(() => NodeFSP.writeFile(accountFile, "former@example.com|0"));
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          binaryPath,
+          `#!/usr/bin/env node
+const fs = require('node:fs');
+const arg = process.argv[2];
+if (arg === '--version') {
+  console.log('agy 1.5.25');
+  process.exit(0);
+}
+if (arg === 'models') {
+  console.log('gemini-4-neon-high\\tGemini 4 Neon (High)');
+  process.exit(0);
+}
+const [email, remaining] = fs.readFileSync('${accountFile.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}', 'utf8').trim().split('|');
+const logIdx = process.argv.indexOf('--log-file');
+if (logIdx >= 0 && process.argv[logIdx + 1]) {
+  fs.writeFileSync(process.argv[logIdx + 1], 'OAuth: authenticated successfully as ' + email + '\\n');
+}
+console.log('Gemini Models\\tWeekly Limit Remaining\\t' + remaining + '%\\t2026-12-10T18:30:48Z');
+`,
+          { mode: 0o755 },
+        ),
+      );
+
+      const instance = yield* AntigravityDriver.create({
+        instanceId: ProviderInstanceId.make("antigravity-ext-switch"),
+        displayName: undefined,
+        environment: [],
+        enabled: true,
+        config: { ...AntigravityDriver.defaultConfig(), binaryPath },
+      }).pipe(
+        Effect.provideService(AntigravityProbeTimeout, "2 seconds"),
+        Effect.provide(
+          Layer.merge(
+            antigravityDriverTestLayers,
+            layerTest(dir, { prefix: "solla-agy-ext-switch-home-" }),
+          ),
+        ),
+      );
+
+      const before = yield* instance.snapshot.getSnapshot;
+      expect(before.auth).toEqual({
+        status: "authenticated",
+        type: "Google account",
+        email: "former@example.com",
+      });
+      expect(before.accountUsage).toMatchObject({
+        windows: [expect.objectContaining({ key: "gemini", usedPercent: 100 })],
+      });
+
+      yield* Effect.promise(() => NodeFSP.writeFile(accountFile, "selected@example.com|95"));
+      const after = yield* instance.snapshot.refresh;
+      expect(after.auth).toEqual({
+        status: "authenticated",
+        type: "Google account",
+        email: "selected@example.com",
+      });
+      expect(after.accountUsage).toMatchObject({
+        windows: [expect.objectContaining({ key: "gemini", usedPercent: 5 })],
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

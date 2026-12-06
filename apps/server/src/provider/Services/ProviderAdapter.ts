@@ -260,6 +260,13 @@ export interface ProviderAdapterShape<TError> {
   readonly stopAll: () => Effect.Effect<void, TError>;
 
   /**
+   * Close idle persistent provider processes and mark active ones to recycle
+   * once idle so subsequent turns pick up updated host credentials without
+   * interrupting in-flight turns or losing conversation cursors.
+   */
+  readonly recycleWarmSessions?: () => Effect.Effect<void>;
+
+  /**
    * Canonical runtime event stream emitted by this adapter.
    */
   readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;

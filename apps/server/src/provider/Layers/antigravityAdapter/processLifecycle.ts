@@ -25,9 +25,12 @@ import {
 import { withSollaThreadTag } from "../../sollaThreadTag.ts";
 import {
   GRACEFUL_CLOSE_TIMEOUT,
+  SESSION_CLOSE_TIMEOUT,
   applySessionMetadata,
   asRecord,
   conversationId,
+  countRunningBackgroundTasks,
+  hasLiveActiveTurn,
   isAdapterRequestError,
   type ActiveTurn,
   type AntigravityAdapterContext,
@@ -228,6 +231,7 @@ export function makeProcessLifecycle(
       activeTurn: undefined,
       ownerTurn: options?.ownerTurn,
       stderr: "",
+      recycleAfterIdle: false,
       closing: false,
       closed: false,
     };
@@ -677,8 +681,35 @@ export function makeProcessLifecycle(
     return fresh;
   });
 
+  const closeIdleProcessForRecycle = Effect.fn("AntigravityAdapter.closeIdleProcessForRecycle")(
+    function* (context: SessionContext, proc: LiveProcess) {
+      if (
+        proc.closed ||
+        hasLiveActiveTurn(context, proc) ||
+        countRunningBackgroundTasks(proc) > 0
+      ) {
+        return;
+      }
+      if (proc.sessionId !== undefined) {
+        yield* sendRpcRequest(proc, "session/close", { sessionId: proc.sessionId }).pipe(
+          Effect.timeoutOption(SESSION_CLOSE_TIMEOUT),
+          Effect.ignore,
+        );
+      }
+      if (
+        proc.closed ||
+        hasLiveActiveTurn(context, proc) ||
+        countRunningBackgroundTasks(proc) > 0
+      ) {
+        return;
+      }
+      yield* closeProcess(context, proc, { graceful: true });
+    },
+  );
+
   return {
     closeProcess,
+    closeIdleProcessForRecycle,
     spawnProcess,
     applySessionConfiguration,
     spawnConfiguredProcess,

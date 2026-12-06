@@ -5721,6 +5721,113 @@ describe("Antigravity transient 401 authentication retries", () => {
         expect(stillAlive).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.live(
+    "recycleWarmSessions closes idle ACP processes immediately and resumes on a fresh process for the next turn",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, dir } = yield* setup("success");
+        const { events, first, second } = yield* observe(adapter);
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+
+        yield* adapter.sendTurn({ threadId, input: "first turn on old account" });
+        yield* Deferred.await(first);
+
+        const argsBeforeRecycle = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsBeforeRecycle).toHaveLength(1);
+
+        // Recycle while idle: closes the warm process without dropping the session cursor.
+        yield* adapter.recycleWarmSessions();
+        const sessions = yield* adapter.listSessions();
+        expect(sessions[0]?.resumeCursor).toEqual({ conversationId: "native-conversation" });
+
+        yield* adapter.sendTurn({ threadId, input: "second turn on new account" });
+        yield* Deferred.await(second);
+
+        const argsAfterRecycle = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsAfterRecycle).toHaveLength(2);
+
+        const rpcLog = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { method?: string });
+        expect(rpcLog.some((entry) => entry.method === "session/close")).toBe(true);
+        expect(rpcLog.some((entry) => entry.method === "session/resume")).toBe(true);
+        expect(
+          events.filter((e) => e.type === "turn.completed").map((e) => e.payload.state),
+        ).toEqual(["completed", "completed"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "recycleWarmSessions leaves an active turn running and recycles its ACP process as soon as the turn settles",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, dir } = yield* setup("approval");
+        const { events, first, second } = yield* observe(adapter);
+        const firstPermission = yield* Deferred.make<ApprovalRequestId>();
+        const secondPermission = yield* Deferred.make<ApprovalRequestId>();
+        let permissionCount = 0;
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((raw) =>
+            Effect.gen(function* () {
+              const decoded = decode(raw);
+              if (decoded.type === "request.opened" && decoded.requestId) {
+                permissionCount += 1;
+                const reqId = ApprovalRequestId.make(decoded.requestId);
+                if (permissionCount === 1) yield* Deferred.succeed(firstPermission, reqId);
+                else if (permissionCount === 2) yield* Deferred.succeed(secondPermission, reqId);
+              }
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        yield* adapter.startSession({ threadId, runtimeMode: "approval-required" });
+
+        yield* adapter.sendTurn({ threadId, input: "in-flight turn during switch" });
+        const requestId = yield* Deferred.await(firstPermission);
+
+        // Account switch while turn 1 is waiting on approval: must NOT interrupt turn 1.
+        yield* adapter.recycleWarmSessions();
+        yield* adapter.respondToRequest(threadId, requestId, "accept");
+        yield* Deferred.await(first);
+
+        // Turn 2 must spawn a fresh ACP process with session/resume instead of reusing spawn 1.
+        yield* adapter.sendTurn({ threadId, input: "turn after active recycle" });
+        const secondRequestId = yield* Deferred.await(secondPermission);
+        yield* adapter.respondToRequest(threadId, secondRequestId, "accept");
+        yield* Deferred.await(second);
+
+        const argsLines = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "args.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n");
+        expect(argsLines).toHaveLength(2);
+        const rpcLog = (yield* Effect.promise(() =>
+          NodeFSP.readFile(NodePath.join(dir, "rpc.jsonl"), "utf8"),
+        ))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { method?: string });
+        expect(rpcLog.some((entry) => entry.method === "session/resume")).toBe(true);
+        expect(
+          events.filter((e) => e.type === "turn.completed").map((e) => e.payload.state),
+        ).toEqual(["completed", "completed"]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY !== "1")(

@@ -60,7 +60,16 @@ export function makeTurnRuntime(
   } = backgroundPolling;
 
   const { closeActiveAssistantSegment } = eventTranslation;
-  const { closeProcess } = processLifecycle;
+  const { closeProcess, closeIdleProcessForRecycle } = processLifecycle;
+
+  const recycleIfMarkedIdle = (context: SessionContext, proc: LiveProcess | undefined) =>
+    proc &&
+    proc.recycleAfterIdle &&
+    !proc.closed &&
+    !hasLiveActiveTurn(context, proc) &&
+    countRunningBackgroundTasks(proc) === 0
+      ? closeIdleProcessForRecycle(context, proc).pipe(Effect.ignore)
+      : Effect.void;
 
   const settleTurn = Effect.fn("AntigravityAdapter.settleTurn")(function* (
     context: SessionContext,
@@ -133,7 +142,10 @@ export function makeTurnRuntime(
           ...(interruptedTurnUsage ? { turnUsage: interruptedTurnUsage } : {}),
         },
       });
-      if (proc) yield* maybeStopIdlePoller(proc);
+      if (proc) {
+        yield* maybeStopIdlePoller(proc);
+        yield* recycleIfMarkedIdle(context, proc);
+      }
       return;
     }
 
@@ -157,7 +169,10 @@ export function makeTurnRuntime(
           ...(failureKind ? { failureKind } : {}),
         },
       });
-      if (proc) yield* maybeStopIdlePoller(proc);
+      if (proc) {
+        yield* maybeStopIdlePoller(proc);
+        yield* recycleIfMarkedIdle(context, proc);
+      }
       return;
     }
 
@@ -200,6 +215,7 @@ export function makeTurnRuntime(
         yield* ensureSessionPoller(context, proc);
       } else {
         yield* maybeStopIdlePoller(proc);
+        yield* recycleIfMarkedIdle(context, proc);
       }
     }
   });
