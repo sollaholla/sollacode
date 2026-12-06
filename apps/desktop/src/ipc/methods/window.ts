@@ -8,6 +8,11 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopEnvironmentBootstrap,
 } from "@t3tools/contracts";
+import {
+  hasExecutableBinaryHeader,
+  hasShellExecutableExtension,
+  isHardDeniedSensitiveHostPath,
+} from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -333,6 +338,8 @@ export const revealFile = DesktopIpc.makeIpcMethod({
  * registered for .foo" and "the file is gone" need different words in front of
  * the user, and Electron already distinguishes them.
  */
+const OPEN_PATH_SNIFF_BYTES = 64;
+
 export const openPath = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_PATH_CHANNEL,
   payload: Schema.String,
@@ -344,8 +351,50 @@ export const openPath = DesktopIpc.makeIpcMethod({
     if (!(yield* fileSystem.exists(requestedPath))) {
       return "The file no longer exists on this computer.";
     }
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => requestedPath));
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const canonicalHomeDir = yield* fileSystem
+      .realPath(environment.homeDirectory)
+      .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
+    const canonicalBaseDir = yield* fileSystem
+      .realPath(environment.baseDir)
+      .pipe(Effect.orElseSucceed(() => environment.baseDir));
+    const canonicalStateDir = yield* fileSystem
+      .realPath(environment.stateDir)
+      .pipe(Effect.orElseSucceed(() => environment.stateDir));
+
+    if (
+      isHardDeniedSensitiveHostPath(canonicalPath, {
+        homeDir: canonicalHomeDir,
+        baseDir: canonicalBaseDir,
+        stateDir: canonicalStateDir,
+      })
+    ) {
+      return "Opening sensitive system or credential files is not allowed.";
+    }
+
+    if (hasShellExecutableExtension(requestedPath) || hasShellExecutableExtension(canonicalPath)) {
+      return "Executable files must be launched through the reviewed execution prompt rather than opened directly.";
+    }
+
+    const stat = yield* fileSystem.stat(canonicalPath).pipe(Effect.orElseSucceed(() => null));
+    if (stat !== null && stat.type === "File") {
+      const head = yield* Effect.scoped(
+        fileSystem.open(canonicalPath, { flag: "r" }).pipe(
+          Effect.flatMap((file) => file.readAlloc(FileSystem.Size(OPEN_PATH_SNIFF_BYTES))),
+          Effect.map((chunk) => Option.getOrElse(chunk, () => new Uint8Array())),
+          Effect.orElseSucceed(() => new Uint8Array()),
+        ),
+      );
+      if (hasExecutableBinaryHeader(head, stat.mode)) {
+        return "Executable files must be launched through the reviewed execution prompt rather than opened directly.";
+      }
+    }
+
     const electronShell = yield* ElectronShell.ElectronShell;
-    return yield* electronShell.openPath(requestedPath);
+    return yield* electronShell.openPath(canonicalPath);
   }),
 });
 

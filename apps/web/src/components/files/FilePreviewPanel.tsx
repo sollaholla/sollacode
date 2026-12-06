@@ -14,6 +14,7 @@ import {
   workspaceAudioMimeType,
   workspaceVideoMimeType,
 } from "@t3tools/shared/filePreview";
+import { hasShellExecutableExtension } from "@t3tools/shared/fileView";
 import { VirtualizedFile, type SelectedLineRange } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/editor";
 import { EditProvider, File, type FileOptions, Virtualizer } from "@pierre/diffs/react";
@@ -421,11 +422,17 @@ function RelocatedFileChoices(props: {
 }
 
 function UnsupportedFilePreview(props: {
+  readonly environmentId: EnvironmentId;
   readonly absolutePath: string | null;
   readonly relativePath: string;
   readonly reason: string;
 }) {
-  const canOpen = typeof window !== "undefined" && Boolean(window.desktopBridge?.openPath);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const canOpen =
+    props.environmentId === primaryEnvironmentId &&
+    typeof window !== "undefined" &&
+    Boolean(window.desktopBridge?.openPath) &&
+    !hasShellExecutableExtension(props.relativePath);
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       <p className="text-xs leading-relaxed text-muted-foreground">{props.reason}</p>
@@ -534,6 +541,7 @@ function WorkspaceVideoPreview(props: {
   if (assetUrl._tag === "Failure") {
     return (
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="Unable to load this video from the workspace."
@@ -547,6 +555,7 @@ function WorkspaceVideoPreview(props: {
   if (undecodable) {
     return (
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="This video uses a codec the preview cannot play."
@@ -594,6 +603,7 @@ function WorkspaceAudioPreview(props: {
   if (assetUrl._tag === "Failure") {
     return (
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="Unable to load this audio from the workspace."
@@ -604,6 +614,7 @@ function WorkspaceAudioPreview(props: {
   if (undecodable) {
     return (
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="This audio uses a codec the preview cannot play."
@@ -649,6 +660,7 @@ function WorkspacePdfPreview(props: {
   if (assetUrl._tag === "Failure") {
     return (
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="Unable to load this PDF from the workspace."
@@ -667,6 +679,7 @@ function WorkspacePdfPreview(props: {
       aria-label={props.relativePath}
     >
       <UnsupportedFilePreview
+        environmentId={props.environmentId}
         absolutePath={props.absolutePath}
         relativePath={props.relativePath}
         reason="This PDF cannot be displayed here."
@@ -2427,6 +2440,7 @@ export default function FilePreviewPanel({
             // is a file that belongs to another application. Offer that instead
             // of ending on a message the user can do nothing with.
             <UnsupportedFilePreview
+              environmentId={environmentId}
               absolutePath={absolutePath}
               relativePath={relativePath}
               reason={file.error}

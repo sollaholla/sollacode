@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { decodeFileViewPath, fileViewPath } from "./fileView.ts";
+import {
+  decodeFileViewPath,
+  fileViewPath,
+  hasExecutableBinaryHeader,
+  hasShellExecutableExtension,
+  isHardDeniedSensitiveHostPath,
+} from "./fileView.ts";
 
 describe("fileViewPath", () => {
   it("encodes a POSIX path segment by segment", () => {
@@ -41,5 +47,54 @@ describe("decodeFileViewPath", () => {
     expect(decodeFileViewPath("/api/view/Users/%00")).toBeNull();
     expect(decodeFileViewPath("/api/view/Users/%E0%A4%A")).toBeNull();
     expect(decodeFileViewPath("/api/view/Users/a%5Cb")).toBeNull();
+  });
+});
+
+describe("shell executable and sensitive path guards", () => {
+  it("flags shell-executable extensions while allowing passive documents and media", () => {
+    for (const path of [
+      "/Users/me/app/run.command",
+      "/Users/me/app/Tool.app",
+      "/Users/me/app/setup.exe",
+      "/Users/me/app/build.bat",
+      "/Users/me/app/install.pkg",
+      "/Users/me/app/deploy.sh",
+    ]) {
+      expect(hasShellExecutableExtension(path)).toBe(true);
+    }
+    for (const path of [
+      "/Users/me/app/design.psd",
+      "/Users/me/app/report.docx",
+      "/Users/me/app/demo.mov",
+      "/Users/me/app/scene.glb",
+    ]) {
+      expect(hasShellExecutableExtension(path)).toBe(false);
+    }
+  });
+
+  it("detects ELF, Mach-O, PE/MZ, and executable shebang headers", () => {
+    expect(hasExecutableBinaryHeader(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]))).toBe(
+      true,
+    );
+    expect(hasExecutableBinaryHeader(new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]))).toBe(
+      true,
+    );
+    expect(hasExecutableBinaryHeader(new Uint8Array([0x4d, 0x5a, 0x90, 0x00]))).toBe(true);
+    expect(hasExecutableBinaryHeader(new Uint8Array([0x23, 0x21, 0x2f, 0x62]), 0o755)).toBe(true);
+    expect(hasExecutableBinaryHeader(new Uint8Array([0x23, 0x21, 0x2f, 0x62]), 0o644)).toBe(false);
+    expect(hasExecutableBinaryHeader(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 0o644)).toBe(false);
+  });
+
+  it("denies sensitive host credential and Solla state files", () => {
+    const opts = {
+      homeDir: "/Users/me",
+      baseDir: "/Users/me/.solla-code",
+      stateDir: "/Users/me/.solla-code/userdata",
+    };
+    expect(isHardDeniedSensitiveHostPath("/Users/me/.ssh/id_ed25519", opts)).toBe(true);
+    expect(
+      isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/secrets/token", opts),
+    ).toBe(true);
+    expect(isHardDeniedSensitiveHostPath("/Users/me/proj/report.docx", opts)).toBe(false);
   });
 });

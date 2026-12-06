@@ -1,4 +1,11 @@
-import { FILE_VIEW_ROUTE_PREFIX, fileViewPath } from "@t3tools/shared/fileView";
+import {
+  FILE_VIEW_ROUTE_PREFIX,
+  fileViewPath,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+} from "@t3tools/shared/fileView";
+
+export { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot };
 
 /**
  * What the plain-HTTP file viewer answers with; see `@t3tools/shared/fileView`
@@ -376,131 +383,6 @@ function normalizeContainmentPath(rawPath: string): string {
   const trimmed =
     unified.length > 1 && !isWindowsDriveRoot ? unified.replace(/\/+$/u, "") : unified;
   return /^[A-Za-z]:/u.test(trimmed) ? trimmed.toLowerCase() : trimmed;
-}
-
-/** Whether `canonicalPath` equals or sits strictly beneath `canonicalRoot`. */
-export function isPathWithinCanonicalRoot(canonicalPath: string, canonicalRoot: string): boolean {
-  const target = normalizeContainmentPath(canonicalPath);
-  const root = normalizeContainmentPath(canonicalRoot);
-  if (target === root) return true;
-  const prefix = root.endsWith("/") ? root : `${root}/`;
-  return target.startsWith(prefix);
-}
-
-const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
-  ".ssh",
-  ".aws",
-  ".gnupg",
-  ".kube",
-  ".netrc",
-  ".npmrc",
-  ".pypirc",
-  ".docker/config.json",
-  ".git-credentials",
-  ".gitconfig",
-  ".zshrc",
-  ".zprofile",
-  ".zshenv",
-  ".bashrc",
-  ".bash_profile",
-  ".profile",
-  ".config/gh",
-  ".config/opencode",
-  ".config/autostart",
-  ".claude",
-  ".codex",
-  ".cursor",
-  "Library/Keychains",
-  "Library/LaunchAgents",
-  "Library/LaunchDaemons",
-] as const;
-
-const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)(?:\/|$)/iu;
-
-const SENSITIVE_STATE_DIR_ENTRIES = [
-  "secrets",
-  "state.sqlite",
-  "state.sqlite-wal",
-  "state.sqlite-shm",
-  "state.sqlite-journal",
-  "settings.json",
-  "keybindings.json",
-  "server-runtime.json",
-  "environment-id",
-  "anonymous-id",
-] as const;
-
-const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] as const;
-
-function matchesSensitiveStateDirEntry(normalizedTarget: string, stateRoot: string): boolean {
-  const root = normalizeContainmentPath(stateRoot);
-  if (!isPathWithinCanonicalRoot(normalizedTarget, root)) return false;
-  for (const entry of SENSITIVE_STATE_DIR_ENTRIES) {
-    if (isPathWithinCanonicalRoot(normalizedTarget, `${root}/${entry}`)) return true;
-  }
-  const relative = normalizedTarget.slice(root.endsWith("/") ? root.length : root.length + 1);
-  if (/^state\.sqlite/iu.test(relative)) return true;
-  return false;
-}
-
-/**
- * Paths that `GET /api/view/*` must never serve even if referenced by a symlink
- * or chat text: Solla's own secrets/database/settings files and standard host
- * credential stores. Workspace folders under `stateDir` (such as `orchestrator`
- * and `agents`) remain viewable when registered as active workspaces.
- */
-export function isHardDeniedSensitiveHostPath(
-  canonicalPath: string,
-  options: {
-    readonly stateDir?: string | undefined;
-    readonly baseDir?: string | undefined;
-    readonly homeDir?: string | undefined;
-  },
-): boolean {
-  const normalizedTarget = normalizeContainmentPath(canonicalPath);
-  if (
-    options.stateDir !== undefined &&
-    options.stateDir.length > 0 &&
-    matchesSensitiveStateDirEntry(normalizedTarget, options.stateDir)
-  ) {
-    return true;
-  }
-  if (options.baseDir !== undefined && options.baseDir.length > 0) {
-    const base = normalizeContainmentPath(options.baseDir);
-    if (
-      matchesSensitiveStateDirEntry(normalizedTarget, `${base}/userdata`) ||
-      matchesSensitiveStateDirEntry(normalizedTarget, `${base}/dev`)
-    ) {
-      return true;
-    }
-  }
-  for (const systemPath of SENSITIVE_SYSTEM_PATHS) {
-    if (isPathWithinCanonicalRoot(normalizedTarget, systemPath)) return true;
-  }
-  const nestedStateMatch = SENSITIVE_NESTED_STATE_DIR_RE.exec(normalizedTarget);
-  if (nestedStateMatch !== null) {
-    const stateRootEnd = nestedStateMatch.index + nestedStateMatch[0].replace(/\/$/u, "").length;
-    if (matchesSensitiveStateDirEntry(normalizedTarget, normalizedTarget.slice(0, stateRootEnd))) {
-      return true;
-    }
-  }
-  if (options.homeDir !== undefined && options.homeDir.length > 0) {
-    const home = normalizeContainmentPath(options.homeDir);
-    if (
-      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/userdata`) ||
-      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/dev`) ||
-      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/userdata`) ||
-      matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.t3/dev`)
-    ) {
-      return true;
-    }
-    for (const rel of SENSITIVE_HOME_RELATIVE_SEGMENTS) {
-      if (isPathWithinCanonicalRoot(normalizedTarget, `${home}/${rel}`)) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 const FORBIDDEN_WORKSPACE_SYSTEM_ROOTS = [

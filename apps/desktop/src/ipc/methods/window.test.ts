@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 
 import type * as Electron from "electron";
 
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
@@ -14,6 +15,7 @@ import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import {
   getLocalEnvironmentBootstraps,
   getWindowFullscreenState,
+  openPath,
   revealFile,
   writeComposerClipboard,
 } from "./window.ts";
@@ -235,4 +237,97 @@ describe("revealFile", () => {
       assert.deepEqual(revealedPaths, []);
     }).pipe(Effect.provide(provideRevealFile({ exists: true, revealedPaths })));
   });
+});
+
+describe("openPath", () => {
+  const provideOpenPath = (input: {
+    readonly openedPaths: Array<string>;
+    readonly realPathMap?: Readonly<Record<string, string>>;
+    readonly fileBytes?: Readonly<Record<string, Uint8Array>>;
+    readonly fileModes?: Readonly<Record<string, number>>;
+  }) =>
+    Layer.mergeAll(
+      FileSystem.layerNoop({
+        exists: () => Effect.succeed(true),
+        realPath: (target) => Effect.succeed(input.realPathMap?.[target] ?? target),
+        stat: (target) =>
+          Effect.succeed({
+            type: "File",
+            mode: input.fileModes?.[target] ?? 0o644,
+          } as FileSystem.File.Info),
+        open: (target) =>
+          Effect.succeed({
+            readAlloc: () =>
+              Effect.succeed(Option.some(input.fileBytes?.[target] ?? new Uint8Array())),
+          } as unknown as FileSystem.File),
+      }),
+      Path.layer,
+      Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        homeDirectory: "/Users/me",
+        baseDir: "/Users/me/.solla-code",
+        stateDir: "/Users/me/.solla-code/userdata",
+      } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+      Layer.mock(ElectronShell.ElectronShell)({
+        openPath: (target) =>
+          Effect.sync(() => {
+            input.openedPaths.push(target);
+            return "";
+          }),
+      }),
+    );
+
+  it.effect("allows ordinary non-executable documents and media", () => {
+    const openedPaths: Array<string> = [];
+    return Effect.gen(function* () {
+      assert.equal(yield* openPath.handler("/Users/me/proj/report.docx"), "");
+      assert.equal(yield* openPath.handler("/Users/me/proj/design.psd"), "");
+      assert.equal(yield* openPath.handler("/Users/me/proj/demo.mov"), "");
+      assert.deepEqual(openedPaths, [
+        "/Users/me/proj/report.docx",
+        "/Users/me/proj/design.psd",
+        "/Users/me/proj/demo.mov",
+      ]);
+    }).pipe(Effect.provide(provideOpenPath({ openedPaths })));
+  });
+
+  it.effect(
+    "blocks shell-executable extensions, native binary headers, and sensitive host paths",
+    () => {
+      const openedPaths: Array<string> = [];
+      return Effect.gen(function* () {
+        for (const blocked of [
+          "/Users/me/proj/run.command",
+          "/Users/me/proj/Tool.app",
+          "/Users/me/proj/setup.exe",
+          "/Users/me/proj/build.bat",
+        ]) {
+          const message = yield* openPath.handler(blocked);
+          assert.include(message, "reviewed execution prompt");
+        }
+
+        const elfMessage = yield* openPath.handler("/Users/me/proj/disguised.dat");
+        assert.include(elfMessage, "reviewed execution prompt");
+
+        const sensitiveMessage = yield* openPath.handler("/Users/me/.ssh/id_ed25519");
+        assert.include(sensitiveMessage, "sensitive");
+
+        const symlinkMessage = yield* openPath.handler("/Users/me/proj/innocent.txt");
+        assert.include(symlinkMessage, "sensitive");
+
+        assert.deepEqual(openedPaths, []);
+      }).pipe(
+        Effect.provide(
+          provideOpenPath({
+            openedPaths,
+            realPathMap: {
+              "/Users/me/proj/innocent.txt": "/Users/me/.solla-code/userdata/secrets/auth",
+            },
+            fileBytes: {
+              "/Users/me/proj/disguised.dat": new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]),
+            },
+          }),
+        ),
+      );
+    },
+  );
 });
