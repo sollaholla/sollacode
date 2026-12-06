@@ -117,33 +117,42 @@ export function RightPanelSheet(props: {
     }
   }, [openMobile, props.open]);
 
-  // Restore focus deterministically after the sheet unmounts and `#root` is
-  // un-inerted, including remounted `[data-right-panel-layout-controls]` triggers.
+  const restoreFocusRef = useRef<() => void>(() => {});
+  restoreFocusRef.current = () => {
+    if (openMobile) return;
+    syncAriaHiddenInert();
+    const otherOpenDialog = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[role="dialog"]:not([data-closed]):not([data-ending-style]), [role="alertdialog"]:not([data-closed]):not([data-ending-style])',
+      ),
+    ).some((dialog) => dialog !== popupRef.current);
+    if (otherOpenDialog) {
+      return;
+    }
+    const recorded = lastTriggerRef.current;
+    if (focusElementIfAvailable(recorded.element)) return;
+    focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded));
+  };
+
+  // Restore focus deterministically after the sheet begins closing (and again
+  // on exit completion once `#root` is un-inerted and `panelLayoutControls`
+  // has remounted).
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = props.open;
     if (!wasOpen || props.open || openMobile) return;
 
-    const restoreFocus = () => {
-      syncAriaHiddenInert();
-      if (document.querySelector('[role="dialog"]:not([data-closed]):not([data-ending-style])')) {
-        return;
-      }
-      const recorded = lastTriggerRef.current;
-      if (focusElementIfAvailable(recorded.element)) return;
-      focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded));
-    };
-
-    restoreFocus();
+    restoreFocusRef.current();
     if (typeof requestAnimationFrame !== "function") return;
     const rafId = requestAnimationFrame(() => {
       const active = document.activeElement;
       if (
         !(active instanceof HTMLElement) ||
         active === document.body ||
-        active === document.documentElement
+        active === document.documentElement ||
+        popupRef.current?.contains(active)
       ) {
-        restoreFocus();
+        restoreFocusRef.current();
       }
     });
     return () => cancelAnimationFrame(rafId);
@@ -157,20 +166,29 @@ export function RightPanelSheet(props: {
           props.onClose();
         }
       }}
+      onOpenChangeComplete={(open) => {
+        if (!open) {
+          restoreFocusRef.current();
+        }
+      }}
     >
       <SheetPopup
         ref={popupRef}
         aria-label="Workspace panel"
-        // Keyboard opens keep the default (the first tab). Anything else, such
-        // as arriving from a notification, focuses the sheet itself: focus
-        // stays inside it without lighting up the first tab and its tooltip.
-        initialFocus={(openType) =>
-          openType === "keyboard" ||
-          performance.now() - lastKeyboardAtRef.current < KEYBOARD_OPEN_WINDOW_MS
-            ? true
-            : popupRef.current
-        }
-        // Restored deterministically in the post-close effect above after
+        // Keyboard opens focus the active tab (avoiding landing on a tab's
+        // close button). Pointer/notification opens focus the sheet itself so
+        // focus stays inside without lighting up a tab tooltip.
+        initialFocus={(openType) => {
+          const isKeyboardOpen =
+            openType === "keyboard" ||
+            performance.now() - lastKeyboardAtRef.current < KEYBOARD_OPEN_WINDOW_MS;
+          if (!isKeyboardOpen) return popupRef.current;
+          return (
+            popupRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+            true
+          );
+        }}
+        // Restored deterministically in `restoreFocusRef` above after
         // `syncAriaHiddenInert()` and `panelLayoutControls` remount.
         finalFocus={() => false}
         side="right"
