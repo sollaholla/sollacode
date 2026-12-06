@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeOS from "node:os";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
@@ -29,6 +29,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
 const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
@@ -426,9 +427,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
   });
 
-  const homeDir = NodeOS.homedir();
+  const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
+  const canonicalCwd = yield* Effect.tryPromise({
+    try: () => NodeFSP.realpath(NodePath.resolve(cwd)),
+    catch: () => null,
+  }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
   const isSensitiveRelativeEntry = (relativePath: string): boolean =>
-    isHardDeniedSensitiveHostPath(NodePath.resolve(cwd, relativePath), { homeDir });
+    isHardDeniedSensitiveHostPath(
+      NodePath.resolve(canonicalCwd, relativePath),
+      sensitiveHostOptions,
+    );
 
   const filterSensitiveEntries = (
     result: ProjectSearchEntriesResult,

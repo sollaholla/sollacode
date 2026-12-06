@@ -123,22 +123,47 @@ export const listOpenBackgroundTasksBefore = (
   Effect.gen(function* () {
     const since = isoBefore(input.before, TASK_LOOKBACK_MS);
     if (since === null) return [];
-    const threads = yield* sql<{ readonly threadId: string }>`
-      SELECT thread_id AS "threadId"
-      FROM projection_threads
-      WHERE deleted_at IS NULL
-        AND updated_at >= ${since}
-      ORDER BY thread_id
+    const rows = yield* sql<{
+      readonly threadId: string;
+      readonly taskId: string;
+    }>`
+      SELECT
+        thread_id AS "threadId",
+        task_id AS "taskId"
+      FROM (
+        SELECT
+          thread_id,
+          task_id,
+          MIN(created_at) AS started_at,
+          MAX(created_at) AS activity_at
+        FROM (
+          SELECT
+            a.thread_id,
+            json_extract(a.payload_json, '$.taskId') AS task_id,
+            json_extract(a.payload_json, '$.taskType') AS task_type,
+            a.kind,
+            a.created_at
+          FROM projection_thread_activities a
+          INNER JOIN projection_threads t
+            ON t.thread_id = a.thread_id
+          WHERE t.deleted_at IS NULL
+            AND t.updated_at >= ${since}
+            AND a.kind IN ('task.started', 'task.progress', 'task.completed')
+            AND a.created_at >= ${since}
+            AND json_valid(a.payload_json)
+            AND json_type(a.payload_json, '$.taskId') = 'text'
+        )
+        GROUP BY thread_id, task_id
+        HAVING
+          MAX(CASE WHEN task_type IN ${sql.in(NON_WORK_TASK_TYPES)} THEN 1 ELSE 0 END) = 0
+          AND (
+            MAX(CASE WHEN kind = 'task.completed' THEN created_at END) IS NULL
+            OR MAX(CASE WHEN kind = 'task.started' THEN created_at END)
+              > MAX(CASE WHEN kind = 'task.completed' THEN created_at END)
+          )
+      )
+      WHERE activity_at < ${input.before}
+      ORDER BY thread_id, started_at, task_id
     `;
-    const open: Array<OpenBackgroundTask> = [];
-    for (const { threadId } of threads) {
-      const tasks = yield* sql<{ readonly taskId: string }>`
-        SELECT task_id AS "taskId"
-        FROM (${openTaskRows(sql, threadId, since)})
-        WHERE activity_at < ${input.before}
-        ORDER BY started_at, task_id
-      `;
-      for (const { taskId } of tasks) open.push({ threadId, taskId });
-    }
-    return open;
+    return rows.map(({ threadId, taskId }) => ({ threadId, taskId }));
   });

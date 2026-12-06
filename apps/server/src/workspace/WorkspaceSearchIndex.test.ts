@@ -1,10 +1,18 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { FileFinder, type GrepCursor, type GrepOptions, type GrepResult } from "@ff-labs/fff-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import { vi } from "vite-plus/test";
 
+import * as ServerConfig from "../config.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 afterEach(() => {
@@ -289,6 +297,114 @@ it.effect("continues whole-word searches after a filtered grep page", () =>
       });
       expect(grep).toHaveBeenCalledTimes(2);
       expect(grep.mock.calls[1]?.[1]?.cursor).toBe(nextCursor);
+    }),
+  ),
+);
+
+it.effect("filters custom ServerConfig stateDir entries even when cwd traverses a symlink", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* Effect.acquireRelease(
+        Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "ws-index-"))),
+        (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+      );
+      const realWorkspace = NodePath.join(root, "real-workspace");
+      const customBaseDir = NodePath.join(realWorkspace, "custom-solla-home");
+      const linkedWorkspace = NodePath.join(root, "linked-workspace");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(NodePath.join(customBaseDir, "userdata"), { recursive: true });
+        await NodeFSP.symlink(realWorkspace, linkedWorkspace);
+      });
+
+      const makeItem = (relativePath: string) => ({
+        relativePath,
+        fileName: NodePath.basename(relativePath),
+        gitStatus: "unmodified",
+        size: 10,
+        modified: 0,
+        isBinary: false,
+        totalFrecencyScore: 0,
+        accessFrecencyScore: 0,
+        modificationFrecencyScore: 0,
+      });
+      const finder = {
+        destroy: vi.fn(),
+        waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
+        mixedSearch: vi.fn(() => ({
+          ok: true as const,
+          value: {
+            items: [
+              { type: "file" as const, item: makeItem("src/app.ts") },
+              { type: "file" as const, item: makeItem("custom-solla-home/userdata/state.sqlite") },
+            ],
+            totalMatched: 2,
+            totalFiles: 2,
+          },
+        })),
+        fileSearch: vi.fn(() => ({
+          ok: true as const,
+          value: {
+            items: [
+              makeItem("src/app.ts"),
+              makeItem("custom-solla-home/userdata/secrets/auth.json"),
+            ],
+            totalMatched: 2,
+            totalFiles: 2,
+          },
+        })),
+        grep: vi.fn(() => ({
+          ok: true as const,
+          value: {
+            items: [
+              {
+                ...makeItem("src/app.ts"),
+                lineNumber: 1,
+                col: 0,
+                byteOffset: 0,
+                lineContent: "token = 'public'",
+                matchRanges: [[0, 5] as [number, number]],
+              },
+              {
+                ...makeItem("custom-solla-home/userdata/state.sqlite"),
+                lineNumber: 1,
+                col: 0,
+                byteOffset: 0,
+                lineContent: "token = 'secret'",
+                matchRanges: [[0, 5] as [number, number]],
+              },
+            ],
+            totalMatched: 2,
+            totalFilesSearched: 2,
+            totalFiles: 2,
+            filteredFileCount: 0,
+            nextCursor: null,
+          },
+        })),
+      } as unknown as FileFinder;
+      vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: finder });
+
+      const searchIndex = yield* WorkspaceSearchIndex.make(linkedWorkspace, "content").pipe(
+        Effect.provide(
+          ServerConfig.layerTest(realWorkspace, customBaseDir).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      );
+
+      const listed = yield* searchIndex.list();
+      expect(listed.entries.map((entry) => entry.path)).toEqual(["src", "src/app.ts"]);
+
+      const searched = yield* searchIndex.search("app", 10, "file");
+      expect(searched.entries.map((entry) => entry.path)).toEqual(["src/app.ts"]);
+
+      const contents = yield* searchIndex.searchContents({
+        query: "token",
+        limit: 10,
+        caseSensitive: false,
+        wholeWord: false,
+        useRegex: false,
+      });
+      expect(contents.matches.map((match) => match.path)).toEqual(["src/app.ts"]);
     }),
   ),
 );

@@ -1135,6 +1135,7 @@ const runClaudeCommand = Effect.fn("runClaudeCommand")(function* (
   });
   const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
     env: probeEnvironment,
+    extendEnv: false,
     shell: spawnCommand.shell,
   });
   return yield* spawnAndCollect(claudeSettings.binaryPath, command);

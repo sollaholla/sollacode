@@ -28,6 +28,7 @@ import {
   getProviderOptionBooleanSelectionValue,
   getProviderOptionStringSelectionValue,
 } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import {
@@ -948,13 +949,14 @@ const runCursorCommand = (
 ) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const spawnCommand = yield* resolveSpawnCommand(
-      cursorSettings.binaryPath,
-      args,
-      environment ? { env: environment } : {},
-    );
+    const effectiveEnv = scrubServerProcessEnv(environment ?? process.env);
+    const spawnCommand = yield* resolveSpawnCommand(cursorSettings.binaryPath, args, {
+      env: effectiveEnv,
+      extendEnv: false,
+    });
     const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-      ...(environment ? { env: environment } : { extendEnv: true }),
+      env: effectiveEnv,
+      extendEnv: false,
       shell: spawnCommand.shell,
     });
 

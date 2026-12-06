@@ -20,6 +20,7 @@ import {
   type ContactProfileFields,
 } from "@t3tools/shared/contactChangeRequest";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -581,7 +582,11 @@ const runJxa = (script: string, args: ReadonlyArray<string>, timeoutMs: number) 
     NodeChildProcess.execFile(
       "/usr/bin/osascript",
       ["-l", "JavaScript", "-e", script, ...args],
-      { timeout: timeoutMs, maxBuffer: 256 * 1024 },
+      {
+        timeout: timeoutMs,
+        maxBuffer: 256 * 1024,
+        env: scrubServerProcessEnv(process.env),
+      },
       (error, stdout, stderr) => {
         if (error === null) resolve(String(stdout).trim());
         else reject(new Error(String(stderr).trim() || error.message));

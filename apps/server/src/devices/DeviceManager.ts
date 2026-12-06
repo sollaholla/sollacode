@@ -2,6 +2,7 @@
 // @effect-diagnostics globalTimers:off - Polls child processes that live outside the Effect runtime.
 // @effect-diagnostics globalDate:off - Short host-side caches and grace periods, not domain time.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -22,11 +23,13 @@ import {
   type DeviceViewResult,
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
-import { escapeWindowsShellArg } from "@t3tools/shared/shell";
+import { escapeWindowsShellArg, hasUnsafeWindowsShellControlChar } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
+import * as ServerConfig from "../config.ts";
 import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 
 import {
@@ -95,10 +98,6 @@ interface CommandResult {
   readonly spawnError: string | null;
 }
 
-function hasUnsafeWindowsCmdControlChar(value: string): boolean {
-  return value.includes("\0") || value.includes("\r") || value.includes("\n");
-}
-
 /**
  * Prepares a device-tool command for `execFile`, escaping Windows `.bat`/`.cmd`
  * shims for `cmd.exe` and rejecting control characters that split shell lines.
@@ -120,7 +119,7 @@ export function prepareDeviceCommandSpawn(
   if (!viaCmd) {
     return { ok: true, command, args: [...args], shell: false };
   }
-  if (hasUnsafeWindowsCmdControlChar(command) || args.some(hasUnsafeWindowsCmdControlChar)) {
+  if (hasUnsafeWindowsShellControlChar(command) || args.some(hasUnsafeWindowsShellControlChar)) {
     return {
       ok: false,
       error: "Device command argument contains unsupported control characters.",
@@ -132,6 +131,37 @@ export function prepareDeviceCommandSpawn(
     args: args.map(escapeWindowsShellArg),
     shell: true,
   };
+}
+
+const PRIVATE_DEVICE_LOG_DIR_MODE = 0o700;
+const PRIVATE_DEVICE_LOG_FILE_MODE = 0o600;
+
+/**
+ * Opens a device log file inside a private owner-only directory without
+ * following symlinks (`O_NOFOLLOW` on POSIX).
+ */
+export async function openPrivateDeviceLogFile(
+  logDir: string,
+  name: string,
+  platform?: NodeJS.Platform,
+): Promise<{ readonly path: string; readonly handle: NodeFSP.FileHandle }> {
+  await NodeFSP.mkdir(logDir, { recursive: true, mode: PRIVATE_DEVICE_LOG_DIR_MODE });
+  const dirStat = await NodeFSP.lstat(logDir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new DeviceToolError("Device log directory is not a regular directory.");
+  }
+  if (platform !== "win32") {
+    await NodeFSP.chmod(logDir, PRIVATE_DEVICE_LOG_DIR_MODE);
+  }
+  const safeName = `${name.replace(/[^\w.-]+/gu, "_")}.log`;
+  const logPath = NodePath.join(logDir, safeName);
+  const openFlags =
+    NodeFS.constants.O_WRONLY |
+    NodeFS.constants.O_CREAT |
+    NodeFS.constants.O_TRUNC |
+    (NodeFS.constants.O_NOFOLLOW ?? 0);
+  const handle = await NodeFSP.open(logPath, openFlags, PRIVATE_DEVICE_LOG_FILE_MODE);
+  return { path: logPath, handle };
 }
 
 function runCommand(
@@ -257,10 +287,25 @@ export function makeDeviceTools(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly home: string;
   readonly platform: NodeJS.Platform;
+  readonly logsDir?: string;
 }) {
   const run: typeof runCommand = (command, args, options = {}) =>
     runCommand(command, args, { ...options, platform: input.platform });
-  const logDir = NodePath.join(NodeOS.tmpdir(), "solla-devices");
+  let privateLogDirPromise: Promise<string> | null = null;
+  const resolveLogDir = async (): Promise<string> => {
+    if (input.logsDir) {
+      return input.logsDir;
+    }
+    privateLogDirPromise ??= NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-devices-")).then(
+      async (dir) => {
+        if (input.platform !== "win32") {
+          await NodeFSP.chmod(dir, PRIVATE_DEVICE_LOG_DIR_MODE);
+        }
+        return dir;
+      },
+    );
+    return privateLogDirPromise;
+  };
   const serveSimStateDir = NodePath.join(NodeOS.tmpdir(), "serve-sim");
   const serveSimProcesses = new Map<string, NodeChildProcess.ChildProcess>();
   const launchedEmulators = new Map<string, { child: NodeChildProcess.ChildProcess; at: number }>();
@@ -288,10 +333,8 @@ export function makeDeviceTools(input: {
     return next;
   };
 
-  const logPathFor = async (name: string) => {
-    await NodeFSP.mkdir(logDir, { recursive: true });
-    return NodePath.join(logDir, `${name.replace(/[^\w.-]+/gu, "_")}.log`);
-  };
+  const openLogFor = async (name: string) =>
+    openPrivateDeviceLogFile(await resolveLogDir(), name, input.platform);
 
   // ---- iOS -----------------------------------------------------------------
 
@@ -399,8 +442,7 @@ export function makeDeviceTools(input: {
     if (running !== null) return { url: serveSimViewerUrl(running) };
     stopServeSim(device.id);
 
-    const logPath = await logPathFor(`serve-sim-${device.id}`);
-    const log = await NodeFSP.open(logPath, "w");
+    const { path: logPath, handle: log } = await openLogFor(`serve-sim-${device.id}`);
     let child: NodeChildProcess.ChildProcess;
     try {
       child = NodeChildProcess.spawn(
@@ -686,8 +728,7 @@ export function makeDeviceTools(input: {
     const launched = launchedEmulators.get(name);
     if (launched && launched.child.exitCode === null) return;
 
-    const logPath = await logPathFor(`emulator-${name}`);
-    const log = await NodeFSP.open(logPath, "w");
+    const { path: logPath, handle: log } = await openLogFor(`emulator-${name}`);
     let child: NodeChildProcess.ChildProcess;
     try {
       // No window: the device is shown in Solla Code. Detached so the emulator,
@@ -1019,10 +1060,12 @@ export const layer = Layer.effect(
   DeviceManager,
   Effect.gen(function* () {
     const platform = yield* HostProcessPlatform;
+    const serverConfig = Option.getOrNull(yield* Effect.serviceOption(ServerConfig.ServerConfig));
     const tools = makeDeviceTools({
       env: scrubServerProcessEnv(process.env),
       home: NodeOS.homedir(),
       platform,
+      ...(serverConfig ? { logsDir: NodePath.join(serverConfig.logsDir, "devices") } : {}),
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => tools.dispose()));
     const call = <A>(action: string, task: () => Promise<A>) =>

@@ -19,14 +19,28 @@ import {
 
 it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   describe("Claude home resolution", () => {
-    it.effect("uses the process home when no Claude home override is configured", () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const resolved = path.resolve(NodeOS.homedir());
+    it.effect(
+      "uses the process home and scrubs internal server env when no override is configured",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const resolved = path.resolve(NodeOS.homedir());
 
-        expect(yield* resolveClaudeHomePath({ homePath: "" })).toBe(resolved);
-        expect(yield* makeClaudeEnvironment({ homePath: "" })).toBe(process.env);
-      }),
+          expect(yield* resolveClaudeHomePath({ homePath: "" })).toBe(resolved);
+          const env = yield* makeClaudeEnvironment(
+            { homePath: "" },
+            {
+              HOME: resolved,
+              T3CODE_AUTH_TOKEN: "secret-auth-token",
+              ELECTRON_RUN_AS_NODE: "1",
+              NODE_OPTIONS: "--require /tmp/hook.js",
+            },
+          );
+          expect(env.HOME).toBe(resolved);
+          expect(env.T3CODE_AUTH_TOKEN).toBeUndefined();
+          expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+          expect(env.NODE_OPTIONS).toBeUndefined();
+        }),
     );
 
     it.effect("resolves configured Claude HOME and stamps continuation/cache keys with it", () =>

@@ -1,6 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { it as effectIt } from "@effect/vitest";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { prepareDeviceCommandSpawn } from "./DeviceManager.ts";
+import { openPrivateDeviceLogFile, prepareDeviceCommandSpawn } from "./DeviceManager.ts";
 
 describe("prepareDeviceCommandSpawn", () => {
   it("escapes cmd.exe metacharacters when invoking Windows .bat/.cmd shims", () => {
@@ -49,4 +57,43 @@ describe("prepareDeviceCommandSpawn", () => {
       shell: false,
     });
   });
+});
+
+describe("openPrivateDeviceLogFile", () => {
+  effectIt.effect("creates owner-only log directories/files and refuses symlinks", () =>
+    Effect.gen(function* () {
+      const hostPlatform = yield* HostProcessPlatform;
+      yield* Effect.promise(async () => {
+        const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "device-log-test-"));
+        try {
+          const logDir = NodePath.join(root, "devices");
+          const opened = await openPrivateDeviceLogFile(logDir, "emulator-Pixel 9", hostPlatform);
+          try {
+            expect(opened.path).toBe(NodePath.join(logDir, "emulator-Pixel_9.log"));
+            if (hostPlatform !== "win32") {
+              const dirStat = await NodeFSP.lstat(logDir);
+              const fileStat = await NodeFSP.lstat(opened.path);
+              expect(dirStat.mode & 0o777).toBe(0o700);
+              expect(fileStat.mode & 0o777).toBe(0o600);
+            }
+          } finally {
+            await opened.handle.close();
+          }
+
+          if (hostPlatform !== "win32") {
+            const victim = NodePath.join(root, "victim.txt");
+            await NodeFSP.writeFile(victim, "keep-me", "utf8");
+            const symlinkPath = NodePath.join(logDir, "serve-sim-evil.log");
+            await NodeFSP.symlink(victim, symlinkPath);
+            await expect(
+              openPrivateDeviceLogFile(logDir, "serve-sim-evil", hostPlatform),
+            ).rejects.toThrow();
+            expect(await NodeFSP.readFile(victim, "utf8")).toBe("keep-me");
+          }
+        } finally {
+          await NodeFSP.rm(root, { recursive: true, force: true });
+        }
+      });
+    }),
+  );
 });
