@@ -643,10 +643,7 @@ export function ThreadProviderAssignments() {
                       }}
                     >
                       {label}
-                      <SortIcon
-                        aria-hidden="true"
-                        className={cn("size-3", !active && "opacity-55")}
-                      />
+                      <SortIcon aria-hidden="true" className="size-3" />
                     </Button>
                   </TableHead>
                 );

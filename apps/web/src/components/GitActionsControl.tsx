@@ -868,7 +868,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                     className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
                   >
                     <p className="font-medium">Publish failed</p>
-                    <p className="mt-0.5 text-destructive/90">{publishError}</p>
+                    <p className="mt-0.5 text-destructive-foreground">{publishError}</p>
                   </div>
                 ) : null}
               </div>

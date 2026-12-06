@@ -111,7 +111,7 @@ export function RemoteConnectionControl(props: {
             <ToolbarControl
               // Square like the panel toggle beside it until the wide desktop label shows.
               className={cn(
-                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0",
+                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0 max-sm:w-9",
                 props.className,
               )}
               aria-label={label}

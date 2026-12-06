@@ -467,7 +467,7 @@ export function PreviewDiagnosticsDrawer({
                   >
                     {formatShortUrl(entry.url)}
                     {entry.errorText ? (
-                      <span className="ml-1.5 text-[10px] text-destructive/80">
+                      <span className="ml-1.5 text-[10px] text-destructive-foreground">
                         ({entry.errorText})
                       </span>
                     ) : null}

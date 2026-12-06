@@ -39,8 +39,8 @@ export const runtimeModeDangerClasses = {
   control: "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive",
   item: "text-destructive data-selected:bg-destructive/12 data-highlighted:bg-destructive/10 data-highlighted:text-destructive",
   label: "text-destructive",
-  icon: "text-destructive/80",
-  description: "text-destructive/75",
+  icon: "text-destructive-foreground",
+  description: "text-destructive-foreground",
   compactItem:
     "text-destructive data-checked:bg-destructive/12 data-highlighted:bg-destructive/10 data-highlighted:text-destructive",
 } as const;

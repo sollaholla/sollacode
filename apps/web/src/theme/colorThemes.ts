@@ -630,7 +630,7 @@ export const COLOR_THEMES = [
       onAccent: "#ffffff",
       ok: "#40a02b",
       danger: "#d20f39",
-      warn: "#fe640b",
+      warn: "#b84500",
       info: "#1e66f5",
     },
   },

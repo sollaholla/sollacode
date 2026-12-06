@@ -232,7 +232,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         )}
       >
         {isActiveProviderUnavailable ? (
-          <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning/90" />
+          <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning-foreground" />
         ) : activeEntry ? (
           <ProviderInstanceIcon
             driverKind={activeEntry.driverKind}

@@ -252,7 +252,7 @@ function UnknownWhenVariableWarning({
             <button
               type="button"
               aria-label={label}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
+              className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-[3px] focus-visible:ring-warning/25"
             >
               <TriangleAlertIcon className="size-3.5" aria-hidden />
             </button>
@@ -288,7 +288,7 @@ function KeybindingConflictWarning({ labels }: { labels: ReadonlyArray<string> }
           <button
             type="button"
             aria-label={description}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
+            className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-[3px] focus-visible:ring-warning/25"
           >
             <TriangleAlertIcon className="size-3.5" aria-hidden />
           </button>

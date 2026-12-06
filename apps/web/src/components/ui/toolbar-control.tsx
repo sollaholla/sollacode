@@ -9,7 +9,7 @@ import { GroupSeparator } from "./group";
  * container width: square, like the panel toggle, until the label shows.
  */
 export const TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL =
-  "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0";
+  "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0 max-sm:w-9";
 
 /** Compact header actions share the agent glyph's rounded, outlined surface. */
 export function ToolbarControl({
