@@ -282,6 +282,30 @@ describe("artifactResponseHeaders", () => {
     expect(headers["Permissions-Policy"]).toContain("microphone=()");
     expect(headers["Permissions-Policy"]).toContain("display-capture=()");
   });
+
+  it("uses the resolved reverse-proxy public origin in CSP capability prefixes", () => {
+    const internalUrl = new URL(
+      "http://127.0.0.1:3773/api/assets/payload.signature/site/index.html",
+    );
+    const artifactHeaders = artifactResponseHeaders(internalUrl, "https://studio.example.ts.net");
+    expect(artifactHeaders["Content-Security-Policy"]).toContain(
+      "script-src https://studio.example.ts.net/api/assets/payload.signature/ 'unsafe-inline'",
+    );
+    expect(artifactHeaders["Content-Security-Policy"]).toContain(
+      "media-src https://studio.example.ts.net/api/assets/payload.signature/ data: blob:",
+    );
+    expect(artifactHeaders["Content-Security-Policy"]).not.toContain("127.0.0.1");
+
+    const htmlAssetHeaders = assetResponseHeaders({
+      url: internalUrl,
+      publicOrigin: "https://studio.example.ts.net",
+      path: "/workspace/site/index.html",
+    });
+    expect(htmlAssetHeaders["Content-Security-Policy"]).toContain(
+      "script-src https://studio.example.ts.net/api/assets/payload.signature/ 'unsafe-inline'",
+    );
+    expect(htmlAssetHeaders["Content-Security-Policy"]).not.toContain("127.0.0.1");
+  });
 });
 
 /**

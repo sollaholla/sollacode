@@ -19,6 +19,7 @@ import { withSessionLifetime } from "./auth/sessionLifetime.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as HostApprovalBroker from "./hostApproval/HostApprovalBroker.ts";
+import { WS_RPC_MAX_PAYLOAD_BYTES } from "./http/boundedNodeHttpServer.ts";
 import { isAllowedCookieWebSocketOrigin } from "./http.ts";
 import { isTrustedForwardedProxy } from "./httpSecurity.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
@@ -109,12 +110,10 @@ const makeWsRpcHandlers = (
     );
   });
 
-const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
-
 /**
  * Bounds incoming WebSocket RPC frame size at 32 MiB before JSON parsing
  * (comfortably covering multi-image turn attachments while matching the 32 MiB
- * transport-level `maxPayload` cap in `NodeHttpServer`).
+ * transport-level `maxPayload` cap in `boundedNodeHttpServer`).
  */
 export const boundedRpcJsonLayer = Layer.succeed(RpcSerialization.RpcSerialization, {
   ...RpcSerialization.json,

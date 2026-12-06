@@ -245,11 +245,11 @@ const HttpServerLive = Layer.unwrap(
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
       });
     } else {
-      const [NodeHttpServer, NodeHttp] = yield* Effect.all([
-        Effect.promise(() => import("@effect/platform-node/NodeHttpServer")),
+      const [{ layerBoundedNodeHttpServer }, NodeHttp] = yield* Effect.all([
+        Effect.promise(() => import("./http/boundedNodeHttpServer.ts")),
         Effect.promise(() => import("node:http")),
       ]);
-      return NodeHttpServer.layer(
+      return layerBoundedNodeHttpServer(
         () => {
           const httpServer = NodeHttp.createServer();
           // Bound slow-header attacks without cutting off long-lived SSE or

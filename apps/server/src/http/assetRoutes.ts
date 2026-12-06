@@ -7,6 +7,7 @@ import { isHtmlContentType, withArtifactBaseStyle } from "../artifacts/artifactH
 import { ASSET_ROUTE_PREFIX, resolveAsset } from "../assets/AssetAccess.ts";
 import * as ImageThumbnails from "../assets/ImageThumbnails.ts";
 import { FILE_VIEW_PAGE_HEADERS, resolveByteRange } from "../fileView.ts";
+import { resolvePublicRequestOrigin } from "../httpSecurity.ts";
 import {
   artifactResponseHeaders,
   assetFileEtag,
@@ -27,6 +28,7 @@ export const assetRouteLayer = HttpRouter.add(
     if (Option.isNone(url)) {
       return HttpServerResponse.text("Bad Request", { status: 400 });
     }
+    const publicOrigin = resolvePublicRequestOrigin(request, url.value);
 
     const suffix = url.value.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);
     const separatorIndex = suffix.indexOf("/");
@@ -149,6 +151,7 @@ export const assetRouteLayer = HttpRouter.add(
           headers: {
             ...assetResponseHeaders({
               url: url.value,
+              publicOrigin,
               ...(asset.kind === "file" ? { path: asset.path } : {}),
               ...(immutable ? { revisioned: true } : {}),
             }),
@@ -193,9 +196,10 @@ export const assetRouteLayer = HttpRouter.add(
       status: 200,
       headers:
         asset.kind === "file" && asset.artifact
-          ? artifactResponseHeaders(url.value)
+          ? artifactResponseHeaders(url.value, publicOrigin)
           : assetResponseHeaders({
               url: url.value,
+              publicOrigin,
               ...(asset.kind === "bytes"
                 ? { contentType: asset.contentType }
                 : {

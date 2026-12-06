@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
@@ -14,6 +20,7 @@ import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { SshPasswordPrompt } from "./auth.ts";
+import { remoteStateKey } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 import {
   buildRemoteLaunchScript,
@@ -220,7 +227,10 @@ describe("ssh tunnel scripts", () => {
       buildRemoteLaunchScript(),
       "if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port))",
     );
-    assert.include(buildRemoteLaunchScript(), 'PID_TO_STOP="${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"');
+    assert.notInclude(
+      buildRemoteLaunchScript(),
+      'PID_TO_STOP="${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"',
+    );
     assert.include(buildRemoteLaunchScript(), 'REMOTE_PORT="$DEFAULT_REMOTE_PORT"');
     assert.include(buildRemoteLaunchScript(), 'rm -f "$PID_FILE"');
     assert.include(buildRemoteLaunchScript(), "printf 'external\\n' >\"$MANAGED_FILE\"");
@@ -592,4 +602,249 @@ describe("ssh tunnel scripts", () => {
         );
       }),
   );
+
+  describe("remote launch script reconnect behavior", () => {
+    const startReadyHttpChild = (): Promise<{
+      readonly child: NodeChildProcess.ChildProcess;
+      readonly pid: number;
+      readonly port: number;
+    }> =>
+      new Promise((resolve, reject) => {
+        const script = [
+          'const http = require("node:http");',
+          'const srv = http.createServer((_req, res) => { res.statusCode = 200; res.end("ok"); });',
+          'srv.listen(0, "127.0.0.1", () => {',
+          '  process.stdout.write(String(srv.address().port) + "\\n");',
+          "});",
+        ].join("\n");
+        const child = NodeChildProcess.spawn(process.execPath, ["-e", script], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let output = "";
+        child.once("error", reject);
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          output += chunk;
+          const newline = output.indexOf("\n");
+          if (newline >= 0) {
+            const port = Number.parseInt(output.slice(0, newline).trim(), 10);
+            if (!child.pid || !Number.isInteger(port)) {
+              reject(new Error(`Unexpected child port output: ${output}`));
+              return;
+            }
+            resolve({ child, pid: child.pid, port });
+          }
+        });
+      });
+
+    const isProcessAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const runLaunchScriptInTempHome = async (input: {
+      readonly homeDir: string;
+      readonly target: {
+        readonly alias: string;
+        readonly hostname: string;
+        readonly username: string | null;
+        readonly port: number | null;
+      };
+      readonly runnerScript: string;
+      readonly statePid?: number;
+      readonly statePort?: number;
+      readonly stateManaged?: string;
+      readonly runtimeJson?: {
+        readonly pid: number;
+        readonly port: number;
+        readonly origin: string;
+      };
+    }) => {
+      const stateDir = NodePath.join(
+        input.homeDir,
+        ".t3",
+        "ssh-launch",
+        remoteStateKey(input.target),
+      );
+      NodeFS.mkdirSync(stateDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(stateDir, "run-t3.sh"), `${input.runnerScript}\n`, {
+        mode: 0o700,
+      });
+      if (input.statePid !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "pid"), `${input.statePid}\n`);
+      }
+      if (input.statePort !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "port"), `${input.statePort}\n`);
+      }
+      if (input.stateManaged !== undefined) {
+        NodeFS.writeFileSync(NodePath.join(stateDir, "managed"), `${input.stateManaged}\n`);
+      }
+      if (input.runtimeJson !== undefined) {
+        const userdataDir = NodePath.join(input.homeDir, ".t3", "userdata");
+        NodeFS.mkdirSync(userdataDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(userdataDir, "server-runtime.json"),
+          JSON.stringify(input.runtimeJson),
+        );
+      }
+
+      const stateKey = remoteStateKey(input.target);
+      const launchScript = buildRemoteLaunchScript({
+        nodeEngineRange: "",
+      });
+      const result = await new Promise<{
+        readonly status: number | null;
+        readonly stdout: string;
+        readonly stderr: string;
+      }>((resolve, reject) => {
+        const shell = NodeChildProcess.spawn("/bin/sh", ["-s", "--", stateKey], {
+          stdio: ["pipe", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            HOME: input.homeDir,
+            PATH: `${NodePath.dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+          },
+        });
+        let stdout = "";
+        let stderr = "";
+        shell.stdout.setEncoding("utf8");
+        shell.stderr.setEncoding("utf8");
+        shell.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        shell.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        shell.once("error", reject);
+        shell.once("close", (status) => resolve({ status, stdout, stderr }));
+        shell.stdin.end(launchScript);
+      });
+      assert.equal(result.status, 0, `launch script failed: ${result.stderr}`);
+      const jsonLine = result.stdout
+        .trim()
+        .split("\n")
+        .findLast((line) => line.startsWith("{"));
+      assert.isDefined(jsonLine, `expected JSON output, got: ${result.stdout}`);
+      return {
+        parsed: JSON.parse(jsonLine) as { remotePort: number; serverKind: string },
+        stateDir,
+      };
+    };
+
+    it("reuses its own live managed server without killing it when server-runtime.json matches", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-reconnect-"));
+      const managed = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-a",
+          hostname: "studio-a.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          statePid: managed.pid,
+          statePort: managed.port,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: managed.pid,
+            port: managed.port,
+            origin: `http://127.0.0.1:${managed.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: managed.port, serverKind: "managed" });
+        assert.isTrue(isProcessAlive(managed.pid), "managed server should stay alive on reconnect");
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "managed",
+        );
+      } finally {
+        managed.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+
+    it("stops only a distinct stale managed process when an external server owns server-runtime.json", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-external-"));
+      const oldManaged = await startReadyHttpChild();
+      const external = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-b",
+          hostname: "studio-b.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          statePid: oldManaged.pid,
+          statePort: oldManaged.port,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: external.pid,
+            port: external.port,
+            origin: `http://127.0.0.1:${external.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: external.port, serverKind: "external" });
+        assert.isTrue(isProcessAlive(external.pid), "external server must not be killed");
+        assert.isFalse(isProcessAlive(oldManaged.pid), "stale managed server should be stopped");
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "external",
+        );
+      } finally {
+        oldManaged.child.kill("SIGKILL");
+        external.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+
+    it("never kills an external server when PID_FILE is empty while MANAGED_FILE still says managed", async () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-empty-pid-"));
+      const external = await startReadyHttpChild();
+      try {
+        const target = {
+          alias: "studio-c",
+          hostname: "studio-c.example",
+          username: "dev",
+          port: 22,
+        };
+        const runnerScript = buildRemoteT3RunnerScript({ nodeEngineRange: "" });
+        const { parsed, stateDir } = await runLaunchScriptInTempHome({
+          homeDir,
+          target,
+          runnerScript,
+          stateManaged: "managed",
+          runtimeJson: {
+            pid: external.pid,
+            port: external.port,
+            origin: `http://127.0.0.1:${external.port}`,
+          },
+        });
+        assert.deepEqual(parsed, { remotePort: external.port, serverKind: "external" });
+        assert.isTrue(
+          isProcessAlive(external.pid),
+          "independent external server must remain alive when PID_FILE is missing",
+        );
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(stateDir, "managed"), "utf8").trim(),
+          "external",
+        );
+      } finally {
+        external.child.kill("SIGKILL");
+        NodeFS.rmSync(homeDir, { recursive: true, force: true });
+      }
+    });
+  });
 });

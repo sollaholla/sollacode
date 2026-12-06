@@ -152,7 +152,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeTerminalMetadata]: AuthTerminalOperateScope,
   [WS_METHODS.subscribeTerminalLayouts]: AuthTerminalOperateScope,
   [WS_METHODS.previewOpen]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewNavigate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.previewNavigate]: AuthTerminalOperateScope,
   [WS_METHODS.previewResize]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewRefresh]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthOrchestrationOperateScope,
@@ -160,7 +160,7 @@ export const RPC_REQUIRED_SCOPES = {
   // Stopping a listener ends a process on the host, like closing a terminal.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.previewRemoteSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewRemoteInput]: AuthOrchestrationOperateScope,
+  [WS_METHODS.previewRemoteInput]: AuthTerminalOperateScope,
   [WS_METHODS.previewMediaWatch]: AuthOrchestrationReadScope,
   [WS_METHODS.previewMediaTicket]: AuthOrchestrationReadScope,
   [WS_METHODS.previewHostMediaTicket]: AuthOrchestrationOperateScope,
@@ -307,6 +307,10 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
   if (
     patch.providerInstances !== undefined ||
     patch.providerApiKeyAccountAction !== undefined ||
+    patch.threadModelPolicies !== undefined ||
+    patch.archivedThreadAutoDelete !== undefined ||
+    patch.attachmentRetentionHours !== undefined ||
+    patch.sourceControlWritingStyle !== undefined ||
     patch.remoteElevationApproval !== undefined ||
     patch.passkeyApprovalRequired !== undefined ||
     patch.shareConnectedComputers !== undefined ||

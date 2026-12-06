@@ -342,6 +342,7 @@ NODE
 }
 REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
 REMOTE_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
+STORED_REMOTE_PORT="$REMOTE_PORT"
 REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
 DEFAULT_RUNTIME_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
 DEFAULT_RUNTIME_PID=""
@@ -354,17 +355,23 @@ if [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
   if wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
     if [ "$REMOTE_MANAGED" = "managed" ]; then
-      PID_TO_STOP="\${REMOTE_PID:-$DEFAULT_RUNTIME_PID}"
-      if [ -n "$PID_TO_STOP" ] && kill -0 "$PID_TO_STOP" 2>/dev/null; then
-        kill "$PID_TO_STOP" 2>/dev/null || true
-        wait_for_pid_exit "$PID_TO_STOP"
+      if [ -n "$REMOTE_PID" ] && kill -0 "$REMOTE_PID" 2>/dev/null && ( [ "$REMOTE_PID" = "$DEFAULT_RUNTIME_PID" ] || [ "$STORED_REMOTE_PORT" = "$DEFAULT_REMOTE_PORT" ] ); then
+        # The healthy server recorded in server-runtime.json is our own managed
+        # server. Keep REMOTE_MANAGED="managed" so the managed check below
+        # reuses it directly (or restarts it if RUNNER_CHANGED=1).
+        printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
+      else
+        if [ -n "$REMOTE_PID" ] && [ "$REMOTE_PID" != "$DEFAULT_RUNTIME_PID" ] && kill -0 "$REMOTE_PID" 2>/dev/null; then
+          kill "$REMOTE_PID" 2>/dev/null || true
+          wait_for_pid_exit "$REMOTE_PID"
+        fi
+        REMOTE_PID=""
+        REMOTE_PORT="$DEFAULT_REMOTE_PORT"
+        REMOTE_MANAGED="external"
+        rm -f "$PID_FILE"
+        printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
+        printf 'external\\n' >"$MANAGED_FILE"
       fi
-      REMOTE_PID=""
-      REMOTE_PORT="$DEFAULT_REMOTE_PORT"
-      REMOTE_MANAGED="external"
-      rm -f "$PID_FILE"
-      printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
-      printf 'external\\n' >"$MANAGED_FILE"
     else
       printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
       printf 'external\\n' >"$MANAGED_FILE"

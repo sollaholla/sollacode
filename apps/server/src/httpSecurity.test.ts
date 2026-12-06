@@ -62,7 +62,7 @@ describe("resolvePublicRequestOrigin", () => {
     );
   });
 
-  it("ignores forwarded headers from untrusted non-loopback peers", () => {
+  it("ignores forwarded headers from untrusted non-loopback peers, including spoofed https protocol", () => {
     const req = fakeRequest({
       remoteAddress: "192.0.2.55",
       xForwardedProto: "https",
@@ -71,6 +71,25 @@ describe("resolvePublicRequestOrigin", () => {
     expect(resolvePublicRequestOrigin(req, new URL("http://192.0.2.10:3773/api/relay/env/x"))).toBe(
       "http://192.0.2.10:3773",
     );
+    // Effect's HttpServerRequest.toURL derives https: from x-forwarded-proto
+    // unconditionally; resolvePublicRequestOrigin must downgrade back to http:
+    // for non-TLS direct connections from untrusted peers.
+    expect(
+      resolvePublicRequestOrigin(req, new URL("https://192.0.2.10:3773/api/assets/a.b/index.html")),
+    ).toBe("http://192.0.2.10:3773");
+  });
+
+  it("uses X-Forwarded-Proto behind a trusted loopback proxy even without X-Forwarded-Host", () => {
+    const req = fakeRequest({
+      remoteAddress: "127.0.0.1",
+      xForwardedProto: "http, https",
+    });
+    expect(
+      resolvePublicRequestOrigin(
+        req,
+        new URL("http://studio.example.ts.net/api/assets/a.b/index.html"),
+      ),
+    ).toBe("https://studio.example.ts.net");
   });
 
   it("uses the rightmost X-Forwarded-Host and X-Forwarded-Proto entries behind appending proxies", () => {

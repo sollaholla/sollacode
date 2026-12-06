@@ -79,6 +79,8 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.remoteControlSendInput)).toBe(
       AuthTerminalOperateScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.previewRemoteInput)).toBe(AuthTerminalOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.previewNavigate)).toBe(AuthTerminalOperateScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.hostApprovalRespond)).toBe(
       AuthTerminalOperateScope,
     );
@@ -114,6 +116,14 @@ describe("RPC authorization scopes", () => {
     expect(serverSettingsPatchRequiresTerminalScope({ agentModeAnswers: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ agentModeAutoShip: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ startChatsInAgentMode: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ threadModelPolicies: {} })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ archivedThreadAutoDelete: true })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ attachmentRetentionHours: 24 })).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        sourceControlWritingStyle: { customInstructions: "override" },
+      }),
+    ).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ orchestrator: { enabled: true } })).toBe(
       true,
     );

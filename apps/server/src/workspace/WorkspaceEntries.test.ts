@@ -751,5 +751,32 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(result).toEqual({ parentPath: cwd, entries: [] });
       }),
     );
+
+    it.effect("restricts browse results to allowedRoots when provided", () =>
+      Effect.gen(function* () {
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const path = yield* Path.Path;
+        const allowedRoot = yield* makeTempDir({ prefix: "t3code-workspace-browse-allowed-" });
+        const outsideRoot = yield* makeTempDir({ prefix: "t3code-workspace-browse-outside-" });
+        yield* writeTextFile(allowedRoot, "apps/index.ts", "");
+        yield* writeTextFile(outsideRoot, "secret-project/index.ts", "");
+
+        const canonicalAllowed = yield* Effect.promise(() => NodeFSP.realpath(allowedRoot));
+        const inside = yield* workspaceEntries.browse(
+          { partialPath: yield* appendSeparator(allowedRoot) },
+          { allowedRoots: [canonicalAllowed] },
+        );
+        expect(inside).toEqual({
+          parentPath: allowedRoot,
+          entries: [{ name: "apps", fullPath: path.join(allowedRoot, "apps") }],
+        });
+
+        const outside = yield* workspaceEntries.browse(
+          { partialPath: yield* appendSeparator(outsideRoot) },
+          { allowedRoots: [canonicalAllowed] },
+        );
+        expect(outside).toEqual({ parentPath: outsideRoot, entries: [] });
+      }),
+    );
   });
 });

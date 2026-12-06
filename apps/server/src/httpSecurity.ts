@@ -106,31 +106,53 @@ export function resolveClientRemoteIp(
   return direct && direct.length > 0 ? direct : fallback;
 }
 
+function isEncryptedDirectSocket(request: HttpServerRequest.HttpServerRequest): boolean {
+  const source = request.source as
+    | { readonly socket?: { readonly encrypted?: unknown } }
+    | undefined;
+  return source?.socket?.encrypted === true;
+}
+
 /**
  * Resolves the browser-facing public origin of a request, honoring
  * `X-Forwarded-Proto` and `X-Forwarded-Host` only when the request arrived
  * through a trusted loopback reverse proxy (e.g., Tailscale Serve, Vite dev).
+ *
+ * When a direct non-loopback peer spoofs `X-Forwarded-Proto`, Effect's
+ * `HttpServerRequest.toURL` may have already set `fallbackUrl.protocol` to
+ * `https:`; this helper restores the true direct socket protocol instead.
  */
 export function resolvePublicRequestOrigin(
   request: HttpServerRequest.HttpServerRequest,
   fallbackUrl: URL,
 ): string {
   if (isTrustedForwardedProxy(request)) {
+    const rawProto = rightmostForwardedHeaderValue(
+      request.headers["x-forwarded-proto"],
+    )?.toLowerCase();
+    const proto =
+      rawProto === "https" || rawProto === "http" ? `${rawProto}:` : fallbackUrl.protocol;
     const forwardedHost = rightmostForwardedHeaderValue(request.headers["x-forwarded-host"]);
-    if (forwardedHost && !/[\s/@\\?#]/.test(forwardedHost)) {
-      const rawProto = rightmostForwardedHeaderValue(
-        request.headers["x-forwarded-proto"],
-      )?.toLowerCase();
-      const proto =
-        rawProto === "https" || rawProto === "http" ? `${rawProto}:` : fallbackUrl.protocol;
-      try {
-        return new URL(`${proto}//${forwardedHost}`).origin;
-      } catch {
-        // Fall through to fallbackUrl.origin on malformed forwarded host.
-      }
+    const host =
+      forwardedHost && !/[\s/@\\?#]/.test(forwardedHost) ? forwardedHost : fallbackUrl.host;
+    try {
+      return new URL(`${proto}//${host}`).origin;
+    } catch {
+      // Fall through to fallbackUrl.origin on malformed forwarded host.
     }
+    return fallbackUrl.origin;
   }
-  return fallbackUrl.origin;
+
+  const directProto = isEncryptedDirectSocket(request)
+    ? "https:"
+    : request.headers["x-forwarded-proto"] !== undefined
+      ? "http:"
+      : fallbackUrl.protocol;
+  try {
+    return new URL(`${directProto}//${fallbackUrl.host}`).origin;
+  } catch {
+    return fallbackUrl.origin;
+  }
 }
 
 export function isSafeHttpMethod(method: string): boolean {

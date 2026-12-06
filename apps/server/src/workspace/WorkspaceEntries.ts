@@ -23,7 +23,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
 
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -93,6 +93,7 @@ export class WorkspaceEntries extends Context.Service<
   {
     readonly browse: (
       input: FilesystemBrowseInput,
+      options?: { readonly allowedRoots?: ReadonlyArray<string> | undefined },
     ) => Effect.Effect<FilesystemBrowseResult, WorkspaceEntriesBrowseError>;
     readonly list: (
       input: ProjectListEntriesInput,
@@ -295,7 +296,7 @@ export const make = Effect.gen(function* () {
   );
 
   const browse: WorkspaceEntries["Service"]["browse"] = Effect.fn("WorkspaceEntries.browse")(
-    function* (input) {
+    function* (input, options) {
       const resolvedInputPath = yield* resolveBrowseTarget(input, path);
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
@@ -307,6 +308,13 @@ export const make = Effect.gen(function* () {
         catch: () => parentPath,
       }).pipe(Effect.orElseSucceed(() => parentPath));
       if (isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)) {
+        return { parentPath, entries: [] };
+      }
+      const allowedRoots = options?.allowedRoots;
+      if (
+        allowedRoots !== undefined &&
+        !allowedRoots.some((root) => isPathWithinCanonicalRoot(canonicalParent, root))
+      ) {
         return { parentPath, entries: [] };
       }
 
@@ -339,8 +347,13 @@ export const make = Effect.gen(function* () {
           (showHidden || !dirent.name.startsWith("."))
         ) {
           const fullPath = path.join(parentPath, dirent.name);
+          const candidatePath = path.join(canonicalParent, dirent.name);
+          if (isHardDeniedSensitiveHostPath(candidatePath, sensitiveOptions)) {
+            continue;
+          }
           if (
-            isHardDeniedSensitiveHostPath(path.join(canonicalParent, dirent.name), sensitiveOptions)
+            allowedRoots !== undefined &&
+            !allowedRoots.some((root) => isPathWithinCanonicalRoot(candidatePath, root))
           ) {
             continue;
           }

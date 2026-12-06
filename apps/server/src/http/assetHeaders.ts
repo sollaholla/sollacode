@@ -19,16 +19,17 @@ const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inlin
 const SANDBOXED_ASSET_PERMISSIONS_POLICY =
   "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=()";
 
-function sandboxedHtmlAssetContentSecurityPolicy(url: URL): string {
+function sandboxedHtmlAssetContentSecurityPolicy(url: URL, publicOrigin?: string): string {
   const suffix = url.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);
   const separatorIndex = suffix.indexOf("/");
   const token = separatorIndex >= 0 ? suffix.slice(0, separatorIndex) : "";
+  const origin = publicOrigin ?? url.origin;
   // A sandbox without allow-same-origin has an opaque origin, so `self` is not
   // a reliable source for sibling scripts and styles. Authorize only this
   // signed capability prefix instead; relative files still load, while
   // arbitrary same-origin app/API resources remain unreachable.
   const capabilitySource = /^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/u.test(token)
-    ? `${url.origin}${ASSET_ROUTE_PREFIX}/${token}/`
+    ? `${origin}${ASSET_ROUTE_PREFIX}/${token}/`
     : "'none'";
   return [
     "default-src 'none'",
@@ -50,11 +51,11 @@ function sandboxedHtmlAssetContentSecurityPolicy(url: URL): string {
   ].join("; ");
 }
 
-export function artifactResponseHeaders(url: URL): Record<string, string> {
+export function artifactResponseHeaders(url: URL, publicOrigin?: string): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "private, max-age=3600, immutable",
-    "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(url),
+    "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(url, publicOrigin),
     "Permissions-Policy": SANDBOXED_ASSET_PERMISSIONS_POLICY,
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
@@ -217,6 +218,7 @@ function isPassiveMediaAsset(path: string | undefined, contentType: string | und
  */
 export function assetResponseHeaders(input: {
   readonly url: URL;
+  readonly publicOrigin?: string;
   readonly path?: string;
   readonly contentType?: string;
   readonly revisioned?: boolean;
@@ -235,7 +237,10 @@ export function assetResponseHeaders(input: {
       ? { "Content-Security-Policy": SVG_CONTENT_SECURITY_POLICY }
       : isHtmlAsset(input.path, input.contentType)
         ? {
-            "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(input.url),
+            "Content-Security-Policy": sandboxedHtmlAssetContentSecurityPolicy(
+              input.url,
+              input.publicOrigin,
+            ),
             "Permissions-Policy": SANDBOXED_ASSET_PERMISSIONS_POLICY,
             "Referrer-Policy": "no-referrer",
           }

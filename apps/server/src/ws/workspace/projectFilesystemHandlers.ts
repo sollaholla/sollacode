@@ -484,7 +484,14 @@ export const makeProjectFilesystemWorkspaceHandlers = (
       [WS_METHODS.filesystemBrowse]: (input) =>
         observeRpcEffect(
           WS_METHODS.filesystemBrowse,
-          workspaceEntries.browse(input).pipe(
+          Effect.gen(function* () {
+            const canBrowseHost = ctx.currentSession.scopes.includes(AuthTerminalOperateScope);
+            const allowedRoots = canBrowseHost ? undefined : yield* loadAuthorizedWorkspaceRoots();
+            return yield* workspaceEntries.browse(
+              input,
+              allowedRoots !== undefined ? { allowedRoots } : undefined,
+            );
+          }).pipe(
             Effect.mapError(
               (cause) =>
                 new FilesystemBrowseError({
