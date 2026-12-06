@@ -759,11 +759,14 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
           id={props.noProviderMessageId}
           role="status"
           data-chat-composer-no-provider-notice="true"
-          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+          className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground sm:mb-2 sm:flex-wrap sm:py-1.5"
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <CircleAlertIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span className="text-foreground/90">
+            <span className="truncate text-foreground/90 sm:hidden">
+              {props.canOpenProviderModelPicker ? "Provider unavailable" : "No provider configured"}
+            </span>
+            <span className="hidden text-foreground/90 sm:inline">
               {props.canOpenProviderModelPicker
                 ? "The selected provider is unavailable on this environment."
                 : "No provider is available on this environment."}
@@ -775,20 +778,22 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-11 px-3 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+                className="h-11 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
                 onClick={props.onOpenModelPicker}
               >
-                Choose provider
+                <span className="sm:hidden">Choose</span>
+                <span className="hidden sm:inline">Choose provider</span>
               </Button>
             ) : null}
             <Button
               type="button"
               size="xs"
               variant="outline"
-              className="h-11 px-3 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+              className="h-11 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
               onClick={props.onManageProviderAccounts}
             >
-              Provider settings
+              <span className="sm:hidden">Configure</span>
+              <span className="hidden sm:inline">Provider settings</span>
             </Button>
           </span>
         </div>

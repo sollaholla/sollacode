@@ -32,10 +32,37 @@ import { useLatestRef } from "~/hooks/useLatestRef";
  * a modal, and the user must be able to keep reading the thread underneath while
  * they talk about it.
  */
+function readPrefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(readPrefersReducedMotion);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setPrefersReducedMotion(mediaQuery.matches);
+    update();
+    if (typeof mediaQuery.addEventListener === "function") {
+      mediaQuery.addEventListener("change", update);
+      return () => mediaQuery.removeEventListener("change", update);
+    }
+    mediaQuery.addListener(update);
+    return () => mediaQuery.removeListener(update);
+  }, []);
+
+  return prefersReducedMotion;
+}
+
 export function OrchestratorListeningOverlay() {
   const session = useOrchestratorSessionContext();
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptLength = session?.transcript.length ?? 0;
+  const prefersReducedMotion = usePrefersReducedMotion();
   // Re-checked on resize: rotating a tablet, or dragging a browser window
   // across a screen boundary, changes the answer.
   const [overlayAllowed, setOverlayAllowed] = useState(() => shouldShowVoiceOverlay());
@@ -50,8 +77,11 @@ export function OrchestratorListeningOverlay() {
   // Follow the conversation without the user having to reach for the screen.
   // Hooks run before the early returns below, so this cannot be moved down.
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [transcriptLength]);
+    transcriptEndRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [prefersReducedMotion, transcriptLength]);
 
   if (session === null || !overlayAllowed) return null;
 
@@ -151,6 +181,7 @@ export function VoiceOrb({
   ) => () => void;
 }) {
   const orbRef = useRef<HTMLDivElement | null>(null);
+  const prefersReducedMotion = usePrefersReducedMotion();
   // Seeded from the state rather than hardcoded to `idle`: the first frame is
   // rendered before any level has arrived, and a connecting session that opens
   // as an idle-purple microphone is wrong in exactly the moment the overlay is
@@ -162,6 +193,11 @@ export function VoiceOrb({
   // the loop on every change would restart the smoothing mid-swell.
   const stateRef = useLatestRef(state);
   const workingRef = useLatestRef(working);
+
+  useEffect(() => {
+    if (!prefersReducedMotion) return;
+    setSpeaker(resolveVoiceSpeaker({ state, micLevel: 0, assistantLevel: 0, working }));
+  }, [prefersReducedMotion, state, working]);
 
   useEffect(() => {
     let levels = { mic: 0, assistant: 0 };
@@ -177,9 +213,40 @@ export function VoiceOrb({
     // dip, which strobed the icon while the assistant talked.
     const resolveSpeaker = createVoiceSpeakerResolver();
 
+    const applyReducedMotionState = () => {
+      const nextSpeaker = resolveSpeaker(
+        {
+          state: stateRef.current,
+          micLevel: levels.mic,
+          assistantLevel: levels.assistant,
+          working: workingRef.current,
+        },
+        performance.now(),
+      );
+      if (nextSpeaker !== currentSpeaker) {
+        currentSpeaker = nextSpeaker;
+        setSpeaker(nextSpeaker);
+      }
+      const node = orbRef.current;
+      if (node !== null) {
+        node.style.transform = "scale(1)";
+        node.style.setProperty("--orb-intensity", "0");
+      }
+    };
+
     const unsubscribe = subscribeLevels((next) => {
       levels = next;
+      if (prefersReducedMotion) {
+        applyReducedMotionState();
+      }
     });
+
+    if (prefersReducedMotion) {
+      applyReducedMotionState();
+      return () => {
+        unsubscribe();
+      };
+    }
 
     const tick = () => {
       const nextSpeaker = resolveSpeaker(
@@ -217,7 +284,7 @@ export function VoiceOrb({
       unsubscribe();
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [subscribeLevels]);
+  }, [prefersReducedMotion, subscribeLevels]);
 
   return (
     <div className="relative flex size-56 items-center justify-center">
@@ -229,15 +296,19 @@ export function VoiceOrb({
         ref={orbRef}
         size={112}
         tint={speaker}
-        animated
+        animated={!prefersReducedMotion}
         className="transition-opacity duration-300"
-        style={{ willChange: "transform, opacity" }}
+        {...(prefersReducedMotion ? {} : { style: { willChange: "transform, opacity" } })}
       >
         <span data-voice-speaker={speaker} className="flex items-center justify-center">
           {speaker === "assistant" ? (
             <AudioLinesIcon size={28} strokeWidth={1.9} />
           ) : speaker === "waiting" || speaker === "connecting" ? (
-            <LoaderIcon size={28} strokeWidth={1.9} className="animate-spin" />
+            <LoaderIcon
+              size={28}
+              strokeWidth={1.9}
+              className="animate-spin motion-reduce:animate-none"
+            />
           ) : (
             <MicIcon size={28} strokeWidth={1.9} />
           )}

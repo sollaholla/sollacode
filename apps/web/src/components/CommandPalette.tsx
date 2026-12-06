@@ -713,7 +713,9 @@ function OpenCommandPaletteDialog(props: {
       inputProps={{
         // The submit button is absolutely positioned over the field, so the
         // inner input must reserve enough room for the full action label.
-        className:
+        className: cn(
+          isSubmenu &&
+            "*:data-[slot=autocomplete-input]:ps-11! md:*:data-[slot=autocomplete-input]:ps-9!",
           addProject.addProjectCloneFlow?.step === "repository"
             ? "*:data-[slot=autocomplete-input]:pe-32!"
             : addProject.isBrowsing
@@ -722,6 +724,7 @@ function OpenCommandPaletteDialog(props: {
                   hasHighlightedBrowseItem: addProject.hasHighlightedBrowseItem,
                 })
               : undefined,
+        ),
         placeholder: inputPlaceholder,
         wrapperClassName: isSubmenu
           ? "[&_[data-slot=autocomplete-start-addon]]:pointer-events-auto"
@@ -731,11 +734,11 @@ function OpenCommandPaletteDialog(props: {
               startAddon: (
                 <button
                   type="button"
-                  className="flex cursor-pointer items-center"
+                  className="-ms-1.5 inline-flex size-6 max-md:-ms-2.5 max-md:size-11 pointer-coarse:size-11 cursor-pointer items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Back"
                   onClick={popView}
                 >
-                  <ArrowLeftIcon />
+                  <ArrowLeftIcon className="size-4" />
                 </button>
               ),
             }

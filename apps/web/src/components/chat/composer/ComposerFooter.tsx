@@ -534,16 +534,11 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
               props.composerFooterLayoutMode === "full"
                 ? "px-2 sm:px-3"
-                : "max-sm:size-11 max-sm:justify-center max-sm:rounded-full max-sm:border max-sm:border-zinc-500 max-sm:bg-surface-row max-sm:px-0 px-2",
+                : "max-sm:h-11 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
             )}
           >
-            <CircleAlertIcon className="size-4 shrink-0" />
-            <span
-              className={cn(
-                "truncate text-xs",
-                props.composerFooterLayoutMode !== "full" && "max-sm:sr-only",
-              )}
-            >
+            <CircleAlertIcon className="size-3.5 shrink-0 sm:size-4" />
+            <span className="max-sm:max-w-[7.5rem] truncate text-xs">
               {props.composerFooterLayoutMode === "full"
                 ? props.activeThreadProviderDisplayName
                   ? `${props.activeThreadProviderDisplayName} unavailable`

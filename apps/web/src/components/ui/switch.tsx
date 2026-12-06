@@ -8,7 +8,7 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
   return (
     <SwitchPrimitive.Root
       className={cn(
-        "group/switch inline-flex min-h-7 min-w-10 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-disabled:cursor-not-allowed data-disabled:opacity-64 pointer-coarse:min-h-11 pointer-coarse:min-w-11 sm:min-h-6 sm:min-w-8",
+        "group/switch inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-disabled:cursor-not-allowed data-disabled:opacity-64 md:min-h-6 md:min-w-8 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
         className,
       )}
       data-slot="switch"
