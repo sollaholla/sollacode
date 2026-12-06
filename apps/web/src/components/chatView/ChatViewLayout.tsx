@@ -553,6 +553,15 @@ export function ChatViewLayout({
       onToggleRightPanel={toggleRightPanel}
     />
   );
+  const sheetCloseControls = terminalMainSurfaceActive ? null : (
+    <PanelLayoutControls
+      mode="sheet-close"
+      rightPanelAvailable={activeThreadRef !== null}
+      rightPanelOpen={rightPanelOpen}
+      rightPanelShortcutLabel={null}
+      onToggleRightPanel={planSidebarOpen ? closePlanSidebar : closePreviewPanel}
+    />
+  );
   const panelLayoutControls = terminalMainSurfaceActive ? null : (
     <div
       className={cn(
@@ -1696,7 +1705,7 @@ export function ChatViewLayout({
         >
           <RightPanelTabs
             mode="sheet"
-            layoutControls={panelToggleControls}
+            layoutControls={sheetCloseControls}
             surfaces={rightPanelSurfaces}
             activeSurfaceId={activeRightPanelSurface?.id ?? null}
             pendingSurfaceIds={pendingFileSurfaceIds}

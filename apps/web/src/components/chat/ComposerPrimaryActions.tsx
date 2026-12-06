@@ -607,7 +607,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // glowing active CTA, while keeping it clickable to explain why.
           "relative isolate flex h-9 w-9 items-center justify-center rounded-[10px] transition-[background-color,box-shadow,color] duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none sm:h-8 sm:w-8",
           isSendVisuallyUnavailable
-            ? "cursor-not-allowed border border-border bg-muted text-muted-foreground hover:bg-muted/80 disabled:opacity-60"
+            ? "cursor-not-allowed border border-input bg-muted/90 text-muted-foreground hover:bg-muted disabled:opacity-60"
             : "bg-gold-500 text-(--gold-500-foreground) enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:text-(--gold-500-foreground)/45",
         )}
         {...pointerFocusProps}

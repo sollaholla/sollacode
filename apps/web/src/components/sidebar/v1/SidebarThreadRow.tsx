@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { ArchiveIcon, CloudIcon, Globe2Icon } from "lucide-react";
 import {
   ChangeRequestStatusIcon,
@@ -39,6 +40,7 @@ import { stackedThreadToast, toastManager } from "../../ui/toast";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from "../../ui/sidebar";
+import { buildThreadRouteParams } from "../../../threadRoutes";
 import { useThreadSelectionStore } from "../../../threadSelectionStore";
 import {
   resolveThreadRowClassName,
@@ -260,7 +262,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   });
   const handleRowClick = useCallback(
     (event: React.MouseEvent) => {
-      if (scrollResilientPress.consumeNativeClick(event)) return;
+      if (event.button !== 0 || event.altKey) return;
+      if (scrollResilientPress.consumeNativeClick(event)) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
       handleRowActivate(event);
     },
     [handleRowActivate, scrollResilientPress],
@@ -279,7 +286,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // port, archive buttons) — only the row body should enter inline rename.
       if (
         event.target instanceof Element &&
-        event.target.closest("button:not([data-sidebar-row-trigger]), a")
+        event.target.closest(
+          "button:not([data-sidebar-row-trigger]), a:not([data-sidebar-row-trigger])",
+        )
       ) {
         return;
       }
@@ -494,11 +503,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         onPointerUp={longPress.onPointerUp}
         onPointerCancel={longPress.onPointerCancel}
       >
-        <button
-          type="button"
+        <Link
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(threadRef)}
           data-sidebar-row-trigger=""
           aria-label={thread.title}
           aria-current={isActive ? "page" : undefined}
+          draggable={false}
           onClick={handleRowClick}
           onKeyDown={handleRowKeyDown}
           className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

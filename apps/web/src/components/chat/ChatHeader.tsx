@@ -7,10 +7,11 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isElectron } from "~/env";
-import { MessageSquareIcon } from "lucide-react";
-import { memo } from "react";
+import { EllipsisIcon, MessageSquareIcon, MonitorSmartphoneIcon } from "lucide-react";
+import { memo, useState } from "react";
 import GitActionsControl from "../GitActionsControl";
 import { type DraftId } from "~/composerDraftStore";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   ProjectScriptsControlForProject,
@@ -25,7 +26,10 @@ import { OpenInPicker } from "./OpenInPicker";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { cn } from "~/lib/utils";
-import { RemoteConnectionControl } from "../remoteControl/RemoteConnectionControl";
+import {
+  RemoteConnectionControl,
+  type RemoteConnectionHeaderActionHandle,
+} from "../remoteControl/RemoteConnectionControl";
 import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
 
@@ -123,6 +127,10 @@ export const ChatHeader = memo(function ChatHeader({
   projectActionAgentRequest,
 }: ChatHeaderProps) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [mobileRemoteAction, setMobileRemoteAction] =
+    useState<RemoteConnectionHeaderActionHandle | null>(null);
+  const hasMobileOverflowActions =
+    (mainSurface !== undefined && onMainSurfaceChange !== undefined) || mobileRemoteAction !== null;
   const showOpenInPicker =
     !projectReadOnly &&
     shouldShowOpenInPicker({
@@ -178,7 +186,7 @@ export const ChatHeader = memo(function ChatHeader({
                     type="button"
                     aria-label={`New thread in ${activeProjectName}`}
                     onClick={onNewThreadInProject}
-                    className="relative inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-0.5 text-foreground transition-colors max-md:min-h-11 max-md:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    className="relative inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-0.5 text-foreground transition-colors max-md:size-9 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 }
               >
@@ -206,7 +214,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.75rem] md:@sm/header-actions:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem] pointer-coarse:[--chat-header-actions-gap:0.75rem]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
           // The right-panel toggle is parked absolutely over this row's end
           // while the panel is closed. Stop one ordinary gap before it: its
           // footprint plus this row's gap, less the header's own padding.
@@ -216,55 +224,57 @@ export const ChatHeader = memo(function ChatHeader({
         )}
       >
         {mainSurface !== undefined && onMainSurfaceChange ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <ToolbarControl
-                  className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
-                  aria-label={
-                    mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"
-                  }
-                  onClick={() =>
-                    onMainSurfaceChange(mainSurface === "terminal" ? "chat" : "terminal")
-                  }
-                />
-              }
-            >
-              {mainSurface === "terminal" ? (
-                // The dot advertises activity on the surface the button
-                // switches TO: on the chat icon it means the agent is
-                // mid-turn, not that a terminal is busy — that activity is
-                // already visible right behind this header.
-                <span className="relative inline-flex size-4 items-center justify-center">
-                  <MessageSquareIcon className="size-4" aria-hidden />
-                  {chatWorking ? (
-                    <span
-                      aria-label="Chat working"
-                      className={TERMINAL_WORKING_DOT_CLASS}
-                      role="status"
-                    />
-                  ) : null}
-                </span>
-              ) : (
-                <TerminalSessionIcon
-                  className="size-4"
-                  working={terminalsWorking}
-                  workingLabel="Terminals working"
-                />
-              )}
-              {/* Names the surface the button switches to, like every sibling
-                  control's label: shown once the header is wide enough. */}
-              <span
-                aria-hidden
-                className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+          <span className="hidden sm:inline-flex">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <ToolbarControl
+                    className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
+                    aria-label={
+                      mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"
+                    }
+                    onClick={() =>
+                      onMainSurfaceChange(mainSurface === "terminal" ? "chat" : "terminal")
+                    }
+                  />
+                }
               >
-                {mainSurface === "terminal" ? "Chat" : "Terminal"}
-              </span>
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">
-              {mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"}
-            </TooltipPopup>
-          </Tooltip>
+                {mainSurface === "terminal" ? (
+                  // The dot advertises activity on the surface the button
+                  // switches TO: on the chat icon it means the agent is
+                  // mid-turn, not that a terminal is busy — that activity is
+                  // already visible right behind this header.
+                  <span className="relative inline-flex size-4 items-center justify-center">
+                    <MessageSquareIcon className="size-4" aria-hidden />
+                    {chatWorking ? (
+                      <span
+                        aria-label="Chat working"
+                        className={TERMINAL_WORKING_DOT_CLASS}
+                        role="status"
+                      />
+                    ) : null}
+                  </span>
+                ) : (
+                  <TerminalSessionIcon
+                    className="size-4"
+                    working={terminalsWorking}
+                    workingLabel="Terminals working"
+                  />
+                )}
+                {/* Names the surface the button switches to, like every sibling
+                    control's label: shown once the header is wide enough. */}
+                <span
+                  aria-hidden
+                  className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+                >
+                  {mainSurface === "terminal" ? "Chat" : "Terminal"}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {mainSurface === "terminal" ? "Switch to chat mode" : "Switch to terminal mode"}
+              </TooltipPopup>
+            </Tooltip>
+          </span>
         ) : null}
         {activeProjectScripts && !projectReadOnly && (
           <div
@@ -288,7 +298,11 @@ export const ChatHeader = memo(function ChatHeader({
             />
           </div>
         )}
-        <RemoteConnectionControl activeEnvironmentId={activeThreadEnvironmentId} />
+        <RemoteConnectionControl
+          activeEnvironmentId={activeThreadEnvironmentId}
+          className="hidden sm:inline-flex"
+          onActionChange={setMobileRemoteAction}
+        />
         {showOpenInPicker && (
           <OpenInPicker
             environmentId={activeThreadEnvironmentId}
@@ -304,6 +318,46 @@ export const ChatHeader = memo(function ChatHeader({
             {...(draftId ? { draftId } : {})}
           />
         )}
+        {hasMobileOverflowActions ? (
+          <span className="inline-flex sm:hidden">
+            <Menu>
+              <MenuTrigger
+                render={<ToolbarControl className="w-9 px-0" aria-label="More chat actions" />}
+              >
+                <EllipsisIcon className="size-4" aria-hidden />
+              </MenuTrigger>
+              <MenuPopup align="end" side="bottom">
+                {mainSurface !== undefined && onMainSurfaceChange ? (
+                  <MenuItem
+                    onClick={() =>
+                      onMainSurfaceChange(mainSurface === "terminal" ? "chat" : "terminal")
+                    }
+                  >
+                    {mainSurface === "terminal" ? (
+                      <MessageSquareIcon className="size-4" aria-hidden />
+                    ) : (
+                      <TerminalSessionIcon className="size-4" working={terminalsWorking} />
+                    )}
+                    <span>
+                      {mainSurface === "terminal"
+                        ? "Switch to chat mode"
+                        : "Switch to terminal mode"}
+                    </span>
+                  </MenuItem>
+                ) : null}
+                {mobileRemoteAction ? (
+                  <MenuItem
+                    disabled={mobileRemoteAction.isConnecting}
+                    onClick={mobileRemoteAction.trigger}
+                  >
+                    <MonitorSmartphoneIcon className="size-4" aria-hidden />
+                    <span>{mobileRemoteAction.label}</span>
+                  </MenuItem>
+                ) : null}
+              </MenuPopup>
+            </Menu>
+          </span>
+        ) : null}
         {/* Last, so it ends the header row on a wide layout. Hidden when the
             header narrows (phones or desktop split panes) so the thread title
             stays readable. */}

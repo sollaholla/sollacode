@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -44,6 +45,7 @@ import { vcsEnvironment } from "../../../state/vcs";
 import { useEnvironmentQuery } from "../../../state/query";
 import { parseTimestampDate } from "../../../timestampFormat";
 import type { SidebarThreadSummary } from "../../../types";
+import { buildThreadRouteParams } from "../../../threadRoutes";
 import { cn } from "~/lib/utils";
 import {
   hasUnseenCompletion,
@@ -393,7 +395,9 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
         return;
       }
       if (
-        (event.target as HTMLElement).closest("button:not([data-sidebar-row-trigger]), a, input")
+        (event.target as HTMLElement).closest(
+          "button:not([data-sidebar-row-trigger]), a:not([data-sidebar-row-trigger]), input",
+        )
       ) {
         return;
       }
@@ -570,7 +574,11 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
   );
   const handleRowClick = useCallback(
     (event: ReactMouseEvent) => {
+      if (event.button !== 0 || event.altKey) {
+        return;
+      }
       if (scrollResilientPress.consumeNativeClick(event)) {
+        event.preventDefault();
         return;
       }
       // A row that slid must not also open the thread it slid.
@@ -579,6 +587,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
         event.stopPropagation();
         return;
       }
+      event.preventDefault();
       handleClick(event);
     },
     [consumeSuppressedClick, handleClick, scrollResilientPress],
@@ -711,11 +720,13 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
               />
             }
           >
-            <button
-              type="button"
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams(threadRef)}
               data-sidebar-row-trigger=""
               aria-label={rowPrimaryAriaLabel}
               aria-current={props.isActive ? "page" : undefined}
+              draggable={false}
               onClick={handleRowClick}
               onKeyDown={handleKeyDown}
               className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -991,11 +1002,13 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
             />
           }
         >
-          <button
-            type="button"
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(threadRef)}
             data-sidebar-row-trigger=""
             aria-label={rowPrimaryAriaLabel}
             aria-current={props.isActive ? "page" : undefined}
+            draggable={false}
             onClick={handleRowClick}
             onKeyDown={handleKeyDown}
             className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

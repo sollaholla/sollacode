@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { LoaderCircleIcon, MonitorSmartphoneIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { isRemoteDeviceEnvironment } from "~/lib/remoteDevice";
@@ -32,12 +32,22 @@ export function remoteConnectionHeaderAction(input: {
   return input.connectionPhase === "connected" ? "open-control" : "connect-control";
 }
 
+export interface RemoteConnectionHeaderActionHandle {
+  readonly label: string;
+  readonly isConnecting: boolean;
+  readonly trigger: () => void;
+}
+
 export function RemoteConnectionControl(props: {
   readonly activeEnvironmentId: EnvironmentId;
   /** Extra classes for the trigger, so a header can size it to its neighbours. */
   readonly className?: string | undefined;
+  /** Optional registration so a narrow mobile overflow menu can invoke remote control. */
+  readonly onActionChange?:
+    | ((action: RemoteConnectionHeaderActionHandle | null) => void)
+    | undefined;
 }) {
-  const { activeEnvironmentId } = props;
+  const { activeEnvironmentId, onActionChange } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environment = useEnvironment(activeEnvironmentId);
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, {
@@ -70,9 +80,8 @@ export function RemoteConnectionControl(props: {
     }
   }, [activeEnvironmentId, environment?.connection.phase, pendingEnvironmentId]);
 
-  if (action === "hidden" || !environment) return null;
-
-  const connectAndOpen = async () => {
+  const connectAndOpen = useCallback(async () => {
+    if (!environment) return;
     if (action === "open-control") {
       setViewerOpen(true);
       return;
@@ -101,7 +110,25 @@ export function RemoteConnectionControl(props: {
             : "The remote host could not be reached.",
       }),
     );
-  };
+  }, [action, activeEnvironmentId, environment, retryEnvironment]);
+
+  useEffect(() => {
+    if (!onActionChange) return;
+    if (action === "hidden" || !environment) {
+      onActionChange(null);
+      return () => onActionChange(null);
+    }
+    onActionChange({
+      label: isConnecting ? `Connecting to ${environment.label}` : label,
+      isConnecting,
+      trigger: () => {
+        void connectAndOpen();
+      },
+    });
+    return () => onActionChange(null);
+  }, [action, connectAndOpen, environment, isConnecting, label, onActionChange]);
+
+  if (action === "hidden" || !environment) return null;
 
   return (
     <>

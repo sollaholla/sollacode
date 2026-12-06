@@ -214,13 +214,16 @@ export function ResultFileReferences(props: {
               title={reference.path}
               aria-label={`Preview ${reference.name}`}
               onClick={() => setSelected(reference)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="relative inline-flex max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Icon className="size-3.5 shrink-0" />
               <span className="max-w-56 truncate">{reference.name}</span>
             </button>
           ) : (
-            <div key={reference.path} className="min-w-0 max-w-full text-xs">
+            <div
+              key={reference.path}
+              className="min-w-0 max-w-full text-xs [&_a.chat-markdown-file-link]:max-md:min-h-8 [&_a.chat-markdown-file-link]:max-md:px-2"
+            >
               <ChatMarkdown
                 text={`[${reference.name.replace(/[\u005b\u005d]/gu, "")}](<${reference.path.replaceAll(">", "%3E")}>)`}
                 cwd={props.cwd}
