@@ -71,9 +71,12 @@ describe("Android viewer server", () => {
           : null,
     });
     const url = viewer.urlFor("Pixel_9");
-    const origin = new URL(url).origin;
+    const parsedUrl = new URL(url);
+    const origin = parsedUrl.origin;
+    const token = parsedUrl.pathname.split("/")[1] ?? "";
 
     expect((await fetch(`${origin}/wrong-token/Pixel_9/frame`)).status).toBe(404);
+    expect((await fetch(`${origin}/${token}/%E0%A4%A/frame`)).status).toBe(400);
     expect((await fetch(url)).headers.get("content-type")).toMatch(/text\/html/u);
     expect((await fetch(viewer.urlFor("Off_Device") + "frame")).status).toBe(503);
 
@@ -85,6 +88,9 @@ describe("Android viewer server", () => {
     expect((await fetch(`${url}frame?w=480&known=${encodeURIComponent(frameId)}`)).status).toBe(
       204,
     );
+    // Changing width replaces the single cached slot for the AVD.
+    expect((await fetch(`${url}frame?w=640`)).status).toBe(200);
+    expect(widths).toEqual([480, 640]);
 
     const post = (body: string) => fetch(`${url}input`, { method: "POST", body });
     expect((await post(JSON.stringify({ kind: "key", key: "back" }))).status).toBe(204);

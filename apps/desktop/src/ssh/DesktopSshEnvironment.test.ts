@@ -1,8 +1,10 @@
+import type { DesktopSshEnvironmentBootstrap } from "@t3tools/contracts";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NetService from "@t3tools/shared/Net";
 import { SshPasswordPromptError } from "@t3tools/ssh/errors";
+import * as SshTunnel from "@t3tools/ssh/tunnel";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -115,6 +117,53 @@ describe("sshEnvironment", () => {
     }).pipe(
       Effect.provide(
         DesktopSshEnvironment.layer().pipe(
+          Layer.provideMerge(
+            Layer.succeed(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {
+              request: () => Effect.die("unexpected password prompt request"),
+              resolve: () => Effect.die("unexpected password prompt resolution"),
+            }),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+          Layer.provideMerge(NodeHttpClient.layerUndici),
+          Layer.provideMerge(NetService.layer),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  );
+
+  it.effect("revokes allowed SSH tunnel origin when the target disconnects", () =>
+    Effect.gen(function* () {
+      const target = {
+        alias: "devbox",
+        hostname: "devbox.example.com",
+        username: "me",
+        port: 22,
+      };
+      const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+      assert.equal(sshEnvironment.isAllowedTunnelOrigin("http://127.0.0.1:43210"), false);
+
+      yield* sshEnvironment.ensureEnvironment(target);
+      assert.equal(sshEnvironment.isAllowedTunnelOrigin("http://127.0.0.1:43210"), true);
+
+      yield* sshEnvironment.disconnectEnvironment(target);
+      assert.equal(sshEnvironment.isAllowedTunnelOrigin("http://127.0.0.1:43210"), false);
+    }).pipe(
+      Effect.provide(
+        Layer.effect(DesktopSshEnvironment.DesktopSshEnvironment, DesktopSshEnvironment.make).pipe(
+          Layer.provideMerge(
+            Layer.mock(SshTunnel.SshEnvironmentManager)({
+              ensureEnvironment: () =>
+                Effect.succeed({
+                  id: "ssh:devbox",
+                  label: "devbox",
+                  httpBaseUrl: "http://127.0.0.1:43210/",
+                  wsBaseUrl: "ws://127.0.0.1:43210/",
+                  pairingToken: "tok",
+                } as unknown as DesktopSshEnvironmentBootstrap),
+              disconnectEnvironment: () => Effect.void,
+            }),
+          ),
           Layer.provideMerge(
             Layer.succeed(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {
               request: () => Effect.die("unexpected password prompt request"),

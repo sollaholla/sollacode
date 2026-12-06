@@ -132,9 +132,20 @@ export function pngSize(png: Buffer): { width: number; height: number } | null {
 }
 
 interface CachedFrame {
+  readonly width: number;
   readonly png: Buffer;
   readonly etag: string;
   readonly at: number;
+}
+
+const MAX_CACHED_AVDS = 16;
+
+function tokensMatch(candidate: string | undefined, expected: string): boolean {
+  if (candidate === undefined) return false;
+  const candidateBuf = Buffer.from(candidate, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (candidateBuf.length !== expectedBuf.length) return false;
+  return NodeCrypto.timingSafeEqual(candidateBuf, expectedBuf);
 }
 
 /**
@@ -144,39 +155,56 @@ interface CachedFrame {
  */
 export async function startAndroidViewer(backend: AndroidViewerBackend): Promise<AndroidViewer> {
   const token = NodeCrypto.randomBytes(24).toString("base64url");
+  // Bound cache to at most one latest frame per AVD (and MAX_CACHED_AVDS total)
+  // so dragging/resizing the panel cannot accumulate PNG buffers across widths.
   const latest = new Map<string, CachedFrame>();
   const inflight = new Map<string, Promise<CachedFrame>>();
 
   const frameFor = (avdName: string, screen: AndroidScreen, width: number) => {
-    const key = `${avdName}@${width}`;
-    const cached = latest.get(key);
-    if (cached && Date.now() - cached.at < FRAME_REUSE_MS) return Promise.resolve(cached);
-    const running = inflight.get(key);
+    const cached = latest.get(avdName);
+    if (cached && cached.width === width && Date.now() - cached.at < FRAME_REUSE_MS) {
+      return Promise.resolve(cached);
+    }
+    const inflightKey = `${avdName}@${width}`;
+    const running = inflight.get(inflightKey);
     if (running) return running;
     const next = screen
       .capture(width)
       .then((png) => {
-        const frame = {
+        const frame: CachedFrame = {
+          width,
           png,
           etag: NodeCrypto.createHash("sha1").update(png).digest("base64url"),
           at: Date.now(),
         };
-        latest.set(key, frame);
+        latest.delete(avdName);
+        while (latest.size >= MAX_CACHED_AVDS) {
+          const oldestKey = latest.keys().next().value;
+          if (oldestKey === undefined) break;
+          latest.delete(oldestKey);
+        }
+        latest.set(avdName, frame);
         return frame;
       })
-      .finally(() => inflight.delete(key));
-    inflight.set(key, next);
+      .finally(() => inflight.delete(inflightKey));
+    inflight.set(inflightKey, next);
     return next;
   };
 
   const handle = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const [requestToken, encodedName, action = ""] = url.pathname.split("/").slice(1);
-    if (requestToken !== token || !encodedName) {
+    if (!tokensMatch(requestToken, token) || !encodedName) {
       response.writeHead(404).end();
       return;
     }
-    const avdName = decodeURIComponent(encodedName);
+    let avdName: string;
+    try {
+      avdName = decodeURIComponent(encodedName);
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
     response.setHeader("Cache-Control", "no-store");
 
     if (request.method === "GET" && action === "") {
@@ -240,7 +268,7 @@ export async function startAndroidViewer(backend: AndroidViewerBackend): Promise
         return;
       }
       await screen.input(input);
-      for (const key of latest.keys()) if (key.startsWith(`${avdName}@`)) latest.delete(key);
+      latest.delete(avdName);
       response.writeHead(204).end();
       return;
     }

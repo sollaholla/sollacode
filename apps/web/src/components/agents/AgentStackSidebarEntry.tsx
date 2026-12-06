@@ -289,7 +289,7 @@ export function AgentStackSidebarEntry() {
             <ChevronDownIcon
               aria-hidden
               className={cn(
-                "size-3 shrink-0 opacity-60 transition-transform",
+                "size-3 shrink-0 opacity-75 transition-transform",
                 !expanded && "-rotate-90",
               )}
             />
@@ -1137,7 +1137,7 @@ function AgentEnvironmentSection(props: {
             <ChevronDownIcon
               aria-hidden
               className={cn(
-                "size-3 shrink-0 opacity-60 transition-transform",
+                "size-3 shrink-0 opacity-75 transition-transform",
                 folded && "-rotate-90",
               )}
             />

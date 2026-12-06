@@ -3626,7 +3626,7 @@ export default function SidebarV2() {
               <ChevronDownIcon
                 aria-hidden
                 className={cn(
-                  "size-3 shrink-0 opacity-60 transition-transform",
+                  "size-3 shrink-0 opacity-75 transition-transform",
                   !threadsSectionExpanded && "-rotate-90",
                 )}
               />

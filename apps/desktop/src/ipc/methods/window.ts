@@ -366,7 +366,8 @@ export const revealFile = DesktopIpc.makeIpcMethod({
     if (!(yield* fileSystem.exists(requestedPath))) return false;
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
-      .pipe(Effect.orElseSucceed(() => requestedPath));
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null) return false;
     if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
       return false;
     }
@@ -398,7 +399,10 @@ export const openPath = DesktopIpc.makeIpcMethod({
     }
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
-      .pipe(Effect.orElseSucceed(() => requestedPath));
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null) {
+      return "Could not resolve the file path safely.";
+    }
     if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
       return "Opening sensitive system or credential files is not allowed.";
     }
@@ -408,14 +412,20 @@ export const openPath = DesktopIpc.makeIpcMethod({
     }
 
     const stat = yield* fileSystem.stat(canonicalPath).pipe(Effect.orElseSucceed(() => null));
-    if (stat !== null && stat.type === "File") {
+    if (stat === null) {
+      return "Could not inspect the file before opening.";
+    }
+    if (stat.type === "File") {
       const head = yield* Effect.scoped(
         fileSystem.open(canonicalPath, { flag: "r" }).pipe(
           Effect.flatMap((file) => file.readAlloc(FileSystem.Size(OPEN_PATH_SNIFF_BYTES))),
           Effect.map((chunk) => Option.getOrElse(chunk, () => new Uint8Array())),
-          Effect.orElseSucceed(() => new Uint8Array()),
+          Effect.orElseSucceed(() => null),
         ),
       );
+      if (head === null) {
+        return "Could not inspect the file header before opening.";
+      }
       if (hasExecutableBinaryHeader(head, stat.mode)) {
         return "Executable files must be launched through the reviewed execution prompt rather than opened directly.";
       }
@@ -462,7 +472,8 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
     if (!(yield* fileSystem.exists(requestedPath))) return false;
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
-      .pipe(Effect.orElseSucceed(() => requestedPath));
+      .pipe(Effect.orElseSucceed(() => null));
+    if (canonicalPath === null) return false;
     if (yield* isSensitiveDesktopPath(canonicalPath)) {
       return false;
     }

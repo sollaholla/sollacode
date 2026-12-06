@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import type * as Electron from "electron";
 
@@ -359,6 +360,59 @@ describe("openPath", () => {
       );
     },
   );
+
+  it.effect("fails closed when realPath or binary-header inspection fails", () => {
+    const openedPaths: Array<string> = [];
+    const eacces = PlatformError.systemError({
+      _tag: "PermissionDenied",
+      module: "FileSystem",
+      method: "open",
+      syscall: "open",
+      pathOrDescriptor: "/Users/me/proj/exec-only.dat",
+    });
+    return Effect.gen(function* () {
+      const realPathFail = yield* openPath.handler("/Users/me/proj/broken-link.txt");
+      assert.include(realPathFail, "resolve");
+
+      const readFail = yield* openPath.handler("/Users/me/proj/exec-only.dat");
+      assert.include(readFail, "header");
+
+      assert.isFalse(yield* revealFile.handler("/Users/me/proj/broken-link.txt"));
+      assert.deepEqual(openedPaths, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          FileSystem.layerNoop({
+            exists: () => Effect.succeed(true),
+            realPath: (target) =>
+              target === "/Users/me/proj/broken-link.txt"
+                ? Effect.fail(eacces)
+                : Effect.succeed(target),
+            stat: () =>
+              Effect.succeed({
+                type: "File",
+                mode: 0o111,
+              } as FileSystem.File.Info),
+            open: () => Effect.fail(eacces),
+          }),
+          Path.layer,
+          Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+            homeDirectory: "/Users/me",
+            baseDir: "/Users/me/.solla-code",
+            stateDir: "/Users/me/.solla-code/userdata",
+          } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+          Layer.mock(ElectronShell.ElectronShell)({
+            openPath: (target) =>
+              Effect.sync(() => {
+                openedPaths.push(target);
+                return "";
+              }),
+            revealFile: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+  });
 });
 
 describe("startFileDrag", () => {

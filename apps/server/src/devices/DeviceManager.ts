@@ -2,7 +2,6 @@
 // @effect-diagnostics globalTimers:off - Polls child processes that live outside the Effect runtime.
 // @effect-diagnostics globalDate:off - Short host-side caches and grace periods, not domain time.
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -356,7 +355,7 @@ export function makeDeviceTools(input: {
     stopServeSim(device.id);
 
     const logPath = await logPathFor(`serve-sim-${device.id}`);
-    const log = NodeFS.openSync(logPath, "w");
+    const log = await NodeFSP.open(logPath, "w");
     let child: NodeChildProcess.ChildProcess;
     try {
       child = NodeChildProcess.spawn(
@@ -365,12 +364,12 @@ export function makeDeviceTools(input: {
         {
           cwd: NodeOS.tmpdir(),
           detached: true,
-          stdio: ["ignore", log, log],
+          stdio: ["ignore", log.fd, log.fd],
           env: input.env,
         },
       );
     } finally {
-      NodeFS.closeSync(log);
+      await log.close();
     }
     let spawnError: Error | null = null;
     child.once("error", (cause) => {
@@ -643,7 +642,7 @@ export function makeDeviceTools(input: {
     if (launched && launched.child.exitCode === null) return;
 
     const logPath = await logPathFor(`emulator-${name}`);
-    const log = NodeFS.openSync(logPath, "w");
+    const log = await NodeFSP.open(logPath, "w");
     let child: NodeChildProcess.ChildProcess;
     try {
       // No window: the device is shown in Solla Code. Detached so the emulator,
@@ -651,10 +650,10 @@ export function makeDeviceTools(input: {
       child = NodeChildProcess.spawn(
         sdk.emulator,
         ["-avd", name, "-no-window", "-no-audio", "-no-boot-anim"],
-        { detached: true, stdio: ["ignore", log, log], env: sdk.env, windowsHide: true },
+        { detached: true, stdio: ["ignore", log.fd, log.fd], env: sdk.env, windowsHide: true },
       );
     } finally {
-      NodeFS.closeSync(log);
+      await log.close();
     }
     child.unref();
     stoppingEmulators.delete(name);

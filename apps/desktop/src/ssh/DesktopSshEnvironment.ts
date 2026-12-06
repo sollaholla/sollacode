@@ -121,12 +121,22 @@ const makePasswordPrompt = (
     prompts.request(request).pipe(Effect.mapError(toSshPasswordPromptError)),
 });
 
+function sshTargetKey(target: DesktopSshEnvironmentTarget): string {
+  return `${target.alias.trim()}\0${target.hostname.trim()}\0${target.username?.trim() ?? ""}\0${target.port ?? ""}`;
+}
+
 export const make = Effect.gen(function* () {
   const manager = yield* SshTunnel.SshEnvironmentManager;
   const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
   const runtimeContext = yield* Effect.context<DesktopSshEnvironmentRuntimeServices>();
   const passwordPrompt = SshAuth.SshPasswordPrompt.of(makePasswordPrompt(prompts));
-  const activeTunnelOrigins = new Set<string>();
+  const activeTunnelOriginByTarget = new Map<string, string>();
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      activeTunnelOriginByTarget.clear();
+    }),
+  );
 
   return DesktopSshEnvironment.of({
     discoverHosts: (input) =>
@@ -139,7 +149,10 @@ export const make = Effect.gen(function* () {
         Effect.tap((bootstrap) =>
           Effect.sync(() => {
             try {
-              activeTunnelOrigins.add(new URL(bootstrap.httpBaseUrl).origin);
+              activeTunnelOriginByTarget.set(
+                sshTargetKey(target),
+                new URL(bootstrap.httpBaseUrl).origin,
+              );
             } catch {
               // Ignore invalid tunnel URLs.
             }
@@ -150,14 +163,22 @@ export const make = Effect.gen(function* () {
         Effect.withSpan("desktop.ssh.ensureEnvironment"),
       ),
     disconnectEnvironment: (target) =>
-      manager
-        .disconnectEnvironment(target)
-        .pipe(
-          Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
-          Effect.provide(runtimeContext),
-          Effect.withSpan("desktop.ssh.disconnectEnvironment"),
+      manager.disconnectEnvironment(target).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeTunnelOriginByTarget.delete(sshTargetKey(target));
+          }),
         ),
-    isAllowedTunnelOrigin: (origin) => activeTunnelOrigins.has(origin),
+        Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
+        Effect.provide(runtimeContext),
+        Effect.withSpan("desktop.ssh.disconnectEnvironment"),
+      ),
+    isAllowedTunnelOrigin: (origin) => {
+      for (const activeOrigin of activeTunnelOriginByTarget.values()) {
+        if (activeOrigin === origin) return true;
+      }
+      return false;
+    },
   });
 });
 

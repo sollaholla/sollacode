@@ -756,7 +756,7 @@ export function BranchToolbarBranchSelector({
           >
             <GitBranchIcon className="size-3 shrink-0 opacity-70" />
             <span className="min-w-0 max-w-[240px] truncate">{triggerLabel}</span>
-            <ChevronDownIcon className="size-3 shrink-0 opacity-50" />
+            <ChevronDownIcon className="size-3 shrink-0 opacity-75" />
           </ComboboxTrigger>
         </span>
       </div>
