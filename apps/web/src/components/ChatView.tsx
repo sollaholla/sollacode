@@ -344,7 +344,11 @@ import {
 import { terminalEnvironment } from "../state/terminal";
 import { threadEnvironment, useEnvironmentThread } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
-import { useEnvironments, usePrimaryEnvironment } from "../state/environments";
+import {
+  useEnvironment,
+  useEnvironmentLabelsById,
+  usePrimaryEnvironment,
+} from "../state/environments";
 import {
   useProject,
   useProjects,
@@ -684,14 +688,13 @@ function ChatViewContent(props: ChatViewContentProps) {
   // made startup latency user-visible as a thread that could not be answered.
   const threadCatchingUp = threadSyncBlocksSend(threadSyncPhase);
   const routeThreadKey = useMemo(() => scopedThreadKey(routeThreadRef), [routeThreadRef]);
-  const { environments } = useEnvironments();
+  const routeEnvironment = useEnvironment(environmentId);
+  const environmentLabelsById = useEnvironmentLabelsById();
   // A thread on a host we cannot reach reports last-known state, not live
   // state. An unknown environment is treated as reachable so nothing changes
   // for the ordinary local case.
   // Display only, so a brief reconnect does not flash working rows as stale.
-  const threadEnvironmentUnreachable = useConnectionLossShown(
-    environments.find((candidate) => candidate.environmentId === environmentId)?.connection,
-  );
+  const threadEnvironmentUnreachable = useConnectionLossShown(routeEnvironment?.connection);
   const primaryEnvironment = usePrimaryEnvironment();
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -758,10 +761,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     reportFailure: false,
   });
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
-  const environmentById = useMemo(
-    () => new Map(environments.map((environment) => [environment.environmentId, environment])),
-    [environments],
-  );
   const composerDraftTarget: ScopedThreadRef | DraftId =
     routeKind === "server" ? routeThreadRef : props.draftId;
   const transcriptionOwnerKey =
@@ -862,7 +861,9 @@ function ChatViewContent(props: ChatViewContentProps) {
   const currentImageDraftTarget = useRef(composerDraftTarget);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
-  optimisticUserMessagesRef.current = optimisticUserMessages;
+  useLayoutEffect(() => {
+    optimisticUserMessagesRef.current = optimisticUserMessages;
+  }, [optimisticUserMessages]);
   const [localDraftErrorsByDraftId, setLocalDraftErrorsByDraftId] = useState<
     Record<string, LocalThreadErrorEntry>
   >({});
@@ -954,7 +955,9 @@ function ChatViewContent(props: ChatViewContentProps) {
   const draftThreadPersistedRef = useRef(false);
   const persistDraftThreadPromiseRef = useRef<Promise<boolean> | null>(null);
   const activeThreadIdRef = useRef(threadId);
-  activeThreadIdRef.current = threadId;
+  useLayoutEffect(() => {
+    activeThreadIdRef.current = threadId;
+  }, [threadId]);
   const terminalUiOpenByThreadRef = useRef<Record<string, boolean>>({});
 
   useLayoutEffect(() => {
@@ -1168,7 +1171,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
     : null;
   const activeThreadKeyRef = useRef(activeThreadKey);
-  activeThreadKeyRef.current = activeThreadKey;
+  useLayoutEffect(() => {
+    activeThreadKeyRef.current = activeThreadKey;
+  }, [activeThreadKey]);
   const chatViewMountedRef = useRef(false);
   useEffect(() => {
     chatViewMountedRef.current = true;
@@ -1181,13 +1186,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     ? queuedMessagePromotionPhases[activeThreadKey]
     : undefined;
   const queuedMessagePromotionInFlight = activeQueuedMessagePromotionState !== undefined;
-  // Same lookup `activeEnvironment` makes further down; the pause is derived
-  // here because `threadError` below already depends on it.
+  const activeEnvironment = useEnvironment(activeThread?.environmentId ?? null);
   const activeThreadEnvironmentProviders =
-    (activeThread == null
-      ? undefined
-      : environmentById.get(activeThread.environmentId)?.serverConfig?.providers) ??
-    EMPTY_PROVIDERS;
+    activeEnvironment?.serverConfig?.providers ?? EMPTY_PROVIDERS;
   const activeThreadProviderAuthStatus = resolveThreadProviderAuthStatus({
     instanceId:
       activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null,
@@ -1287,45 +1288,52 @@ function ChatViewContent(props: ChatViewContentProps) {
     terminalUiState.terminalIds.length,
   ]);
   const runPushToTalkTerminalWrite = useAtomCommand(terminalEnvironment.write, "terminal write");
-  resolvePushToTalkTerminalTargetRef.current = (eventTarget) => {
-    if (!activeThreadRef) return null;
-    const targetNode = eventTarget instanceof Node ? eventTarget : document.activeElement;
-    const targetElement =
-      targetNode instanceof Element ? targetNode : (targetNode?.parentElement ?? null);
-    const paneTerminalId = targetElement
-      ?.closest("[data-terminal-pane-id]")
-      ?.getAttribute("data-terminal-pane-id");
-    const terminalId = paneTerminalId || terminalUiState.activeTerminalId;
-    if (
-      !shouldRouteTranscriptToTerminal({
-        targetWithinTerminalSurface: Boolean(targetElement?.closest("[data-terminal-owner]")),
-        terminalMainSurfaceActive,
-        activeTerminalId: terminalId,
-      })
-    ) {
-      return null;
-    }
-    return {
-      environmentId: activeThreadRef.environmentId,
-      threadId: activeThreadRef.threadId,
-      terminalId,
+  useLayoutEffect(() => {
+    resolvePushToTalkTerminalTargetRef.current = (eventTarget) => {
+      if (!activeThreadRef) return null;
+      const targetNode = eventTarget instanceof Node ? eventTarget : document.activeElement;
+      const targetElement =
+        targetNode instanceof Element ? targetNode : (targetNode?.parentElement ?? null);
+      const paneTerminalId = targetElement
+        ?.closest("[data-terminal-pane-id]")
+        ?.getAttribute("data-terminal-pane-id");
+      const terminalId = paneTerminalId || terminalUiState.activeTerminalId;
+      if (
+        !shouldRouteTranscriptToTerminal({
+          targetWithinTerminalSurface: Boolean(targetElement?.closest("[data-terminal-owner]")),
+          terminalMainSurfaceActive,
+          activeTerminalId: terminalId,
+        })
+      ) {
+        return null;
+      }
+      return {
+        environmentId: activeThreadRef.environmentId,
+        threadId: activeThreadRef.threadId,
+        terminalId,
+      };
     };
-  };
-  writePushToTalkTranscriptRef.current = async (target, transcript) => {
-    const result = await runPushToTalkTerminalWrite({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, terminalId: target.terminalId, data: transcript },
-    });
-    if (result._tag === "Failure") {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Transcript not delivered",
-          description: "The transcribed text could not be typed into the terminal.",
-        }),
-      );
-    }
-  };
+    writePushToTalkTranscriptRef.current = async (target, transcript) => {
+      const result = await runPushToTalkTerminalWrite({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, terminalId: target.terminalId, data: transcript },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Transcript not delivered",
+            description: "The transcribed text could not be typed into the terminal.",
+          }),
+        );
+      }
+    };
+  }, [
+    activeThreadRef,
+    runPushToTalkTerminalWrite,
+    terminalMainSurfaceActive,
+    terminalUiState.activeTerminalId,
+  ]);
   const persistComposerModelDefaults = shouldPersistComposerModelDefaults({
     embeddedSideChat,
     threadIsSideChat: activeThread?.isSideChat === true,
@@ -1571,17 +1579,14 @@ function ChatViewContent(props: ChatViewContentProps) {
     visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
   const rightPanelOpen = rightPanelState.isOpen;
   const prevShouldUsePlanSidebarSheetRef = useRef(shouldUsePlanSidebarSheet);
-  const enteringPlanSidebarSheet =
-    !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const enteredSheetMode = !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
     prevShouldUsePlanSidebarSheetRef.current = shouldUsePlanSidebarSheet;
     if (enteredSheetMode && rightPanelOpen && activeThreadRef) {
       useRightPanelStore.getState().close(activeThreadRef);
     }
   }, [activeThreadRef, rightPanelOpen, shouldUsePlanSidebarSheet]);
-  const visibleRightPanelOpen =
-    !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive && !enteringPlanSidebarSheet;
+  const visibleRightPanelOpen = !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
@@ -1846,7 +1851,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     }
   }, [isServerThread]);
   const persistLocalDraftThreadRef = useRef(persistLocalDraftThread);
-  persistLocalDraftThreadRef.current = persistLocalDraftThread;
+  useLayoutEffect(() => {
+    persistLocalDraftThreadRef.current = persistLocalDraftThread;
+  }, [persistLocalDraftThread]);
   const handleMainSurfaceChange = useCallback(
     (surface: "chat" | "terminal") => {
       if (!routeThreadRef || agentSurfaces) {
@@ -1978,7 +1985,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     ReadonlyMap<string, ReadonlySet<string>>
   >(() => new Map());
   const pendingCodePathsByThreadKeyRef = useRef(pendingCodePathsByThreadKey);
-  pendingCodePathsByThreadKeyRef.current = pendingCodePathsByThreadKey;
+  useLayoutEffect(() => {
+    pendingCodePathsByThreadKeyRef.current = pendingCodePathsByThreadKey;
+  }, [pendingCodePathsByThreadKey]);
   const codeSurfaceSaveControlRef = useRef<{
     readonly pauseAutoSave: () => void;
     readonly resumeAutoSave: () => void;
@@ -2058,10 +2067,8 @@ function ChatViewContent(props: ChatViewContentProps) {
   // drive the environment picker in BranchToolbar.
   const allProjects = useProjects();
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
-  const activeEnvironment =
-    activeThread == null ? null : (environmentById.get(activeThread.environmentId) ?? null);
   const activeEnvironmentConnectionPhase = activeEnvironment?.connection.phase ?? "available";
-  const composerEnvironment = environmentById.get(environmentId) ?? null;
+  const composerEnvironment = routeEnvironment;
   const canReferenceLocalFiles = canReferenceLocalComposerFiles({
     hasDesktopPathResolver:
       typeof window !== "undefined" && typeof window.desktopBridge?.getPathForFile === "function",
@@ -2129,7 +2136,7 @@ function ChatViewContent(props: ChatViewContentProps) {
       if (seen.has(p.environmentId)) continue;
       seen.add(p.environmentId);
       const isPrimary = p.environmentId === primaryEnvironmentId;
-      const label = environmentById.get(p.environmentId)?.label ?? p.environmentId;
+      const label = environmentLabelsById.get(p.environmentId) ?? p.environmentId;
       envs.push({
         environmentId: p.environmentId,
         projectId: p.id,
@@ -2143,7 +2150,13 @@ function ChatViewContent(props: ChatViewContentProps) {
       return a.label.localeCompare(b.label);
     });
     return envs;
-  }, [activeProject, allProjects, projectGroupingSettings, primaryEnvironmentId, environmentById]);
+  }, [
+    activeProject,
+    allProjects,
+    projectGroupingSettings,
+    primaryEnvironmentId,
+    environmentLabelsById,
+  ]);
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
 
   const openPullRequestDialog = useCallback(
@@ -2301,10 +2314,10 @@ function ChatViewContent(props: ChatViewContentProps) {
     isVersionMismatchDismissed(versionMismatchDismissKey);
   const showVersionMismatchBanner =
     versionMismatch !== null && versionMismatchDismissKey !== null && !versionMismatchDismissed;
-  const hasMultipleRegisteredEnvironments = environments.length > 1;
+  const hasMultipleRegisteredEnvironments = environmentLabelsById.size > 1;
   const versionMismatchServerLabel =
     hasMultipleRegisteredEnvironments && activeThread
-      ? `${environmentById.get(activeThread.environmentId)?.label ?? serverConfig?.environment.label ?? activeThread.environmentId} server`
+      ? `${environmentLabelsById.get(activeThread.environmentId) ?? serverConfig?.environment.label ?? activeThread.environmentId} server`
       : "server";
   const versionMismatchEnvironmentId =
     versionMismatch && activeThread ? activeThread.environmentId : null;
@@ -2447,28 +2460,30 @@ function ChatViewContent(props: ChatViewContentProps) {
     }
     return statusByThreadId;
   }, [providerStatuses, sideChatChildShells, startupResumePendingByThreadKey]);
-  providerUsageRefreshRpcRef.current = async (instanceId) => {
-    const result = await refreshServerProviders({
-      environmentId,
-      input: { instanceId },
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        console.warn("Failed to refresh provider usage", {
-          operation: "refresh-provider-usage",
-          environmentId,
-          providerInstanceId: instanceId,
-          error: chatActionErrorMessage(squashAtomCommandFailure(result)),
-        });
+  useLayoutEffect(() => {
+    providerUsageRefreshRpcRef.current = async (instanceId) => {
+      const result = await refreshServerProviders({
+        environmentId,
+        input: { instanceId },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          console.warn("Failed to refresh provider usage", {
+            operation: "refresh-provider-usage",
+            environmentId,
+            providerInstanceId: instanceId,
+            error: chatActionErrorMessage(squashAtomCommandFailure(result)),
+          });
+        }
+        throw new Error("Provider usage refresh failed.");
       }
-      throw new Error("Provider usage refresh failed.");
-    }
-    for (const report of Object.values(
-      deriveProviderUsageReports(result.value.providers, [], environmentId),
-    )) {
-      recordProviderUsage(report);
-    }
-  };
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+    };
+  }, [environmentId, recordProviderUsage, refreshServerProviders]);
   const refreshProviderUsage = useCallback(async (provider: ServerProvider) => {
     const request = providerUsageRefreshCoordinatorRef.current.request(provider);
     if (request === null) {
@@ -3654,9 +3669,11 @@ function ChatViewContent(props: ChatViewContentProps) {
   );
   const hasQueuedGrokMessages = queuedGrokMessageIds.length > 0;
   const queuedGrokMessageIdsRef = useRef(queuedGrokMessageIds);
-  queuedGrokMessageIdsRef.current = queuedGrokMessageIds;
   const deliveredMessageIdsRef = useRef(deliveredMessageIds);
-  deliveredMessageIdsRef.current = deliveredMessageIds;
+  useLayoutEffect(() => {
+    queuedGrokMessageIdsRef.current = queuedGrokMessageIds;
+    deliveredMessageIdsRef.current = deliveredMessageIds;
+  }, [deliveredMessageIds, queuedGrokMessageIds]);
   const awaitingQueuedDeliveryIdsRef = useRef<string[]>([]);
   const [queuedGrokDrainActive, setQueuedGrokDrainActive] = useState(false);
   const isPromotingQueuedMessages =
@@ -3702,7 +3719,9 @@ function ChatViewContent(props: ChatViewContentProps) {
   // The timeline's row context is memoized; a fresh callback every render
   // would re-render every row.
   const sendHeldMessageNowRef = useRef(sendHeldMessageNow);
-  sendHeldMessageNowRef.current = sendHeldMessageNow;
+  useLayoutEffect(() => {
+    sendHeldMessageNowRef.current = sendHeldMessageNow;
+  }, [sendHeldMessageNow]);
   const sendUnsentMessageAgain = useCallback(
     (messageId: MessageId) =>
       void sendHeldMessageNowRef.current(
@@ -3837,7 +3856,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     activeProviderStatus,
     newClaudeAccountLoginRef,
   });
-  requestProviderAccountSwitchRef.current = requestProviderAccountSwitch;
+  useLayoutEffect(() => {
+    requestProviderAccountSwitchRef.current = requestProviderAccountSwitch;
+  }, [requestProviderAccountSwitch]);
   const providerStatusBannerKey = getProviderStatusBannerKey(activeProviderStatus);
   const providerStatusScopeKey = activeProviderStatus
     ? `${environmentId}:${activeProviderStatus.instanceId}`
@@ -4016,7 +4037,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     },
     [activeServerThread, draftId, routeThreadKey, routeThreadRef],
   );
-  setThreadErrorRef.current = setThreadError;
+  useLayoutEffect(() => {
+    setThreadErrorRef.current = setThreadError;
+  }, [setThreadError]);
   useEffect(() => {
     if (activeThreadKey === null || serverMessages === undefined) return;
     const stillPendingIds = new Set<string>();
@@ -7020,77 +7043,80 @@ function ChatViewContent(props: ChatViewContentProps) {
     (transcript: string, target?: ScopedThreadRef | DraftId) => boolean
   >(() => false);
   // `target` pins the send to the conversation the recording belongs to.
-  // This ref is reassigned on every render, so a transcript offered for a
-  // thread the user has since navigated away from would otherwise resolve
-  // `activeThread` at CLICK time and post into whatever chat is focused now.
-  sendAwayVoiceTranscriptRef.current = (transcript, target) => {
-    if (!activeThread || !isServerThread) return false;
-    const draftTarget = target ?? composerDraftTarget;
-    const draftStore = useComposerDraftStore.getState();
-    const draft = draftStore.getComposerDraft(draftTarget);
-    const prompt = draft?.prompt?.trim() || transcript.trim();
-    if (prompt.length === 0) return false;
-    // Screenshots the user dropped in the composer belong to this message. The
-    // away-send used to post the transcript with `attachments: []`, silently
-    // leaving them behind in the draft.
-    const draftImages = [...(draft?.images ?? [])];
-    const threadIdForSend =
-      typeof draftTarget === "string" ? activeThread.id : draftTarget.threadId;
-    const createdAt = new Date().toISOString();
-    const modelSelection = activeThread.modelSelection;
-    const interruption =
-      threadIdForSend === activeThread.id
-        ? backgroundInterruptionFor(modelSelection, prompt)
-        : null;
-    const messageId = MessageId.make(
-      interruption ? backgroundHeldMessageId(newMessageId(), interruption) : newMessageId(),
-    );
-    const runtimeModeForSend = activeThread.runtimeMode;
-    const interactionModeForSend = activeThread.interactionMode;
-    if (readyVoiceTranscriptionTask) {
-      dismissVoiceTranscriptionResult(readyVoiceTranscriptionTask.id);
-    }
-    void prepareComposerAttachmentsForSend(draftImages)
-      // A screenshot that will not encode must not cost the user their words.
-      .catch(() => [] as ReadonlyArray<never>)
-      .then((attachments) =>
-        startThreadTurn({
-          environmentId,
-          input: {
-            threadId: threadIdForSend,
-            message: {
-              messageId,
-              role: "user",
-              text: prompt,
-              inputOrigin: "transcription",
-              attachments,
+  // Synced on layout commit so a transcript offered for a thread the user has
+  // since navigated away from resolves cleanly via `target` without mutating
+  // refs during render.
+  useLayoutEffect(() => {
+    sendAwayVoiceTranscriptRef.current = (transcript, target) => {
+      if (!activeThread || !isServerThread) return false;
+      const draftTarget = target ?? composerDraftTarget;
+      const draftStore = useComposerDraftStore.getState();
+      const draft = draftStore.getComposerDraft(draftTarget);
+      const prompt = draft?.prompt?.trim() || transcript.trim();
+      if (prompt.length === 0) return false;
+      // Screenshots the user dropped in the composer belong to this message. The
+      // away-send used to post the transcript with `attachments: []`, silently
+      // leaving them behind in the draft.
+      const draftImages = [...(draft?.images ?? [])];
+      const threadIdForSend =
+        typeof draftTarget === "string" ? activeThread.id : draftTarget.threadId;
+      const createdAt = new Date().toISOString();
+      const modelSelection = activeThread.modelSelection;
+      const interruption =
+        threadIdForSend === activeThread.id
+          ? backgroundInterruptionFor(modelSelection, prompt)
+          : null;
+      const messageId = MessageId.make(
+        interruption ? backgroundHeldMessageId(newMessageId(), interruption) : newMessageId(),
+      );
+      const runtimeModeForSend = activeThread.runtimeMode;
+      const interactionModeForSend = activeThread.interactionMode;
+      if (readyVoiceTranscriptionTask) {
+        dismissVoiceTranscriptionResult(readyVoiceTranscriptionTask.id);
+      }
+      void prepareComposerAttachmentsForSend(draftImages)
+        // A screenshot that will not encode must not cost the user their words.
+        .catch(() => [] as ReadonlyArray<never>)
+        .then((attachments) =>
+          startThreadTurn({
+            environmentId,
+            input: {
+              threadId: threadIdForSend,
+              message: {
+                messageId,
+                role: "user",
+                text: prompt,
+                inputOrigin: "transcription",
+                attachments,
+              },
+              modelSelection,
+              runtimeMode: runtimeModeForSend,
+              interactionMode: interactionModeForSend,
+              createdAt,
             },
-            modelSelection,
-            runtimeMode: runtimeModeForSend,
-            interactionMode: interactionModeForSend,
-            createdAt,
-          },
-        }),
-      )
-      .then((result) => {
-        if (result._tag === "Success") {
-          const current = useComposerDraftStore.getState().getComposerDraft(draftTarget);
-          if (draft && composerDraftMatchesSend(current, draft))
-            clearComposerDraftContent(draftTarget);
-          return;
-        }
-        if (isAtomCommandInterrupted(result)) return;
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not send transcription",
-            description: error instanceof Error ? error.message : "Failed to send the transcript.",
           }),
-        );
-      });
-    return true;
-  };
+        )
+        .then((result) => {
+          if (result._tag === "Success") {
+            const current = useComposerDraftStore.getState().getComposerDraft(draftTarget);
+            if (draft && composerDraftMatchesSend(current, draft))
+              clearComposerDraftContent(draftTarget);
+            return;
+          }
+          if (isAtomCommandInterrupted(result)) return;
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: "Could not send transcription",
+              description:
+                error instanceof Error ? error.message : "Failed to send the transcript.",
+            }),
+          );
+        });
+      return true;
+    };
+  });
   // Walking back into the conversation retires its "Transcription ready" card.
   // The transcript is already restored into the composer in front of them, so
   // leaving a live Send button up is just a second way to post the same words.
@@ -7974,9 +8000,11 @@ function ChatViewContent(props: ChatViewContentProps) {
   // Both the Map and the revert handler are read from refs at call-time so
   // the callback reference is fully stable and never busts context identity.
   const revertTurnCountRef = useRef(revertTurnCountByUserMessageId);
-  revertTurnCountRef.current = revertTurnCountByUserMessageId;
   const onRevertToTurnCountRef = useRef(onRevertToTurnCount);
-  onRevertToTurnCountRef.current = onRevertToTurnCount;
+  useLayoutEffect(() => {
+    revertTurnCountRef.current = revertTurnCountByUserMessageId;
+    onRevertToTurnCountRef.current = onRevertToTurnCount;
+  }, [onRevertToTurnCount, revertTurnCountByUserMessageId]);
   const onRevertUserMessage = useCallback((messageId: MessageId) => {
     const targetTurnCount = revertTurnCountRef.current.get(messageId);
     if (typeof targetTurnCount !== "number") {
@@ -8078,7 +8106,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     }
   };
   const onEditUserMessageImplRef = useRef(onEditUserMessageImpl);
-  onEditUserMessageImplRef.current = onEditUserMessageImpl;
+  useLayoutEffect(() => {
+    onEditUserMessageImplRef.current = onEditUserMessageImpl;
+  });
   const onEditUserMessage = useCallback(
     (input: {
       readonly messageId: MessageId;
@@ -8118,7 +8148,9 @@ function ChatViewContent(props: ChatViewContentProps) {
     startThreadTurn,
   });
   const transcriptionOwnerKeyRef = useRef(transcriptionOwnerKey);
-  transcriptionOwnerKeyRef.current = transcriptionOwnerKey;
+  useLayoutEffect(() => {
+    transcriptionOwnerKeyRef.current = transcriptionOwnerKey;
+  }, [transcriptionOwnerKey]);
   const onReplyToMessage = useCallback((text: string) => {
     const quoted = truncateReplyQuote(text);
     if (quoted.length === 0) return;

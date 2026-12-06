@@ -1804,9 +1804,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerMenuSearchKey,
   ]);
 
-  composerMenuOpenRef.current = composerMenuOpen;
-  composerMenuItemsRef.current = composerMenuItems;
-  activeComposerMenuItemRef.current = activeComposerMenuItem;
+  useLayoutEffect(() => {
+    composerMenuOpenRef.current = composerMenuOpen;
+    composerMenuItemsRef.current = composerMenuItems;
+    activeComposerMenuItemRef.current = activeComposerMenuItem;
+  }, [activeComposerMenuItem, composerMenuItems, composerMenuOpen]);
 
   const nonPersistedComposerImageIdSet = useMemo(
     () => new Set(nonPersistedComposerImageIds),
@@ -2847,24 +2849,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    * mid-gesture would drop the touch that is in progress.
    */
   const swipeDownDismissRef = useRef<() => void>(() => undefined);
-  swipeDownDismissRef.current = () => {
-    // Not while the microphone is live: blurring during capture unmounts the
-    // recorder controls, which is the one thing the collapse rules already go
-    // out of their way to avoid.
-    const activeElement = document.activeElement;
-    if (
-      pushToTalkStatus !== null ||
-      (activeElement instanceof Element &&
-        (composerSurfaceRef.current?.contains(activeElement) ||
-          isInsideComposerFloatingLayer(activeElement)))
-    ) {
-      return;
-    }
-    // The expand animation can defer the blur state update by two frames.
-    // A gesture confirmed unfocused by the boundary and live DOM owns collapse.
-    setIsComposerFocused(false);
-    setSwipeDismissedMobileComposer(true);
-  };
+  useLayoutEffect(() => {
+    swipeDownDismissRef.current = () => {
+      // Not while the microphone is live: blurring during capture unmounts the
+      // recorder controls, which is the one thing the collapse rules already go
+      // out of their way to avoid.
+      const activeElement = document.activeElement;
+      if (
+        pushToTalkStatus !== null ||
+        (activeElement instanceof Element &&
+          (composerSurfaceRef.current?.contains(activeElement) ||
+            isInsideComposerFloatingLayer(activeElement)))
+      ) {
+        return;
+      }
+      // The expand animation can defer the blur state update by two frames.
+      // A gesture confirmed unfocused by the boundary and live DOM owns collapse.
+      setIsComposerFocused(false);
+      setSwipeDismissedMobileComposer(true);
+    };
+  }, [pushToTalkStatus]);
 
   useEffect(() => {
     if (!isMobileViewport) return;
@@ -2899,7 +2903,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
     });
   }, []);
-  expandMobileComposerRef.current = expandMobileComposer;
+  useLayoutEffect(() => {
+    expandMobileComposerRef.current = expandMobileComposer;
+  }, [expandMobileComposer]);
   // ------------------------------------------------------------------
   const onComposerCommandKey = (
     key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",

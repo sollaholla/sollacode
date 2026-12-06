@@ -80,6 +80,22 @@ export function useEnvironment(
     : projectEnvironmentPresentation(environmentId, presentation);
 }
 
+/**
+ * Narrow label map derived solely from the static environment catalog so
+ * views displaying sibling environment names or multi-environment indicators do
+ * not re-render on unrelated environments' live connection or server-config ticks.
+ */
+export function useEnvironmentLabelsById(): ReadonlyMap<EnvironmentId, string> {
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  return useMemo(() => {
+    const labels = new Map<EnvironmentId, string>();
+    for (const [environmentId, entry] of catalog.entries) {
+      labels.set(environmentId, entry.target.label);
+    }
+    return labels;
+  }, [catalog.entries]);
+}
+
 export function usePrimaryEnvironment(): EnvironmentPresentation | null {
   return useEnvironment(usePrimaryEnvironmentId());
 }

@@ -704,13 +704,15 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   );
   const rows = useStableRows(rawRows);
   const canSettleInitialLoadRef = useRef(canSettleInitialLoad);
-  canSettleInitialLoadRef.current = canSettleInitialLoad;
   const isWorkingRef = useRef(isWorking);
-  isWorkingRef.current = isWorking;
   const onInitialSettleRef = useRef(onInitialSettle);
-  onInitialSettleRef.current = onInitialSettle;
   const rowsLengthRef = useRef(rows.length);
-  rowsLengthRef.current = rows.length;
+  useLayoutEffect(() => {
+    canSettleInitialLoadRef.current = canSettleInitialLoad;
+    isWorkingRef.current = isWorking;
+    onInitialSettleRef.current = onInitialSettle;
+    rowsLengthRef.current = rows.length;
+  }, [canSettleInitialLoad, isWorking, onInitialSettle, rows.length]);
   const initialSettledRef = useRef(false);
   // A chat reopened at a saved reading position the person hasn't touched in
   // this visit gets one verdict once its load settles. If the restore landed on
@@ -837,7 +839,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       );
     }
   }, [finishInitialSettle]);
-  recordInitialSettleActivityRef.current = recordInitialSettleActivity;
+  useLayoutEffect(() => {
+    recordInitialSettleActivityRef.current = recordInitialSettleActivity;
+  }, [recordInitialSettleActivity]);
   const minimapItems = useMemo(() => deriveTimelineMinimapItems(rows), [rows]);
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
@@ -868,7 +872,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   // updates the virtualizer's ownership before the next measurement.
   const manualFollowSuppressedRef = useRef(false);
   const followEndRef = useRef(followEnd);
-  followEndRef.current = followEnd;
+  useLayoutEffect(() => {
+    followEndRef.current = followEnd;
+  }, [followEnd]);
   const previousScrollOffsetRef = useRef<number | null>(null);
   // The direction of the person's own scrolling in the current gesture, taken
   // from the wheel, touch or key that caused it. Offset changes only count for
@@ -1682,7 +1688,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     ],
   );
   const reconcilePositionRef = useRef(reconcilePosition);
-  reconcilePositionRef.current = reconcilePosition;
   const schedulePositionReconcile = useCallback((restoreSavedOffset: boolean) => {
     const frames = positionReconcileFramesRef.current;
     frames.restoreSavedOffset = restoreSavedOffset || frames.restoreSavedOffset === true;
@@ -1697,13 +1702,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     });
   }, []);
   const schedulePositionReconcileRef = useRef(schedulePositionReconcile);
-  schedulePositionReconcileRef.current = schedulePositionReconcile;
-  flushDeferredPositionReconcileRef.current = () => {
-    const restoreSavedOffset = pendingPositionReconcileRef.current;
-    if (restoreSavedOffset === null) return;
-    pendingPositionReconcileRef.current = null;
-    schedulePositionReconcile(restoreSavedOffset);
-  };
+  useLayoutEffect(() => {
+    reconcilePositionRef.current = reconcilePosition;
+    schedulePositionReconcileRef.current = schedulePositionReconcile;
+    flushDeferredPositionReconcileRef.current = () => {
+      const restoreSavedOffset = pendingPositionReconcileRef.current;
+      if (restoreSavedOffset === null) return;
+      pendingPositionReconcileRef.current = null;
+      schedulePositionReconcile(restoreSavedOffset);
+    };
+  }, [reconcilePosition, schedulePositionReconcile]);
   const handleTimelineLoad = useCallback(() => {
     listLoadedRef.current = true;
     measurementRetryCountRef.current = 0;
@@ -2170,9 +2178,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [claimManualNavigation, endGestureWhenMomentumSettles, timelineViewportElement]);
   const userScrollingRef = useRef(userScrolling);
-  userScrollingRef.current = userScrolling;
   const olderHistoryLoadingRef = useRef(olderHistoryLoading);
-  olderHistoryLoadingRef.current = olderHistoryLoading;
+  useLayoutEffect(() => {
+    userScrollingRef.current = userScrolling;
+    olderHistoryLoadingRef.current = olderHistoryLoading;
+  }, [olderHistoryLoading, userScrolling]);
   useEffect(() => {
     const scroller = mountedListRef.current?.getScrollableNode();
     if (!scroller || !isTimelineScrollDiagnosticsEnabled()) return;
@@ -2359,7 +2369,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     };
   }, []);
   const rowsRef = useRef(rows);
-  rowsRef.current = rows;
+  useLayoutEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
   const onScrollToMessage = useCallback(
     (targetMessageId: MessageId) => {
       const rowIndex = rowsRef.current.findIndex(
@@ -4714,7 +4726,9 @@ function UserMessageImage(props: {
   // re-renders it often. Read it through a ref so the retry timers below are
   // not restarted (and starved) by every unrelated update.
   const onRefreshLinkRef = useRef(props.onRefreshLink);
-  onRefreshLinkRef.current = props.onRefreshLink;
+  useLayoutEffect(() => {
+    onRefreshLinkRef.current = props.onRefreshLink;
+  }, [props.onRefreshLink]);
   const [attempt, setAttempt] = useState(0);
   const [showFullImage, setShowFullImage] = useState(false);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
