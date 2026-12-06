@@ -112,7 +112,7 @@ import { ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import { isHistoryUnusableFailure } from "../../provider/historyUnusableFailure.ts";
 import { ProjectCheckStore } from "../../provider/projectCheckHook.ts";
 import * as SessionAgentContext from "../../provider/sessionAgentContext.ts";
-import { setSollaSkillsEnabled } from "../../provider/sollaSkills.ts";
+import { SollaSkillsStore } from "../../provider/sollaSkills.ts";
 import { historyResetReminderBlock } from "../../provider/contextRecovery.ts";
 import {
   shouldRetryTransientUpstream,
@@ -319,6 +319,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     const serverConfig = yield* ServerConfig;
     const agentContacts = yield* Effect.serviceOption(AgentContacts);
     const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
+    const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
     const serverCommandId = (tag: string) =>
       crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
     const serverEventId = () => crypto.randomUUIDv4.pipe(Effect.map(EventId.make));
@@ -7780,7 +7781,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           providerSessionModelSelections.delete(event.payload.threadId);
           deferredSteerRetries.delete(event.payload.threadId);
           SessionAgentContext.clearSessionAgentContext(event.payload.threadId);
-          setSollaSkillsEnabled(event.payload.threadId, false);
+          sollaSkillsStore?.setEnabled(event.payload.threadId, false);
           projectCheckStore?.set(event.payload.threadId, null);
           return;
         }

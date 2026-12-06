@@ -88,4 +88,17 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
     }
   });
+
+  it("requires operate scope for host filesystem browsing and LSP subprocess RPCs while keeping status read-only", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.codeLspStatus)).toBe(AuthOrchestrationReadScope);
+    for (const method of [
+      WS_METHODS.filesystemBrowse,
+      WS_METHODS.codeLspSyncDocument,
+      WS_METHODS.codeLspComplete,
+      WS_METHODS.codeLspHover,
+      WS_METHODS.codeLspDefinition,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
 });

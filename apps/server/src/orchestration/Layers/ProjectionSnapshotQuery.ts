@@ -2727,92 +2727,197 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const buildFtsOrQueryForTerms = (terms: ReadonlyArray<string>): string | null => {
+    if (terms.length === 0 || terms.some((term) => term.length < 3)) {
+      return null;
+    }
+    return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" OR ");
+  };
+
   const listThreadAssistantMessageRowsMentioning = SqlSchema.findAll({
-    Request: Schema.Struct({ threadId: ThreadId, terms: Schema.Array(Schema.String) }),
+    Request: Schema.Struct({
+      threadId: ThreadId,
+      terms: Schema.Array(Schema.String),
+      ftsQuery: Schema.NullOr(Schema.String),
+    }),
     Result: ProjectionThreadMessageDbRowSchema,
-    execute: ({ threadId, terms }) =>
-      sql`
-        SELECT
-          message_id AS "messageId",
-          thread_id AS "threadId",
-          turn_id AS "turnId",
-          role,
-          text,
-          input_origin AS "inputOrigin",
-          sender_thread_id AS "senderThreadId",
-          sender_thread_title AS "senderThreadTitle",
-          delegation_id AS "delegationId",
-          voice_transcript AS "voiceTranscript",
-          reply_to_message_id AS "replyToMessageId",
-          reply_to_excerpt AS "replyToExcerpt",
-          attachments_json AS "attachments",
-          is_streaming AS "isStreaming",
-          created_at AS "createdAt",
-          updated_at AS "updatedAt"
-        FROM projection_thread_messages
-        WHERE thread_id = ${threadId}
-          AND role = 'assistant'
-          AND (${sql.or(terms.map((term) => sql`instr(lower(text), ${term}) > 0`))})
-        ORDER BY created_at DESC
-        LIMIT 200
-      `,
+    execute: ({ threadId, terms, ftsQuery }) =>
+      ftsQuery !== null
+        ? sql`
+            SELECT
+              message_id AS "messageId",
+              thread_id AS "threadId",
+              turn_id AS "turnId",
+              role,
+              text,
+              input_origin AS "inputOrigin",
+              sender_thread_id AS "senderThreadId",
+              sender_thread_title AS "senderThreadTitle",
+              delegation_id AS "delegationId",
+              voice_transcript AS "voiceTranscript",
+              reply_to_message_id AS "replyToMessageId",
+              reply_to_excerpt AS "replyToExcerpt",
+              attachments_json AS "attachments",
+              is_streaming AS "isStreaming",
+              created_at AS "createdAt",
+              updated_at AS "updatedAt"
+            FROM projection_thread_messages
+            WHERE rowid IN (
+              SELECT rowid
+              FROM projection_thread_messages_fts
+              WHERE projection_thread_messages_fts MATCH ${ftsQuery}
+            )
+              AND thread_id = ${threadId}
+              AND role = 'assistant'
+              AND (${sql.or(terms.map((term) => sql`instr(lower(text), ${term}) > 0`))})
+            ORDER BY created_at DESC
+            LIMIT 200
+          `
+        : sql`
+            SELECT
+              message_id AS "messageId",
+              thread_id AS "threadId",
+              turn_id AS "turnId",
+              role,
+              text,
+              input_origin AS "inputOrigin",
+              sender_thread_id AS "senderThreadId",
+              sender_thread_title AS "senderThreadTitle",
+              delegation_id AS "delegationId",
+              voice_transcript AS "voiceTranscript",
+              reply_to_message_id AS "replyToMessageId",
+              reply_to_excerpt AS "replyToExcerpt",
+              attachments_json AS "attachments",
+              is_streaming AS "isStreaming",
+              created_at AS "createdAt",
+              updated_at AS "updatedAt"
+            FROM projection_thread_messages
+            WHERE thread_id = ${threadId}
+              AND role = 'assistant'
+              AND (${sql.or(terms.map((term) => sql`instr(lower(text), ${term}) > 0`))})
+            ORDER BY created_at DESC
+            LIMIT 200
+          `,
   });
 
   const listAnyAssistantMessageRowsMentioning = SqlSchema.findAll({
-    Request: Schema.Struct({ terms: Schema.Array(Schema.String) }),
+    Request: Schema.Struct({
+      terms: Schema.Array(Schema.String),
+      ftsQuery: Schema.NullOr(Schema.String),
+    }),
     Result: ProjectionThreadMessageDbRowSchema,
-    execute: ({ terms }) =>
-      sql`
-        SELECT
-          m.message_id AS "messageId",
-          m.thread_id AS "threadId",
-          m.turn_id AS "turnId",
-          m.role,
-          m.text,
-          m.input_origin AS "inputOrigin",
-          m.sender_thread_id AS "senderThreadId",
-          m.sender_thread_title AS "senderThreadTitle",
-          m.delegation_id AS "delegationId",
-          m.voice_transcript AS "voiceTranscript",
-          m.reply_to_message_id AS "replyToMessageId",
-          m.reply_to_excerpt AS "replyToExcerpt",
-          m.attachments_json AS "attachments",
-          m.is_streaming AS "isStreaming",
-          m.created_at AS "createdAt",
-          m.updated_at AS "updatedAt"
-        FROM projection_thread_messages AS m
-        INNER JOIN projection_threads AS t ON t.thread_id = m.thread_id
-        WHERE t.deleted_at IS NULL
-          AND m.role = 'assistant'
-          AND (${sql.or(terms.map((term) => sql`instr(lower(m.text), ${term}) > 0`))})
-        ORDER BY m.created_at DESC
-        LIMIT 200
-      `,
+    execute: ({ terms, ftsQuery }) =>
+      ftsQuery !== null
+        ? sql`
+            SELECT
+              m.message_id AS "messageId",
+              m.thread_id AS "threadId",
+              m.turn_id AS "turnId",
+              m.role,
+              m.text,
+              m.input_origin AS "inputOrigin",
+              m.sender_thread_id AS "senderThreadId",
+              m.sender_thread_title AS "senderThreadTitle",
+              m.delegation_id AS "delegationId",
+              m.voice_transcript AS "voiceTranscript",
+              m.reply_to_message_id AS "replyToMessageId",
+              m.reply_to_excerpt AS "replyToExcerpt",
+              m.attachments_json AS "attachments",
+              m.is_streaming AS "isStreaming",
+              m.created_at AS "createdAt",
+              m.updated_at AS "updatedAt"
+            FROM projection_thread_messages AS m
+            INNER JOIN projection_threads AS t ON t.thread_id = m.thread_id
+            WHERE m.rowid IN (
+              SELECT rowid
+              FROM projection_thread_messages_fts
+              WHERE projection_thread_messages_fts MATCH ${ftsQuery}
+            )
+              AND t.deleted_at IS NULL
+              AND m.role = 'assistant'
+              AND (${sql.or(terms.map((term) => sql`instr(lower(m.text), ${term}) > 0`))})
+            ORDER BY m.created_at DESC
+            LIMIT 200
+          `
+        : sql`
+            SELECT
+              m.message_id AS "messageId",
+              m.thread_id AS "threadId",
+              m.turn_id AS "turnId",
+              m.role,
+              m.text,
+              m.input_origin AS "inputOrigin",
+              m.sender_thread_id AS "senderThreadId",
+              m.sender_thread_title AS "senderThreadTitle",
+              m.delegation_id AS "delegationId",
+              m.voice_transcript AS "voiceTranscript",
+              m.reply_to_message_id AS "replyToMessageId",
+              m.reply_to_excerpt AS "replyToExcerpt",
+              m.attachments_json AS "attachments",
+              m.is_streaming AS "isStreaming",
+              m.created_at AS "createdAt",
+              m.updated_at AS "updatedAt"
+            FROM projection_thread_messages AS m
+            INNER JOIN projection_threads AS t ON t.thread_id = m.thread_id
+            WHERE t.deleted_at IS NULL
+              AND m.role = 'assistant'
+              AND (${sql.or(terms.map((term) => sql`instr(lower(m.text), ${term}) > 0`))})
+            ORDER BY m.created_at DESC
+            LIMIT 200
+          `,
   });
 
   const listAnyFileToolActivityRowsMentioning = SqlSchema.findAll({
-    Request: Schema.Struct({ terms: Schema.Array(Schema.String) }),
+    Request: Schema.Struct({
+      terms: Schema.Array(Schema.String),
+      ftsQuery: Schema.NullOr(Schema.String),
+    }),
     Result: ProjectionThreadActivityDbRowSchema,
-    execute: ({ terms }) =>
-      sql`
-        SELECT
-          a.activity_id AS "activityId",
-          a.thread_id AS "threadId",
-          a.turn_id AS "turnId",
-          a.tone,
-          a.kind,
-          a.summary,
-          a.payload_json AS "payload",
-          a.sequence,
-          a.created_at AS "createdAt"
-        FROM projection_thread_activities AS a
-        INNER JOIN projection_threads AS t ON t.thread_id = a.thread_id
-        WHERE t.deleted_at IS NULL
-          AND a.kind LIKE 'tool.%'
-          AND (${sql.or(terms.map((term) => sql`instr(lower(a.payload_json), ${term}) > 0`))})
-        ORDER BY a.created_at DESC
-        LIMIT 200
-      `,
+    execute: ({ terms, ftsQuery }) =>
+      ftsQuery !== null
+        ? sql`
+            SELECT
+              a.activity_id AS "activityId",
+              a.thread_id AS "threadId",
+              a.turn_id AS "turnId",
+              a.tone,
+              a.kind,
+              a.summary,
+              a.payload_json AS "payload",
+              a.sequence,
+              a.created_at AS "createdAt"
+            FROM projection_thread_activities AS a
+            INNER JOIN projection_threads AS t ON t.thread_id = a.thread_id
+            WHERE a.rowid IN (
+              SELECT rowid
+              FROM projection_thread_file_tool_fts
+              WHERE projection_thread_file_tool_fts MATCH ${ftsQuery}
+            )
+              AND t.deleted_at IS NULL
+              AND a.kind IN ('tool.started', 'tool.updated', 'tool.completed')
+              AND (${sql.or(terms.map((term) => sql`instr(lower(a.payload_json), ${term}) > 0`))})
+            ORDER BY a.created_at DESC
+            LIMIT 200
+          `
+        : sql`
+            SELECT
+              a.activity_id AS "activityId",
+              a.thread_id AS "threadId",
+              a.turn_id AS "turnId",
+              a.tone,
+              a.kind,
+              a.summary,
+              a.payload_json AS "payload",
+              a.sequence,
+              a.created_at AS "createdAt"
+            FROM projection_thread_activities AS a
+            INNER JOIN projection_threads AS t ON t.thread_id = a.thread_id
+            WHERE t.deleted_at IS NULL
+              AND a.kind IN ('tool.started', 'tool.updated', 'tool.completed')
+              AND (${sql.or(terms.map((term) => sql`instr(lower(a.payload_json), ${term}) > 0`))})
+            ORDER BY a.created_at DESC
+            LIMIT 200
+          `,
   });
 
   const getLatestTaskTitleRow = SqlSchema.findOneOption({
@@ -4727,7 +4832,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   > = (threadId, terms) =>
     terms.length === 0
       ? Effect.succeed([])
-      : listThreadAssistantMessageRowsMentioning({ threadId, terms }).pipe(
+      : listThreadAssistantMessageRowsMentioning({
+          threadId,
+          terms,
+          ftsQuery: buildFtsOrQueryForTerms(terms),
+        }).pipe(
           Effect.map((rows) => rows.map(mapMessageRow)),
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
@@ -4742,7 +4851,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   > = (terms) =>
     terms.length === 0
       ? Effect.succeed([])
-      : listAnyAssistantMessageRowsMentioning({ terms }).pipe(
+      : listAnyAssistantMessageRowsMentioning({
+          terms,
+          ftsQuery: buildFtsOrQueryForTerms(terms),
+        }).pipe(
           Effect.map((rows) => rows.map(mapMessageRow)),
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
@@ -4757,7 +4869,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   > = (terms) =>
     terms.length === 0
       ? Effect.succeed([])
-      : listAnyFileToolActivityRowsMentioning({ terms }).pipe(
+      : listAnyFileToolActivityRowsMentioning({
+          terms,
+          ftsQuery: buildFtsOrQueryForTerms(terms),
+        }).pipe(
           Effect.map((rows) => rows.map(mapActivityRow)),
           Effect.mapError(
             toPersistenceSqlOrDecodeError(

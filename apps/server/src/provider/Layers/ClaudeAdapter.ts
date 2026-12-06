@@ -127,7 +127,7 @@ import {
 import {
   ensureSollaSkillsPlugin,
   resolveBundledSkillsDir,
-  sollaSkillsEnabled,
+  SollaSkillsStore,
 } from "../sollaSkills.ts";
 import packageJson from "../../../package.json" with { type: "json" };
 import { LOCAL_SERVER_POLICY, SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
@@ -1408,27 +1408,7 @@ const IGNORED_WIRE_ONLY_SYSTEM_SUBTYPES: ReadonlySet<string> = new Set([
   "dev_intent",
 ]);
 
-/**
- * Message kinds this process has already logged as unrecognised. A new CLI
- * release's message is news for us once, not a row for the user every turn.
- */
-const loggedUnknownSdkMessageKinds = new Set<string>();
-
-/**
- * Note a Claude message the adapter does not model yet. It goes to the server
- * log, not the work log: a new kind of CLI message is almost always a status
- * notice, and showing each one as a warning filled threads with rows that
- * meant nothing to the user. Failures reach the user through the result and
- * error paths, which do not come through here.
- */
-const logUnknownSdkMessage = (kind: string, message: unknown) =>
-  Effect.suspend(() => {
-    if (loggedUnknownSdkMessageKinds.has(kind)) return Effect.void;
-    loggedUnknownSdkMessageKinds.add(kind);
-    return Effect.logInfo("Claude sent a message kind the adapter does not model yet.").pipe(
-      Effect.annotateLogs({ kind, preview: describeUnknownSdkMessage(kind, message) }),
-    );
-  });
+const MAX_LOGGED_UNKNOWN_SDK_MESSAGE_KINDS = 256;
 
 const SDK_MESSAGE_NOISE_KEYS = new Set([
   "type",
@@ -1511,6 +1491,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig;
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
+  const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
+  const loggedUnknownSdkMessageKinds = new Set<string>();
+  const logUnknownSdkMessage = (kind: string, message: unknown) =>
+    Effect.suspend(() => {
+      if (loggedUnknownSdkMessageKinds.has(kind)) return Effect.void;
+      if (loggedUnknownSdkMessageKinds.size >= MAX_LOGGED_UNKNOWN_SDK_MESSAGE_KINDS) {
+        const oldest = loggedUnknownSdkMessageKinds.values().next().value;
+        if (oldest !== undefined) loggedUnknownSdkMessageKinds.delete(oldest);
+      }
+      loggedUnknownSdkMessageKinds.add(kind);
+      return Effect.logInfo("Claude sent a message kind the adapter does not model yet.").pipe(
+        Effect.annotateLogs({ kind, preview: describeUnknownSdkMessage(kind, message) }),
+      );
+    });
   const crypto = yield* Crypto.Crypto;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
@@ -4881,19 +4875,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const sessionAgentContext = SessionAgentContext.readSessionAgentContext(input.threadId);
       const projectCheck = projectCheckStore?.read(input.threadId);
       // Skills are progressive: only names and descriptions load until used.
-      const sollaSkillsPlugin = sollaSkillsEnabled(input.threadId)
-        ? yield* Effect.tryPromise(() =>
-            resolveBundledSkillsDir().then((bundledDir) =>
-              ensureSollaSkillsPlugin(serverConfig.stateDir, packageJson.version, bundledDir),
-            ),
-          ).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("claude.solla-skills.write-failed", { threadId, cause }).pipe(
-                Effect.as(undefined),
+      const sollaSkillsPlugin =
+        (sollaSkillsStore?.isEnabled(input.threadId) ?? false)
+          ? yield* Effect.tryPromise(() =>
+              resolveBundledSkillsDir().then((bundledDir) =>
+                ensureSollaSkillsPlugin(serverConfig.stateDir, packageJson.version, bundledDir),
               ),
-            ),
-          )
-        : undefined;
+            ).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("claude.solla-skills.write-failed", { threadId, cause }).pipe(
+                  Effect.as(undefined),
+                ),
+              ),
+            )
+          : undefined;
       const systemPromptAppend = [
         CLAUDE_INTERRUPTED_REPLY_NOTE,
         CLAUDE_MONITOR_LIFECYCLE_NOTE,

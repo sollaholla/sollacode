@@ -66,6 +66,7 @@ import * as ProviderSessionRuntime from "./persistence/ProviderSessionRuntime.ts
 import { ProviderAdapterRegistryLive } from "./provider/Layers/ProviderAdapterRegistry.ts";
 import * as ProviderEventLoggers from "./provider/Layers/ProviderEventLoggers.ts";
 import { ProjectCheckStoreLive } from "./provider/projectCheckHook.ts";
+import { SollaSkillsStoreLive } from "./provider/sollaSkills.ts";
 import { ProviderServiceLive } from "./provider/Layers/ProviderService.ts";
 import { ProviderSessionReaperLive } from "./provider/Layers/ProviderSessionReaper.ts";
 import { RuntimeLeaseRegistryLive } from "./provider/Layers/RuntimeLeaseRegistry.ts";
@@ -511,7 +512,9 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   // `ProviderService` (canonical stream, written after event normalization).
   // Provided once at the runtime level so every consumer sees the same
   // logger instances.
-  Layer.provideMerge(Layer.merge(ProviderEventLoggers.layer, ProjectCheckStoreLive)),
+  Layer.provideMerge(
+    Layer.mergeAll(ProviderEventLoggers.layer, ProjectCheckStoreLive, SollaSkillsStoreLive),
+  ),
   // `OpenCodeDriver.create()` yields `OpenCodeRuntime`; previously the old
   // `ProviderRegistryLive` pulled `OpenCodeRuntimeLive` in for itself, but
   // the rewritten registry reads snapshots off the instance registry and
