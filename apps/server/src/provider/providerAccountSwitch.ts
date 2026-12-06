@@ -5,6 +5,7 @@ import {
   type ProviderAccountSwitchState,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -173,9 +174,13 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly capability: ProviderCommandAccountAuthCapability;
     readonly args: ReadonlyArray<string>;
   }) {
+    const env: NodeJS.ProcessEnv = {
+      ...scrubServerProcessEnv(process.env),
+      ...input.capability.environment,
+    };
     const resolved = yield* resolveSpawnCommand(input.capability.binaryPath, input.args, {
-      env: input.capability.environment,
-      extendEnv: true,
+      env,
+      extendEnv: false,
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -188,8 +193,8 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     return yield* spawner
       .spawn(
         ChildProcess.make(resolved.command, resolved.args, {
-          env: input.capability.environment,
-          extendEnv: true,
+          env,
+          extendEnv: false,
           shell: resolved.shell,
         }),
       )

@@ -681,4 +681,24 @@ describe("claudeUpstreamRetryDelayMs", () => {
       CLAUDE_UPSTREAM_RETRY_DELAY_CAP_MS,
     ]);
   });
+
+  it("restores PXPIPE_GPT_PROFILES when the last active proxy closes", async () => {
+    const previous = process.env["PXPIPE_GPT_PROFILES"];
+    delete process.env["PXPIPE_GPT_PROFILES"];
+    try {
+      const proxy = await startClaudeTokenOptimizerProxy({
+        threadId: ThreadId.make("thread-env-restore"),
+        attachmentsDir: NodeOS.tmpdir(),
+        upstream: "http://127.0.0.1:9",
+        state: { enabled: false, activeTurnId: TurnId.make("turn-env-restore") },
+        onApplied: () => undefined,
+      });
+      expect(process.env["PXPIPE_GPT_PROFILES"]).toContain("claude-fable-5");
+      await proxy.close();
+      expect(process.env["PXPIPE_GPT_PROFILES"]).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env["PXPIPE_GPT_PROFILES"];
+      else process.env["PXPIPE_GPT_PROFILES"] = previous;
+    }
+  });
 });

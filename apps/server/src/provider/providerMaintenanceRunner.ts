@@ -10,6 +10,7 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import * as Cause from "effect/Cause";
@@ -107,9 +108,19 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
         // which a bare ChildProcess.spawn cannot launch (spawn npm ENOENT);
         // resolveSpawnCommand finds the real `.cmd` and routes it through the
         // shell. On Linux/macOS (incl. the WSL backend) this is a no-op.
-        const resolved = yield* resolveSpawnCommand(input.command, input.args);
+        const env = scrubServerProcessEnv(process.env);
+        const resolved = yield* resolveSpawnCommand(input.command, input.args, {
+          env,
+          extendEnv: false,
+        });
         const child = yield* input.spawner
-          .spawn(ChildProcess.make(resolved.command, resolved.args, { shell: resolved.shell }))
+          .spawn(
+            ChildProcess.make(resolved.command, resolved.args, {
+              env,
+              extendEnv: false,
+              shell: resolved.shell,
+            }),
+          )
           .pipe(
             Effect.mapError(
               (cause) =>

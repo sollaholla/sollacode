@@ -9,7 +9,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
@@ -291,12 +292,15 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
-  const extendEnv = input.extendEnv ?? input.env !== undefined;
-  const spawnCommand = yield* resolveSpawnCommand(
-    input.command,
-    input.args,
-    input.env === undefined ? {} : { env: input.env, extendEnv },
-  );
+  const hostEnv = yield* HostProcessEnvironment;
+  const resolvedEnv: NodeJS.ProcessEnv =
+    input.extendEnv === false
+      ? (input.env ?? scrubServerProcessEnv(hostEnv))
+      : { ...scrubServerProcessEnv(hostEnv), ...input.env };
+  const spawnCommand = yield* resolveSpawnCommand(input.command, input.args, {
+    env: resolvedEnv,
+    extendEnv: false,
+  });
 
   const toSpawnError = (cause: unknown) =>
     new ProcessSpawnError({
@@ -314,12 +318,8 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     .spawn(
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         ...((input.spawnCwd ?? input.cwd) ? { cwd: input.spawnCwd ?? input.cwd } : {}),
-        ...(input.env !== undefined
-          ? {
-              env: input.env,
-              extendEnv,
-            }
-          : {}),
+        env: resolvedEnv,
+        extendEnv: false,
         shell: spawnCommand.shell,
       }),
     )

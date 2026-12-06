@@ -21,6 +21,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/schema";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import {
@@ -480,21 +481,24 @@ export const make = (
         ),
       );
 
-    // `extendEnv` keeps everything the process inherited, so the tag adds to
-    // the environment instead of replacing it.
-    const spawnEnv = options.sollaThreadId
-      ? { ...options.spawn.env, [SOLLA_THREAD_ENV]: options.sollaThreadId }
-      : options.spawn.env;
-    const spawnCommand = yield* resolveSpawnCommand(
-      options.spawn.command,
-      options.spawn.args,
-      spawnEnv ? { env: spawnEnv, extendEnv: true } : {},
-    );
+    // Start from a scrubbed server environment so internal host tokens and
+    // loader flags never leak into coding-agent subprocesses, then overlay the
+    // caller's session env and thread attribution tag.
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...scrubServerProcessEnv(process.env),
+      ...options.spawn.env,
+      ...(options.sollaThreadId ? { [SOLLA_THREAD_ENV]: options.sollaThreadId } : {}),
+    };
+    const spawnCommand = yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
+      env: spawnEnv,
+      extendEnv: false,
+    });
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           ...(options.spawn.cwd ? { cwd: options.spawn.cwd } : {}),
-          ...(spawnEnv ? { env: spawnEnv, extendEnv: true } : {}),
+          env: spawnEnv,
+          extendEnv: false,
           ...(options.spawn.forceKillAfter !== undefined
             ? { forceKillAfter: options.spawn.forceKillAfter }
             : {}),

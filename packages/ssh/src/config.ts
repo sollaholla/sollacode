@@ -176,7 +176,7 @@ export const collectSshConfigAliasesFromFile = Effect.fnUntraced(function* (
       if (
         alias.length === 0 ||
         alias.startsWith("-") ||
-        /[\s\u0000-\u001f\u007f]/u.test(alias) ||
+        /[\s\p{Cc}]/u.test(alias) ||
         hasSshPattern(alias)
       ) {
         continue;
@@ -225,7 +225,7 @@ export function parseKnownHostsHostnames(raw: string): ReadonlyArray<string> {
       if (
         host.length === 0 ||
         host.startsWith("-") ||
-        /[\s\u0000-\u001f\u007f]/u.test(host) ||
+        /[\s\p{Cc}]/u.test(host) ||
         hasSshPattern(host)
       ) {
         continue;

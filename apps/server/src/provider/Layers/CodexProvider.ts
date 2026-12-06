@@ -27,6 +27,7 @@ import type {
 import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
 
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { codexAppServerArgs, resolveCodexLaunchArgs } from "./codexLaunchArgs.ts";
 import {
@@ -441,7 +442,8 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
   // so resolve isolated account homes before launching the provider.
   const resolvedHomePath = input.homePath ? expandHomePath(input.homePath) : undefined;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const environment = {
+  const environment: NodeJS.ProcessEnv = {
+    ...scrubServerProcessEnv(process.env),
     ...input.environment,
     ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
   };
@@ -450,7 +452,7 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
     codexAppServerArgs(input.launchArgs),
     {
       env: environment,
-      extendEnv: true,
+      extendEnv: false,
     },
   );
   const child = yield* spawner
@@ -458,7 +460,7 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
         cwd: input.cwd,
         env: environment,
-        extendEnv: true,
+        extendEnv: false,
         forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
         shell: spawnCommand.shell,
       }),

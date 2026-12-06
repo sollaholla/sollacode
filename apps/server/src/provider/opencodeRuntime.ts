@@ -33,6 +33,7 @@ import { isWindowsCommandNotFound } from "../processRunner.ts";
 import { collectStreamAsString } from "./providerSnapshot.ts";
 import * as NetService from "@t3tools/shared/Net";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
@@ -418,16 +419,20 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const netService = yield* NetService.NetService;
   const hostPlatform = yield* HostProcessPlatform;
-  const resolveCommand = (command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-    resolveSpawnCommand(command, args, env ? { env } : {});
+  const resolveCommand = (command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+    resolveSpawnCommand(command, args, { env, extendEnv: false });
 
   const runOpenCodeCommand: OpenCodeRuntimeShape["runOpenCodeCommand"] = (input) =>
     Effect.gen(function* () {
-      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, input.environment);
+      const env = input.environment
+        ? scrubServerProcessEnv(input.environment)
+        : scrubServerProcessEnv(process.env);
+      const spawnCommand = yield* resolveCommand(input.binaryPath, input.args, env);
       const child = yield* spawner.spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           shell: spawnCommand.shell,
-          ...(input.environment ? { env: input.environment } : { extendEnv: true }),
+          env,
+          extendEnv: false,
         }),
       );
       const [stdout, stderr, code] = yield* Effect.all(
@@ -479,26 +484,27 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ));
       const timeoutMs = input.timeoutMs ?? DEFAULT_OPENCODE_SERVER_TIMEOUT_MS;
       const args = ["serve", `--hostname=${hostname}`, `--port=${port}`];
-      const spawnCommand = yield* resolveCommand(input.binaryPath, args, input.environment);
+      const serverEnv: NodeJS.ProcessEnv = {
+        ...(input.environment
+          ? scrubServerProcessEnv(input.environment)
+          : scrubServerProcessEnv(process.env)),
+        // Respect an OPENCODE_CONFIG_CONTENT provided by the caller or
+        // the inherited process environment, only falling back to the
+        // empty config when neither is set. Setting it unconditionally
+        // previously clobbered the user's opencode config, hiding their
+        // providers/models.
+        OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
+        ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
+      };
+      const spawnCommand = yield* resolveCommand(input.binaryPath, args, serverEnv);
 
       const child = yield* spawner
         .spawn(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             detached: hostPlatform !== "win32",
             shell: spawnCommand.shell,
-            env: {
-              ...input.environment,
-              // Respect an OPENCODE_CONFIG_CONTENT provided by the caller or
-              // the inherited process environment, only falling back to the
-              // empty config when neither is set. Setting it unconditionally
-              // previously clobbered the user's opencode config, hiding their
-              // providers/models. The value is set explicitly (rather than
-              // relying on inheritance) because `extendEnv` is false whenever
-              // `input.environment` is provided.
-              OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
-              ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
-            },
-            extendEnv: input.environment === undefined,
+            env: serverEnv,
+            extendEnv: false,
           }),
         )
         .pipe(

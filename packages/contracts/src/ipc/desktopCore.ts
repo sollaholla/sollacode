@@ -105,11 +105,9 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
 });
 
 const SshTargetHostFieldSchema = Schema.String.check(
-  Schema.isPattern(/^(?:$|(?!-)[^\s\u0000-\u001f\u007f]+)$/u),
+  Schema.isPattern(/^(?:$|(?!-)[^\s\p{Cc}]+)$/u),
 );
-const SshTargetUsernameSchema = Schema.String.check(
-  Schema.isPattern(/^(?!-)[^\s\u0000-\u001f\u007f@]+$/u),
-);
+const SshTargetUsernameSchema = Schema.String.check(Schema.isPattern(/^(?!-)[^\s\p{Cc}@]+$/u));
 
 export const DesktopSshEnvironmentTargetSchema = Schema.Struct({
   alias: SshTargetHostFieldSchema,

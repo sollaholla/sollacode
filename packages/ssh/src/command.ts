@@ -80,8 +80,8 @@ export function remoteStateKey(target: DesktopSshEnvironmentTarget): string {
     .slice(0, 16);
 }
 
-const SAFE_SSH_HOST_PATTERN = /^(?!-)[^\s\u0000-\u001f\u007f]+$/u;
-const SAFE_SSH_USER_PATTERN = /^(?!-)[^\s\u0000-\u001f\u007f@]+$/u;
+const SAFE_SSH_HOST_PATTERN = /^(?!-)[^\s\p{Cc}]+$/u;
+const SAFE_SSH_USER_PATTERN = /^(?!-)[^\s\p{Cc}@]+$/u;
 
 export function buildSshHostSpec(target: DesktopSshEnvironmentTarget): string {
   const destination = target.alias.trim() || target.hostname.trim();

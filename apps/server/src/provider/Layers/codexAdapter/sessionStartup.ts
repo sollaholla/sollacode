@@ -14,6 +14,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { getCodexServiceTierOptionValue } from "../../../codexModelOptions.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import { makeCodexTurnUsageTracker } from "../../codexTurnUsage.ts";
@@ -95,7 +96,7 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
           ...(mcpSession
             ? {
                 environment: {
-                  ...(options?.environment ?? process.env),
+                  ...(options?.environment ?? scrubServerProcessEnv(process.env)),
                   T3_MCP_BEARER_TOKEN: mcpSession.authorizationHeader.replace(/^Bearer\s+/, ""),
                 },
                 appServerArgs: [

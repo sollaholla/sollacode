@@ -6,6 +6,7 @@ import {
   type ProviderSession,
   type ProviderUserInputAnswers,
 } from "@t3tools/contracts";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
@@ -109,24 +110,23 @@ export const makeCodexSessionRuntime = (
     // `child_process.spawn`; `expandHomePath` lets a configured
     // `CODEX_HOME=~/.codex_work` reach codex as an absolute path.
     const resolvedHomePath = options.homePath ? expandHomePath(options.homePath) : undefined;
-    const env = {
-      ...options.environment,
+    const env: NodeJS.ProcessEnv = {
+      ...(options.environment ?? scrubServerProcessEnv(process.env)),
       ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
       // Inherited by the servers Codex starts, so they can be traced to this chat.
       [SOLLA_THREAD_ENV]: options.threadId,
     };
-    const extendEnv = options.environment === undefined;
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
     const spawnCommand = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
       env,
-      extendEnv,
+      extendEnv: false,
     });
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
           cwd: options.cwd,
           env,
-          extendEnv,
+          extendEnv: false,
           forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
           shell: spawnCommand.shell,
         }),

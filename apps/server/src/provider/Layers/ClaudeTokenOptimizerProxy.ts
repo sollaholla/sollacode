@@ -129,18 +129,47 @@ function installFableRenderProfile(): void {
   };
   process.env["PXPIPE_GPT_PROFILES"] = JSON.stringify(profiles);
 }
-let fableRenderProfileInitialized = false;
+let activeFableRenderProfileLeases = 0;
+let savedPxpipeProfilesEnv: string | undefined;
 
 /**
- * Lazily installs the Fable render profile and model allowlist when the proxy
- * starts rather than mutating global `process.env` as a module import side effect.
+ * Installs the Fable render profile for the lifetime of an active proxy lease
+ * and restores `process.env["PXPIPE_GPT_PROFILES"]` once the last proxy closes
+ * so global process environment state does not linger across teardowns or tests.
+ */
+function acquireFableRenderProfile(): () => void {
+  if (activeFableRenderProfileLeases === 0) {
+    savedPxpipeProfilesEnv = process.env["PXPIPE_GPT_PROFILES"];
+    installFableRenderProfile();
+    // pxpipe has profiles for other providers/models, but Solla's beta deliberately
+    // starts with the reader that was measured for this transport.
+    setAllowedModelBases([FABLE_MODEL_ID]);
+  }
+  activeFableRenderProfileLeases += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeFableRenderProfileLeases = Math.max(0, activeFableRenderProfileLeases - 1);
+    if (activeFableRenderProfileLeases === 0) {
+      if (savedPxpipeProfilesEnv === undefined) {
+        delete process.env["PXPIPE_GPT_PROFILES"];
+      } else {
+        process.env["PXPIPE_GPT_PROFILES"] = savedPxpipeProfilesEnv;
+      }
+      savedPxpipeProfilesEnv = undefined;
+    }
+  };
+}
+
+/**
+ * Lazily installs the Fable render profile and model allowlist when called
+ * directly. Prefer `startClaudeTokenOptimizerProxy`, which acquires and
+ * releases the profile lease automatically on `close()`.
  */
 export function ensureFableRenderProfileInstalled(): void {
-  if (fableRenderProfileInitialized) return;
-  fableRenderProfileInitialized = true;
+  if (activeFableRenderProfileLeases > 0) return;
   installFableRenderProfile();
-  // pxpipe has profiles for other providers/models, but Solla's beta deliberately
-  // starts with the reader that was measured for this transport.
   setAllowedModelBases([FABLE_MODEL_ID]);
 }
 
@@ -503,7 +532,7 @@ export async function startClaudeTokenOptimizerProxy(input: {
   readonly upstreamHeadersTimeoutMs?: number | undefined;
   readonly maxRequestBodyBytes?: number | undefined;
 }): Promise<ClaudeTokenOptimizerProxy> {
-  ensureFableRenderProfileInstalled();
+  const releaseFableRenderProfile = acquireFableRenderProfile();
   const maxRequestBodyBytes = input.maxRequestBodyBytes ?? MAX_CLAUDE_PROXY_REQUEST_BYTES;
   const reportedRequests = new Set<string>();
   const upstream = normalizeUpstream(input.upstream);
@@ -671,17 +700,23 @@ export async function startClaudeTokenOptimizerProxy(input: {
     })();
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    releaseFableRenderProfile();
+    throw error;
+  }
   server.unref();
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
+    releaseFableRenderProfile();
     throw new Error("Token Optimizer proxy did not bind to a TCP port.");
   }
 
@@ -689,7 +724,11 @@ export async function startClaudeTokenOptimizerProxy(input: {
     baseUrl: `http://127.0.0.1:${address.port}`,
     close: () =>
       new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
+        server.close((error) => {
+          releaseFableRenderProfile();
+          if (error) reject(error);
+          else resolve();
+        });
         server.closeAllConnections?.();
       }),
   };

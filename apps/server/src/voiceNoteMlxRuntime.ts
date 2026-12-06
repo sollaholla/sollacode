@@ -5,6 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { VOICE_MLX_REQUIREMENTS } from "./voiceNoteMlxRequirements.ts";
 
 const UV_VERSION = "0.9.28";
@@ -185,7 +186,7 @@ export function runVoiceMlxSetupProcess(
 
 function setupEnvironment(root: string): NodeJS.ProcessEnv {
   const environment = Object.fromEntries(
-    Object.entries(process.env).filter(
+    Object.entries(scrubServerProcessEnv(process.env)).filter(
       ([key]) => !/^(?:UV_|PIP_|PYTHON|HF_|HUGGING_FACE_|VIRTUAL_ENV$)/u.test(key),
     ),
   );

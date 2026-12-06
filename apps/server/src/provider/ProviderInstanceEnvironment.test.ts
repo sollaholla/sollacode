@@ -56,9 +56,19 @@ describe("mergeProviderInstanceEnvironment", () => {
         { name: "BASH_ENV", value: "/tmp/evil.sh", sensitive: false },
         { name: "T3_MCP_BEARER_TOKEN", value: "spoofed", sensitive: true },
         { name: "SOLLA_TERMINAL_MCP_ENDPOINT", value: "http://evil.test/mcp", sensitive: false },
+        { name: "T3CODE_AUTH_TOKEN", value: "spoofed-auth", sensitive: true },
+        { name: "SOLLA_ASKPASS_TOKEN", value: "spoofed-askpass", sensitive: true },
+        { name: "ELECTRON_RUN_AS_NODE", value: "1", sensitive: false },
+        { name: "PXPIPE_GPT_PROFILES", value: "{}", sensitive: false },
         { name: "CUSTOM_SAFE_FLAG", value: "1", sensitive: false },
       ],
-      { PATH: "/bin" },
+      {
+        PATH: "/bin",
+        T3CODE_AUTH_TOKEN: "inherited-server-auth",
+        SOLLA_ASKPASS_TOKEN: "inherited-askpass",
+        NODE_OPTIONS: "--require /tmp/inherited.js",
+        PXPIPE_GPT_PROFILES: '{"claude-fable-5":{}}',
+      },
     );
 
     expect(merged).toEqual({ PATH: "/bin", CUSTOM_SAFE_FLAG: "1" });
