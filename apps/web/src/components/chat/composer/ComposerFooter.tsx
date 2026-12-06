@@ -517,7 +517,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
         props.showMobilePendingAnswerActions && "hidden sm:flex",
       )}
     >
-      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:-mx-1.5 max-md:-my-2 max-md:min-h-11 max-md:gap-3 max-md:px-1.5 max-md:py-2 pointer-coarse:-mx-1.5 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-3 pointer-coarse:px-1.5 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:-mx-1 max-md:-my-2 max-md:min-h-11 max-md:gap-1.5 max-md:px-1 max-md:py-2 pointer-coarse:-mx-1 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-1.5 pointer-coarse:px-1 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {!props.canOpenProviderModelPicker ? (
           <Button
             type="button"
@@ -532,11 +532,18 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             onClick={props.onManageProviderAccounts}
             className={cn(
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
-              props.composerFooterLayoutMode === "full" ? "px-2 sm:px-3" : "px-2",
+              props.composerFooterLayoutMode === "full"
+                ? "px-2 sm:px-3"
+                : "max-sm:size-11 max-sm:justify-center max-sm:rounded-full max-sm:border max-sm:border-zinc-500 max-sm:bg-surface-row max-sm:px-0 px-2",
             )}
           >
             <CircleAlertIcon className="size-4 shrink-0" />
-            <span className="truncate text-xs">
+            <span
+              className={cn(
+                "truncate text-xs",
+                props.composerFooterLayoutMode !== "full" && "max-sm:sr-only",
+              )}
+            >
               {props.composerFooterLayoutMode === "full"
                 ? props.activeThreadProviderDisplayName
                   ? `${props.activeThreadProviderDisplayName} unavailable`
@@ -655,7 +662,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
         data-chat-composer-primary-actions-compact={
           props.isComposerPrimaryActionsCompact ? "true" : "false"
         }
-        className="flex shrink-0 flex-nowrap items-center justify-end gap-2"
+        className="flex shrink-0 flex-nowrap items-center justify-end gap-1.5 sm:gap-2"
       >
         {props.idleCompactionTokens !== null && !props.isInterruptible ? (
           <IdleCompactionChip

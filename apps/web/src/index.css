@@ -1886,6 +1886,13 @@ label:has(> select#reasoning-effort) select {
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
+@media (max-width: 39.999rem) {
+  .chat-markdown .chat-markdown-chrome-action {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 .chat-markdown .chat-markdown-codeblock pre {
   margin: 0;
   border: none;

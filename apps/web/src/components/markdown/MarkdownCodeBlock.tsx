@@ -216,7 +216,7 @@ export function MarkdownCodeBlock({
           />
         </span>
         <span
-          className="flex items-center gap-0.5 max-md:gap-4 pointer-coarse:gap-4"
+          className="flex items-center gap-0.5 max-md:gap-1.5 pointer-coarse:gap-1.5"
           role="toolbar"
           aria-label="Code block actions"
         >
