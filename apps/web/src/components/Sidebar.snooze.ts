@@ -6,6 +6,7 @@
  * Presets deliberately skew short: agent-thread rhythms are hours (a CI
  * run, a teammate review, the next work session), not days.
  */
+import { formatSnoozeWakeCompact } from "@t3tools/client-runtime/state/thread-settled";
 import { parseTimestampDate } from "../timestampFormat";
 
 type SnoozePresetId = "hour" | "evening" | "tomorrow" | "next-week";
@@ -98,13 +99,7 @@ export function resolveSnoozePresets(now: Date): ReadonlyArray<SnoozePreset> {
  * round up so a snooze never reads "0m" while still hidden.
  */
 export function snoozeWakeLabel(snoozedUntil: string, now: Date): string {
-  const wake = parseTimestampDate(snoozedUntil);
-  if (wake === null) return "now";
-  const remainingMs = wake.getTime() - now.getTime();
-  if (remainingMs <= 0) return "now";
-  if (remainingMs < HOUR_MS) return `${Math.max(1, Math.ceil(remainingMs / 60_000))}m`;
-  if (remainingMs < DAY_MS) return `${Math.ceil(remainingMs / HOUR_MS)}h`;
-  return `${Math.ceil(remainingMs / DAY_MS)}d`;
+  return formatSnoozeWakeCompact(snoozedUntil, now);
 }
 
 /**

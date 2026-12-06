@@ -1,5 +1,6 @@
 import { CopyIcon, InfoIcon, RefreshCwIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import type { ServerProcessDiagnosticsEntry } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -22,17 +23,7 @@ export function formatDuration(value: number): string {
   return `${(value / 1_000).toFixed(value >= 10_000 ? 1 : 2)} s`;
 }
 
-export function formatBytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB"] as const;
-  let unitIndex = -1;
-  let next = value;
-  do {
-    next /= 1024;
-    unitIndex += 1;
-  } while (next >= 1024 && unitIndex < units.length - 1);
-  return `${next.toFixed(next >= 10 ? 1 : 2)} ${units[unitIndex]}`;
-}
+export { formatBytes };
 
 export function formatCpuTime(seconds: number): string {
   if (seconds < 60) return `${seconds.toFixed(seconds >= 10 ? 1 : 2)}s`;

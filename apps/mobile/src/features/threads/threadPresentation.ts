@@ -1,11 +1,10 @@
-import {
-  isSideChatSessionPreparing,
-  isThreadUsageLocked,
-  liveBackgroundTasks,
-} from "@t3tools/client-runtime/state/thread-activity";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { resolveCanonicalThreadStatus } from "@t3tools/client-runtime/state/thread-status";
+import { isLatestTurnSettled } from "@t3tools/shared/orchestrationTiming";
+
 import type { StatusTone } from "../../components/StatusPill";
-import type { OrchestrationLatestTurn, OrchestrationSession } from "@t3tools/contracts";
-import { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+
+export { isLatestTurnSettled };
 
 export function threadSortValue(thread: EnvironmentThreadShell): number {
   const candidate = Date.parse(thread.updatedAt ?? thread.createdAt);
@@ -15,6 +14,7 @@ export function threadSortValue(thread: EnvironmentThreadShell): number {
 export type ThreadStatusKind =
   | "pending-approval"
   | "awaiting-input"
+  | "paused"
   | "working"
   | "connecting"
   | "error"
@@ -36,104 +36,93 @@ export const THREAD_STATUS_NEUTRAL_ICON = {
   iconBackground: "rgba(142,142,147,0.22)",
 } as const;
 
-export function isLatestTurnSettled(
-  latestTurn: OrchestrationLatestTurn | null,
-  session: OrchestrationSession | null,
-): boolean {
-  if (!latestTurn?.startedAt) return false;
-  if (!latestTurn.completedAt) return false;
-  if (!session) return true;
-  return session.status !== "running";
-}
-
 /**
- * Resolves the user-facing status of a thread, in priority order. Returns
- * `null` for quiescent threads so rows stay free of "Idle"-style noise.
- * Mirrors `resolveThreadStatusPill` in apps/web/src/components/Sidebar.logic.ts.
+ * Resolves the user-facing status of a thread using the canonical client-runtime
+ * state machine shared with web. Returns `null` for quiescent threads so rows
+ * stay free of "Idle"-style noise.
  */
 export function resolveThreadStatus(
-  thread: EnvironmentThreadShell,
+  thread: EnvironmentThreadShell & { readonly hasHeldDownloads?: boolean | undefined },
   nowMs: number = Date.now(),
 ): ThreadStatusPresentation | null {
-  if (thread.hasPendingApprovals) {
-    return {
-      kind: "pending-approval",
-      label: "Needs Approval",
-      pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
-      textClassName: "text-amber-700 dark:text-amber-300",
-      iconColor: "#ff9f0a",
-      iconBackground: "rgba(255,159,10,0.22)",
-      pulse: false,
-    };
-  }
+  const kind = resolveCanonicalThreadStatus({
+    thread,
+    nowMs,
+    includeError: true,
+  });
 
-  if (thread.hasPendingUserInput) {
-    return {
-      kind: "awaiting-input",
-      label: "Awaiting Input",
-      pillClassName: "bg-indigo-500/12 dark:bg-indigo-500/16",
-      textClassName: "text-indigo-700 dark:text-indigo-300",
-      iconColor: "#5e5ce6",
-      iconBackground: "rgba(94,92,230,0.22)",
-      pulse: false,
-    };
+  switch (kind) {
+    case "pending-approval":
+      return {
+        kind: "pending-approval",
+        label: "Needs Approval",
+        pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
+        textClassName: "text-amber-700 dark:text-amber-300",
+        iconColor: "#ff9f0a",
+        iconBackground: "rgba(255,159,10,0.22)",
+        pulse: false,
+      };
+    case "awaiting-input":
+      return {
+        kind: "awaiting-input",
+        label: "Awaiting Input",
+        pillClassName: "bg-indigo-500/12 dark:bg-indigo-500/16",
+        textClassName: "text-indigo-700 dark:text-indigo-300",
+        iconColor: "#5e5ce6",
+        iconBackground: "rgba(94,92,230,0.22)",
+        pulse: false,
+      };
+    case "paused":
+      return {
+        kind: "paused",
+        label: "Paused",
+        pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
+        textClassName: "text-amber-700 dark:text-amber-300",
+        iconColor: "#ff9f0a",
+        iconBackground: "rgba(255,159,10,0.22)",
+        pulse: false,
+      };
+    case "working":
+      return {
+        kind: "working",
+        label: "Working",
+        pillClassName: "bg-sky-500/12 dark:bg-sky-500/16",
+        textClassName: "text-sky-700 dark:text-sky-300",
+        iconColor: "#0a84ff",
+        iconBackground: "rgba(10,132,255,0.22)",
+        pulse: true,
+      };
+    case "connecting":
+      return {
+        kind: "connecting",
+        label: "Connecting",
+        pillClassName: "bg-sky-500/12 dark:bg-sky-500/16",
+        textClassName: "text-sky-700 dark:text-sky-300",
+        iconColor: "#0a84ff",
+        iconBackground: "rgba(10,132,255,0.22)",
+        pulse: true,
+      };
+    case "error":
+      return {
+        kind: "error",
+        label: "Error",
+        pillClassName: "bg-rose-500/12 dark:bg-rose-500/16",
+        textClassName: "text-rose-700 dark:text-rose-300",
+        iconColor: "#ff453a",
+        iconBackground: "rgba(255,69,58,0.22)",
+        pulse: false,
+      };
+    case "plan-ready":
+      return {
+        kind: "plan-ready",
+        label: "Plan Ready",
+        pillClassName: "bg-violet-500/12 dark:bg-violet-500/16",
+        textClassName: "text-violet-700 dark:text-violet-300",
+        iconColor: "#bf5af2",
+        iconBackground: "rgba(191,90,242,0.22)",
+        pulse: false,
+      };
+    default:
+      return null;
   }
-
-  if (thread.session?.status === "running" || liveBackgroundTasks(thread, nowMs) !== null) {
-    return {
-      kind: "working",
-      label: "Working",
-      pillClassName: "bg-sky-500/12 dark:bg-sky-500/16",
-      textClassName: "text-sky-700 dark:text-sky-300",
-      iconColor: "#0a84ff",
-      iconBackground: "rgba(10,132,255,0.22)",
-      pulse: true,
-    };
-  }
-
-  if (thread.session?.status === "starting" && !isSideChatSessionPreparing(thread)) {
-    return {
-      kind: "connecting",
-      label: "Connecting",
-      pillClassName: "bg-sky-500/12 dark:bg-sky-500/16",
-      textClassName: "text-sky-700 dark:text-sky-300",
-      iconColor: "#0a84ff",
-      iconBackground: "rgba(10,132,255,0.22)",
-      pulse: true,
-    };
-  }
-
-  if (
-    thread.session?.status === "error" ||
-    thread.latestTurn?.state === "error" ||
-    isThreadUsageLocked(thread)
-  ) {
-    return {
-      kind: "error",
-      label: "Paused",
-      pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
-      textClassName: "text-amber-700 dark:text-amber-300",
-      iconColor: "#ff9f0a",
-      iconBackground: "rgba(255,159,10,0.22)",
-      pulse: false,
-    };
-  }
-
-  // The newest plan, still open, in any mode: a plan is implemented when the person
-  // continues in Build or Agent, and an agent can propose one outside Plan mode.
-  const hasPlanReadyPrompt =
-    isLatestTurnSettled(thread.latestTurn, thread.session) && thread.hasActionableProposedPlan;
-  if (hasPlanReadyPrompt) {
-    return {
-      kind: "plan-ready",
-      label: "Plan Ready",
-      pillClassName: "bg-violet-500/12 dark:bg-violet-500/16",
-      textClassName: "text-violet-700 dark:text-violet-300",
-      iconColor: "#bf5af2",
-      iconBackground: "rgba(191,90,242,0.22)",
-      pulse: false,
-    };
-  }
-
-  return null;
 }

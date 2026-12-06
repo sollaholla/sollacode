@@ -85,21 +85,16 @@ export interface PanelProposedPlan {
 
 export type TimelineEntry = ThreadTimelineEntry<ChatMessage, ProposedPlan>;
 
-export { formatDuration, formatElapsed } from "@t3tools/shared/orchestrationTiming";
+import {
+  formatDuration,
+  formatElapsed,
+  isLatestTurnSettled,
+} from "@t3tools/shared/orchestrationTiming";
+
+export { formatDuration, formatElapsed, isLatestTurnSettled };
 
 type LatestTurnTiming = Pick<OrchestrationLatestTurn, "turnId" | "startedAt" | "completedAt">;
 type SessionActivityState = Pick<NonNullable<Thread["session"]>, "status" | "activeTurnId">;
-
-export function isLatestTurnSettled(
-  latestTurn: LatestTurnTiming | null,
-  session: SessionActivityState | null,
-): boolean {
-  if (!latestTurn?.startedAt) return false;
-  if (!latestTurn.completedAt) return false;
-  if (!session) return true;
-  if (session.status === "running") return false;
-  return true;
-}
 
 export function deriveActiveWorkStartedAt(
   latestTurn: LatestTurnTiming | null,

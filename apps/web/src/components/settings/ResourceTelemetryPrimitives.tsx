@@ -8,6 +8,7 @@ import type {
   ResourceTelemetrySourceHealth,
   ResourceTelemetrySourceStatus,
 } from "@t3tools/contracts";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { ReactNode } from "react";
@@ -23,17 +24,7 @@ export const HISTORY_WINDOWS = [
   { label: "1h", windowMs: 60 * 60_000, bucketMs: 2 * 60_000 },
 ] as const;
 
-export function formatBytes(value: number): string {
-  if (value < 1_024) return `${Math.round(value)} B`;
-  const units = ["KB", "MB", "GB", "TB"] as const;
-  let next = value;
-  let unitIndex = -1;
-  do {
-    next /= 1_024;
-    unitIndex += 1;
-  } while (next >= 1_024 && unitIndex < units.length - 1);
-  return `${next.toFixed(next >= 100 ? 0 : next >= 10 ? 1 : 2)} ${units[unitIndex]}`;
-}
+export { formatBytes };
 
 export function formatRate(value: number): string {
   return `${formatBytes(value)}/s`;

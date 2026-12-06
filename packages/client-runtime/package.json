@@ -299,6 +299,10 @@
       "types": "./src/state/threadSettled.ts",
       "default": "./src/state/threadSettled.ts"
     },
+    "./state/thread-status": {
+      "types": "./src/state/threadStatus.ts",
+      "default": "./src/state/threadStatus.ts"
+    },
     "./state/sidebar-inbox-grouping": {
       "types": "./src/state/sidebarInboxGrouping.ts",
       "default": "./src/state/sidebarInboxGrouping.ts"

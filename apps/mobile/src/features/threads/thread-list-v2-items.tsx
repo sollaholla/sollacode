@@ -3,6 +3,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
+import { formatSnoozeWakePhrase } from "@t3tools/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Platform, Pressable, useWindowDimensions, View } from "react-native";
@@ -622,18 +623,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
 });
 
-function formatSnoozeWakeLabel(snoozedUntil: string | null | undefined): string {
-  if (!snoozedUntil) return "Snoozed";
-  const ms = Date.parse(snoozedUntil);
-  if (Number.isNaN(ms)) return "Snoozed";
-  const diffMin = Math.max(1, Math.round((ms - Date.now()) / 60_000));
-  if (diffMin < 60) return `Wakes in ${diffMin}m`;
-  const diffHours = Math.round(diffMin / 60);
-  if (diffHours < 24) return `Wakes in ${diffHours}h`;
-  const diffDays = Math.round(diffHours / 24);
-  return `Wakes in ${diffDays}d`;
-}
-
 /**
  * Collapsible Snoozed shelf giving mobile full reverse-state parity with web:
  * users can inspect snoozed threads, jump into them, or wake them early.
@@ -684,7 +673,7 @@ export const MobileSnoozedShelf = memo(function MobileSnoozedShelf(props: {
                   {thread.title}
                 </Text>
                 <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                  {formatSnoozeWakeLabel(thread.snoozedUntil)}
+                  {formatSnoozeWakePhrase(thread.snoozedUntil)}
                 </Text>
               </Pressable>
               <Pressable

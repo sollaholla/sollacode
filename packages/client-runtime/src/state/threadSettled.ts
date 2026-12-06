@@ -305,3 +305,40 @@ export function effectiveSettled(
     Date.parse(lastActivityAt) < Date.parse(options.now) - options.autoSettleAfterDays * DAY_MS
   );
 }
+
+const HOUR_MS = 60 * 60 * 1_000;
+
+/**
+ * Compact "wakes in" label shared across web and mobile snoozed rows:
+ * `"30m"`, `"2h"`, `"3d"`, or `"now"` when past-due or unparseable.
+ * Rounds up with `Math.ceil` so a still-hidden snooze never reads `"0m"`.
+ */
+export function formatSnoozeWakeCompact(
+  snoozedUntil: string,
+  // @effect-diagnostics-next-line globalDate:off - Pure UI helper accepts an injectable timestamp.
+  now: Date | number = Date.now(),
+): string {
+  const wakeMs = Date.parse(snoozedUntil);
+  if (Number.isNaN(wakeMs)) return "now";
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  const remainingMs = wakeMs - nowMs;
+  if (remainingMs <= 0) return "now";
+  if (remainingMs < HOUR_MS) return `${Math.max(1, Math.ceil(remainingMs / 60_000))}m`;
+  if (remainingMs < DAY_MS) return `${Math.ceil(remainingMs / HOUR_MS)}h`;
+  return `${Math.ceil(remainingMs / DAY_MS)}d`;
+}
+
+/**
+ * Human-readable wake phrase for snoozed shelf rows: `"Wakes in 2h"`,
+ * `"Wakes now"`, or `"Snoozed"` when no valid wake timestamp is set.
+ */
+export function formatSnoozeWakePhrase(
+  snoozedUntil: string | null | undefined,
+  // @effect-diagnostics-next-line globalDate:off - Pure UI helper accepts an injectable timestamp.
+  now: Date | number = Date.now(),
+): string {
+  if (!snoozedUntil) return "Snoozed";
+  if (Number.isNaN(Date.parse(snoozedUntil))) return "Snoozed";
+  const compact = formatSnoozeWakeCompact(snoozedUntil, now);
+  return compact === "now" ? "Wakes now" : `Wakes in ${compact}`;
+}

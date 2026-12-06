@@ -1,10 +1,6 @@
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import {
-  isSideChatSessionPreparing,
-  isThreadUsageLocked,
-  liveBackgroundTasks,
-} from "@t3tools/client-runtime/state/thread-activity";
+import { liveBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import {
   firstValidTimestampMs,
   parseTimestampMs,
@@ -12,6 +8,10 @@ import {
   sortThreadsForListV2,
   type ThreadListV2StatusInput,
 } from "@t3tools/client-runtime/state/thread-list-v2";
+import {
+  hasUnseenCompletion as hasCanonicalUnseenCompletion,
+  resolveCanonicalThreadStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import * as React from "react";
 import { type ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
@@ -25,7 +25,6 @@ import {
 import type { SidebarThreadSummary, Thread } from "../types";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { cn } from "../lib/utils";
-import { isLatestTurnSettled } from "../session-logic";
 import { resolveServerBackedAppStageLabel } from "../branding.logic";
 
 export const THREAD_SELECTION_SAFE_SELECTOR = "[data-thread-item], [data-thread-selection-safe]";
@@ -291,14 +290,7 @@ export function useThreadJumpHintVisibility(): {
 }
 
 export function hasUnseenCompletion(thread: ThreadStatusInput): boolean {
-  if (!thread.latestTurn?.completedAt) return false;
-  const completedAt = Date.parse(thread.latestTurn.completedAt);
-  if (Number.isNaN(completedAt)) return false;
-  if (!thread.lastVisitedAt) return false;
-
-  const lastVisitedAt = Date.parse(thread.lastVisitedAt);
-  if (Number.isNaN(lastVisitedAt)) return true;
-  return completedAt > lastVisitedAt;
+  return hasCanonicalUnseenCompletion(thread);
 }
 
 export function shouldClearThreadSelectionOnMouseDown(target: HTMLElement | null): boolean {
@@ -715,88 +707,63 @@ export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
   nowMs?: number;
 }): ThreadStatusPill | null {
-  const { thread } = input;
-  const nowMs = input.nowMs ?? Date.now();
-
-  if (thread.hasPendingApprovals || thread.hasHeldDownloads === true) {
-    return {
-      label: "Pending Approval",
-      colorClass: "text-amber-700 dark:text-amber-300/90",
-      dotClass: "bg-amber-500 dark:bg-amber-300/90",
-      pulse: false,
-    };
+  const kind = resolveCanonicalThreadStatus({
+    thread: input.thread,
+    nowMs: input.nowMs,
+  });
+  switch (kind) {
+    case "pending-approval":
+      return {
+        label: "Pending Approval",
+        colorClass: "text-amber-700 dark:text-amber-300/90",
+        dotClass: "bg-amber-500 dark:bg-amber-300/90",
+        pulse: false,
+      };
+    case "awaiting-input":
+      return {
+        label: "Awaiting Input",
+        colorClass: "text-blue-600 dark:text-blue-300/90",
+        dotClass: "bg-blue-500 dark:bg-blue-300/90",
+        pulse: false,
+      };
+    case "paused":
+      return {
+        label: "Paused",
+        colorClass: "text-amber-700 dark:text-amber-300",
+        dotClass: "bg-amber-500 dark:bg-amber-300",
+        pulse: false,
+      };
+    case "working":
+      return {
+        label: "Working",
+        colorClass: "text-gold-600 dark:text-gold-300/80",
+        dotClass: "bg-gold-500 dark:bg-gold-300/80",
+        pulse: true,
+      };
+    case "connecting":
+      return {
+        label: "Connecting",
+        colorClass: "text-gold-600 dark:text-gold-300/80",
+        dotClass: "bg-gold-500 dark:bg-gold-300/80",
+        pulse: true,
+      };
+    case "plan-ready":
+      return {
+        label: "Plan Ready",
+        colorClass: "text-gold-600 dark:text-gold-300/90",
+        dotClass: "bg-gold-500 dark:bg-gold-300/90",
+        pulse: false,
+      };
+    case "completed":
+      return {
+        label: "Completed",
+        colorClass: "text-emerald-600 dark:text-emerald-300/90",
+        dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
+        pulse: false,
+      };
+    default:
+      return null;
   }
-
-  if (thread.hasPendingUserInput) {
-    return {
-      label: "Awaiting Input",
-      colorClass: "text-blue-600 dark:text-blue-300/90",
-      dotClass: "bg-blue-500 dark:bg-blue-300/90",
-      pulse: false,
-    };
-  }
-
-  if (isThreadUsageLocked(thread)) {
-    return {
-      label: "Paused",
-      colorClass: "text-amber-700 dark:text-amber-300",
-      dotClass: "bg-amber-500 dark:bg-amber-300",
-      pulse: false,
-    };
-  }
-
-  if (thread.session?.status === "running") {
-    return {
-      label: "Working",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  if (liveBackgroundTasks(thread, nowMs) !== null) {
-    return {
-      label: "Working",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  if (thread.session?.status === "starting" && !isSideChatSessionPreparing(thread)) {
-    return {
-      label: "Connecting",
-      colorClass: "text-gold-600 dark:text-gold-300/80",
-      dotClass: "bg-gold-500 dark:bg-gold-300/80",
-      pulse: true,
-    };
-  }
-
-  // The newest plan, still open, in any mode: a plan is implemented when the person
-  // continues in Build or Agent, and an agent can propose one outside Plan mode.
-  const hasPlanReadyPrompt =
-    !thread.hasPendingUserInput &&
-    isLatestTurnSettled(thread.latestTurn, thread.session) &&
-    thread.hasActionableProposedPlan;
-  if (hasPlanReadyPrompt) {
-    return {
-      label: "Plan Ready",
-      colorClass: "text-gold-600 dark:text-gold-300/90",
-      dotClass: "bg-gold-500 dark:bg-gold-300/90",
-      pulse: false,
-    };
-  }
-
-  if (hasUnseenCompletion(thread)) {
-    return {
-      label: "Completed",
-      colorClass: "text-emerald-600 dark:text-emerald-300/90",
-      dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
-      pulse: false,
-    };
-  }
-
-  return null;
 }
 
 export function resolveProjectStatusIndicator(
