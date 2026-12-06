@@ -1232,7 +1232,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --accent-foreground: var(--color-zinc-900);
   --destructive: var(--color-red-700);
   --border: var(--color-zinc-200);
-  --input: var(--color-zinc-300);
+  --input: var(--line-strong);
   --ring: var(--gold-600);
   --destructive-foreground: var(--color-red-700);
   --info: var(--color-blue-500);
@@ -1260,7 +1260,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --sidebar-scope-muted: var(--color-zinc-50);
   --sidebar-scope-muted-foreground: var(--color-zinc-600);
   --sidebar-scope-border: var(--color-zinc-200);
-  --sidebar-scope-input: var(--color-zinc-300);
+  --sidebar-scope-input: var(--line-strong);
   --sidebar-scope-surface: var(--color-zinc-50);
   --sidebar-scope-control-surface: var(--color-zinc-100);
   --sidebar-scope-row-hover: var(--color-zinc-25);
@@ -2097,7 +2097,7 @@ label:has(> select#reasoning-effort) select {
 }
 
 .chat-composer-glass-shell:focus-within {
-  --chat-composer-outline: var(--gold-line);
+  --chat-composer-outline: var(--ring);
 }
 
 .chat-composer-glass-shell:focus-within .chat-composer-glass-host::after {
