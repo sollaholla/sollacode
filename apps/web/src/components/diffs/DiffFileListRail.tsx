@@ -78,14 +78,14 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
       className="flex w-44 min-w-[132px] max-w-[38%] shrink-0 flex-col overflow-hidden border-r border-[var(--line)] bg-background/80"
     >
       <div className="flex items-center gap-1.5 border-b border-[var(--line)] px-2 py-1.5">
-        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden />
+        <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
           type="text"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
           placeholder={`Filter ${files.length} ${files.length === 1 ? "file" : "files"}…`}
           aria-label="Filter changed files"
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/65"
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
         />
         {filter.length > 0 ? (
           <button

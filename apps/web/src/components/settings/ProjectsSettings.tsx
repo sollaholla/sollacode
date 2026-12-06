@@ -381,7 +381,7 @@ export function ProjectsSettingsPanel() {
               }}
               placeholder="Filter by name or folder"
               aria-label="Filter projects"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/70 [&::-webkit-search-cancel-button]:hidden"
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 ? (
               <button
@@ -638,7 +638,7 @@ function ProjectListRow({
             <span className={rowTitleClass(Boolean(environmentLabel))}>{project.title}</span>
             {environmentLabel ? <ComputerLabel label={environmentLabel} /> : null}
           </div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground/80">
+          <div className="truncate font-mono text-[11px] text-muted-foreground">
             {project.workspaceRoot}
           </div>
           <div className="mt-0.5 truncate text-xs text-muted-foreground">

@@ -254,7 +254,7 @@ export function ProviderModelsSection({
                         <Button
                           size="icon-xs"
                           variant="ghost"
-                          className="size-5 rounded-sm p-0 text-muted-foreground/60 hover:text-muted-foreground"
+                          className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                           aria-label={`Details for ${model.name}`}
                         />
                       }

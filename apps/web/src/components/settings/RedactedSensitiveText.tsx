@@ -1,5 +1,5 @@
 import { formatRedactedSensitivePlaceholder } from "@t3tools/shared/sensitiveTextRedaction";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -29,6 +29,14 @@ export function RedactedSensitiveText(props: {
   const value = props.value?.trim();
   const redacted = value ? formatRedactedSensitivePlaceholder(value) : "";
 
+  // Re-redact whenever the underlying sensitive value changes (for example,
+  // switching provider accounts or environments) so a new secret never leaks
+  // without explicit confirmation.
+  useEffect(() => {
+    setRevealed(false);
+    setConfirming(false);
+  }, [value]);
+
   if (!value) return null;
 
   return (
@@ -39,7 +47,7 @@ export function RedactedSensitiveText(props: {
             <button
               type="button"
               className={cn(
-                "inline-flex min-h-6 min-w-0 cursor-pointer items-center rounded-sm font-mono text-[11px] leading-none transition hover:text-foreground",
+                "inline-flex min-h-6 min-w-0 cursor-pointer items-center rounded-sm font-mono text-[11px] leading-none outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 revealed ? "text-muted-foreground" : "select-none text-muted-foreground blur-[2px]",
                 props.className,
               )}

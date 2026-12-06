@@ -1311,7 +1311,7 @@ function PeoplePicker(props: {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search names or numbers"
               aria-label="Search names or numbers"
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/70"
+              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
           </label>
           <ul className="-mx-1 flex max-h-80 flex-col overflow-y-auto" aria-label="People">

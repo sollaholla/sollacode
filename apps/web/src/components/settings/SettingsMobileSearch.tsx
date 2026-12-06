@@ -48,7 +48,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
 
   return (
     <div className="relative min-w-0 flex-1">
-      <label className="flex h-8 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2 text-[13px] text-foreground focus-within:border-[var(--gold-line)]">
+      <label className="flex h-8 items-center gap-2 rounded-md border border-zinc-500 bg-surface-row px-2 text-[13px] text-foreground focus-within:border-[var(--gold-line)]">
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
           type="search"
@@ -58,7 +58,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
           placeholder="Search settings"
           aria-label="Search settings"
           data-testid="settings-mobile-search-input"
-          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground/70 [&::-webkit-search-cancel-button]:hidden"
+          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
         />
         {query.length > 0 ? (
           <button

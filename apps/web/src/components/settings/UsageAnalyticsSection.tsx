@@ -122,7 +122,7 @@ function ProviderFilterBar({
             <span
               className={cn(
                 "tabular-nums",
-                active ? "text-background/75" : "text-muted-foreground/80",
+                active ? "text-background/75" : "text-muted-foreground",
               )}
             >
               {formatPercent(entry.fraction)}

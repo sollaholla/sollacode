@@ -2531,9 +2531,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
     return (
       <div className="flex h-full items-center justify-center">
-        <p className="text-sm text-muted-foreground/30">
-          Send a message to start the conversation.
-        </p>
+        <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
       </div>
     );
   }
@@ -3702,7 +3700,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           />
           <button
             type="button"
-            className="cursor-pointer text-[11px] text-muted-foreground/85 underline-offset-2 hover:text-foreground hover:underline"
+            className="cursor-pointer text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
             onClick={() => setOriginalVersionForEditId(showOriginal ? null : latestEdit.id)}
           >
             {showOriginal ? "Show latest" : "Show original"}
@@ -3967,7 +3965,7 @@ function MessageDeliveryIndicator({
         render={
           <span
             className={cn(
-              "flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground/70",
+              "flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground",
               // Delivered reads in the accent: it is the one state worth
               // noticing at a glance.
               state === "read" && "text-gold-600 dark:text-gold-400",
@@ -5027,7 +5025,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               aria-expanded={expanded}
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
-              className="-ml-1 h-6 rounded-md px-1.5 text-xs text-muted-foreground/72 hover:bg-muted/55 hover:text-foreground/85"
+              className="-ml-1 h-6 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted/55 hover:text-foreground"
             >
               {expanded ? "Show less" : "Show full message"}
             </Button>
@@ -5783,7 +5781,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
     const thought = workEntry.detail?.trim();
     if (!thought) return null;
     return (
-      <p className="px-1 py-0.5 whitespace-pre-wrap text-[12px] leading-5 text-muted-foreground/70">
+      <p className="px-1 py-0.5 whitespace-pre-wrap text-[12px] leading-5 text-muted-foreground">
         {thought}
       </p>
     );
@@ -6026,7 +6024,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                 </p>
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-1 text-muted-foreground/55">
+            <div className="flex shrink-0 items-center gap-1 text-muted-foreground">
               {fileChangeDiff && hasNonZeroStat(fileChangeDiff) ? (
                 <DiffStatLabel
                   additions={fileChangeDiff.additions}
@@ -6035,7 +6033,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                   className="mr-0.5 text-[11px]"
                 />
               ) : fileChangeDiff?.noChanges ? (
-                <span className="mr-0.5 shrink-0 font-mono text-[10px] text-muted-foreground/75">
+                <span className="mr-0.5 shrink-0 font-mono text-[10px] text-muted-foreground">
                   0 changes
                 </span>
               ) : null}
@@ -6061,7 +6059,7 @@ const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
                       <button
                         type="button"
                         aria-label={`Open ${singleWorkspaceFileTarget.relativePath} in editor`}
-                        className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onPointerDown={stopRowToggle}
                         onClick={(event) => {
                           event.stopPropagation();
@@ -6916,13 +6914,13 @@ function ToolReadImagePreviewWithThread(props: {
         </div>
       )}
       {showingStoredCopy ? (
-        <p className="border-t border-border px-2.5 py-1 text-[10px] text-muted-foreground/75">
+        <p className="border-t border-border px-2.5 py-1 text-[10px] text-muted-foreground">
           Stored copy — this path holds no readable image now.
         </p>
       ) : null}
       <a
         href={props.path}
-        className="block truncate border-t border-border px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground/65 transition-colors hover:bg-accent/20 hover:text-foreground hover:underline"
+        className="block truncate border-t border-border px-2.5 py-1.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent/20 hover:text-foreground hover:underline"
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

@@ -95,7 +95,7 @@ function UsageTable({
       <div className="text-muted-foreground mb-1 text-xs font-medium">{caption}</div>
       <table className="w-full border-collapse">
         <thead>
-          <tr className="text-muted-foreground/70 border-border/60 border-b text-[10px] uppercase">
+          <tr className="text-muted-foreground border-border/60 border-b text-[10px] uppercase">
             <th className="py-1 pr-3 text-left font-medium">Period</th>
             <th className="py-1 pr-3 text-right font-medium">Min</th>
             <th className="py-1 pr-3 text-right font-medium">Heard</th>
