@@ -1,5 +1,7 @@
 "use client";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
+
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -499,8 +501,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
     previewEnvironment.respondToAutomation,
     "preview automation response",
   );
-  const respondToAutomationRef = useRef(respondToAutomation);
-  respondToAutomationRef.current = respondToAutomation;
+  const respondToAutomationRef = useLatestRef(respondToAutomation);
   const focusAutomationHost = useAtomCommand(
     previewEnvironment.focusAutomationHost,
     "preview automation host focus",
@@ -511,10 +512,8 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
   const publishTabAudio = useAtomCommand(previewEnvironment.tabAudioPublish, {
     reportFailure: false,
   });
-  const publishTabAudioRef = useRef(publishTabAudio);
-  publishTabAudioRef.current = publishTabAudio;
-  const browserProfilesRef = useRef(browserProfiles);
-  browserProfilesRef.current = browserProfiles;
+  const publishTabAudioRef = useLatestRef(publishTabAudio);
+  const browserProfilesRef = useLatestRef(browserProfiles);
   const tabAudioStreamerRef = useRef<ReturnType<typeof createTabAudioStreamer> | null>(null);
   const tabAudioDemandRef = useRef<ReadonlyArray<PreviewTabAudioTarget>>([]);
   const [handleAudioDemand] = useState(() => (tabs: ReadonlyArray<PreviewTabAudioTarget>) => {
@@ -584,10 +583,8 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
   const publishRemoteFrames = useAtomCommand(previewEnvironment.remoteFramePublish, {
     reportFailure: false,
   });
-  const publishRemoteFramesRef = useRef(publishRemoteFrames);
-  publishRemoteFramesRef.current = publishRemoteFrames;
-  const automationConnectionIdRef = useRef(automationConnectionId);
-  automationConnectionIdRef.current = automationConnectionId;
+  const publishRemoteFramesRef = useLatestRef(publishRemoteFrames);
+  const automationConnectionIdRef = useLatestRef(automationConnectionId);
   const remoteFrameStreamerRef = useRef<RemoteFrameStreamer | null>(null);
   const remoteFrameDemandRef = useRef<ReadonlyArray<PreviewRemoteFrameDemand>>([]);
   const [handleFrameDemand] = useState(() => (tabs: ReadonlyArray<PreviewRemoteFrameDemand>) => {
@@ -681,8 +678,7 @@ function ConnectedPreviewAutomationHost(props: { readonly environmentId: Environ
   const hostMediaTicket = useAtomCommand(previewEnvironment.hostMediaTicket, {
     reportFailure: false,
   });
-  const hostMediaTicketRef = useRef(hostMediaTicket);
-  hostMediaTicketRef.current = hostMediaTicket;
+  const hostMediaTicketRef = useLatestRef(hostMediaTicket);
   const mediaHostRef = useRef<PreviewMediaHost | null>(null);
   const mediaDemandRef = useRef<ReadonlyArray<PreviewMediaDemand>>([]);
   const [handleMediaDemand] = useState(() => (tabs: ReadonlyArray<PreviewMediaDemand>) => {

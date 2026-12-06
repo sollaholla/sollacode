@@ -1,5 +1,7 @@
 "use client";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
+
 import type {
   DesktopPreviewWebviewConfig,
   PreviewBrowserProfile,
@@ -106,14 +108,16 @@ export function HostedBrowserWebview(props: {
     threadRef.threadId,
     browserProfile,
   );
-  const configRef = useRef<DesktopPreviewWebviewConfig | null>(loadedConfig);
-  if (configRef.current === null && loadedConfig !== null) {
-    configRef.current = loadedConfig;
+  const [latchedConfig, setLatchedConfig] = useState<DesktopPreviewWebviewConfig | null>(
+    loadedConfig,
+  );
+  if (latchedConfig === null && loadedConfig !== null) {
+    setLatchedConfig(loadedConfig);
   }
   // Partition, preload and web preferences are guest attach-time identity.
   // Never remove or reattach a live guest because an SWR/reconnect temporarily
   // loses the config value after the first successful resolution.
-  const config = configRef.current;
+  const config = latchedConfig ?? loadedConfig;
   const [initialSrc] = useState(() => initialUrl ?? "about:blank");
   const tabLeaseRef = useRef<AcquiredDesktopTab | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -151,8 +155,7 @@ export function HostedBrowserWebview(props: {
   const surfacePresented = isHostedBrowserWebviewPresented(active, ownerWindowFocused);
   const snapshotStaged = snapshotStageId !== null && !surfacePresented;
   const audible = active && presentation.audible && documentVisible;
-  const audibleRef = useRef(audible);
-  audibleRef.current = audible;
+  const audibleRef = useLatestRef(audible);
   const lastRect = presentation.rect;
 
   useEffect(() => {

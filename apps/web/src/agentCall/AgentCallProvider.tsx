@@ -79,6 +79,7 @@ import {
   resolveTransferTarget,
 } from "./callDirectives";
 import { isPhoneAppWebView, postAgentCallNativeMessage } from "./phoneAppBridge";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /** Who is on the other end, captured when the call starts. */
 export interface AgentCallParty {
@@ -369,8 +370,7 @@ export function AgentCallProvider({ children }: { readonly children: ReactNode }
   const [muted, setMuted] = useState(false);
   const [minimised, setMinimised] = useState(false);
   const [replyingTo, setReplyingTo] = useState<AgentCallApi["replyingTo"]>(null);
-  const replyingToRef = useRef(replyingTo);
-  replyingToRef.current = replyingTo;
+  const replyingToRef = useLatestRef(replyingTo);
   const [transcript, setTranscript] = useState<ReadonlyArray<AgentCallTranscriptLine>>([]);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const [clock, setClock] = useState(() => Date.now());

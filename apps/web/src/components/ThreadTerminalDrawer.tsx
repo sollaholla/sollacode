@@ -167,6 +167,7 @@ import {
   lastTerminalUserActivityAt,
   noteTerminalUserActivity,
 } from "./ThreadTerminalDrawer.logic";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 type SidebarDropTarget =
   | {
@@ -325,8 +326,7 @@ export function TerminalViewport({
     (window.desktopBridge === undefined ||
       (threadEnvironment !== null &&
         !isDesktopOwnedConnectionTarget(threadEnvironment.entry.target)));
-  const remoteClientRef = useRef(isRemoteClient);
-  remoteClientRef.current = isRemoteClient;
+  const remoteClientRef = useLatestRef(isRemoteClient);
   const environmentId = threadRef.environmentId;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const openInPreferredEditor = useOpenInPreferredEditor(
@@ -421,7 +421,9 @@ export function TerminalViewport({
   const terminalVersion = terminalSession.version;
   const terminalHasRunningSubprocess = terminalSession.hasRunningSubprocess;
   const codexCursorRef = useRef(false);
-  codexCursorRef.current = terminalSession.summary?.label.trim().toLowerCase() === "codex";
+  useIsomorphicLayoutEffect(() => {
+    codexCursorRef.current = terminalSession.summary?.label.trim().toLowerCase() === "codex";
+  });
   const cursorStabilityRef = useRef<ReturnType<typeof installConptyCursorStability> | null>(null);
   // TerminalViewport is keyed by terminal id. Preserve whether this instance
   // was born from a local open even after metadata confirms it and removes the
@@ -458,8 +460,7 @@ export function TerminalViewport({
     replayOverlayGateRef.current = gate;
     return gate;
   });
-  const surfaceVisibleRef = useRef(surfaceVisible);
-  surfaceVisibleRef.current = surfaceVisible;
+  const surfaceVisibleRef = useLatestRef(surfaceVisible);
   const visibilityRestorePendingRef = useRef(false);
   const beginVisibilityRestore = useEffectEvent(() => {
     if (visibilityRestorePendingRef.current) return;
@@ -475,22 +476,24 @@ export function TerminalViewport({
     if (terminal) terminal.refresh(0, terminal.rows - 1);
     replayOverlayGateRef.current?.markInitialReplayParsed();
   });
-  const terminalHasRunningSubprocessRef = useRef(terminalHasRunningSubprocess);
-  terminalHasRunningSubprocessRef.current = terminalHasRunningSubprocess;
+  const terminalHasRunningSubprocessRef = useLatestRef(terminalHasRunningSubprocess);
   const keyboardInputRef = useRef<ReturnType<typeof subscribeTerminalKeyboardInput> | null>(null);
   const serverCols = terminalSession.summary?.cols;
   const serverRows = terminalSession.summary?.rows;
   const serverWindowsPty = terminalSession.summary?.windowsPty;
-  const serverWindowsPtyRef = useRef(serverWindowsPty);
-  serverWindowsPtyRef.current = serverWindowsPty;
+  const serverWindowsPtyRef = useLatestRef(serverWindowsPty);
   const serverGeometryRef = useRef<{ cols: number; rows: number } | null>(null);
-  serverGeometryRef.current =
-    serverCols !== undefined && serverRows !== undefined
-      ? { cols: serverCols, rows: serverRows }
-      : null;
+  useIsomorphicLayoutEffect(() => {
+    serverGeometryRef.current =
+      serverCols !== undefined && serverRows !== undefined
+        ? { cols: serverCols, rows: serverRows }
+        : null;
+  });
   const serverGeometryOwner = terminalSession.summary?.geometryOwner;
   const serverGeometryOwnerRef = useRef<string | undefined>(undefined);
-  serverGeometryOwnerRef.current = serverGeometryOwner;
+  useIsomorphicLayoutEffect(() => {
+    serverGeometryOwnerRef.current = serverGeometryOwner;
+  });
   useEffect(() => {
     // Another client resized the shared PTY or geometry ownership moved
     // (someone typed on another machine, or this one took over). Re-run
@@ -2313,8 +2316,7 @@ export default function ThreadTerminalDrawer({
     pathKey: string;
     sizes: number[];
   } | null>(null);
-  const splitSizesDraftRef = useRef(splitSizesDraft);
-  splitSizesDraftRef.current = splitSizesDraft;
+  const splitSizesDraftRef = useLatestRef(splitSizesDraft);
   const splitDividerDragRef = useRef<{
     pointerId: number;
     path: number[];

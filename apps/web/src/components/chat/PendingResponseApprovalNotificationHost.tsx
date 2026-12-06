@@ -9,7 +9,7 @@ import type { EnvironmentId, ThreadId, VmAgentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { derivePendingUserInputs } from "../../session-logic";
@@ -205,9 +205,7 @@ export function PendingResponseApprovalNotificationHost() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
 
-  const seenRequestIdsRef = useRef<Set<string>>(new Set());
-  const seededBootRef = useRef(false);
-  const bootPendingThreadKeysRef = useRef<Set<string>>(new Set());
+  const [seenRequestIds] = useState<Set<string>>(() => new Set());
 
   const candidateThreads = useMemo(
     () =>
@@ -220,12 +218,25 @@ export function PendingResponseApprovalNotificationHost() {
 
   // Any thread already waiting at initial bootstrap is seeded silently so page
   // loads and reconnects never replay old approval alerts.
-  if (!seededBootRef.current) {
-    for (const thread of candidateThreads) {
-      bootPendingThreadKeysRef.current.add(`${thread.environmentId}:${thread.id}`);
-    }
-    if (bootstrapped) {
-      seededBootRef.current = true;
+  const [bootSeedState, setBootSeedState] = useState<{
+    readonly seeded: boolean;
+    readonly keys: ReadonlySet<string>;
+  }>(() => ({
+    seeded: bootstrapped,
+    keys: new Set(candidateThreads.map((thread) => `${thread.environmentId}:${thread.id}`)),
+  }));
+  let effectiveBootSeedState = bootSeedState;
+  if (!bootSeedState.seeded) {
+    const missingKeys = candidateThreads
+      .map((thread) => `${thread.environmentId}:${thread.id}`)
+      .filter((key) => !bootSeedState.keys.has(key));
+    if (bootstrapped || missingKeys.length > 0) {
+      const nextKeys = new Set(bootSeedState.keys);
+      for (const key of missingKeys) {
+        nextKeys.add(key);
+      }
+      effectiveBootSeedState = { seeded: bootstrapped, keys: nextKeys };
+      setBootSeedState(effectiveBootSeedState);
     }
   }
 
@@ -261,13 +272,13 @@ export function PendingResponseApprovalNotificationHost() {
     <>
       {candidateThreads.map((thread) => {
         const key = `${thread.environmentId}:${thread.id}`;
-        const seedSilently = !seededBootRef.current || bootPendingThreadKeysRef.current.has(key);
+        const seedSilently = !effectiveBootSeedState.seeded || effectiveBootSeedState.keys.has(key);
         return (
           <ThreadResponseApprovalWatcher
             key={key}
             thread={thread}
             seedSilently={seedSilently}
-            seenRequestIds={seenRequestIdsRef.current}
+            seenRequestIds={seenRequestIds}
             pathname={pathname}
             onOpenTarget={handleOpenTarget}
           />

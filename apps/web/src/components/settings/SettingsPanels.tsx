@@ -191,6 +191,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadEnvironment } from "../../state/threads";
 import { useUiStateStore } from "../../uiStateStore";
 import { useProviderUsageStore } from "../../providerUsageStore";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: "Artwork",
@@ -2399,26 +2400,28 @@ export function ProviderSettingsPanel() {
   );
   const previouslyRefreshableProviderIdsRef = useRef<ReadonlySet<ProviderInstanceId> | null>(null);
 
-  providerUsageRefreshRpcRef.current = async (instanceId) => {
-    if (!primaryEnvironment) {
-      throw new Error("The provider environment is not connected.");
-    }
-    const result = await refreshServerProviders({
-      environmentId: primaryEnvironment.environmentId,
-      input: { instanceId },
-    });
-    if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) {
-        throw new Error("Provider usage refresh was interrupted.");
+  useIsomorphicLayoutEffect(() => {
+    providerUsageRefreshRpcRef.current = async (instanceId) => {
+      if (!primaryEnvironment) {
+        throw new Error("The provider environment is not connected.");
       }
-      throw squashAtomCommandFailure(result);
-    }
-    for (const report of Object.values(
-      deriveProviderUsageReports(result.value.providers, [], primaryEnvironment.environmentId),
-    )) {
-      recordProviderUsage(report);
-    }
-  };
+      const result = await refreshServerProviders({
+        environmentId: primaryEnvironment.environmentId,
+        input: { instanceId },
+      });
+      if (result._tag === "Failure") {
+        if (isAtomCommandInterrupted(result)) {
+          throw new Error("Provider usage refresh was interrupted.");
+        }
+        throw squashAtomCommandFailure(result);
+      }
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], primaryEnvironment.environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+    };
+  });
 
   const requestProviderUsageRefresh = useCallback(
     (

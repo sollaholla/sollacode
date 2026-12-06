@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { SymbolView } from "../../../../components/AppSymbol";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { View, type AccessibilityActionEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -13,6 +13,7 @@ import type { ComponentProps } from "react";
 
 import { AppText as Text } from "../../../../components/AppText";
 import { useThemeColor } from "../../../../lib/useThemeColor";
+import { useLatestRef } from "../../../../hooks/useLatestRef";
 
 type SymbolName = ComponentProps<typeof SymbolView>["name"];
 
@@ -41,8 +42,7 @@ export function FontSizeSliderRow(props: {
   const trackColor = String(useThemeColor("--color-secondary-border"));
   const fillColor = String(useThemeColor("--color-primary"));
 
-  const latest = useRef(props);
-  latest.current = props;
+  const latest = useLatestRef(props);
 
   const { min, max, step, value, disabled } = props;
   const fraction = (value - min) / (max - min);

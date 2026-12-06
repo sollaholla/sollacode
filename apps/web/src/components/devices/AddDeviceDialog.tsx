@@ -13,7 +13,7 @@ import {
   systemsForModel,
   type DeviceDraft,
 } from "@t3tools/client-runtime/devices/device-logic";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import { deviceEnvironment } from "~/state/devices";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -43,6 +43,7 @@ import {
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { deviceFailureMessage } from "./useDevices";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /** Adds an iOS simulator or Android emulator of any model the machine's tools offer. */
 export function AddDeviceDialog(props: {
@@ -78,8 +79,7 @@ function AddDeviceForm(props: {
 }) {
   const loadCatalog = useAtomCommand(deviceEnvironment.catalog, { reportFailure: false });
   const create = useAtomCommand(deviceEnvironment.create, { reportFailure: false });
-  const commands = useRef({ loadCatalog, create });
-  commands.current = { loadCatalog, create };
+  const commands = useLatestRef({ loadCatalog, create });
   const [catalog, setCatalog] = useState<DeviceCatalog | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [platform, setPlatform] = useState<DevicePlatform>(props.platforms[0] ?? "ios");

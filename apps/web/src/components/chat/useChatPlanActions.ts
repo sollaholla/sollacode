@@ -27,6 +27,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { formatOutgoingPrompt } from "./chatViewHelpers";
 import type { ProposedPlanImplementTarget } from "./ProposedPlanCard";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 export interface UseChatPlanActionsInput {
   readonly environmentId: EnvironmentId;
@@ -474,12 +475,14 @@ export function useChatPlanActions(input: UseChatPlanActionsInput): ChatPlanActi
   const implementTimelinePlanRef = useRef<
     (planId: string, target: ProposedPlanImplementTarget) => void
   >(() => {});
-  implementTimelinePlanRef.current = (planId, target) => {
-    const plan = activeThread?.proposedPlans.find((entry) => entry.id === planId);
-    if (!plan) return;
-    if (target === "new-thread") void onImplementProposedPlanInNewThread(plan);
-    else void onImplementProposedPlan(plan);
-  };
+  useIsomorphicLayoutEffect(() => {
+    implementTimelinePlanRef.current = (planId, target) => {
+      const plan = activeThread?.proposedPlans.find((entry) => entry.id === planId);
+      if (!plan) return;
+      if (target === "new-thread") void onImplementProposedPlanInNewThread(plan);
+      else void onImplementProposedPlan(plan);
+    };
+  });
   const onImplementTimelinePlan = useCallback(
     (planId: string, target: ProposedPlanImplementTarget) =>
       implementTimelinePlanRef.current(planId, target),

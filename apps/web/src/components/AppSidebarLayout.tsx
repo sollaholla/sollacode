@@ -33,6 +33,7 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { DesktopMenuBarStats } from "./DesktopMenuBarStats";
 import { useEnvironmentIdentificationMode, useSidebarV2Enabled } from "../hooks/useSettings";
 import ThreadSidebarV2 from "./SidebarV2";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 // Legacy grouped v1 sidebar and settings navigation are loaded lazily so the
 // main startup bundle only evaluates SidebarV2 on normal thread routes.
@@ -169,9 +170,13 @@ function OrchestratorSidebarAutoCollapse() {
   // Read inside the effect without making them dependencies: reacting to the
   // open state would fight the user reopening the sidebar mid-conversation.
   const visibleRef = useRef(false);
-  visibleRef.current = isMobile ? openMobile : open;
+  useIsomorphicLayoutEffect(() => {
+    visibleRef.current = isMobile ? openMobile : open;
+  });
   const setVisibleRef = useRef<(next: boolean) => void>(() => undefined);
-  setVisibleRef.current = isMobile ? setOpenMobile : setOpen;
+  useIsomorphicLayoutEffect(() => {
+    setVisibleRef.current = isMobile ? setOpenMobile : setOpen;
+  });
 
   // A live session *and* somewhere the overlay will actually appear.
   //

@@ -1,4 +1,6 @@
 "use client";
+
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 import {
   createVideoStreamSubscriber,
   type VideoStreamSubscriber,
@@ -187,7 +189,9 @@ export function RemoteControlViewerDialog(props: {
   // refused (pointer lock needs a user gesture and can be denied outright).
   const [remoteLocked, setRemoteLocked] = useState(false);
   const remoteLockedRef = useRef(false);
-  remoteLockedRef.current = remoteLocked;
+  useIsomorphicLayoutEffect(() => {
+    remoteLockedRef.current = remoteLocked;
+  });
   // Host OS cursor shape, mirrored onto the local cursor while input is
   // captured so hovering a remote text field shows the beam, a link the hand.
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
@@ -220,7 +224,9 @@ export function RemoteControlViewerDialog(props: {
   // the viewer was successfully recovering.
   const [videoUnavailable, setVideoUnavailable] = useState<string | null>(null);
   const videoUnavailableRef = useRef<string | null>(null);
-  videoUnavailableRef.current = videoUnavailable;
+  useIsomorphicLayoutEffect(() => {
+    videoUnavailableRef.current = videoUnavailable;
+  });
   // Whether anything has actually been painted yet, by either path. Until this
   // flips, the surface is a black rectangle that looks broken.
   const [hasRenderedFrame, setHasRenderedFrame] = useState(false);
@@ -240,8 +246,7 @@ export function RemoteControlViewerDialog(props: {
   // Read inside event handlers that are not re-created per render. Flipped
   // synchronously by the pointer handlers as well: the gate must close on
   // the very sample that starts the pinch, not one render later.
-  const zoomViewAdjustingRef = useRef(zoomView.pinching);
-  zoomViewAdjustingRef.current = zoomView.pinching;
+  const zoomViewAdjustingRef = useLatestRef(zoomView.pinching);
   const zoomAdjusting = zoomView.pinching;
   // Touch devices have no hardware keyboard to capture; this summons the
   // on-screen one via a hidden input and forwards its text natively.
@@ -262,8 +267,7 @@ export function RemoteControlViewerDialog(props: {
       current?.width === width && current.height === height ? current : { width, height },
     );
   };
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
+  const sessionRef = useLatestRef(session);
   const inputSequenceRef = useRef(0);
   /** Copy receipts awaited, by `${sessionId}:${sequence}`; null when none will come. */
   const copyReceiptsRef = useRef(new Map<string, (text: string | null) => void>());
@@ -822,9 +826,10 @@ export function RemoteControlViewerDialog(props: {
   // The host only hears where the fingers settled: every step of a pinch would
   // cost it a new crop and a key frame nobody gets to read.
   const settledViewRef = useRef(zoomView.view);
-  if (!zoomView.pinching) settledViewRef.current = zoomView.view;
-  const clickFrameSizeRef = useRef(clickFrameSize);
-  clickFrameSizeRef.current = clickFrameSize;
+  useIsomorphicLayoutEffect(() => {
+    if (!zoomView.pinching) settledViewRef.current = zoomView.view;
+  });
+  const clickFrameSizeRef = useLatestRef(clickFrameSize);
   useEffect(() => {
     const canvas = frameCanvasRef.current;
     if (!open || !pageVisible || !isApproved || !session || !mediaEnabled || !canvas) return;
@@ -1149,57 +1154,59 @@ export function RemoteControlViewerDialog(props: {
     });
   };
 
-  touchCallbacksRef.current = {
-    menu: setTouchMenu,
-    pointer: (action, point, button) => {
-      if (action === "up") {
-        if (pressedPointerButtonRef.current === button) {
-          enqueueInput({ type: "pointer", action: "up", ...lastPointerPointRef.current, button });
-          pressedPointerButtonRef.current = null;
+  useIsomorphicLayoutEffect(() => {
+    touchCallbacksRef.current = {
+      menu: setTouchMenu,
+      pointer: (action, point, button) => {
+        if (action === "up") {
+          if (pressedPointerButtonRef.current === button) {
+            enqueueInput({ type: "pointer", action: "up", ...lastPointerPointRef.current, button });
+            pressedPointerButtonRef.current = null;
+          }
+          return;
         }
-        return;
-      }
-      const target = surfaceElementRef.current;
-      if (!target) return;
-      if (action === "down") {
-        if (!canPointer || !inputCapturedRef.current || zoomViewAdjustingRef.current) return;
-        pressedPointerButtonRef.current = button;
-      }
-      sendPointer(
-        {
-          button: button === "right" ? 2 : 0,
-          clientX: point.x,
-          clientY: point.y,
-          movementX: 0,
-          movementY: 0,
-          currentTarget: target,
-          preventDefault: () => {},
-        },
-        action,
-        button,
-      );
-    },
-    scroll: (anchor, delta) => {
-      if (
-        !shouldForwardRemoteSurfaceInput({
-          viewAdjusting: zoomViewAdjustingRef.current,
-          capabilityGranted: canPointer,
-          inputCaptured: inputCapturedRef.current,
-          kind: "wheel",
-        })
-      )
-        return;
-      const rect = remoteSurfaceRect();
-      if (!rect) return;
-      const point = normalizedRemotePoint({ clientX: anchor.x, clientY: anchor.y, rect });
-      enqueueInput({
-        type: "wheel",
-        ...point,
-        deltaX: Math.max(-2000, Math.min(2000, delta.x)),
-        deltaY: Math.max(-2000, Math.min(2000, delta.y)),
-      });
-    },
-  };
+        const target = surfaceElementRef.current;
+        if (!target) return;
+        if (action === "down") {
+          if (!canPointer || !inputCapturedRef.current || zoomViewAdjustingRef.current) return;
+          pressedPointerButtonRef.current = button;
+        }
+        sendPointer(
+          {
+            button: button === "right" ? 2 : 0,
+            clientX: point.x,
+            clientY: point.y,
+            movementX: 0,
+            movementY: 0,
+            currentTarget: target,
+            preventDefault: () => {},
+          },
+          action,
+          button,
+        );
+      },
+      scroll: (anchor, delta) => {
+        if (
+          !shouldForwardRemoteSurfaceInput({
+            viewAdjusting: zoomViewAdjustingRef.current,
+            capabilityGranted: canPointer,
+            inputCaptured: inputCapturedRef.current,
+            kind: "wheel",
+          })
+        )
+          return;
+        const rect = remoteSurfaceRect();
+        if (!rect) return;
+        const point = normalizedRemotePoint({ clientX: anchor.x, clientY: anchor.y, rect });
+        enqueueInput({
+          type: "wheel",
+          ...point,
+          deltaX: Math.max(-2000, Math.min(2000, delta.x)),
+          deltaY: Math.max(-2000, Math.min(2000, delta.y)),
+        });
+      },
+    };
+  });
 
   /**
    * FPS controller wiring.
@@ -1239,8 +1246,7 @@ export function RemoteControlViewerDialog(props: {
   const fpsWantsFullScreen = fpsArmed && canControl && canPointer && canKeyboard;
   const fpsClaimedFullScreenRef = useRef(false);
   const fpsWasActiveRef = useRef(false);
-  const fullScreenStateRef = useRef({ real: isFullScreen, pseudo: pseudoFullScreen });
-  fullScreenStateRef.current = { real: isFullScreen, pseudo: pseudoFullScreen };
+  const fullScreenStateRef = useLatestRef({ real: isFullScreen, pseudo: pseudoFullScreen });
   useEffect(() => {
     // Only on the transition. Reacting to the full-screen state as well would
     // turn a deliberate Esc into a fight: the viewer leaves, this puts them

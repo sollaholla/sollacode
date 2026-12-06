@@ -4,6 +4,7 @@ import { RIGHT_PANEL_SHEET_CLASS_NAME } from "../rightPanelLayout";
 import { syncAriaHiddenInert } from "./ui/modalInert";
 import { useOptionalSidebar } from "./ui/sidebar";
 import { Sheet, SheetPopup, SheetTitle } from "./ui/sheet";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 interface RecordedTrigger {
   readonly element: HTMLElement | null;
@@ -52,8 +53,7 @@ export function RightPanelSheet(props: {
   const sidebar = useOptionalSidebar();
   const openMobile = sidebar?.openMobile ?? false;
   const prevOpenMobileRef = useRef(openMobile);
-  const onCloseRef = useRef(props.onClose);
-  onCloseRef.current = props.onClose;
+  const onCloseRef = useLatestRef(props.onClose);
   const wasOpenRef = useRef(props.open);
   const lastKeyboardAtRef = useRef(0);
   const lastTriggerRef = useRef<RecordedTrigger>({
@@ -118,21 +118,23 @@ export function RightPanelSheet(props: {
   }, [openMobile, props.open]);
 
   const restoreFocusRef = useRef<() => void>(() => {});
-  restoreFocusRef.current = () => {
-    if (openMobile) return;
-    syncAriaHiddenInert();
-    const otherOpenDialog = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '[role="dialog"]:not([data-closed]):not([data-ending-style]), [role="alertdialog"]:not([data-closed]):not([data-ending-style])',
-      ),
-    ).some((dialog) => dialog !== popupRef.current);
-    if (otherOpenDialog) {
-      return;
-    }
-    const recorded = lastTriggerRef.current;
-    if (focusElementIfAvailable(recorded.element)) return;
-    focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded));
-  };
+  useIsomorphicLayoutEffect(() => {
+    restoreFocusRef.current = () => {
+      if (openMobile) return;
+      syncAriaHiddenInert();
+      const otherOpenDialog = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="dialog"]:not([data-closed]):not([data-ending-style]), [role="alertdialog"]:not([data-closed]):not([data-ending-style])',
+        ),
+      ).some((dialog) => dialog !== popupRef.current);
+      if (otherOpenDialog) {
+        return;
+      }
+      const recorded = lastTriggerRef.current;
+      if (focusElementIfAvailable(recorded.element)) return;
+      focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded));
+    };
+  });
 
   // Restore focus deterministically after the sheet begins closing (and again
   // on exit completion once `#root` is un-inerted and `panelLayoutControls`

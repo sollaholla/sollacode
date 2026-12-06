@@ -1,4 +1,6 @@
 "use client";
+
+import { useLatestRef } from "~/hooks/useLatestRef";
 import {
   createVideoStreamPublisher,
   supportsVideoStreamPublishing,
@@ -198,8 +200,7 @@ function RemoteControlHostCoordinator(props: { readonly environmentId: Environme
   const autoApprovalRequestIdRef = useRef<string | null>(null);
   const legacyWatchers =
     legacyDemand?.sessionId === active?.session.sessionId ? legacyDemand?.count : null;
-  const activeRef = useRef(active);
-  activeRef.current = active;
+  const activeRef = useLatestRef(active);
   const selectedDisplayIdRef = useRef<string | undefined>(undefined);
   const activeDisplayIdRef = useRef<string | undefined>(undefined);
   const displaysRef = useRef<ReadonlyArray<RemoteControlDisplay>>([]);

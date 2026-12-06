@@ -10,7 +10,7 @@ import {
   type PreviewSessionSnapshot,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { openRequestedPreviewTab } from "~/components/preview/openRequestedPreviewTab";
 import { isElectron } from "~/env";
@@ -65,16 +65,16 @@ function BoundHostedBrowserWebview(props: {
     },
     [runtimeTabId],
   );
-  const profileBindingRef = useRef(resolveHostedBrowserProfileBinding(null, profileShell));
-  profileBindingRef.current = resolveHostedBrowserProfileBinding(
-    profileBindingRef.current,
-    profileShell,
+  const [latchedProfileBinding, setLatchedProfileBinding] = useState(() =>
+    resolveHostedBrowserProfileBinding(null, profileShell),
   );
-
   // A late thread shell may reveal an inherited browser profile. Waiting here
   // prevents the guest from first attaching to the wrong partition; once
   // attached, the binding is immutable across shell/reconnect churn.
-  const profileBinding = profileBindingRef.current;
+  const profileBinding = resolveHostedBrowserProfileBinding(latchedProfileBinding, profileShell);
+  if (profileBinding !== latchedProfileBinding) {
+    setLatchedProfileBinding(profileBinding);
+  }
   if (!profileBinding) return null;
   const url = snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
   return (

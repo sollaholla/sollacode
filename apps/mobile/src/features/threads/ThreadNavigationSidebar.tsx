@@ -428,18 +428,25 @@ function ThreadNavigationSidebarPane(
   );
   // The settled tail renders in pages; expansion resets when the filter
   // context changes so environment/search flips never inherit a deep page.
-  const [settledVisibleCount, setSettledVisibleCount] = useState(
-    THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  );
   const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${props.searchQuery.trim()}`;
-  const lastSettledResetKeyRef = useRef(settledResetKey);
-  if (lastSettledResetKeyRef.current !== settledResetKey) {
-    lastSettledResetKeyRef.current = settledResetKey;
-    setSettledVisibleCount(THREAD_LIST_V2_SETTLED_INITIAL_COUNT);
-  }
+  const [settledWindow, setSettledWindow] = useState(() => ({
+    resetKey: settledResetKey,
+    count: THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
+  }));
+  const settledVisibleCount =
+    settledWindow.resetKey === settledResetKey
+      ? settledWindow.count
+      : THREAD_LIST_V2_SETTLED_INITIAL_COUNT;
   const showMoreSettled = useCallback(
-    () => setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT),
-    [],
+    () =>
+      setSettledWindow((current) => ({
+        resetKey: settledResetKey,
+        count:
+          (current.resetKey === settledResetKey
+            ? current.count
+            : THREAD_LIST_V2_SETTLED_INITIAL_COUNT) + THREAD_LIST_V2_SETTLED_PAGE_COUNT,
+      })),
+    [settledResetKey],
   );
   // now ticks per minute so the inactivity auto-settle boundary is actually
   // crossed while the pane stays open; without a clock dependency the

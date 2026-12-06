@@ -46,6 +46,7 @@ import { createVoiceNoteDraft } from "../../voiceNote";
 import { correctVoiceTranscriptWithFallback } from "../../voiceTranscriptCorrection";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 // Leave encoder finalization headroom below the host's strict two-minute limit.
 const PUSH_TO_TALK_MAX_RECORDING_MS = 119_000;
@@ -191,8 +192,7 @@ export function useChatPushToTalk(input: UseChatPushToTalkInput): ChatPushToTalk
             ? "Refining transcription…"
             : null;
 
-  const pushToTalkStatusRef = useRef(pushToTalkStatus);
-  pushToTalkStatusRef.current = pushToTalkStatus;
+  const pushToTalkStatusRef = useLatestRef(pushToTalkStatus);
   const pushToTalkEnabledRef = useRef(false);
   const pushToTalkToggleRef = useRef<() => void>(() => undefined);
   const pushToTalkCancelRef = useRef<() => void>(() => undefined);
@@ -210,21 +210,22 @@ export function useChatPushToTalk(input: UseChatPushToTalkInput): ChatPushToTalk
     conversationContext: voiceTranscriptConversationContext,
     modelSelection: voiceTranscriptCorrectionModelSelection,
   };
-  const voiceTranscriptCorrectionRef = useRef(voiceTranscriptCorrectionConfig);
-  voiceTranscriptCorrectionRef.current = voiceTranscriptCorrectionConfig;
+  const voiceTranscriptCorrectionRef = useLatestRef(voiceTranscriptCorrectionConfig);
 
-  pushToTalkEnabledRef.current =
-    appVoiceCaptureEnabled &&
-    !anyBackgroundVoiceTranscriptionActive &&
-    (pushToTalkTerminalTargetRef.current !== null || pendingUserInputCount === 0) &&
-    Boolean(activeThread) &&
-    !activeProviderAuthenticationPaused &&
-    !isRevertingCheckpoint &&
-    !isSendBusy &&
-    !isConnecting &&
-    !threadDetailLoading &&
-    (!activeEnvironmentUnavailable || canQueueLocalMessage) &&
-    !sendInFlightRef.current;
+  useIsomorphicLayoutEffect(() => {
+    pushToTalkEnabledRef.current =
+      appVoiceCaptureEnabled &&
+      !anyBackgroundVoiceTranscriptionActive &&
+      (pushToTalkTerminalTargetRef.current !== null || pendingUserInputCount === 0) &&
+      Boolean(activeThread) &&
+      !activeProviderAuthenticationPaused &&
+      !isRevertingCheckpoint &&
+      !isSendBusy &&
+      !isConnecting &&
+      !threadDetailLoading &&
+      (!activeEnvironmentUnavailable || canQueueLocalMessage) &&
+      !sendInFlightRef.current;
+  });
 
   useEffect(() => {
     if (!appVoiceCaptureEnabled) {

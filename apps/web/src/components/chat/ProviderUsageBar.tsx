@@ -41,6 +41,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export type ProviderUsageWindow = PersistedProviderUsageWindow;
 
@@ -1237,8 +1238,7 @@ export function ProviderUsageBadgeDetails(props: {
   // Read at await-resolution time, not render time: the closure above captures
   // the summary from the render that created it, which is by definition the
   // pre-refresh one.
-  const summaryReportedAtRef = useRef(summary.reportedAt);
-  summaryReportedAtRef.current = summary.reportedAt;
+  const summaryReportedAtRef = useLatestRef(summary.reportedAt);
   const refreshUsage = async () => {
     if (!onRefreshProvider || !canRefresh || refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;

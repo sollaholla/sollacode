@@ -14,7 +14,7 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useRouter } from "@tanstack/react-router";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 
 import { getFallbackThreadIdAfterDelete } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -43,6 +43,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useRightPanelStore } from "../rightPanelStore";
 import { markSideChatPromoted, sideChatDisplayTitle } from "../sideChat";
 import { environmentShell } from "../state/shell";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 function notifyDeferredThreadAction(action: string) {
   toastManager.add({
@@ -181,8 +182,7 @@ export function useThreadActions() {
   // its dependency array — handleNewThread is inherently unstable (depends on
   // the projects list) and would otherwise cascade new references into every
   // sidebar row via archiveThread → attemptArchiveThread.
-  const handleNewThreadRef = useRef(handleNewThread);
-  handleNewThreadRef.current = handleNewThread;
+  const handleNewThreadRef = useLatestRef(handleNewThread);
 
   const resolveThreadTarget = useCallback((target: ScopedThreadRef) => {
     const thread = readThreadShell(target);

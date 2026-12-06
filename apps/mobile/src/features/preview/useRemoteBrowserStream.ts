@@ -16,6 +16,7 @@ import { AppState, useWindowDimensions } from "react-native";
 
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 /** Native Image consumes pushed keyframes; old hosts retain snapshot polling. */
 export function useRemoteBrowserStream(options: {
@@ -39,10 +40,8 @@ export function useRemoteBrowserStream(options: {
     boxHeight: dimensions.height,
     devicePixelRatio: dimensions.scale,
   });
-  const onFrame = useRef(options.onFrame);
-  onFrame.current = options.onFrame;
-  const onPicture = useRef(options.onPicture);
-  onPicture.current = options.onPicture;
+  const onFrame = useLatestRef(options.onFrame);
+  const onPicture = useLatestRef(options.onPicture);
   const [pollNeeded, setPollNeeded] = useState(true);
   const pollNeededRef = useRef(true);
   const setPolling = useCallback((value: boolean) => {

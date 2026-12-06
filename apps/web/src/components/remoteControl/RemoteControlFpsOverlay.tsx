@@ -11,6 +11,7 @@ import {
   resolveFpsStickVector,
   scaleFpsLookDelta,
 } from "./remoteControlFpsController";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /** Radius of the movement stick's travel, in CSS pixels. */
 const STICK_RADIUS = 56;
@@ -91,12 +92,9 @@ export function RemoteControlFpsOverlay({
 
   // Handlers are read through refs by the unmount cleanup so that releasing
   // stuck input never depends on the identity of a prop callback.
-  const onMovementKeyRef = useRef(onMovementKey);
-  onMovementKeyRef.current = onMovementKey;
-  const onActionKeyRef = useRef(onActionKey);
-  onActionKeyRef.current = onActionKey;
-  const onPointerButtonRef = useRef(onPointerButton);
-  onPointerButtonRef.current = onPointerButton;
+  const onMovementKeyRef = useLatestRef(onMovementKey);
+  const onActionKeyRef = useLatestRef(onActionKey);
+  const onPointerButtonRef = useLatestRef(onPointerButton);
 
   const applyMovement = useCallback((next: ReadonlySet<FpsMovementCode>) => {
     const { pressed, released } = diffHeldKeys(heldMovementRef.current, next);

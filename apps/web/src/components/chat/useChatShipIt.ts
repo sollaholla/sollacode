@@ -32,6 +32,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { formatOutgoingPrompt } from "./chatViewHelpers";
 import type { ShipItRocketLaunch } from "./ShipItRocketOverlay";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const DISMISSED_SHIP_IT_STORAGE_KEY = "t3code:dismissed-ship-it-ctas:v1";
 
@@ -280,8 +281,7 @@ export function useChatShipIt(input: UseChatShipItInput): ChatShipItState {
     }
   };
 
-  const onConfirmShipItImplRef = useRef(onConfirmShipItImpl);
-  onConfirmShipItImplRef.current = onConfirmShipItImpl;
+  const onConfirmShipItImplRef = useLatestRef(onConfirmShipItImpl);
   const onConfirmShipIt = useCallback(
     (cta: ShipItCtaItem, originX: number | null) => onConfirmShipItImplRef.current(cta, originX),
     [],

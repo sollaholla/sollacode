@@ -41,6 +41,7 @@ import {
   type ProviderSetupNeed,
   type ProviderSetupOption,
 } from "./providerSetup.logic";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 /**
  * First-run provider setup: choose which providers to turn on, then install
@@ -278,9 +279,11 @@ function ProviderSignInStep({
   // Terminal and browser sign-ins finish outside this window; check again
   // when the person comes back instead of polling.
   const unresolvedIdsRef = useRef<ReadonlyArray<ProviderInstanceId>>([]);
-  unresolvedIdsRef.current = needs
-    .filter(({ need }) => need.kind.startsWith("sign-in") || need.kind === "attention")
-    .map(({ option }) => option.instanceId);
+  useIsomorphicLayoutEffect(() => {
+    unresolvedIdsRef.current = needs
+      .filter(({ need }) => need.kind.startsWith("sign-in") || need.kind === "attention")
+      .map(({ option }) => option.instanceId);
+  });
   useEffect(() => {
     const onFocus = () => {
       for (const instanceId of unresolvedIdsRef.current) void refresh(instanceId);

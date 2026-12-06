@@ -1,5 +1,6 @@
 import * as React from "react";
 import * as Schema from "effect/Schema";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 export class ClipboardApiUnavailableError extends Schema.TaggedErrorClass<ClipboardApiUnavailableError>()(
   "ClipboardApiUnavailableError",
@@ -66,10 +67,12 @@ export function useCopyToClipboard<TContext = void>({
   const targetRef = React.useRef(target);
   const timeoutRef = React.useRef(timeout);
 
-  onCopyRef.current = onCopy;
-  onErrorRef.current = onError;
-  targetRef.current = target;
-  timeoutRef.current = timeout;
+  useIsomorphicLayoutEffect(() => {
+    onCopyRef.current = onCopy;
+    onErrorRef.current = onError;
+    targetRef.current = target;
+    timeoutRef.current = timeout;
+  });
 
   const copyToClipboard = React.useCallback((value: string, ctx: TContext): void => {
     void writeTextToClipboard(value, targetRef.current).then(

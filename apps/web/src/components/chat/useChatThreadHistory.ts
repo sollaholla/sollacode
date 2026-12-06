@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadThreadHistory } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Thread } from "../../types";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 interface LoadedThreadHistory {
   readonly routeThreadKey: string;
@@ -62,8 +63,7 @@ export function useChatThreadHistory(input: UseChatThreadHistoryInput): ChatThre
     window: initialHistoryWindow,
   }));
   const historyLoadInFlightRef = useRef(false);
-  const historyRouteKeyRef = useRef(routeThreadKey);
-  historyRouteKeyRef.current = routeThreadKey;
+  const historyRouteKeyRef = useLatestRef(routeThreadKey);
 
   useEffect(() => {
     historyLoadInFlightRef.current = false;

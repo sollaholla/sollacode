@@ -14,6 +14,7 @@ import {
   type RemoteViewSize,
   type RemoteViewTransform,
 } from "./remoteViewTransform.ts";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /**
  * The minimum a pointer event has to carry for the pinch tracker. Kept to
@@ -63,8 +64,7 @@ export function useRemoteViewZoom(): {
   const [view, setView] = useState<RemoteViewTransform>(REMOTE_VIEW_IDENTITY);
   const [pinching, setPinching] = useState(false);
   const pinchingRef = useRef(false);
-  const viewRef = useRef(view);
-  viewRef.current = view;
+  const viewRef = useLatestRef(view);
   const paneElementRef = useRef<HTMLElement | null>(null);
   const paneRef = useRef<RemoteViewSize | null>(null);
   const observerRef = useRef<ResizeObserver | null>(null);

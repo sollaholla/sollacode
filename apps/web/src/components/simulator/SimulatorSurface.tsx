@@ -1,5 +1,7 @@
 "use client";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
+
 import {
   describeDevice,
   deviceStateLabel,
@@ -95,12 +97,9 @@ export default function SimulatorSurface({
   const viewDevice = useAtomCommand(deviceEnvironment.view, { reportFailure: false });
   const setDevicePower = useAtomCommand(deviceEnvironment.setPower, { reportFailure: false });
 
-  const viewDeviceRef = useRef(viewDevice);
-  viewDeviceRef.current = viewDevice;
-  const openPreviewRef = useRef(openPreview);
-  openPreviewRef.current = openPreview;
-  const setDevicePowerRef = useRef(setDevicePower);
-  setDevicePowerRef.current = setDevicePower;
+  const viewDeviceRef = useLatestRef(viewDevice);
+  const openPreviewRef = useLatestRef(openPreview);
+  const setDevicePowerRef = useLatestRef(setDevicePower);
 
   const mountedRef = useRef(false);
   const launchSeqRef = useRef(0);

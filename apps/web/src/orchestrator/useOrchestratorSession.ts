@@ -137,6 +137,7 @@ import {
   beginVoiceCaptureSystemAudioMute,
   shouldMuteSystemAudioForOrchestrator,
 } from "./systemAudioMute";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 const decodeProviderInstanceId = Schema.decodeUnknownOption(ProviderInstanceId);
 const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
@@ -533,8 +534,10 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     setting: orchestrator.interruptWhileSpeaking,
     echoProne: isEchoProneDevice(),
   });
-  wakeOnAwaitedResultRef.current = orchestrator.wakeOnAwaitedResult;
-  orchestratorEnabledRef.current = orchestrator.enabled;
+  useIsomorphicLayoutEffect(() => {
+    wakeOnAwaitedResultRef.current = orchestrator.wakeOnAwaitedResult;
+    orchestratorEnabledRef.current = orchestrator.enabled;
+  });
   // Keyed the same way threads reference them, so a thread can name its project
   // without a second lookup at every call site.
   const projectLookup = useMemo(() => {
@@ -574,27 +577,30 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     () => buildWorld(shells, undefined, projectLookup, backgroundAgentNames),
     [backgroundAgentNames, projectLookup, shells],
   );
-  const pendingThreadTitlesRef = useRef<PendingThreadTitles>(new Map());
+  const [pendingThreadTitles, setPendingThreadTitles] = useState<PendingThreadTitles>(
+    () => new Map(),
+  );
+  const pendingThreadTitlesRef = useRef<PendingThreadTitles>(pendingThreadTitles);
   /** Settings marker messages recently sent, keyed by target and final values. */
   const recentSettingsUpdatePromptsRef = useRef(new Map<string, number>());
-  const reconciledThreadTitles = reconcilePendingThreadTitles(
-    rawWorld,
-    pendingThreadTitlesRef.current,
-    Date.now(),
+  const reconciledThreadTitles = useMemo(
+    () => reconcilePendingThreadTitles(rawWorld, pendingThreadTitles, Date.now()),
+    [pendingThreadTitles, rawWorld],
   );
-  pendingThreadTitlesRef.current = reconciledThreadTitles.pending;
+  useEffect(() => {
+    pendingThreadTitlesRef.current = reconciledThreadTitles.pending;
+    if (reconciledThreadTitles.pending !== pendingThreadTitles) {
+      setPendingThreadTitles(reconciledThreadTitles.pending);
+    }
+  }, [pendingThreadTitles, reconciledThreadTitles.pending]);
   const world = reconciledThreadTitles.world;
 
   // Kept in a ref so the tool executor always sees the latest world without
   // tearing down and rebuilding the session on every shell tick.
-  const worldForToolsRef = useRef(world);
-  worldForToolsRef.current = world;
-  const authorityRef = useRef(orchestrator.authority);
-  authorityRef.current = orchestrator.authority;
-  const confirmDestructiveRef = useRef(orchestrator.confirmDestructiveActions);
-  confirmDestructiveRef.current = orchestrator.confirmDestructiveActions;
-  const orchestratorTargetRef = useRef(orchestratorTarget);
-  orchestratorTargetRef.current = orchestratorTarget;
+  const worldForToolsRef = useLatestRef(world);
+  const authorityRef = useLatestRef(orchestrator.authority);
+  const confirmDestructiveRef = useLatestRef(orchestrator.confirmDestructiveActions);
+  const orchestratorTargetRef = useLatestRef(orchestratorTarget);
 
   // ── Floating bubble mirror ─────────────────────────────────────
   // The bubble window cannot host the WebRTC session, so this renderer streams
@@ -941,10 +947,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     };
   }, [providers, settings]);
 
-  const shellsRef = useRef(shells);
-  shellsRef.current = shells;
-  const catalogRef = useRef(catalog);
-  catalogRef.current = catalog;
+  const shellsRef = useLatestRef(shells);
+  const catalogRef = useLatestRef(catalog);
 
   const findShell = useCallback((environmentId: string, threadId: string) => {
     const shell = shellsRef.current.find(
@@ -1109,8 +1113,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   );
 
   // ── Self and runtime inspection ────────────────────────────────
-  const activeSessionRef = useRef(activeSession);
-  activeSessionRef.current = activeSession;
+  const activeSessionRef = useLatestRef(activeSession);
 
   const describeSelf = useCallback((): OrchestratorSelfReport => {
     const active = activeSessionRef.current;
@@ -1143,10 +1146,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     orchestrator.voice,
   ]);
 
-  const environmentsRef = useRef(environments);
-  environmentsRef.current = environments;
-  const primaryEnvironmentIdRef = useRef(primaryEnvironmentId);
-  primaryEnvironmentIdRef.current = primaryEnvironmentId;
+  const environmentsRef = useLatestRef(environments);
+  const primaryEnvironmentIdRef = useLatestRef(primaryEnvironmentId);
 
   const describeRuntime = useCallback((): OrchestratorRuntimeReport => {
     const threads = [...worldForToolsRef.current.values()];
@@ -1170,10 +1171,8 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     };
   }, []);
 
-  const usageDaysRef = useRef(usageDays);
-  usageDaysRef.current = usageDays;
-  const providersRef = useRef(providers);
-  providersRef.current = providers;
+  const usageDaysRef = useLatestRef(usageDays);
+  const providersRef = useLatestRef(providers);
 
   const describeUsage = useCallback((): OrchestratorUsageReport => {
     const now = new Date();
@@ -1328,8 +1327,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
 
   const createThreadCommand = useAtomCommand(threadEnvironment.create, { reportFailure: false });
 
-  const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+  const projectsRef = useLatestRef(projects);
 
   const listProjects = useCallback(
     () =>
@@ -1762,6 +1760,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         Date.now(),
       );
       pendingThreadTitlesRef.current = reconciled.pending;
+      setPendingThreadTitles(reconciled.pending);
       worldForToolsRef.current = reconciled.world;
     },
     [updateThreadMetadata],
@@ -2236,7 +2235,9 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   ]);
   // Published for the world-diff effect above, which needs to reopen the session
   // but must not take `start` as a dependency.
-  startRef.current = start;
+  useIsomorphicLayoutEffect(() => {
+    startRef.current = start;
+  });
 
   // Diff the world on every shell change and read out what changed. The baseline
   // advances whether or not a session is live, so turning the mic on does not
@@ -2479,7 +2480,9 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   // Set when a settings change arrived mid-answer; performed once the reply has
   // finished playing so nothing is cut off and nothing has to be restarted by
   // hand.
-  stateRef.current = state;
+  useIsomorphicLayoutEffect(() => {
+    stateRef.current = state;
+  });
   const systemAudioMuteLeaseRef = useRef<object | null>(null);
 
   useEffect(() => {
@@ -2532,8 +2535,7 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
   // The floating orb is the microphone control, but it lives in a window that
   // cannot host a session — so its taps arrive here. Held in a ref so the
   // subscription is made once rather than resubscribing on every state change.
-  const toggleRef = useRef(toggle);
-  toggleRef.current = toggle;
+  const toggleRef = useLatestRef(toggle);
   useEffect(() => {
     const bridge = window.desktopBridge?.orchestratorBubble;
     if (bridge?.onVoiceToggleRequested === undefined) return;

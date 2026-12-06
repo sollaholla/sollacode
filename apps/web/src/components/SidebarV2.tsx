@@ -229,6 +229,7 @@ import { useKnownTerminalSessions } from "../state/terminalSessions";
 import { deriveWorkingTerminalActivity } from "../terminalActivity";
 import { TerminalSessionIcon } from "./chat/TerminalSessionIcon";
 import { useConnectionLossShown } from "../hooks/useConnectionLossShown";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const THREADS_SECTION_BODY_ID = "sidebar-v2-threads-section";
 // Settled-tail paging: recent history is the common lookup; the deep tail
@@ -1759,13 +1760,11 @@ export default function SidebarV2() {
     [routeDraftThread, routeTarget],
   );
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
-  const routeTargetRef = useRef(routeTarget);
-  routeTargetRef.current = routeTarget;
+  const routeTargetRef = useLatestRef(routeTarget);
   // Post-settle navigation validates against the CURRENT route, not the one
   // captured when the settle started: if the user navigated elsewhere while
   // the command was in flight, completing it must not yank them away.
-  const routeThreadKeyRef = useRef(routeThreadKey);
-  routeThreadKeyRef.current = routeThreadKey;
+  const routeThreadKeyRef = useLatestRef(routeThreadKey);
 
   const environmentLabelById = useMemo(
     () =>
@@ -2212,13 +2211,13 @@ export default function SidebarV2() {
   // sidebar, and the common lookups are recent. Expansion resets when the
   // filter context changes so a scope/search flip never inherits a deep
   // page state.
-  const [settledVisibleCount, setSettledVisibleCount] = useState(SETTLED_TAIL_INITIAL_COUNT);
   const settledResetKey = projectScopeKey ?? "all";
-  const lastSettledResetKeyRef = useRef(settledResetKey);
-  if (lastSettledResetKeyRef.current !== settledResetKey) {
-    lastSettledResetKeyRef.current = settledResetKey;
-    setSettledVisibleCount(SETTLED_TAIL_INITIAL_COUNT);
-  }
+  const [settledWindow, setSettledWindow] = useState(() => ({
+    resetKey: settledResetKey,
+    count: SETTLED_TAIL_INITIAL_COUNT,
+  }));
+  const settledVisibleCount =
+    settledWindow.resetKey === settledResetKey ? settledWindow.count : SETTLED_TAIL_INITIAL_COUNT;
   const visibleSettledThreads = useMemo(() => {
     if (settledThreads.length <= settledVisibleCount) return settledThreads;
     const visible = settledThreads.slice(0, settledVisibleCount);
@@ -2238,8 +2237,14 @@ export default function SidebarV2() {
   }, [routeThreadKey, settledThreads, settledVisibleCount]);
   const hiddenSettledCount = settledThreads.length - visibleSettledThreads.length;
   const showMoreSettled = useCallback(
-    () => setSettledVisibleCount((count) => count + SETTLED_TAIL_PAGE_COUNT),
-    [],
+    () =>
+      setSettledWindow((current) => ({
+        resetKey: settledResetKey,
+        count:
+          (current.resetKey === settledResetKey ? current.count : SETTLED_TAIL_INITIAL_COUNT) +
+          SETTLED_TAIL_PAGE_COUNT,
+      })),
+    [settledResetKey],
   );
   const threadsSectionExpanded = useUiStateStore((state) => state.threadsSectionExpanded);
   const setThreadsSectionExpanded = useUiStateStore((state) => state.setThreadsSectionExpanded);
@@ -2377,8 +2382,7 @@ export default function SidebarV2() {
     terminalWorkingKeys,
     workingSideChatsByParent,
   ]);
-  const rawFinishedKeysRef = useRef(groupedClassification.rawFinishedKeys);
-  rawFinishedKeysRef.current = groupedClassification.rawFinishedKeys;
+  const rawFinishedKeysRef = useLatestRef(groupedClassification.rawFinishedKeys);
   const effectiveHeldFinishedKey =
     sidebarV2ViewMode === "grouped"
       ? resolveHeldFinishedThreadKey({
@@ -2472,8 +2476,7 @@ export default function SidebarV2() {
   // a prop — a fresh array identity per shell update would defeat every row's
   // memoization. The ref keeps shift-range-select working against the list as
   // rendered at click time.
-  const orderedThreadKeysRef = useRef(orderedThreadKeys);
-  orderedThreadKeysRef.current = orderedThreadKeys;
+  const orderedThreadKeysRef = useLatestRef(orderedThreadKeys);
   const threadByKey = useMemo(
     () =>
       new Map(
@@ -2487,12 +2490,10 @@ export default function SidebarV2() {
   // Handlers read these through refs: depending on per-update Map/Set
   // identities would give every row a fresh callback prop on each shell
   // event and defeat row memoization during streaming.
-  const threadByKeyRef = useRef(threadByKey);
-  threadByKeyRef.current = threadByKey;
+  const threadByKeyRef = useLatestRef(threadByKey);
   // handleNewThread is inherently unstable (depends on the projects list);
   // a ref keeps it out of attemptSettle's dependency array.
-  const handleNewThreadRef = useRef(newThreadContext.handleNewThread);
-  handleNewThreadRef.current = newThreadContext.handleNewThread;
+  const handleNewThreadRef = useLatestRef(newThreadContext.handleNewThread);
   const settledThreadKeys = useMemo(
     () =>
       new Set(
@@ -2502,8 +2503,7 @@ export default function SidebarV2() {
       ),
     [settledThreads],
   );
-  const settledThreadKeysRef = useRef(settledThreadKeys);
-  settledThreadKeysRef.current = settledThreadKeys;
+  const settledThreadKeysRef = useLatestRef(settledThreadKeys);
   const snoozedThreadKeys = useMemo(
     () =>
       new Set(
@@ -2513,20 +2513,13 @@ export default function SidebarV2() {
       ),
     [snoozedThreads],
   );
-  const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
-  snoozedThreadKeysRef.current = snoozedThreadKeys;
-  const allThreadsRef = useRef(threads);
-  allThreadsRef.current = threads;
-  const workingSideChatsByParentRef = useRef(workingSideChatsByParent);
-  workingSideChatsByParentRef.current = workingSideChatsByParent;
-  const startupResumePendingByThreadKeyRef = useRef(startupResumePendingByThreadKey);
-  startupResumePendingByThreadKeyRef.current = startupResumePendingByThreadKey;
-  const serverConfigsRef = useRef(serverConfigs);
-  serverConfigsRef.current = serverConfigs;
-  const agentStackEnabledRef = useRef(agentStackEnabled);
-  agentStackEnabledRef.current = agentStackEnabled;
-  const autoSettleAfterDaysRef = useRef(autoSettleAfterDays);
-  autoSettleAfterDaysRef.current = autoSettleAfterDays;
+  const snoozedThreadKeysRef = useLatestRef(snoozedThreadKeys);
+  const allThreadsRef = useLatestRef(threads);
+  const workingSideChatsByParentRef = useLatestRef(workingSideChatsByParent);
+  const startupResumePendingByThreadKeyRef = useLatestRef(startupResumePendingByThreadKey);
+  const serverConfigsRef = useLatestRef(serverConfigs);
+  const agentStackEnabledRef = useLatestRef(agentStackEnabled);
+  const autoSettleAfterDaysRef = useLatestRef(autoSettleAfterDays);
   const collectAllCompletedCheckmarkTargets = useCallback(() => {
     const hiddenSidebarV2Keys = new Set<string>([
       ...settledThreadKeysRef.current,

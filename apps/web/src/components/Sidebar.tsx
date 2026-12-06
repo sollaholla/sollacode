@@ -224,6 +224,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { useHeldDownloadThreadKeys } from "~/previewStateStore";
+import { useLatestRef } from "~/hooks/useLatestRef";
 const SIDEBAR_SORT_LABELS: Record<SidebarProjectSortOrder, string> = {
   updated_at: "Last user message",
   created_at: "Created at",
@@ -1296,8 +1297,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   // Keep a ref so callbacks can read the latest map without appearing in
   // dependency arrays (avoids invalidating every thread-row memo on each
   // thread-list change).
-  const sidebarThreadByKeyRef = useRef(sidebarThreadByKey);
-  sidebarThreadByKeyRef.current = sidebarThreadByKey;
+  const sidebarThreadByKeyRef = useLatestRef(sidebarThreadByKey);
   // `sidebarThreads` above stays unfiltered because it also backs the by-key
   // lookup, which callbacks use to resolve any thread, side chat included.
   const projectThreads = useMemo(

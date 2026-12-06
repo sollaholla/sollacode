@@ -100,6 +100,7 @@ import {
   queuedTurnPromotionOutcome,
   requestQueuedTurnPromotion,
 } from "./thread-queued-turn-promotion";
+import { useLatestRef } from "../hooks/useLatestRef";
 
 export function appendReviewCommentToDraft(input: {
   readonly environmentId: EnvironmentId;
@@ -158,8 +159,7 @@ export function useThreadComposerState() {
     window: selectedThreadDetailState.history ?? null,
   }));
   const historyLoadInFlightRef = useRef(false);
-  const selectedHistoryKeyRef = useRef(selectedHistoryKey);
-  selectedHistoryKeyRef.current = selectedHistoryKey;
+  const selectedHistoryKeyRef = useLatestRef(selectedHistoryKey);
   useEffect(() => {
     historyLoadInFlightRef.current = false;
     setLoadedHistory((current) => {

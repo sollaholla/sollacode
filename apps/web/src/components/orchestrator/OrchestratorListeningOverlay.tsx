@@ -13,6 +13,7 @@ import {
 } from "../../orchestrator/mobilePresentation";
 import type { VoiceSessionState } from "../../orchestrator/realtimeSession";
 import { GalacticOrb } from "./GalacticOrb";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /**
  * A full-screen surface over the app while the orchestrator has the microphone.
@@ -159,10 +160,8 @@ export function VoiceOrb({
   );
   // Read inside the animation loop without making them dependencies; re-running
   // the loop on every change would restart the smoothing mid-swell.
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const workingRef = useRef(working);
-  workingRef.current = working;
+  const stateRef = useLatestRef(state);
+  const workingRef = useLatestRef(working);
 
   useEffect(() => {
     let levels = { mic: 0, assistant: 0 };

@@ -95,6 +95,7 @@ import { serverEnvironment } from "../state/server";
 import { reviewEnvironment } from "../state/review";
 import { vcsEnvironment } from "../state/vcs";
 import { buildBaseRefChoices, filterBaseRefChoices } from "../lib/baseRefChoices";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
@@ -268,7 +269,9 @@ export default function DiffPanel({
   const previousScopeKeyRef = useRef<string | null>(null);
   const hasFindableDiffRef = useRef(false);
   const discardingFilePathRef = useRef<string | null>(null);
-  discardingFilePathRef.current = discardingFilePath;
+  useIsomorphicLayoutEffect(() => {
+    discardingFilePathRef.current = discardingFilePath;
+  });
   const discardFileCommand = useAtomCommand(vcsEnvironment.discardFile, {
     reportFailure: false,
   });
@@ -566,7 +569,9 @@ export default function DiffPanel({
     [activeFindMatch],
   );
 
-  hasFindableDiffRef.current = renderablePatch?.kind === "files" && codeViewFiles.length > 0;
+  useIsomorphicLayoutEffect(() => {
+    hasFindableDiffRef.current = renderablePatch?.kind === "files" && codeViewFiles.length > 0;
+  });
 
   const scopeChangedThisRender = previousScopeKeyRef.current !== collapseScopeKey;
 

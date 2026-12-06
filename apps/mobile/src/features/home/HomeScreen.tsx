@@ -76,6 +76,7 @@ import { deriveHomeEmptyState } from "./home-empty-state";
 import { WorkspaceConnectionStatus } from "./WorkspaceConnectionStatus";
 import { shouldShowWorkspaceConnectionStatus } from "./workspace-connection-status";
 import { useProjects } from "../../state/entities";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 /* ─── Types ──────────────────────────────────────────────────────────── */
 
@@ -186,8 +187,7 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     return next;
   }, [groupDisplayStates, preferencesResult]);
-  const effectiveGroupDisplayStatesRef = useRef(effectiveGroupDisplayStates);
-  effectiveGroupDisplayStatesRef.current = effectiveGroupDisplayStates;
+  const effectiveGroupDisplayStatesRef = useLatestRef(effectiveGroupDisplayStates);
 
   const updateGroupDisplay = useCallback(
     (key: string, action: HomeGroupDisplayAction) => {
@@ -447,18 +447,25 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleUnsettleThread = props.onUnsettleThread;
   // The settled tail renders in pages; expansion resets when the filter
   // context changes so environment/search flips never inherit a deep page.
-  const [settledVisibleCount, setSettledVisibleCount] = useState(
-    THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  );
   const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
-  const lastSettledResetKeyRef = useRef(settledResetKey);
-  if (lastSettledResetKeyRef.current !== settledResetKey) {
-    lastSettledResetKeyRef.current = settledResetKey;
-    setSettledVisibleCount(THREAD_LIST_V2_SETTLED_INITIAL_COUNT);
-  }
+  const [settledWindow, setSettledWindow] = useState(() => ({
+    resetKey: settledResetKey,
+    count: THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
+  }));
+  const settledVisibleCount =
+    settledWindow.resetKey === settledResetKey
+      ? settledWindow.count
+      : THREAD_LIST_V2_SETTLED_INITIAL_COUNT;
   const showMoreSettled = useCallback(
-    () => setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT),
-    [],
+    () =>
+      setSettledWindow((current) => ({
+        resetKey: settledResetKey,
+        count:
+          (current.resetKey === settledResetKey
+            ? current.count
+            : THREAD_LIST_V2_SETTLED_INITIAL_COUNT) + THREAD_LIST_V2_SETTLED_PAGE_COUNT,
+      })),
+    [settledResetKey],
   );
   // now is quantized to the minute and ticks so the inactivity auto-settle
   // boundary is actually crossed while the app stays open (mirrors web);

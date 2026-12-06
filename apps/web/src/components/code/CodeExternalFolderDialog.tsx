@@ -30,6 +30,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { parseWslUncPath, resolveProjectPickerTarget } from "~/wslPaths";
 
 import { isSameWorkspaceRoot, normalizeExternalFolderPath } from "./codeIdeStore";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface CodeExternalFolderDialogProps {
   readonly open: boolean;
@@ -90,8 +91,7 @@ export function CodeExternalFolderDialog({
   const [verifying, setVerifying] = useState(false);
   const [pickingNative, setPickingNative] = useState(false);
 
-  const openRef = useRef(open);
-  openRef.current = open;
+  const openRef = useLatestRef(open);
   const requestSeqRef = useRef(0);
 
   const probePaths = useAtomCommand(filesystemEnvironment.pathsExistNow, {

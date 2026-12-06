@@ -38,6 +38,7 @@ import { vmAgentEnvironment } from "../../state/vmAgents";
 import { resolveThreadListV2Status } from "../threads/threadListV2";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const STATUS = {
   ready: "Ready",
@@ -147,8 +148,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
   );
   // Apply walks its chats one at a time; each step reads the chat as it is by
   // then, which this render's map cannot tell it.
-  const latestById = useRef(byId);
-  latestById.current = byId;
+  const latestById = useLatestRef(byId);
   const assignable = useMemo(
     () =>
       environmentThreads.filter((row) =>

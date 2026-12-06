@@ -39,6 +39,7 @@ import {
 } from "./glbRendererTypes";
 import { createWebGlGlbRenderer } from "./webglRenderer";
 import { createWebGpuGlbRenderer } from "./webgpuRenderer";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface GlbViewerSurfaceProps {
   readonly assetUrl: string;
@@ -131,8 +132,7 @@ export default function GlbViewerSurface({
   const cameraRef = useRef<OrbitCameraState | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
-  const renderOptsRef = useRef({ wireframe, showGrid, isDark });
-  renderOptsRef.current = { wireframe, showGrid, isDark };
+  const renderOptsRef = useLatestRef({ wireframe, showGrid, isDark });
 
   // Active pointers for smooth mouse orbit/pan and multi-touch pinch/pan.
   const pointersRef = useRef(

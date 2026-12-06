@@ -71,6 +71,7 @@ import {
   type TerminalMenuSession,
 } from "./terminalMenu";
 import { cacheTerminalGridSize, getCachedTerminalGridSize } from "./terminalUiState";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;
@@ -347,9 +348,6 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
     () => getTerminalBufferReplayKey({ terminalKey, fontSize }),
     [fontSize, terminalKey],
   );
-  if (lastBufferReplayKeyRef.current === null) {
-    lastBufferReplayKeyRef.current = bufferReplayKey;
-  }
   const terminalSurfaceBuffer = getTerminalSurfaceReplayBuffer({
     buffer: terminal.buffer,
     replayKey: bufferReplayKey,
@@ -528,8 +526,7 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
   // Mobile terminal is always fullscreen: hide the thread-list sidebar
   // while this screen is focused and restore the previous value on blur.
   // Web/desktop keep their split/panel workspace untouched.
-  const sidebarVisibleRef = useRef(panes.primarySidebarVisible);
-  sidebarVisibleRef.current = panes.primarySidebarVisible;
+  const sidebarVisibleRef = useLatestRef(panes.primarySidebarVisible);
   const sidebarRestoreRef = useRef(false);
   useFocusEffect(
     useCallback(() => {
@@ -686,6 +683,10 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
   }, [bufferReplayKey, clearBufferReplayTimer]);
 
   useEffect(() => {
+    if (lastBufferReplayKeyRef.current === null) {
+      lastBufferReplayKeyRef.current = bufferReplayKey;
+      return;
+    }
     if (lastBufferReplayKeyRef.current === bufferReplayKey) {
       return;
     }

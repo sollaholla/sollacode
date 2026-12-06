@@ -133,6 +133,7 @@ import {
 } from "./codeIdeStore";
 import { extractDocumentSymbols, findEnclosingSymbol } from "./codeSymbols";
 import { CODE_LANGUAGES, detectCodeLanguage, getCodeLanguageSpec } from "./languageRegistry";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface CodeDiagnosticItem {
   readonly filePath: string;
@@ -599,8 +600,7 @@ export default function CodeSurface({
   }, [activeLanguageSpec.id, activeTabPath, effectiveCwd]);
 
   const previousEffectiveCwdRef = useRef(effectiveCwd);
-  const dirtyPathsRef = useRef(dirtyPaths);
-  dirtyPathsRef.current = dirtyPaths;
+  const dirtyPathsRef = useLatestRef(dirtyPaths);
   useEffect(() => {
     const previousCwd = previousEffectiveCwdRef.current;
     if (previousCwd === effectiveCwd) return;
@@ -797,8 +797,7 @@ export default function CodeSurface({
       : null;
 
   const debugStartGenRef = useRef(0);
-  const effectiveCwdRef = useRef(effectiveCwd);
-  effectiveCwdRef.current = effectiveCwd;
+  const effectiveCwdRef = useLatestRef(effectiveCwd);
 
   const activeDebugSessionIdRef = useRef<string | null>(null);
   useEffect(() => {

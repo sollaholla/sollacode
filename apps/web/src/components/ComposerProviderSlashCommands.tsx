@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { findLeadingProviderSlashCommand } from "~/providerSlashCommands";
 import { ProviderSlashCommandInfo } from "./chat/ProviderSlashCommandInfo";
 import { Popover, PopoverPopup } from "./ui/popover";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 /**
  * Inline style that marks the text of a leading provider command. `index.css`
@@ -92,8 +93,7 @@ export function ComposerProviderSlashCommandPlugin(props: {
   readonly commands: ReadonlyArray<ServerProviderSlashCommand>;
 }) {
   const [editor] = useLexicalComposerContext();
-  const commandsRef = useRef(props.commands);
-  commandsRef.current = props.commands;
+  const commandsRef = useLatestRef(props.commands);
   const commandsKey = props.commands.map((command) => command.name).join("\u0000");
   const [infoTarget, setInfoTarget] = useState<SlashCommandInfoTarget | null>(null);
 

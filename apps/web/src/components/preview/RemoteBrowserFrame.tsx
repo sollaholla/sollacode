@@ -88,6 +88,7 @@ import {
   type RemoteContextMenuItemId,
 } from "./remoteBrowserInput";
 import { normalizePreviewPressKey } from "@t3tools/shared/preview";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 /** How often the viewer polls for a snapshot when it cannot stream (older servers and desktops). */
 const LIVE_FRAME_INTERVAL_MS = 2_500;
@@ -187,8 +188,10 @@ export function RemoteBrowserFrame(props: {
   );
   const pageVisible = usePreviewPageVisible();
   const frameIntervalRef = useRef(LIVE_FRAME_INTERVAL_MS);
-  frameIntervalRef.current =
-    agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  useIsomorphicLayoutEffect(() => {
+    frameIntervalRef.current =
+      agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  });
   const [frame, setFrame] = useState<PreviewRemoteSnapshotResult | null>(null);
   const [frameError, setFrameError] = useState<string | null>(null);
   const [touchMenu, setTouchMenu] = useState<TouchMenuState | null>(null);
@@ -198,8 +201,7 @@ export function RemoteBrowserFrame(props: {
   } | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const tabAudio = useRemoteTabAudio({ threadRef, tabId, visible });
-  const tabAudioRef = useRef(tabAudio);
-  tabAudioRef.current = tabAudio;
+  const tabAudioRef = useLatestRef(tabAudio);
   const touchClient = useOnScreenKeyboard();
   const keyboardInputRef = useRef<HTMLInputElement | null>(null);
   // An agent taking the tab closes the person's keyboard, so text they were
@@ -208,8 +210,7 @@ export function RemoteBrowserFrame(props: {
     if (inputBlocked) keyboardInputRef.current?.blur();
   }, [inputBlocked]);
   // Read by the native wheel listener, which outlives renders.
-  const inputBlockedRef = useRef(inputBlocked);
-  inputBlockedRef.current = inputBlocked;
+  const inputBlockedRef = useLatestRef(inputBlocked);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const coordinatorRef = useRef(new RemotePreviewCommandCoordinator());
   // A phone renders the whole desktop page a few inches wide, where a link is
@@ -223,8 +224,7 @@ export function RemoteBrowserFrame(props: {
   // Two fingers own the picture (pinch to zoom, drag both to move); one finger
   // owns the page. Flipped synchronously in the pointer handlers so the gate
   // closes on the sample that starts the pinch, not one render later.
-  const zoomAdjustingRef = useRef(zoomView.pinching);
-  zoomAdjustingRef.current = zoomView.pinching;
+  const zoomAdjustingRef = useLatestRef(zoomView.pinching);
 
   // The pushed feed. Painting happens straight on the canvas; React only
   // hears of a new picture size and new page state.
@@ -243,10 +243,11 @@ export function RemoteBrowserFrame(props: {
   // The host only hears where the fingers settled: every step of a pinch would
   // cost it a new crop and a key frame nobody gets to read.
   const settledViewRef = useRef(zoomView.view);
-  if (!zoomView.pinching) settledViewRef.current = zoomView.view;
+  useIsomorphicLayoutEffect(() => {
+    if (!zoomView.pinching) settledViewRef.current = zoomView.view;
+  });
   const [mediaPicture, setMediaPicture] = useState<FrameSize | null>(null);
-  const mediaPictureRef = useRef(mediaPicture);
-  mediaPictureRef.current = mediaPicture;
+  const mediaPictureRef = useLatestRef(mediaPicture);
   const mediaRegionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [mediaActive, setMediaActive] = useState(false);
   const mediaActiveRef = useRef(false);
@@ -261,8 +262,7 @@ export function RemoteBrowserFrame(props: {
   } | null>(null);
   const [streamGeneration, setStreamGeneration] = useState(0);
   const [pollNeeded, setPollNeeded] = useState(!streamSupported);
-  const pollNeededRef = useRef(pollNeeded);
-  pollNeededRef.current = pollNeeded;
+  const pollNeededRef = useLatestRef(pollNeeded);
   const heldStreamFrameRef = useRef<HeldRemoteFrame | null>(null);
   const streamTimesRef = useRef<{
     subscribedAt: number | null;
@@ -312,8 +312,7 @@ export function RemoteBrowserFrame(props: {
       },
     }),
   );
-  const reconsiderPollingRef = useRef(reconsiderPolling);
-  reconsiderPollingRef.current = reconsiderPolling;
+  const reconsiderPollingRef = useLatestRef(reconsiderPolling);
 
   // A pushed picture, once there is one, wins over a polled one.
   const view: RemoteFrameView | null =
@@ -348,10 +347,11 @@ export function RemoteBrowserFrame(props: {
               savedLogins: frame.savedLogins,
             }
           : null;
-  const viewRef = useRef<RemoteFrameView | null>(view);
-  viewRef.current = view;
+  const viewRef = useLatestRef<RemoteFrameView | null>(view);
   const frameRef = useRef<PreviewRemoteSnapshotResult | null>(null);
-  frameRef.current = frame;
+  useIsomorphicLayoutEffect(() => {
+    frameRef.current = frame;
+  });
   const gestureRef = useRef<ActiveGesture | null>(null);
   const touchPointerRef = useRef<number | null>(null);
   // Android fires `contextmenu` on a long press; only a mouse's right button
@@ -473,8 +473,7 @@ export function RemoteBrowserFrame(props: {
     },
     [capture, clickFeedback, sendRemoteInput, threadRef.environmentId, threadRef.threadId, tabId],
   );
-  const dispatchInputRef = useRef(dispatchInput);
-  dispatchInputRef.current = dispatchInput;
+  const dispatchInputRef = useLatestRef(dispatchInput);
 
   const [keyboardQueue] = useState(() =>
     createRemoteKeyboardQueue((entry) =>
@@ -820,32 +819,34 @@ export function RemoteBrowserFrame(props: {
     [flushScroll],
   );
 
-  touchScrollRef.current = queueScroll;
-  touchGestureRef.current = (gesture) => {
-    switch (gesture.kind) {
-      case "click": {
-        const position = pagePoint(gesture.at, { clamp: true });
-        if (position !== null) void dispatchInputRef.current({ kind: "click", position });
-        return;
+  useIsomorphicLayoutEffect(() => {
+    touchScrollRef.current = queueScroll;
+    touchGestureRef.current = (gesture) => {
+      switch (gesture.kind) {
+        case "click": {
+          const position = pagePoint(gesture.at, { clamp: true });
+          if (position !== null) void dispatchInputRef.current({ kind: "click", position });
+          return;
+        }
+        case "contextMenu":
+          void openContextMenu(gesture.at);
+          return;
+        case "drag": {
+          const from = pagePoint(gesture.from, { clamp: true });
+          const to = pagePoint(gesture.to, { clamp: true });
+          if (from === null || to === null) return;
+          void dispatchInputRef.current({
+            kind: "drag",
+            from,
+            to,
+            ...(gesture.button === undefined ? {} : { button: gesture.button }),
+            ...(gesture.holdMs === undefined ? {} : { holdMs: gesture.holdMs }),
+          });
+          return;
+        }
       }
-      case "contextMenu":
-        void openContextMenu(gesture.at);
-        return;
-      case "drag": {
-        const from = pagePoint(gesture.from, { clamp: true });
-        const to = pagePoint(gesture.to, { clamp: true });
-        if (from === null || to === null) return;
-        void dispatchInputRef.current({
-          kind: "drag",
-          from,
-          to,
-          ...(gesture.button === undefined ? {} : { button: gesture.button }),
-          ...(gesture.holdMs === undefined ? {} : { holdMs: gesture.holdMs }),
-        });
-        return;
-      }
-    }
-  };
+    };
+  });
 
   const abandonTouch = () => {
     clickFeedback.cancelPress();

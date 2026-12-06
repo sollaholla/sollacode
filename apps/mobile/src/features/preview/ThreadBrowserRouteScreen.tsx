@@ -43,7 +43,15 @@ import {
 import { splitTextRuns } from "@t3tools/client-runtime/preview/text-runs";
 import * as Cause from "effect/Cause";
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useLayoutEffect,
+} from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -76,6 +84,7 @@ import {
   type FrameGestureSample,
   type FrameSize,
 } from "@t3tools/shared/remoteFrameGestures";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const LIVE_FRAME_INTERVAL_MS = 2_500;
 /** Longest `type` action the remote input contract accepts. */
@@ -241,11 +250,12 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     onFrame: setFrame,
     onPicture: () => setFrameError(null),
   });
-  const frameRef = useRef(frame);
-  frameRef.current = frame;
+  const frameRef = useLatestRef(frame);
   const frameIntervalRef = useRef(LIVE_FRAME_INTERVAL_MS);
-  frameIntervalRef.current =
-    frame?.agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  useLayoutEffect(() => {
+    frameIntervalRef.current =
+      frame?.agentControl === "agent" ? AGENT_FRAME_INTERVAL_MS : LIVE_FRAME_INTERVAL_MS;
+  });
   const [mutating, setMutating] = useState(false);
   const [typing, setTyping] = useState(false);
   const typingSequenceRef = useRef(0);
@@ -301,7 +311,9 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
       : serverControlView;
   const pageUnavailable = !frame || selectedSession?.navStatus._tag === "LoadFailed";
   const inputBlockedRef = useRef(false);
-  inputBlockedRef.current = controlView === "agent";
+  useLayoutEffect(() => {
+    inputBlockedRef.current = controlView === "agent";
+  });
   const requestTabControl = useCallback(
     (requested: "agent" | "user") => {
       const tabId = selectedSession?.tabId;
@@ -451,8 +463,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
     },
     [capture, clickFeedback, environmentId, sendRemoteInput, threadId],
   );
-  const dispatchInputRef = useRef(dispatchInput);
-  dispatchInputRef.current = dispatchInput;
+  const dispatchInputRef = useLatestRef(dispatchInput);
 
   const framePanResponder = useMemo(
     () =>

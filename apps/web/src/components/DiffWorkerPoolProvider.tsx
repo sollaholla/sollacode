@@ -1,9 +1,10 @@
 import { WorkerPoolContextProvider, useWorkerPool } from "@pierre/diffs/react";
 import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import * as Schema from "effect/Schema";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useTheme } from "../hooks/useTheme";
 import type { DiffThemeName } from "../lib/diffRendering";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 export class DiffWorkerError extends Schema.TaggedErrorClass<DiffWorkerError>()("DiffWorkerError", {
   operation: Schema.Literals(["create-worker", "get-render-options", "set-render-options"]),
@@ -47,8 +48,7 @@ function DiffWorkerThemeSync({ themeName }: { themeName: DiffThemeName }) {
 
 export function DiffWorkerPoolProvider({ children }: { children?: ReactNode }) {
   const { diffThemeName } = useTheme();
-  const diffThemeNameRef = useRef(diffThemeName);
-  diffThemeNameRef.current = diffThemeName;
+  const diffThemeNameRef = useLatestRef(diffThemeName);
   const isCoarsePointer = useMemo(
     () =>
       typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true,

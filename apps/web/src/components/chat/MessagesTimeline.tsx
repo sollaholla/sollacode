@@ -5296,11 +5296,12 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
 
 /** The previous value for as long as `next` has the same contents. */
 function useSameContents<T>(next: T, same: (previous: T, next: T) => boolean): T {
-  const previous = useRef(next);
-  if (previous.current !== next && !same(previous.current, next)) {
-    previous.current = next;
+  const [retained, setRetained] = useState(next);
+  if (retained !== next && !same(retained, next)) {
+    setRetained(next);
+    return next;
   }
-  return previous.current;
+  return retained;
 }
 
 /** Returns a structurally-shared copy of `rows`: for each row whose content

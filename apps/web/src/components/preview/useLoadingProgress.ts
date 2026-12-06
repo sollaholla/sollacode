@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 const TICK_INTERVAL_MS = 120;
 const FADE_OUT_DELAY_MS = 220;
@@ -19,7 +20,9 @@ const MIN_INCREMENT = 0.5;
 export function useLoadingProgress(loading: boolean): number {
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
-  progressRef.current = progress;
+  useIsomorphicLayoutEffect(() => {
+    progressRef.current = progress;
+  });
 
   useEffect(() => {
     if (!loading) {

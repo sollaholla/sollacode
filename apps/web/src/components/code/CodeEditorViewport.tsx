@@ -54,6 +54,7 @@ import type { CodeBlameDisplayMode, CodeBreakpoint } from "./codeIdeStore";
 import { createLocalCompletionSource } from "./codeSymbols";
 import { getCodeEditorThemeExtension } from "./codeTheme";
 import { type CodeLanguageId, loadCodeLanguageExtension } from "./languageRegistry";
+import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
 export interface CodeBlameLineInfo {
   readonly hash: string;
@@ -389,8 +390,7 @@ export function CodeEditorViewport({
 }: CodeEditorViewportProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const compactMobileRef = useRef(compactMobile);
-  compactMobileRef.current = compactMobile;
+  const compactMobileRef = useLatestRef(compactMobile);
   const interactingWithSelectionBarRef = useRef(false);
   const applyingExternalRef = useRef(false);
   const lastEmittedContentsRef = useRef(contents);
@@ -404,7 +404,9 @@ export function CodeEditorViewport({
   const [floatingSelection, setFloatingSelection] = useState<FloatingSelectionState | null>(null);
   const [noteMode, setNoteMode] = useState(false);
   const noteModeRef = useRef(false);
-  noteModeRef.current = noteMode;
+  useIsomorphicLayoutEffect(() => {
+    noteModeRef.current = noteMode;
+  });
   const [noteText, setNoteText] = useState("");
 
   useEffect(() => {

@@ -12,7 +12,7 @@ import {
   TabletIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { deviceEnvironment } from "~/state/devices";
@@ -25,6 +25,7 @@ import { confirmInApp } from "../ui/appConfirm";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const PLATFORM_ORDER: ReadonlyArray<DevicePlatform> = ["ios", "android"];
 
@@ -50,8 +51,7 @@ function DevicesSettingsView({ environmentId }: { environmentId: EnvironmentId }
   const { result, error, refreshing, refresh, patchDevice } = useDeviceList(environmentId);
   const setPower = useAtomCommand(deviceEnvironment.setPower, { reportFailure: false });
   const remove = useAtomCommand(deviceEnvironment.remove, { reportFailure: false });
-  const commands = useRef({ setPower, remove });
-  commands.current = { setPower, remove };
+  const commands = useLatestRef({ setPower, remove });
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);

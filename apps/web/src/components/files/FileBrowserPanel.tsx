@@ -56,6 +56,7 @@ import {
 } from "./fileCrudUtils";
 import { createFileTreeDragMentionController } from "./fileTreeDragMention";
 import { invalidateProjectFileQueryData, useProjectEntriesQuery } from "./projectFilesQueryState";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
@@ -595,8 +596,7 @@ export default function FileBrowserPanel({
   });
 
   const treeModelRef = useRef<ReturnType<typeof useFileTree>["model"] | null>(null);
-  const onOpenFileRef = useRef(onOpenFile);
-  onOpenFileRef.current = onOpenFile;
+  const onOpenFileRef = useLatestRef(onOpenFile);
   const dragMention = useMemo(
     () =>
       createFileTreeDragMentionController({
@@ -612,8 +612,7 @@ export default function FileBrowserPanel({
       }),
     [cwd, isExternalRoot],
   );
-  const dragMentionRef = useRef(dragMention);
-  dragMentionRef.current = dragMention;
+  const dragMentionRef = useLatestRef(dragMention);
   const { model } = useFileTree({
     composition: {
       contextMenu: {

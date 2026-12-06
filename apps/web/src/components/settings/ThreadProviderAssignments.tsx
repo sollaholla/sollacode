@@ -56,6 +56,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingsSection } from "./settingsLayout";
+import { useLatestRef } from "~/hooks/useLatestRef";
 
 const PAGE_SIZE = 25;
 const LOAD_MORE_DISTANCE_PX = 240;
@@ -290,8 +291,7 @@ export function ThreadProviderAssignments() {
   );
   // Apply walks its chats one at a time; each step reads the chat as it is by
   // then, which this render's map cannot tell it.
-  const latestRowById = useRef(rowById);
-  latestRowById.current = rowById;
+  const latestRowById = useLatestRef(rowById);
   const filtered = rows.filter((row) =>
     row.title.toLowerCase().includes(search.trim().toLowerCase()),
   );

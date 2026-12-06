@@ -191,6 +191,7 @@ import { Image as CachedImage } from "expo-image";
 import { resolveWorkspaceRelativeFilePath } from "../files/filePath";
 import { useThreadFileOpener } from "../files/useThreadFileOpener";
 import { ErrorBanner } from "../../components/ErrorBanner";
+import { useLatestRef } from "../../hooks/useLatestRef";
 
 const MESSAGE_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
   hour: "numeric",
@@ -2887,26 +2888,36 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     entry.type === "message" ? [entry.message] : [],
   );
   const replySignature = repliesSignature(feedMessages);
-  const repliesRef = useRef<{
+  const [repliesCache, setRepliesCache] = useState<{
     readonly signature: string;
     readonly byTarget: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
-  }>({ signature: "", byTarget: new Map() });
-  if (repliesRef.current.signature !== replySignature) {
-    repliesRef.current = { signature: replySignature, byTarget: repliesByMessageId(feedMessages) };
+  }>(() => ({
+    signature: replySignature,
+    byTarget: repliesByMessageId(feedMessages),
+  }));
+  let repliesByTarget = repliesCache.byTarget;
+  if (repliesCache.signature !== replySignature) {
+    const next = { signature: replySignature, byTarget: repliesByMessageId(feedMessages) };
+    setRepliesCache(next);
+    repliesByTarget = next.byTarget;
   }
-  const repliesByTarget = repliesRef.current.byTarget;
   const editsSig = editedMessagesSignature(feedMessages);
-  const editsRef = useRef<{
+  const [editsCache, setEditsCache] = useState<{
     readonly signature: string;
     readonly byOriginal: ReadonlyMap<string, ReadonlyArray<FeedMessage>>;
-  }>({ signature: "", byOriginal: new Map() });
-  if (editsRef.current.signature !== editsSig) {
-    editsRef.current = {
+  }>(() => ({
+    signature: editsSig,
+    byOriginal: buildEditedMessageLinks(feedMessages).editsByOriginalId,
+  }));
+  let editsByOriginalId = editsCache.byOriginal;
+  if (editsCache.signature !== editsSig) {
+    const next = {
       signature: editsSig,
       byOriginal: buildEditedMessageLinks(feedMessages).editsByOriginalId,
     };
+    setEditsCache(next);
+    editsByOriginalId = next.byOriginal;
   }
-  const editsByOriginalId = editsRef.current.byOriginal;
   const [originalVersionForEditId, setOriginalVersionForEditId] = useState<MessageId | null>(null);
   const onToggleOriginalVersion = useCallback((editId: MessageId) => {
     setOriginalVersionForEditId((current) => (current === editId ? null : editId));
@@ -3031,15 +3042,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const feedThreadKeyRef = useRef(feedThreadKey);
   const lastResetFeedThreadKeyRef = useRef(feedThreadKey);
-  feedThreadKeyRef.current = feedThreadKey;
-  const onInitialSettleRef = useRef(props.onInitialSettle);
-  onInitialSettleRef.current = props.onInitialSettle;
+  useLayoutEffect(() => {
+    feedThreadKeyRef.current = feedThreadKey;
+  });
+  const onInitialSettleRef = useLatestRef(props.onInitialSettle);
   const canSettleInitialLoad =
     props.contentPresentation.kind === "ready" && (props.canSettleInitialLoad ?? true);
-  const contentReadyRef = useRef(canSettleInitialLoad);
-  contentReadyRef.current = canSettleInitialLoad;
-  const isWorkingRef = useRef(props.activeWorkStartedAt !== null || props.backgroundWork !== null);
-  isWorkingRef.current = props.activeWorkStartedAt !== null || props.backgroundWork !== null;
+  const contentReadyRef = useLatestRef(canSettleInitialLoad);
+  const isWorkingRef = useLatestRef(
+    props.activeWorkStartedAt !== null || props.backgroundWork !== null,
+  );
   const initialSettledRef = useRef(false);
   const initialListLoadedRef = useRef(false);
   const initialSettleTimersRef = useRef<{
@@ -3138,8 +3150,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     ],
   );
 
-  const presentedFeedRef = useRef(presentedFeed);
-  presentedFeedRef.current = presentedFeed;
+  const presentedFeedRef = useLatestRef(presentedFeed);
 
   // The empty↔filled key below remounts the list, which resets its imperative
   // content-inset override — and useKeyboardChatComposerInset (mounted above
