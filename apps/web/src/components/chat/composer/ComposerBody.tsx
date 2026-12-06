@@ -819,7 +819,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
               ? EMPTY_PROVIDER_SLASH_COMMANDS
               : (props.selectedProviderStatus?.slashCommands ?? EMPTY_PROVIDER_SLASH_COMMANDS)
           }
-          {...(props.showComposerCutButton ? { className: "pr-16" } : {})}
+          className={props.showComposerCutButton ? "pr-24 sm:pr-16" : "pr-12 sm:pr-8"}
           onRemoveTerminalContext={props.onRemoveTerminalContext}
           onChange={props.onPromptChange}
           onTextPresenceChange={props.onTextPresenceChange}

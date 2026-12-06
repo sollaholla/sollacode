@@ -123,10 +123,12 @@ export function DraftHeroHeadline({
     <Menu>
       <MenuTrigger
         aria-label={hasResolvedProject ? "Change project" : "Choose a project"}
-        className="pointer-events-auto inline-flex max-w-64 items-center truncate border-foreground/60 border-b border-dotted align-baseline text-foreground transition-colors hover:border-foreground/80 max-sm:min-h-11 sm:inline-block focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+        className="group/project-trigger pointer-events-auto inline-flex max-w-64 items-center align-baseline text-foreground max-sm:min-h-11 sm:inline-block focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         title={activeProjectDisplayName ?? undefined}
       >
-        {activeProjectDisplayName ?? "Choose a project"}
+        <span className="truncate border-foreground/60 border-b border-dotted transition-colors group-hover/project-trigger:border-foreground/80">
+          {activeProjectDisplayName ?? "Choose a project"}
+        </span>
       </MenuTrigger>
       <MenuPopup align="center" className="max-h-80 min-w-44! w-max max-w-64 overflow-y-auto">
         <MenuRadioGroup
@@ -183,9 +185,11 @@ export function DraftHeroHeadline({
     <button
       type="button"
       onClick={openAddProject}
-      className="pointer-events-auto inline-flex cursor-pointer items-center border-muted-foreground/50 border-b border-dotted text-muted-foreground transition-colors hover:border-foreground/70 hover:text-foreground max-sm:min-h-11 sm:inline focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+      className="group/project-trigger pointer-events-auto inline-flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground max-sm:min-h-11 sm:inline focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {activeProjectTitle ?? "Add a project"}
+      <span className="border-muted-foreground/50 border-b border-dotted transition-colors group-hover/project-trigger:border-foreground/70">
+        {activeProjectTitle ?? "Add a project"}
+      </span>
     </button>
   );
 
