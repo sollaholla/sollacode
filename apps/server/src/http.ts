@@ -130,6 +130,15 @@ export const MUTABLE_ASSET_CACHE_CONTROL = "private, no-store, max-age=0";
 // minutes, after which a phone fetched every picture in view again.
 export const REVISIONED_ASSET_CACHE_CONTROL = "private, max-age=3600, immutable";
 export const STATIC_HTML_CACHE_CONTROL = "no-store, max-age=0";
+// Defense-in-depth headers for the SPA shell HTML: block cross-origin framing
+// and base-tag hijacking while keeping `object-src` unrestricted so inline PDF
+// previews (`<object type="application/pdf">`) work across local and remote
+// environments.
+export const STATIC_SPA_HTML_SECURITY_HEADERS = {
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "frame-ancestors 'self'; base-uri 'none'",
+} as const;
 export const STATIC_BUNDLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const STATIC_FILE_CACHE_CONTROL = "no-cache";
 
@@ -1885,6 +1894,7 @@ export const staticAndDevRouteLayer = HttpRouter.add(
         headers: {
           "Cache-Control": STATIC_HTML_CACHE_CONTROL,
           "X-Content-Type-Options": "nosniff",
+          ...STATIC_SPA_HTML_SECURITY_HEADERS,
         },
       });
     }
@@ -1954,6 +1964,7 @@ export const staticAndDevRouteLayer = HttpRouter.add(
           "Content-Range": `bytes ${range.offset}-${range.offset + range.bytesToRead - 1}/${fileSize}`,
           "Cache-Control": cacheControl,
           "X-Content-Type-Options": "nosniff",
+          ...(contentType.startsWith("text/html") ? STATIC_SPA_HTML_SECURITY_HEADERS : {}),
           ...(etag === null ? {} : { etag }),
         },
       }).pipe(
@@ -1977,6 +1988,7 @@ export const staticAndDevRouteLayer = HttpRouter.add(
         "Accept-Ranges": "bytes",
         "Cache-Control": cacheControl,
         "X-Content-Type-Options": "nosniff",
+        ...(contentType.startsWith("text/html") ? STATIC_SPA_HTML_SECURITY_HEADERS : {}),
         ...(etag === null ? {} : { etag }),
       },
     });

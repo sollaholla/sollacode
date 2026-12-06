@@ -7,6 +7,7 @@ export const WORKSPACE_HTML_ARTIFACT_CSP =
   "default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; font-src data:; img-src data: blob:; media-src data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
 
 const CSP_META_TAG = `<meta http-equiv="Content-Security-Policy" content="${WORKSPACE_HTML_ARTIFACT_CSP}">`;
+const LEADING_DOCTYPE_RE = /^\s*<!DOCTYPE[^>]*>/iu;
 
 function escapeStyleText(css: string): string {
   return css.replace(/<\/style/giu, "<\\/style");
@@ -15,10 +16,13 @@ function escapeStyleText(css: string): string {
 /**
  * Build the Dashboard HTML document an agent publishes as its workspace artifact.
  *
- * A complete document (`<!DOCTYPE` / `<html>`) is preserved with a strict CSP
- * meta tag injected at the start of `<head>`; a fragment is wrapped. Optional
- * CSS is neutralized against `</style>` breakouts and injected into `<head>` so
- * agents can ship a stylesheet without rewriting the markup.
+ * Security-critical: never search inside untrusted HTML for `<head>` to place
+ * the CSP `<meta>` tag (comments like `<!-- <head> -->` or pre-`<head>`
+ * `<script>` tags would bypass regex placement). Instead, strip any leading
+ * doctype and unconditionally prepend a standards-mode `<head>` containing the
+ * CSP `<meta>` tag (and neutralized optional CSS) before every untrusted byte.
+ * HTML5 tree construction activates the leading CSP before parsing any later
+ * `<html>`, `<head>`, comment, or `<script>` in the document.
  */
 export function buildWorkspaceHtmlDocument(input: {
   readonly html: string;
@@ -28,27 +32,12 @@ export function buildWorkspaceHtmlDocument(input: {
   const css = input.css?.trim() ?? "";
   const styleTag = css.length > 0 ? `<style>${escapeStyleText(css)}</style>` : "";
   if (isCompleteHtmlDocument(html)) {
-    let result = html;
-    if (/<head\b[^>]*>/iu.test(result)) {
-      result = result.replace(/<head\b[^>]*>/iu, (open) => `${open}${CSP_META_TAG}`);
-      if (styleTag.length > 0) {
-        result = /<\/head>/iu.test(result)
-          ? result.replace(/<\/head>/iu, `${styleTag}</head>`)
-          : result.replace(/<head\b[^>]*>/iu, (open) => `${open}${styleTag}`);
-      }
-      return result;
-    }
-    if (/<html\b[^>]*>/iu.test(result)) {
-      return result.replace(
-        /<html\b[^>]*>/iu,
-        (open) => `${open}<head>${CSP_META_TAG}${styleTag}</head>`,
-      );
-    }
-    // Malformed `<!DOCTYPE ...>` without `<html>` or `<head>`: still enforce CSP before any body markup.
-    return result.replace(
-      /<!DOCTYPE[^>]*>/iu,
-      (doctype) => `${doctype}<head>${CSP_META_TAG}${styleTag}</head>`,
-    );
+    const bodyWithoutLeadingDoctype = html.replace(LEADING_DOCTYPE_RE, "").trimStart();
+    return [
+      "<!DOCTYPE html>",
+      `<head><meta charset="utf-8">${CSP_META_TAG}${styleTag}</head>`,
+      bodyWithoutLeadingDoctype,
+    ].join("");
   }
   return [
     "<!DOCTYPE html>",

@@ -24,6 +24,7 @@ import {
   isLoopbackHostname,
   MUTABLE_ASSET_CACHE_CONTROL,
   REVISIONED_ASSET_CACHE_CONTROL,
+  STATIC_SPA_HTML_SECURITY_HEADERS,
   resolveByteRange,
   resolveDevRedirectUrl,
   wantsAssetThumbnail,
@@ -557,6 +558,18 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
     );
     expect(headers["Cache-Control"]).toBe(MUTABLE_ASSET_CACHE_CONTROL);
     expect(headers["Referrer-Policy"]).toBe("no-referrer");
+  });
+
+  it("applies clickjacking and referrer hardening to static SPA HTML without blocking PDF objects", () => {
+    expect(STATIC_SPA_HTML_SECURITY_HEADERS["X-Frame-Options"]).toBe("SAMEORIGIN");
+    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Referrer-Policy"]).toBe("no-referrer");
+    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).toContain(
+      "frame-ancestors 'self'",
+    );
+    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).toContain(
+      "base-uri 'none'",
+    );
+    expect(STATIC_SPA_HTML_SECURITY_HEADERS["Content-Security-Policy"]).not.toContain("object-src");
   });
 
   it("accepts sollacode://app and ignores forged forwarded headers from untrusted peers", () => {
