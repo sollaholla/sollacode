@@ -1195,7 +1195,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 data-testid="sidebar-v2-row-slim"
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 max-md:h-11 items-center gap-2.5 px-2.5",
+                  "flex h-9 max-md:h-11 pointer-coarse:h-11 items-center gap-2.5 px-2.5",
                   swipeRowClassName,
                 )}
                 style={swipeStyle}

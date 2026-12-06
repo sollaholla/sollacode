@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 
 import { Button } from "../components/ui/button";
 
@@ -21,7 +21,15 @@ export function SettingsNotFound() {
 /**
  * Catches unknown `/settings/*` URLs so they stay inside the Settings layout
  * instead of falling through to the `/$environmentId/$threadId` chat route.
+ * Aliases `/settings/accounts` to `/settings/credentials` so bookmarks match
+ * the visible Accounts navigation label while keeping its confirmation gate.
  */
 export const Route = createFileRoute("/settings/$")({
+  beforeLoad: ({ params }) => {
+    const slug = (params._splat ?? "").replace(/^\/+|\/+$/gu, "").toLowerCase();
+    if (slug === "accounts") {
+      throw redirect({ to: "/settings/credentials", replace: true });
+    }
+  },
   component: SettingsNotFound,
 });

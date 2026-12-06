@@ -96,7 +96,7 @@ function SidebarBrand() {
   return (
     <Link
       aria-label="Solla Code home"
-      className="sidebar-brand relative z-10 ml-[var(--workspace-titlebar-content-left)] h-8 min-w-0 shrink-0 items-center gap-2 overflow-hidden rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2"
+      className="sidebar-brand relative z-10 ml-[var(--workspace-titlebar-content-left)] h-8 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2"
       to="/"
     >
       <img
