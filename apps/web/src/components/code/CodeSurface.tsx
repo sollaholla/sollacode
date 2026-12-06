@@ -295,7 +295,7 @@ function SaveStatusBadge({
       <button
         type="button"
         onClick={onSaveNow}
-        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-600 hover:bg-amber-500/12 dark:text-amber-300"
+        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/12 dark:text-amber-300"
         title="Save now (⌘S)"
       >
         <span className="size-1.5 rounded-full bg-amber-500" />
@@ -321,7 +321,7 @@ function SaveStatusBadge({
   }
   if (status.kind === "conflict") {
     return (
-      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
         <AlertTriangle className="size-3" />
         Conflict
       </span>
@@ -2334,7 +2334,7 @@ export default function CodeSurface({
                   </div>
                   {isExternalRoot ? (
                     <div className="flex max-w-md items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs">
-                      <FolderOpen className="size-3.5 shrink-0 text-amber-500" />
+                      <FolderOpen className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
                       <span className="truncate font-mono text-[11px] text-foreground">
                         {effectiveCwd}
                       </span>
@@ -2579,7 +2579,7 @@ export default function CodeSurface({
                                 diag.severity === "error"
                                   ? "text-destructive"
                                   : diag.severity === "warning"
-                                    ? "text-amber-500"
+                                    ? "text-amber-700 dark:text-amber-400"
                                     : "text-blue-500",
                               )}
                             />
@@ -2684,7 +2684,10 @@ export default function CodeSurface({
               <AlertCircle className={cn("size-3", errorCount > 0 && "text-destructive")} />
               <span>{errorCount}</span>
               <AlertTriangle
-                className={cn("ml-0.5 size-3", warningCount > 0 && "text-amber-500")}
+                className={cn(
+                  "ml-0.5 size-3",
+                  warningCount > 0 && "text-amber-700 dark:text-amber-400",
+                )}
               />
               <span>{warningCount}</span>
             </button>

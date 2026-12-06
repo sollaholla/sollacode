@@ -28,7 +28,7 @@ const TOOLBAR_STATUS_CLASS =
 
 const SEVERITY_CLASS: Record<VitalSeverity, string> = {
   normal: "text-muted-foreground",
-  warning: "text-amber-600 dark:text-amber-400",
+  warning: "text-amber-700 dark:text-amber-400",
   critical: "font-medium text-destructive",
 };
 

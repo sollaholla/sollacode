@@ -56,7 +56,7 @@ function fileChangeBadge(type: FileDiffMetadata["type"]): {
     default:
       return {
         letter: "M",
-        className: "text-amber-500 bg-amber-500/12",
+        className: "text-amber-700 dark:text-amber-400 bg-amber-500/12",
         label: "Modified",
       };
   }

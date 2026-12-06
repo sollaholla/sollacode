@@ -229,7 +229,7 @@ export function CodeMobileHeader({
         className="relative size-9 shrink-0"
       >
         {isExternalRoot ? (
-          <FolderOpen className="size-4.5 text-amber-500" />
+          <FolderOpen className="size-4.5 text-amber-700 dark:text-amber-400" />
         ) : (
           <FolderTree className="size-4.5" />
         )}
@@ -624,7 +624,12 @@ export function CodeMobileStatusBar({
         >
           <AlertCircle className={cn("size-3", errorCount > 0 && "text-destructive")} />
           <span>{errorCount}</span>
-          <AlertTriangle className={cn("ml-0.5 size-3", warningCount > 0 && "text-amber-500")} />
+          <AlertTriangle
+            className={cn(
+              "ml-0.5 size-3",
+              warningCount > 0 && "text-amber-700 dark:text-amber-400",
+            )}
+          />
           <span>{warningCount}</span>
         </button>
       </div>
@@ -688,7 +693,10 @@ export function CodeMobileEmptyState({
           className="flex min-w-0 flex-1 items-center gap-2 text-left"
         >
           <FolderOpen
-            className={cn("size-4 shrink-0", isExternalRoot ? "text-amber-500" : "text-gold-500")}
+            className={cn(
+              "size-4 shrink-0",
+              isExternalRoot ? "text-amber-700 dark:text-amber-400" : "text-gold-500",
+            )}
           />
           <div className="min-w-0 flex-1">
             <div className="truncate font-medium text-foreground">
@@ -776,7 +784,7 @@ export function CodeMobileEmptyState({
                       </div>
                     ) : null}
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-amber-500">
+                  <span className="shrink-0 font-mono text-[11px] text-amber-700 dark:text-amber-400">
                     {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                   </span>
                 </button>
@@ -949,7 +957,7 @@ export function CodeMobileDrawerSheet({
                 <FolderOpen
                   className={cn(
                     "size-4 shrink-0",
-                    isExternalRoot ? "text-amber-500" : "text-muted-foreground",
+                    isExternalRoot ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
                   )}
                 />
                 <div className="min-w-0 flex-1">
@@ -1056,7 +1064,7 @@ export function CodeMobileDrawerSheet({
                     <span className="min-w-0 flex-1 truncate text-foreground">
                       {basename(file.path)}
                     </span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-amber-500">
+                    <span className="shrink-0 font-mono text-[10.5px] text-amber-700 dark:text-amber-400">
                       {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                     </span>
                   </button>
@@ -1131,7 +1139,7 @@ export function CodeMobileDrawerSheet({
                             diag.severity === "error"
                               ? "text-destructive"
                               : diag.severity === "warning"
-                                ? "text-amber-500"
+                                ? "text-amber-700 dark:text-amber-400"
                                 : "text-blue-500",
                           )}
                         />

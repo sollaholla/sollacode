@@ -171,7 +171,7 @@ function ClaudeAccountRow(props: {
                 className="max-w-full truncate font-sans text-[11px] leading-normal"
               />
               {props.duplicateOf ? (
-                <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
+                <span className="shrink-0 text-[11px] text-amber-700 dark:text-amber-400">
                   same as {props.duplicateOf}
                 </span>
               ) : null}

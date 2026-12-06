@@ -203,7 +203,9 @@ export function WorkspaceSearchPane({
           ) : null}
         </div>
         {search.invalidRegex ? (
-          <div className="text-[11px] text-amber-500">Invalid regex; showing literal matches.</div>
+          <div className="text-[11px] text-amber-700 dark:text-amber-400">
+            Invalid regex; showing literal matches.
+          </div>
         ) : null}
       </div>
 
@@ -536,7 +538,7 @@ export function CodeIdeSidebar({
                   title={cwd}
                   data-code-external-root-banner
                 >
-                  <FolderOpen className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <FolderOpen className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
                   <button
                     type="button"
                     onClick={onOpenExternalFolder}
@@ -684,7 +686,7 @@ export function CodeIdeSidebar({
                             className="size-3.5 shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{basename(file.path)}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-amber-500">
+                          <span className="shrink-0 font-mono text-[10px] text-amber-700 dark:text-amber-400">
                             {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                           </span>
                         </button>

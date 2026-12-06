@@ -36,7 +36,7 @@ export function ShipItMessageChipRow(props: {
       >
         <RocketIcon
           className={cn(
-            "size-3.5 shrink-0 text-amber-600 dark:text-amber-300",
+            "size-3.5 shrink-0 text-amber-700 dark:text-amber-300",
             props.animateRocket && "ship-it-chip-rocket",
           )}
           aria-hidden

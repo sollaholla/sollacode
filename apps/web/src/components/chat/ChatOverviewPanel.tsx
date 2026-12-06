@@ -487,7 +487,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
             <TerminalSessionIcon
               className={cn(
                 "size-3.5 shrink-0",
-                terminal.running ? "text-amber-500 dark:text-amber-400" : "text-muted-foreground",
+                terminal.running ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
               )}
               working={terminal.running}
             />
@@ -495,7 +495,7 @@ const ChatOverviewWorkspaceContent = memo(function ChatOverviewWorkspaceContent(
               {terminal.label || getTerminalLabel(terminal.terminalId)}
             </span>
             {terminal.running ? (
-              <span className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-300">
+              <span className="shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                 Active
               </span>
             ) : null}
@@ -701,7 +701,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
               ) : null}
               {gitStatus.behindCount > 0 ? (
                 <span
-                  className="shrink-0 font-mono text-[10px] tabular-nums text-amber-600 dark:text-amber-400"
+                  className="shrink-0 font-mono text-[10px] tabular-nums text-amber-700 dark:text-amber-400"
                   title={`${gitStatus.behindCount} behind`}
                 >
                   ↓{gitStatus.behindCount}
@@ -899,7 +899,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   >
                     {entry.status === "inProgress" ? (
                       <CircleDotIcon
-                        className="mt-0.5 size-3 shrink-0 text-amber-500 dark:text-amber-400"
+                        className="mt-0.5 size-3 shrink-0 text-amber-700 dark:text-amber-400"
                         aria-hidden
                       />
                     ) : entry.status === "completed" ? (

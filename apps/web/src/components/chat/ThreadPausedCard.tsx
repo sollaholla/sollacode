@@ -119,7 +119,7 @@ export const ThreadPausedCard = memo(function ThreadPausedCard(props: {
         <div className="flex items-start gap-3">
           <span
             aria-hidden
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-600 ring-1 ring-amber-500/25 dark:text-amber-400"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-400"
           >
             <PauseIcon className="size-3.5" />
           </span>

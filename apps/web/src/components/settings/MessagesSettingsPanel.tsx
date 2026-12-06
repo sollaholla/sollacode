@@ -623,7 +623,6 @@ function Bubble(props: {
       className={cn(
         "flex max-w-[85%] flex-col gap-1",
         props.side === "out" ? "items-end self-end" : "items-start self-start",
-        props.muted && "opacity-55",
       )}
     >
       <span className="px-1 text-[11px] text-muted-foreground">{props.meta}</span>
@@ -631,8 +630,12 @@ function Bubble(props: {
         className={cn(
           "rounded-[18px] px-3.5 py-2 text-[14px] leading-snug break-words",
           props.side === "out"
-            ? "rounded-br-md bg-[var(--gold-500)] text-[var(--gold-500-foreground)]"
-            : "rounded-bl-md bg-foreground/[0.08] text-foreground",
+            ? props.muted
+              ? "rounded-br-md border border-dashed border-[var(--gold-line)] bg-[var(--gold-tint)] text-foreground"
+              : "rounded-br-md bg-[var(--gold-500)] text-[var(--gold-500-foreground)]"
+            : props.muted
+              ? "rounded-bl-md border border-dashed border-border/80 bg-muted/50 text-foreground"
+              : "rounded-bl-md bg-foreground/[0.08] text-foreground",
         )}
       >
         {props.children}
@@ -771,7 +774,7 @@ function Step(props: {
     <li
       className={cn(
         "flex flex-col gap-3 rounded-xl px-3 py-3 sm:flex-row sm:items-center sm:px-4",
-        props.done ? "opacity-70" : "bg-foreground/[0.03]",
+        props.done ? "bg-transparent" : "bg-foreground/[0.03]",
       )}
     >
       <span
@@ -779,7 +782,7 @@ function Step(props: {
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
           props.done
-            ? "bg-[var(--gold-tint-strong)] text-[var(--gold-500)]"
+            ? "bg-[var(--gold-tint-strong)] text-amber-800 dark:text-[var(--gold-500)]"
             : "border border-[var(--gold-line)] text-foreground",
         )}
       >

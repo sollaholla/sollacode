@@ -37,7 +37,7 @@ export function PreviewHandBackBar({
   return (
     <div data-preview-hand-back-bar="true" className="mb-2 flex items-center justify-center px-2">
       <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-border/80 bg-card/90 py-1 pl-3 pr-1 text-xs shadow-sm backdrop-blur-md">
-        <HandIcon className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" aria-hidden />
+        <HandIcon className="size-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
         {onFocusTab ? (
           <button
             type="button"

@@ -1175,14 +1175,14 @@ export function PreviewView({
         {humanVerification ? (
           <div className="absolute inset-x-3 top-3 z-50 mx-auto max-w-2xl rounded-xl border border-amber-500/40 bg-background/95 p-3 shadow-xl backdrop-blur">
             <div className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-500">
+              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-400">
                 <ShieldAlertIcon className="size-4" aria-hidden />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <p className="text-sm font-semibold">Human verification needed</p>
                   {humanVerification.code ? (
-                    <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                    <span className="rounded bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-400">
                       {humanVerification.code}
                     </span>
                   ) : null}

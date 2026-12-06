@@ -248,13 +248,22 @@ function UnknownWhenVariableWarning({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span
-            tabIndex={focusable ? 0 : undefined}
-            aria-label={label}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
-          >
-            <TriangleAlertIcon className="size-3.5" aria-hidden />
-          </span>
+          focusable ? (
+            <button
+              type="button"
+              aria-label={label}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
+            >
+              <TriangleAlertIcon className="size-3.5" aria-hidden />
+            </button>
+          ) : (
+            <span
+              aria-label={label}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground"
+            >
+              <TriangleAlertIcon className="size-3.5" aria-hidden />
+            </span>
+          )
         }
       />
       <TooltipPopup side="top" className="max-w-72 whitespace-normal leading-relaxed">
@@ -276,13 +285,13 @@ function KeybindingConflictWarning({ labels }: { labels: ReadonlyArray<string> }
     <Tooltip>
       <TooltipTrigger
         render={
-          <span
-            tabIndex={0}
+          <button
+            type="button"
             aria-label={description}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground outline-none transition-colors hover:bg-warning/10 focus-visible:ring-[3px] focus-visible:ring-warning/25"
           >
             <TriangleAlertIcon className="size-3.5" aria-hidden />
-          </span>
+          </button>
         }
       />
       <TooltipPopup side="top" className="max-w-72 whitespace-normal leading-relaxed">
@@ -891,7 +900,7 @@ function KeybindingTableRow({
             aria-label={`Edit when clause for ${commandLabel(row.command)}`}
           >
             <span className="truncate">{whenDraftExpression || "Always"}</span>
-            <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
           </PopoverTrigger>
           <PopoverContent align="start" sideOffset={6}>
             <WhenExpressionBuilder
@@ -1061,7 +1070,7 @@ function NewKeybindingTableRow({
             aria-label={`Edit when clause for ${commandLabelText}`}
           >
             <span className="truncate">{whenDraftExpression || "Always"}</span>
-            <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
           </PopoverTrigger>
           <PopoverContent align="start" sideOffset={6}>
             <WhenExpressionBuilder

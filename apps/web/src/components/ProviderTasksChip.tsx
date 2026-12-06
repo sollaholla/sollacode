@@ -42,7 +42,12 @@ function TaskStatusIcon({ task }: { readonly task: ProviderTask }) {
   if (task.status === "stale") {
     // Not a spinner: a spinner asserts liveness, and silence is exactly what we
     // cannot call live.
-    return <CircleHelp aria-hidden className="mt-0.5 size-4 shrink-0 text-amber-500" />;
+    return (
+      <CircleHelp
+        aria-hidden
+        className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
+      />
+    );
   }
   if (task.status === "failed") {
     return <CircleX aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />;

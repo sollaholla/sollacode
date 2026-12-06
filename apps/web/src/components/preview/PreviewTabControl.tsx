@@ -322,7 +322,7 @@ export function PreviewControlChip(props: {
           // Amber for the held state: it is the one that means something is
           // being blocked, "the agent is stopped, waiting on you".
           state.kind === "waiting"
-            ? "border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-300"
+            ? "border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300"
             : inBar && state.kind === "agent"
               ? "border-blue-400/65 bg-blue-500/10 text-foreground"
               : "border-border/70 bg-background/95 text-foreground",

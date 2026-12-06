@@ -238,7 +238,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <span
           className={cn(
             "text-[11px] font-semibold tracking-widest uppercase",
-            isResponseApproval ? "text-amber-600 dark:text-amber-300" : "text-muted-foreground/55",
+            isResponseApproval ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
           )}
         >
           {isActionApproval

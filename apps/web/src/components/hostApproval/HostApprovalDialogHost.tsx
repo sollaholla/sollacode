@@ -177,7 +177,7 @@ function PromptIcon({ kind }: { readonly kind: HostApprovalPrompt["kind"] }) {
   if (kind === "macos-keychain" || kind === "macos-sudo") {
     return <KeyRoundIcon className="size-4 text-primary" aria-hidden />;
   }
-  return <ShieldAlertIcon className="size-4 text-amber-500" aria-hidden />;
+  return <ShieldAlertIcon className="size-4 text-amber-700 dark:text-amber-400" aria-hidden />;
 }
 
 function ActiveHostApprovalDialog(props: {

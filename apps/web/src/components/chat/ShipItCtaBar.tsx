@@ -101,7 +101,7 @@ export function ShipItCtaBar({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <RocketIcon className="size-4 text-amber-500" aria-hidden />
+              <RocketIcon className="size-4 text-amber-700 dark:text-amber-400" aria-hidden />
               <span>Ready to ship?</span>
             </AlertDialogTitle>
             <AlertDialogDescription>

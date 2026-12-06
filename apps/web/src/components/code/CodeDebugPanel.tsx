@@ -549,7 +549,7 @@ export function CodeDebugSidebar({
                         {basename(bp.relativePath)}:{bp.line}
                       </span>
                       {bp.condition ? (
-                        <span className="truncate font-mono text-[10px] text-amber-500">
+                        <span className="truncate font-mono text-[10px] text-amber-700 dark:text-amber-400">
                           if ({bp.condition})
                         </span>
                       ) : null}

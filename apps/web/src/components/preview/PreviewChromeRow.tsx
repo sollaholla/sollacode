@@ -361,7 +361,7 @@ export function PreviewChromeRow({
                 }
               >
                 {colorScheme === "light" ? (
-                  <Sun className="text-amber-500" />
+                  <Sun className="text-amber-700 dark:text-amber-400" />
                 ) : colorScheme === "dark" ? (
                   <Moon className="text-primary" />
                 ) : (

@@ -128,7 +128,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
               aria-hidden
               className={cn(
                 "size-3.5 text-current pointer-coarse:size-4",
-                props.isFavorite && "fill-amber-400 text-amber-400",
+                props.isFavorite &&
+                  "fill-amber-600 text-amber-700 dark:fill-amber-400 dark:text-amber-400",
               )}
             />
           </button>

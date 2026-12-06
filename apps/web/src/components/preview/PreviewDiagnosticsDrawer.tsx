@@ -384,7 +384,10 @@ export function PreviewDiagnosticsDrawer({
                         {isError ? (
                           <AlertCircleIcon className="size-3 text-destructive" aria-hidden />
                         ) : isWarn ? (
-                          <AlertTriangleIcon className="size-3 text-amber-500" aria-hidden />
+                          <AlertTriangleIcon
+                            className="size-3 text-amber-700 dark:text-amber-400"
+                            aria-hidden
+                          />
                         ) : (
                           <span className="inline-block size-3 text-center text-[10px] text-muted-foreground">
                             ›
