@@ -12,6 +12,8 @@ import {
   type BulkAssignmentField,
   describeThreadAssignmentOutcome,
   effortForSelection,
+  formatAssignmentAccountName,
+  formatAssignmentProviderName,
   isAssignableThread,
   providerAllowedForThread,
   runsOnAnotherInstance,
@@ -45,28 +47,8 @@ const STATUS = {
   failed: "Failed",
   working: "Working",
 };
-const PROVIDER_NAMES: Readonly<Record<string, string>> = {
-  codex: "Codex",
-  claudeAgent: "Claude",
-  antigravity: "Antigravity",
-  cursor: "Cursor",
-  grok: "Grok",
-  opencode: "OpenCode",
-  deepcode: "DeepCode",
-  muse: "Muse",
-  kimi: "Kimi",
-};
-
-function providerName(driver: string): string {
-  return PROVIDER_NAMES[driver] ?? notificationDisplayText(driver);
-}
-
-function accountName(provider: ServerProvider, accounts: ReadonlyArray<ServerProvider>) {
-  const name = provider.displayName;
-  return name && !/[.@:]/.test(name) && name !== providerName(provider.driver)
-    ? name
-    : `Account ${accounts.findIndex((entry) => entry.instanceId === provider.instanceId) + 1}`;
-}
+const providerName = formatAssignmentProviderName;
+const accountName = formatAssignmentAccountName;
 
 function MenuField({
   label,

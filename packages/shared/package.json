@@ -510,6 +510,10 @@
     "./orchestratorIds": {
       "types": "./src/orchestratorIds.ts",
       "import": "./src/orchestratorIds.ts"
+    },
+    "./workspaceHtmlArtifact": {
+      "types": "./src/workspaceHtmlArtifact.ts",
+      "import": "./src/workspaceHtmlArtifact.ts"
     }
   },
   "scripts": {

@@ -416,6 +416,51 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
   return { saved, failed, switching };
 }
 
+/** Maps a provider driver identifier to its user-facing display label across web and mobile. */
+export function formatAssignmentProviderName(driver: string): string {
+  switch (driver) {
+    case "claudeAgent":
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "cursor":
+      return "Cursor";
+    case "grok":
+      return "Grok";
+    case "opencode":
+      return "OpenCode";
+    case "antigravity":
+      return "Antigravity";
+    case "deepcode":
+      return "Deep Code";
+    case "muse":
+      return "Muse Code";
+    case "kimi":
+      return "Kimi";
+    default: {
+      const trimmed = driver.replace(/Agent$/i, "").trim();
+      if (trimmed.length === 0) return driver;
+      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+    }
+  }
+}
+
+/**
+ * Formats a provider account label without exposing raw email addresses or hostnames
+ * in plain text on screen; falls back to a 1-based account slot number.
+ */
+export function formatAssignmentAccountName(
+  provider: ServerProvider,
+  accounts: ReadonlyArray<ServerProvider>,
+): string {
+  const label = provider.displayName;
+  if (label && !/[.@:]/.test(label) && label !== formatAssignmentProviderName(provider.driver)) {
+    return label;
+  }
+  return `Account ${accounts.findIndex((account) => account.instanceId === provider.instanceId) + 1}`;
+}
+
 /** One line telling the person what Apply did, separating saved from moved. */
 export function describeThreadAssignmentOutcome(
   outcome: ThreadAssignmentOutcome,

@@ -40,6 +40,7 @@ import { openMobileWaitingOnYouFollowUp } from "./mobileAgentAttentionFollowUp";
 import { useAgentCallBlockedReason, usePlaceAgentCall } from "../agentCalls/usePlaceAgentCall";
 import { resolveThreadListV2Status, type ThreadListV2Status } from "../threads/threadListV2";
 import { AgentVoiceRow } from "./AgentVoiceRow";
+import { AgentDashboardSection, AgentTasksSection } from "./AgentWorkspaceSections";
 import { RenameAgentModal } from "./RenameAgentModal";
 import {
   boundedCollaborationPreview,
@@ -1166,6 +1167,8 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
   const callBlockedReason = useAgentCallBlockedReason(environmentId);
   const agentCall = usePlaceAgentCall();
   const [activityOpen, setActivityOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [busyBlockerId, setBusyBlockerId] = useState<string | null>(null);
   const [attentionError, setAttentionError] = useState<string | null>(null);
@@ -1457,6 +1460,61 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
             <Text className="px-1 text-sm text-red-600 dark:text-red-300">{attentionError}</Text>
           ) : null}
         </View>
+      ) : null}
+      <Pressable
+        accessibilityLabel="Show scheduled tasks"
+        accessibilityRole="button"
+        accessibilityState={{ expanded: tasksOpen }}
+        className="min-h-14 min-w-0 flex-row items-center gap-3 rounded-2xl border border-border bg-sheet px-4 active:bg-subtle"
+        onPress={() => setTasksOpen((open) => !open)}
+      >
+        <SymbolView name="checklist" size={20} tintColor="#737373" />
+        <View className="min-w-0 flex-1">
+          <Text className="font-t3-bold text-foreground">
+            Tasks{workspace ? ` (${workspace.tasks.length})` : ""}
+          </Text>
+          <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+            Scheduled runs, drafts, and manual triggers
+          </Text>
+        </View>
+        <SymbolView
+          name={tasksOpen ? "chevron.up" : "chevron.down"}
+          size={16}
+          tintColor="#737373"
+        />
+      </Pressable>
+      {tasksOpen ? (
+        <AgentTasksSection
+          environmentId={environmentId}
+          vmAgentId={vmAgentId}
+          tasks={workspace?.tasks ?? []}
+          agentStopped={agent.status === "stopped" || agent.status === "stopping"}
+        />
+      ) : null}
+      {workspace?.artifact ? (
+        <>
+          <Pressable
+            accessibilityLabel="Show agent dashboard"
+            accessibilityRole="button"
+            accessibilityState={{ expanded: dashboardOpen }}
+            className="min-h-14 min-w-0 flex-row items-center gap-3 rounded-2xl border border-border bg-sheet px-4 active:bg-subtle"
+            onPress={() => setDashboardOpen((open) => !open)}
+          >
+            <SymbolView name="square.grid.2x2" size={20} tintColor="#737373" />
+            <View className="min-w-0 flex-1">
+              <Text className="font-t3-bold text-foreground">Dashboard</Text>
+              <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                {workspace.artifact.title}
+              </Text>
+            </View>
+            <SymbolView
+              name={dashboardOpen ? "chevron.up" : "chevron.down"}
+              size={16}
+              tintColor="#737373"
+            />
+          </Pressable>
+          {dashboardOpen ? <AgentDashboardSection artifact={workspace.artifact} /> : null}
+        </>
       ) : null}
       <Pressable
         accessibilityLabel="Show delegated activity"

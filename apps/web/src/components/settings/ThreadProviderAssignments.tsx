@@ -16,6 +16,8 @@ import {
   type BulkAssignmentField,
   describeThreadAssignmentOutcome,
   effortForSelection,
+  formatAssignmentAccountName,
+  formatAssignmentProviderName,
   isAssignableThread,
   providerAllowedForThread,
   runsOnAnotherInstance,
@@ -35,7 +37,6 @@ import {
   useState,
 } from "react";
 
-import { formatProviderDisplayName } from "../../lib/contextWindow";
 import { cn, newMessageId } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadShells } from "../../state/entities";
@@ -178,15 +179,8 @@ function AssignmentOptionLabel({ driver, label }: { driver?: string | undefined;
   );
 }
 
-function providerName(driver: string) {
-  return formatProviderDisplayName(driver);
-}
-
-function accountName(provider: ServerProvider, accounts: ReadonlyArray<ServerProvider>) {
-  const label = provider.displayName;
-  if (label && label !== providerName(provider.driver) && !/[.@:]/.test(label)) return label;
-  return `Account ${accounts.findIndex((account) => account.instanceId === provider.instanceId) + 1}`;
-}
+const providerName = formatAssignmentProviderName;
+const accountName = formatAssignmentAccountName;
 
 function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentThreadShell }) {
   const labelRef = useRef<HTMLSpanElement>(null);
