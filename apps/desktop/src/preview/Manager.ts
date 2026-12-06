@@ -126,6 +126,12 @@ import {
 } from "./passkeyAuthenticator.ts";
 import { classifyPreviewNetworkResponse } from "./CloudflareChallenge.ts";
 import {
+  parseSignInAttemptPayload,
+  parseSignInPagePayload,
+  parseSignInUsernamePayload,
+  resolveTrustedSignInOrigin,
+} from "./signInSignalValidation.ts";
+import {
   ANNOTATION_CAPTURED_CHANNEL,
   ANNOTATION_THEME_CHANNEL,
   CANCEL_PICK_CHANNEL,
@@ -1454,6 +1460,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   };
 
   const installSignInListeners = (tabId: string, wc: Electron.WebContents): (() => void) => {
+    const webContentsId = wc.id;
     const directoryOf = () => (wc.session.storagePath ?? "").split(/[\\/]/).pop() ?? "";
     const forward = (signal: SignInSignal) => {
       if (signInListeners.size === 0) return;
@@ -1469,44 +1476,52 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }),
       );
     };
-    const onUsername = (
-      _event: Electron.IpcMainEvent,
-      raw: { origin: string; username: string },
-    ) => {
+    const trustedOriginOf = (event: Electron.IpcMainEvent): string | null => {
+      if (wc.isDestroyed()) return null;
+      return resolveTrustedSignInOrigin({
+        senderFrame: event.senderFrame,
+        mainFrame: wc.mainFrame,
+        webContentsUrl: wc.getURL(),
+      });
+    };
+    const onUsername = (event: Electron.IpcMainEvent, raw: unknown) => {
+      const origin = trustedOriginOf(event);
+      const payload = parseSignInUsernamePayload(raw);
+      if (origin === null || payload === null) return;
       forward({
         kind: "username",
-        webContentsId: wc.id,
+        webContentsId,
         tabId,
         directory: directoryOf(),
-        origin: raw.origin,
-        username: raw.username,
+        origin,
+        username: payload.username,
       });
     };
-    const onAttempt = (
-      _event: Electron.IpcMainEvent,
-      raw: { origin: string; username: string; password: string },
-    ) => {
+    const onAttempt = (event: Electron.IpcMainEvent, raw: unknown) => {
+      const origin = trustedOriginOf(event);
+      const payload = parseSignInAttemptPayload(raw);
+      if (origin === null || payload === null) return;
       forward({
         kind: "attempt",
-        webContentsId: wc.id,
+        webContentsId,
         tabId,
         directory: directoryOf(),
-        origin: raw.origin,
-        username: raw.username,
-        password: raw.password,
+        origin,
+        username: payload.username,
+        password: payload.password,
       });
     };
-    const onPage = (
-      _event: Electron.IpcMainEvent,
-      raw: { origin: string; hasPasswordField: boolean },
-    ) => {
+    const onPage = (event: Electron.IpcMainEvent, raw: unknown) => {
+      const origin = trustedOriginOf(event);
+      const payload = parseSignInPagePayload(raw);
+      if (origin === null || payload === null) return;
       forward({
         kind: "page",
-        webContentsId: wc.id,
+        webContentsId,
         tabId,
         directory: directoryOf(),
-        origin: raw.origin,
-        hasPasswordField: raw.hasPasswordField,
+        origin,
+        hasPasswordField: payload.hasPasswordField,
       });
     };
     wc.ipc.on(SIGN_IN_USERNAME_CHANNEL, onUsername);
@@ -1514,7 +1529,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     wc.ipc.on(SIGN_IN_PAGE_CHANNEL, onPage);
     // Re-check once attached in case the guest finished loading before attach.
     recheckSignInPage(wc);
+    let detached = false;
     return () => {
+      if (detached) return;
+      detached = true;
+      for (const listener of signInListeners) {
+        listener({ kind: "guest-closed", webContentsId });
+      }
       if (wc.isDestroyed()) return;
       wc.ipc.off(SIGN_IN_USERNAME_CHANNEL, onUsername);
       wc.ipc.off(SIGN_IN_ATTEMPT_CHANNEL, onAttempt);
@@ -3202,6 +3223,23 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         ),
       );
     };
+    let detachSignInListeners = () => {};
+    const onPopupDidNavigate = (_event: Electron.Event, url: string) => {
+      if (!popupWebContents.isDestroyed()) {
+        runFork(syncPasskeysForGuest(tabId, popupWebContents, url));
+      }
+    };
+    // "Sign in with Google" usually opens here, not in the tab itself.
+    const onPopupDidStartNavigation = (
+      _event: Electron.Event,
+      url: string,
+      _isInPlace: boolean,
+      isMainFrame: boolean,
+    ) => {
+      if (isMainFrame && isPersonOnlySignInOrigin(url)) {
+        runFork(releaseGuestForPersonSignIn(tabId, popupWebContents).pipe(Effect.ignore));
+      }
+    };
     yield* Scope.addFinalizer(scope, Deferred.succeed(unavailable, undefined).pipe(Effect.asVoid));
     yield* Scope.addFinalizer(
       scope,
@@ -3211,6 +3249,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           active = false;
           blankHandoffPending = false;
           pendingBlankPopupIds.delete(popupWebContents.id);
+          detachSignInListeners();
           window.off("closed", closed);
           window.off("resize", videoSourceChanged);
           popupWebContents.off("zoom-changed", videoSourceChanged);
@@ -3218,6 +3257,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           if (!popupWebContents.isDestroyed()) {
             popupWebContents.off("destroyed", closed);
             popupWebContents.off("will-navigate", willNavigate);
+            popupWebContents.off("did-navigate", onPopupDidNavigate);
+            popupWebContents.off("did-start-navigation", onPopupDidStartNavigation);
             popupWebContents.off("did-start-navigation", blankNavigationStarted);
             popupWebContents.off("page-title-updated", blankTitleUpdated);
             popupWebContents.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
@@ -3235,19 +3276,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         popupWebContents.on("destroyed", closed);
         popupWebContents.on("will-navigate", willNavigate);
         popupWebContents.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
-        installSignInListeners(tabId, popupWebContents);
+        detachSignInListeners = installSignInListeners(tabId, popupWebContents);
         installSelectMenus(popupWebContents);
-        popupWebContents.on("did-navigate", (_event, url) => {
-          if (!popupWebContents.isDestroyed()) {
-            runFork(syncPasskeysForGuest(tabId, popupWebContents, url));
-          }
-        });
-        // "Sign in with Google" usually opens here, not in the tab itself.
-        popupWebContents.on("did-start-navigation", (_event, url, _isInPlace, isMainFrame) => {
-          if (isMainFrame && isPersonOnlySignInOrigin(url)) {
-            runFork(releaseGuestForPersonSignIn(tabId, popupWebContents).pipe(Effect.ignore));
-          }
-        });
+        popupWebContents.on("did-navigate", onPopupDidNavigate);
+        popupWebContents.on("did-start-navigation", onPopupDidStartNavigation);
         if (blankHandoff) {
           pendingBlankPopupIds.add(popupWebContents.id);
           popupWebContents.on("did-start-navigation", blankNavigationStarted);
@@ -9603,6 +9635,7 @@ export type SignInSignal =
       readonly origin: string;
       readonly hasPasswordField: boolean;
     }
+  | { readonly kind: "guest-closed"; readonly webContentsId: number }
   | { readonly kind: "tab-closed"; readonly tabId: string };
 
 /** A runtime tab id is `[environmentId, threadId, epoch, tabId]`; see `previewRuntimeTabId`. */

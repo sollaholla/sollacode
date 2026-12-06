@@ -996,15 +996,18 @@ export const orchestratorRealtimeTokenRouteLayer = HttpRouter.add(
         }),
       ),
       Effect.map((token) =>
-        HttpServerResponse.jsonUnsafe({
-          value: token.value,
-          model: token.model,
-          voice: token.voice,
-          provider: token.provider,
-          transport: token.transport,
-          ...(token.expiresAt === undefined ? {} : { expiresAt: token.expiresAt }),
-          ...(token.realtimeUrl === undefined ? {} : { realtimeUrl: token.realtimeUrl }),
-        }),
+        HttpServerResponse.jsonUnsafe(
+          {
+            value: token.value,
+            model: token.model,
+            voice: token.voice,
+            provider: token.provider,
+            transport: token.transport,
+            ...(token.expiresAt === undefined ? {} : { expiresAt: token.expiresAt }),
+            ...(token.realtimeUrl === undefined ? {} : { realtimeUrl: token.realtimeUrl }),
+          },
+          { headers: { "cache-control": "no-store" } },
+        ),
       ),
       Effect.catchTag("OrchestratorApiKeyMissingError", () =>
         Effect.succeed(

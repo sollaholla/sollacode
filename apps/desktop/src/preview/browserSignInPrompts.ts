@@ -60,17 +60,6 @@ export function isSameCredentialSite(pageOrigin: string, credentialOrigin: strin
   }
 }
 
-/** The same site, whichever host a sign-in moved through. */
-function sameSignInSite(left: string, right: string): boolean {
-  try {
-    const leftHost = new URL(left).hostname.split(".").slice(-2).join(".");
-    const rightHost = new URL(right).hostname.split(".").slice(-2).join(".");
-    return leftHost === rightHost;
-  } catch {
-    return false;
-  }
-}
-
 export interface SignInPromptDependencies {
   readonly listCredentials: () => Promise<ReadonlyArray<PreviewCredentialSummary>>;
   readonly listCredentialsForOrigin: (
@@ -151,7 +140,12 @@ export class BrowserSignInPrompts {
   private readonly attempts = new Map<number, Attempt>();
   private readonly usernames = new Map<
     number,
-    { readonly origin: string; readonly username: string; readonly atMs: number }
+    {
+      readonly tabId?: string | undefined;
+      readonly origin: string;
+      readonly username: string;
+      readonly atMs: number;
+    }
   >();
   private readonly promptsByTab = new Map<string, ReadonlyArray<PreviewAccountPrompt>>();
   private readonly actions = new Map<
@@ -169,8 +163,14 @@ export class BrowserSignInPrompts {
     void this.loadNeverSites();
   }
 
-  noteUsername(webContentsId: number, origin: string, username: string): void {
-    this.usernames.set(webContentsId, { origin, username, atMs: this.dependencies.nowMs() });
+  noteUsername(webContentsId: number, origin: string, username: string, tabId?: string): void {
+    const now = this.dependencies.nowMs();
+    for (const [id, entry] of this.usernames) {
+      if (now - entry.atMs >= USERNAME_TTL_MS) {
+        this.usernames.delete(id);
+      }
+    }
+    this.usernames.set(webContentsId, { tabId, origin, username, atMs: now });
   }
 
   /** A person submitted a password. An agent's own typing never gets here. */
@@ -187,7 +187,7 @@ export class BrowserSignInPrompts {
     const username =
       input.username ||
       (remembered &&
-      sameSignInSite(remembered.origin, input.origin) &&
+      isSameCredentialSite(input.origin, remembered.origin) &&
       this.dependencies.nowMs() - remembered.atMs < USERNAME_TTL_MS
         ? remembered.username
         : "");
@@ -222,7 +222,11 @@ export class BrowserSignInPrompts {
       if (await this.isNeverSite(attempt.origin)) return;
       await this.offerRemember(attempt);
       return;
-    } else if (attempt && input.hasPasswordField && !sameSignInSite(attempt.origin, input.origin)) {
+    } else if (
+      attempt &&
+      input.hasPasswordField &&
+      !isSameCredentialSite(input.origin, attempt.origin)
+    ) {
       // The person left for a sign-in page on a different site; drop the
       // unfinished attempt so saved credentials for the new site can show.
       this.attempts.delete(input.webContentsId);
@@ -291,6 +295,9 @@ export class BrowserSignInPrompts {
     }
     for (const [webContentsId, attempt] of this.attempts) {
       if (attempt.tabId === tabId) this.attempts.delete(webContentsId);
+    }
+    for (const [webContentsId, entry] of this.usernames) {
+      if (entry.tabId === tabId) this.usernames.delete(webContentsId);
     }
   }
 

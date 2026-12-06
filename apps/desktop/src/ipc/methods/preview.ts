@@ -122,7 +122,7 @@ const installAccountForwarding = Effect.fn("desktop.ipc.preview.installAccountFo
     manager.subscribeSignInSignals((signal) => {
       switch (signal.kind) {
         case "username":
-          prompts.noteUsername(signal.webContentsId, signal.origin, signal.username);
+          prompts.noteUsername(signal.webContentsId, signal.origin, signal.username, signal.tabId);
           return;
         case "attempt":
           prompts.noteAttempt(signal);
@@ -131,6 +131,9 @@ const installAccountForwarding = Effect.fn("desktop.ipc.preview.installAccountFo
           void prompts.notePage(signal).catch((cause: unknown) => {
             void runPromise(Effect.logWarning("A sign-in check failed.", { cause }));
           });
+          return;
+        case "guest-closed":
+          prompts.forgetGuest(signal.webContentsId);
           return;
         case "tab-closed":
           prompts.forgetTab(signal.tabId);
