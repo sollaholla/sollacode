@@ -51,7 +51,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
       <SidebarTrigger
         className={cn(
-          "relative z-10 md:hidden",
+          "relative z-10 size-11 sm:size-11 md:hidden",
           backdropVariant &&
             "[:hover,[data-pressed]]:bg-white/15 focus-visible:ring-white/90 focus-visible:ring-offset-gold-700 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!",
         )}
@@ -59,7 +59,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       <Link
         aria-label="Solla Code home"
         className={cn(
-          "relative z-10 ml-1.5 flex h-8 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring focus-visible:ring-2 md:hidden",
+          "relative z-10 ml-1.5 flex h-8 max-md:min-h-11 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 md:hidden",
           backdropVariant ? "text-white" : "text-sidebar-foreground",
         )}
         to="/"

@@ -305,6 +305,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   );
 }
 
+@media (max-width: 47.999rem) {
+  :root {
+    --workspace-titlebar-control-size: 2rem;
+  }
+}
+
 @media (min-width: 48rem) {
   [data-slot="sidebar-wrapper"] {
     --workspace-collapsed-titlebar-content-left: calc(

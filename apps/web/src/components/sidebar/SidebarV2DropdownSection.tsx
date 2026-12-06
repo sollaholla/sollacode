@@ -90,7 +90,7 @@ export function SidebarV2DropdownSection(props: {
           onClick={props.onToggle}
           aria-expanded={props.expanded}
           data-testid={props.toggleTestId}
-          className="group/splitter flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="group/splitter relative flex min-h-6 max-md:min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span
             className={cn(

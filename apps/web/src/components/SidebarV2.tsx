@@ -565,7 +565,7 @@ function SnoozePopoverButton(props: {
             aria-label="Snooze thread"
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
-            className="pointer-events-auto relative z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="pointer-events-auto relative z-10 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
       >
@@ -1195,7 +1195,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 data-testid="sidebar-v2-row-slim"
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 items-center gap-2.5 px-2.5",
+                  "flex h-9 max-md:h-11 items-center gap-2.5 px-2.5",
                   swipeRowClassName,
                 )}
                 style={swipeStyle}
@@ -1295,7 +1295,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                       type="button"
                       aria-label="Wake thread now"
                       onClick={handleUnsnoozeClick}
-                      className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                      className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                     >
                       <AlarmClockOffIcon className="size-3" />
                     </button>
@@ -1305,7 +1305,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Un-settle thread"
                     onClick={handleUnsettleClick}
-                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 -mr-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 -mr-1 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <Undo2Icon className="mb-px size-3.5" />
                   </button>
@@ -1314,7 +1314,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                     type="button"
                     aria-label="Settle thread"
                     onClick={handleSettleClick}
-                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
+                    className="pointer-events-auto absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:opacity-100"
                   >
                     <CheckIcon className="size-3" />
                   </button>
@@ -1579,7 +1579,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                   {props.settlementSupported || showSnoozeButton ? (
                     <span
                       className={cn(
-                        "pointer-events-auto absolute inset-y-0 right-0 z-10 flex items-stretch opacity-0 transition-opacity focus-within:static focus-within:opacity-100 group-hover/v2-row:static group-hover/v2-row:opacity-100",
+                        "pointer-events-auto absolute inset-y-0 right-0 z-10 flex items-stretch gap-1 opacity-0 transition-opacity focus-within:static focus-within:opacity-100 group-hover/v2-row:static group-hover/v2-row:opacity-100",
                         snoozeMenuOpen && "static opacity-100",
                       )}
                     >
@@ -1595,7 +1595,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                           type="button"
                           aria-label="Settle thread"
                           onClick={handleSettleClick}
-                          className="pointer-events-auto -mr-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="pointer-events-auto relative -mr-1 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <CheckIcon className="size-3.5" />
                           Settle
@@ -3453,7 +3453,7 @@ export default function SidebarV2() {
             type="button"
             aria-label="Search chats, settings and commands"
             aria-haspopup="dialog"
-            className="h-8 rounded-md bg-sidebar-control-surface px-[calc(--spacing(2.5)-1px)] font-normal text-sidebar-muted-foreground border border-sidebar-border hover:bg-sidebar-row-hover focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
+            className="h-8 max-md:h-11 rounded-md bg-sidebar-control-surface px-[calc(--spacing(2.5)-1px)] font-normal text-sidebar-muted-foreground border border-sidebar-border hover:bg-sidebar-row-hover focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
             data-testid="command-palette-trigger"
             onClick={() => openCommandPalette()}
           >
@@ -3473,7 +3473,7 @@ export default function SidebarV2() {
                 <SidebarMenuButton
                   size="icon"
                   type="button"
-                  className="relative focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
+                  className="focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
                   onClick={handleNewThreadClick}
                   disabled={projects.length === 0}
                   aria-label="New thread"
@@ -3481,10 +3481,6 @@ export default function SidebarV2() {
               }
             >
               <SquarePenIcon />
-              <span
-                className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                aria-hidden="true"
-              />
             </TooltipTrigger>
             <TooltipPopup side="right">
               {newThreadShortcutLabel ? `New thread (${newThreadShortcutLabel})` : "New thread"}
@@ -3579,7 +3575,7 @@ export default function SidebarV2() {
               render={
                 <SidebarMenuButton
                   size="icon"
-                  className="relative shrink-0 focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
+                  className="shrink-0 focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
                   onClick={openAddProjectCommandPalette}
                   type="button"
                   aria-label="New project"
@@ -3587,10 +3583,6 @@ export default function SidebarV2() {
               }
             >
               <FolderPlusIcon />
-              <span
-                className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                aria-hidden="true"
-              />
             </TooltipTrigger>
             <TooltipPopup side="right">New project</TooltipPopup>
           </Tooltip>
@@ -3619,14 +3611,14 @@ export default function SidebarV2() {
         >
           {/* Pinned section header: never scrolls off-screen. pr-0.5 centres the
               28px buttons on the 32px action buttons above. */}
-          <div className="mb-0.5 flex min-w-0 shrink-0 items-center gap-1 pr-0.5">
+          <div className="mb-0.5 flex min-w-0 shrink-0 items-center gap-1 pr-0.5 max-md:pr-0">
             <button
               type="button"
               onClick={toggleThreadsSection}
               aria-expanded={threadsSectionExpanded}
               aria-controls={THREADS_SECTION_BODY_ID}
               data-testid="sidebar-v2-threads-section-toggle"
-              className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors hover:text-sidebar-foreground"
+              className="relative flex min-h-6 max-md:min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="min-w-0 truncate">
                 {threadsSectionExpanded ? "Threads" : `Threads (${totalThreadCount})`}
@@ -3647,7 +3639,7 @@ export default function SidebarV2() {
                     aria-label="Thread view mode"
                     title={`View mode: ${sidebarV2ViewMode === "grouped" ? "Grouped" : "Simple"}`}
                     data-testid="sidebar-v2-view-mode-trigger"
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    className="relative inline-flex size-7 max-md:size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 }
               >
@@ -3699,7 +3691,7 @@ export default function SidebarV2() {
               title={
                 newThreadShortcutLabel ? `New thread (${newThreadShortcutLabel})` : "New thread"
               }
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:pointer-events-none disabled:opacity-50"
+              className="relative inline-flex size-7 max-md:size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground/70 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               onClick={handleNewThreadClick}
               disabled={projects.length === 0}
             >
@@ -3963,7 +3955,7 @@ export default function SidebarV2() {
                                   disabled={clearingSettled}
                                   data-testid="sidebar-v2-settled-shelf-clear"
                                   title={`Archive all ${settledThreads.length} settled threads`}
-                                  className="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+                                  className="relative inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
                                 >
                                   {clearingSettled ? "Clearing…" : "Clear"}
                                 </button>
@@ -3982,7 +3974,7 @@ export default function SidebarV2() {
                                     <button
                                       type="button"
                                       onClick={showMoreSettled}
-                                      className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                      className="flex h-9 max-md:h-11 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     >
                                       <PlusIcon aria-hidden className="size-4 shrink-0" />
                                       Show {Math.min(

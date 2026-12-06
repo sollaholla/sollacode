@@ -115,5 +115,25 @@ describe("sidebar interactive cursors", () => {
 
     expect(html).toContain('data-slot="sidebar-menu-sub-button"');
     expect(html).toContain("cursor-pointer");
+    expect(html).toContain("max-md:h-11");
+    expect(html).toContain("pointer-coarse:after:min-h-11");
+  });
+
+  it("enforces 44px mobile and coarse-pointer hit targets on sidebar menu buttons", () => {
+    const defaultHtml = renderSidebarButton();
+    expect(defaultHtml).toContain("max-md:h-11");
+    expect(defaultHtml).toContain("pointer-coarse:after:min-h-11");
+    expect(defaultHtml).toContain("pointer-coarse:after:min-w-11");
+
+    const iconHtml = renderToStaticMarkup(
+      <SidebarProvider>
+        <SidebarMenuButton size="icon" aria-label="New thread">
+          <span>+</span>
+        </SidebarMenuButton>
+      </SidebarProvider>,
+    );
+    expect(iconHtml).toContain("max-md:size-11");
+    expect(iconHtml).toContain("pointer-coarse:after:min-h-11");
+    expect(iconHtml).toContain("pointer-coarse:after:min-w-11");
   });
 });
