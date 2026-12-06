@@ -20,6 +20,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
+
 import {
   type CodeDiagnostic,
   CodeIdeError,
@@ -825,6 +827,12 @@ function mapLspCompletionKind(kind: number | undefined): string {
   }
 }
 
+export function buildLspSpawnEnv(
+  baseEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+): NodeJS.ProcessEnv {
+  return scrubServerProcessEnv(baseEnv);
+}
+
 class StdioLspClient {
   readonly serverName: string;
   private readonly root: string;
@@ -862,6 +870,7 @@ class StdioLspClient {
     this.sensitiveHostOptions = sensitiveHostOptions;
     this.proc = NodeChildProcess.spawn(binPath, [...args], {
       cwd: root,
+      env: buildLspSpawnEnv(process.env),
       stdio: ["pipe", "pipe", "pipe"],
     });
 

@@ -7,6 +7,8 @@ import * as NodePath from "node:path";
 import type { ExecutableInspection } from "@t3tools/contracts";
 import { hasExecutableFileName } from "@t3tools/shared/fileView";
 
+import { scrubServerProcessEnv } from "./scrubServerEnv.ts";
+
 export const EXECUTABLE_HEADER_BYTES = 4096;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const MACH_O_MAGICS = new Set([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe]);
@@ -109,7 +111,7 @@ async function inspectHostFile(requestedPath: string, platform: NodeJS.Platform)
 
 async function spawnExecutable(path: string, kind: "direct" | "bundle" | "windows") {
   const cwd = NodePath.dirname(path);
-  const { ELECTRON_RUN_AS_NODE: _electronRunsAsNode, ...env } = process.env;
+  const env = scrubServerProcessEnv(process.env);
   const options = { cwd, env, stdio: "ignore", shell: false } as const;
   if (kind === "windows") {
     // Use the Windows shell's normal launch verb so installers can show UAC.

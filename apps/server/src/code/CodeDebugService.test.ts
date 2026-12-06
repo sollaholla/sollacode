@@ -102,10 +102,30 @@ describe("CodeDebugService launch discovery", () => {
     expect(oversizedConfigs).toEqual([]);
   });
 
-  it("sets ELECTRON_RUN_AS_NODE=1 for Node debuggee spawns", () => {
-    const env = buildNodeDebugSpawnEnv({ PATH: "/usr/bin" });
-    expect(env["ELECTRON_RUN_AS_NODE"]).toBe("1");
-    expect(env["PATH"]).toBe("/usr/bin");
+  it("sets ELECTRON_RUN_AS_NODE=1 when spawning process.execPath and scrubs internal server env vars", () => {
+    const baseEnv = {
+      PATH: "/usr/bin",
+      HOME: "/Users/me",
+      T3CODE_AUTH_TOKEN: "secret-auth-token",
+      SOLLA_INTERNAL_SECRET: "secret-solla",
+      T3_MCP_BEARER_TOKEN: "secret-mcp",
+      NODE_OPTIONS: "--require /tmp/inject.js",
+      DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib",
+      LD_PRELOAD: "/tmp/evil.so",
+    };
+
+    const embeddedEnv = buildNodeDebugSpawnEnv(baseEnv, process.execPath);
+    expect(embeddedEnv).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/Users/me",
+      ELECTRON_RUN_AS_NODE: "1",
+    });
+
+    const externalEnv = buildNodeDebugSpawnEnv(baseEnv, "/usr/local/bin/node");
+    expect(externalEnv).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/Users/me",
+    });
   });
 
   it("escalates SIGTERM to SIGKILL when a debuggee ignores SIGTERM", async () => {

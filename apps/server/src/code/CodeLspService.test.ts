@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
+  buildLspSpawnEnv,
   coalesceClientStartup,
   CodeLspService,
   extractLspFrames,
@@ -44,6 +45,26 @@ describe("CodeLspService framing", () => {
     expect(messages[0]?.id).toBe(1);
     expect(messages[1]?.method).toBe("window/logMessage");
     expect(remainder.toString("utf8")).toBe(partial);
+  });
+
+  it("scrubs internal server credentials and loader hooks from external LSP spawn env", () => {
+    const env = buildLspSpawnEnv({
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/me",
+      RUSTUP_HOME: "/Users/me/.rustup",
+      T3CODE_AUTH_TOKEN: "secret-auth",
+      SOLLA_TERMINAL_MCP_BEARER_TOKEN: "secret-terminal",
+      T3_MCP_BEARER_TOKEN: "secret-mcp",
+      NODE_OPTIONS: "--require /tmp/hook.js",
+      DYLD_INSERT_LIBRARIES: "/tmp/hook.dylib",
+      LD_PRELOAD: "/tmp/hook.so",
+    });
+
+    expect(env).toEqual({
+      PATH: "/usr/bin:/bin",
+      HOME: "/Users/me",
+      RUSTUP_HOME: "/Users/me/.rustup",
+    });
   });
 
   it("coalesces concurrent LSP client startups so parallel requests spawn exactly one process", async () => {

@@ -27,6 +27,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
+
 import {
   androidJavaHomeCandidates,
   androidSdkCandidates,
@@ -158,7 +160,7 @@ function runCommand(
       {
         timeout: options.timeoutMs ?? 30_000,
         maxBuffer: 16 * 1024 * 1024,
-        env: options.env ?? process.env,
+        env: scrubServerProcessEnv(options.env ?? process.env),
         windowsHide: true,
         shell: prepared.shell,
       },
@@ -1017,7 +1019,11 @@ export const layer = Layer.effect(
   DeviceManager,
   Effect.gen(function* () {
     const platform = yield* HostProcessPlatform;
-    const tools = makeDeviceTools({ env: process.env, home: NodeOS.homedir(), platform });
+    const tools = makeDeviceTools({
+      env: scrubServerProcessEnv(process.env),
+      home: NodeOS.homedir(),
+      platform,
+    });
     yield* Effect.addFinalizer(() => Effect.promise(() => tools.dispose()));
     const call = <A>(action: string, task: () => Promise<A>) =>
       Effect.tryPromise({ try: task, catch: (cause) => toDeviceError(action, cause) });

@@ -12,24 +12,31 @@ const SCRUBBED_SERVER_ENV_KEYS = new Set<string>([
   "PROMPT_COMMAND",
 ]);
 
+const SCRUBBED_SERVER_ENV_PREFIXES = ["T3CODE_", "SOLLA_", "T3_MCP_", "VITE_", "DYLD_"] as const;
+
+/**
+ * Returns true when an environment variable belongs to Solla/T3 server internals,
+ * dev tooling, or dynamic-loader / shell startup hooks that should not leak from
+ * the server's `process.env` into spawned child processes.
+ */
+export function isScrubbedServerEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  for (const prefix of SCRUBBED_SERVER_ENV_PREFIXES) {
+    if (upper.startsWith(prefix)) return true;
+  }
+  return SCRUBBED_SERVER_ENV_KEYS.has(upper);
+}
+
 /**
  * Returns a copy of the server's process environment with internal Solla/T3
  * credentials, dev-server settings, and dynamic-loader/AppImage variables
- * stripped before spawning host shell subprocesses.
+ * stripped before spawning host subprocesses.
  */
 export function scrubServerProcessEnv(sourceEnv: Readonly<NodeJS.ProcessEnv>): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(sourceEnv)) {
     if (value === undefined) continue;
-    const upper = key.toUpperCase();
-    if (
-      upper.startsWith("T3CODE_") ||
-      upper.startsWith("SOLLA_") ||
-      upper.startsWith("T3_MCP_") ||
-      upper.startsWith("VITE_") ||
-      upper.startsWith("DYLD_") ||
-      SCRUBBED_SERVER_ENV_KEYS.has(upper)
-    ) {
+    if (isScrubbedServerEnvKey(key)) {
       continue;
     }
     clean[key] = value;

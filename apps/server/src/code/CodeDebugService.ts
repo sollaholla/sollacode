@@ -13,6 +13,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
+
 import {
   type CodeDebugBreakpointSpec,
   type CodeDebugCallFrame,
@@ -165,11 +167,13 @@ const DEBUG_CHILD_SIGKILL_GRACE_MS = 2_000;
 
 export function buildNodeDebugSpawnEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
+  nodeBin?: string,
 ): NodeJS.ProcessEnv {
-  return {
-    ...baseEnv,
-    ELECTRON_RUN_AS_NODE: "1",
-  };
+  const scrubbed = scrubServerProcessEnv(baseEnv);
+  if (nodeBin === undefined || nodeBin === process.execPath) {
+    scrubbed.ELECTRON_RUN_AS_NODE = "1";
+  }
+  return scrubbed;
 }
 
 /**
@@ -263,7 +267,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     const proc = NodeChildProcess.spawn(nodeBin, nodeArgs, {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
-      env: buildNodeDebugSpawnEnv(process.env),
+      env: buildNodeDebugSpawnEnv(process.env, nodeBin),
     });
     this.proc = proc;
 
@@ -929,7 +933,7 @@ class PythonBdbDebugSession implements ActiveDebugSession {
     const proc = NodeChildProcess.spawn(
       pyBin,
       ["-u", "-c", PYTHON_BDB_BRIDGE, root, program, JSON.stringify(breakpoints), ...args],
-      { cwd: root, stdio: ["pipe", "pipe", "pipe"] },
+      { cwd: root, env: scrubServerProcessEnv(process.env), stdio: ["pipe", "pipe", "pipe"] },
     );
     this.proc = proc;
 

@@ -12,6 +12,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/unstable/process";
 
+import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { GitCommandError } from "@t3tools/contracts";
 import { compactTraceAttributes } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
@@ -339,13 +340,14 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
             ChildProcess.make("git", commandInput.args, {
               cwd: commandInput.cwd,
               env: {
-                ...process.env,
+                ...scrubServerProcessEnv(process.env),
                 // Status polling runs beside the user's own git commands; without this,
                 // `git status` takes index.lock to save its refreshed index.
                 GIT_OPTIONAL_LOCKS: "0",
                 ...input.env,
                 ...trace2Monitor.env,
               },
+              extendEnv: false,
             }),
           )
           .pipe(

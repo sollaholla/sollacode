@@ -3,6 +3,7 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 
 import type { McpProviderSessionConfig } from "../../mcp/McpProviderSession.ts";
+import { isScrubbedServerEnvKey } from "../../process/scrubServerEnv.ts";
 import * as PtyAdapter from "../PtyAdapter.ts";
 import {
   GROK_TERMINAL_MCP_OVERLAY,
@@ -201,13 +202,25 @@ export function isRetryableShellSpawnError(error: PtyAdapter.PtySpawnError): boo
 
 function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
-  if (normalizedKey.startsWith("SOLLA_TERMINAL_") || normalizedKey.startsWith("SOLLA_ASKPASS_")) {
-    return true;
+  // Keep AppImage marker keys until `stripAppImageRuntimeEnv` cleans mount
+  // segments out of PATH/LD_LIBRARY_PATH and removes the markers itself.
+  if (
+    normalizedKey === "APPIMAGE" ||
+    normalizedKey === "APPDIR" ||
+    normalizedKey === "ARGV0" ||
+    normalizedKey === "OWD"
+  ) {
+    return false;
   }
-  if (normalizedKey.startsWith("T3CODE_")) {
-    return true;
+  // Preserve interactive shell hooks the user's own desktop session configured.
+  if (
+    normalizedKey === "BASH_ENV" ||
+    normalizedKey === "ENV" ||
+    normalizedKey === "PROMPT_COMMAND"
+  ) {
+    return false;
   }
-  if (normalizedKey.startsWith("VITE_")) {
+  if (isScrubbedServerEnvKey(normalizedKey)) {
     return true;
   }
   return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
