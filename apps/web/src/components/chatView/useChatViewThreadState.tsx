@@ -1,15 +1,8 @@
-import { pendingSendMessages } from "../chat/pendingSends";
-import { type OfflineOutboxMessage, useOfflineOutboxChipPhase } from "../chat/OfflineOutbox";
 import {
-  CommandId,
-  type EnvironmentId,
-  type PreviewSessionSnapshot,
-  type ProjectId,
   ProviderInstanceId,
   type ScopedThreadRef,
-  ThreadId,
+  type ThreadId,
   type OrchestrationMessageInputOrigin,
-  TerminalOpenInput,
 } from "@t3tools/contracts";
 import {
   scopedThreadKey,
@@ -17,189 +10,91 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { scriptsForThread } from "@t3tools/shared/projectScripts";
-import { truncate } from "@t3tools/shared/String";
-import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabels";
 import { useAtomValue } from "@effect/atom-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { isElectron } from "../../env";
-import { canReferenceLocalComposerFiles } from "../../composer-logic";
-import { isLatestTurnSettled } from "../../session-logic";
 import { type LegendListRef } from "@legendapp/list/react";
-import { useUiStateStore } from "../../uiStateStore";
-import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatMessage } from "../../types";
-import { useTheme } from "../../hooks/useTheme";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { useOnScreenKeyboard } from "../../hooks/useOnScreenKeyboard";
-import { shouldOfferAppVoiceCapture } from "../chat/appVoiceCaptureAvailability";
-import {
-  composerViewportBottomInset,
-  resolvePhoneComposerFocus,
-  resolvePhoneKeyboardInset,
-  resolveVisualViewportTopInRectSpace,
-} from "../chat/mobileComposerViewport";
-import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
-import {
-  clampRightPanelSplitRatio,
-  resolveRightPanelThreadFocus,
-  selectActiveRightPanel,
-  selectActiveRightPanelSurface,
-  selectSecondaryRightPanelSurface,
-  selectThreadRightPanelState,
-  useRightPanelStore,
-} from "../../rightPanelStore";
-import {
-  isPreviewSupportedInRuntime,
-  setActivePreviewTab,
-  useThreadPreviewState,
-  type DesktopPreviewOverlay,
-} from "../../previewStateStore";
-import { previewControllerFromAgentControl } from "../preview/previewTabAgentIndicator";
-import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
-import {
-  PreviewDownloadApprovalActions,
-  previewDownloadApprovalSource,
-} from "../preview/PreviewDownloadApprovalPrompt";
-import { reconcileHydratedBrowserSurfaces } from "../preview/reconcileHydratedBrowserSurfaces";
-import {
-  resolveNewSimulatorSessions,
-  type SimulatorSessionsSeen,
-} from "../simulator/simulatorAutoFocus";
-import {
-  selectThreadPreviewMiniPlayer,
-  usePreviewMiniPlayerStore,
-} from "../../previewMiniPlayerStore";
-import { DownloadIcon, LogInIcon, TriangleAlertIcon } from "lucide-react";
 
-import { stackedThreadToast, toastManager } from "../ui/toast";
-import { takenOverPreviewTabs } from "@t3tools/client-runtime/preview/tab-control";
-import { type ChatAuxDialogsHandle } from "../chat/ChatAuxDialogs";
-import { type PushToTalkTerminalTarget } from "../chat/useChatPushToTalk";
-import { useChatThreadHistory } from "../chat/useChatThreadHistory";
-import { useWaitingOnYouAttachment } from "../agents/waitingOnYouAttachment";
-import { newDraftId, newThreadId } from "~/lib/utils";
-import { NO_PROVIDER_MODEL_SELECTION } from "../../providerInstances";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import {
-  deriveLogicalProjectKeyFromSettings,
-  selectProjectGroupingSettings,
-} from "../../logicalProject";
-import { buildDraftThreadRouteParams } from "../../threadRoutes";
+import { useComposerHandleContext } from "../../composerHandleContext";
 import {
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
-  markPromotedDraftThreadByRef,
   useComposerDraftModelState,
   useComposerDraftStore,
   type DraftId,
 } from "../../composerDraftStore";
-import { type TerminalContextDraft } from "../../lib/terminalContext";
-import { type ElementContextDraft } from "../../lib/elementContext";
 import { environmentCatalog } from "../../connection/catalog";
-import {
-  PHONE_TERMINAL_LAYOUT_MEDIA_QUERY,
-  resolveTerminalModeFullscreen,
-} from "../../terminalModeLayout";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
-import {
-  useKnownTerminalSessions,
-  useThreadRunningTerminalIds,
-} from "../../state/terminalSessions";
-import { useEnvironmentQuery } from "../../state/query";
-import { primaryServerSettingsAtom, serverEnvironment } from "../../state/server";
-import { terminalEnvironment } from "../../state/terminal";
-import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
-import {
-  useEnvironment,
-  useEnvironmentLabelsById,
-  usePrimaryEnvironment,
-} from "../../state/environments";
+import { isElectron } from "../../env";
+import { useConnectionLossShown } from "../../hooks/useConnectionLossShown";
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useOnScreenKeyboard } from "../../hooks/useOnScreenKeyboard";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useTheme } from "../../hooks/useTheme";
+import { useThreadActions } from "../../hooks/useThreadActions";
+import { retainBackgroundScope } from "../../lib/backgroundActivityReporter";
+import { type ElementContextDraft } from "../../lib/elementContext";
+import { type TerminalContextDraft } from "../../lib/terminalContext";
+import { NO_PROVIDER_MODEL_SELECTION } from "../../providerInstances";
+import { useProviderUsageStore } from "../../providerUsageStore";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
+import { isLatestTurnSettled } from "../../session-logic";
 import {
   useProject,
-  useProjects,
   useThread,
   useThreadDetail,
   useThreadProposedPlans,
   useThreadShell,
   useThreadStatus,
-  readEnvironmentSupportsSideChats,
 } from "../../state/entities";
-import { environmentShell } from "../../state/shell";
-import { scopeThreadShell } from "@t3tools/client-runtime/state/models";
-import { type ChatComposerHandle } from "../chat/ChatComposer";
-import { retainBackgroundScope } from "../../lib/backgroundActivityReporter";
-import { useConnectionChipShown } from "../chat/ComposerConnectionChip";
-import { useConnectionLossShown } from "../../hooks/useConnectionLossShown";
-import { useThreadActions } from "../../hooks/useThreadActions";
 import {
-  deriveWorkingSideChatsByParent,
-  sideChatDisplayTitle,
-  sideChatParentActivityKey,
-} from "../../sideChat";
-import { useStartupResumeStore } from "../../startupResumeStore";
-import { deriveWorkingTerminalActivity } from "../../terminalActivity";
-import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
+  useEnvironment,
+  useEnvironmentLabelsById,
+  usePrimaryEnvironment,
+} from "../../state/environments";
+import { previewEnvironment } from "../../state/preview";
+import { primaryServerSettingsAtom, serverEnvironment } from "../../state/server";
+import { terminalEnvironment } from "../../state/terminal";
+import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { resolveThreadSyncPhase, threadSyncBlocksSend } from "../../threadSync";
+import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatMessage } from "../../types";
+import { useUiStateStore } from "../../uiStateStore";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
+import { useWaitingOnYouAttachment } from "../agents/waitingOnYouAttachment";
+import { shouldOfferAppVoiceCapture } from "../chat/appVoiceCaptureAvailability";
+import { type ChatAuxDialogsHandle } from "../chat/ChatAuxDialogs";
+import { type ChatComposerHandle } from "../chat/ChatComposer";
 import { THIN_PORTRAIT_MOBILE_MEDIA_QUERY } from "../chat/mobileImageViewer";
-import { isHostRepairEligibleThreadError } from "../chat/ThreadErrorBanner";
-import { type ComposerBannerStackItem } from "../chat/ComposerBannerStack";
 import {
   isProviderAuthenticationPauseActive,
   resolveThreadProviderAuthStatus,
 } from "../chat/providerAuthPause";
-import { useProviderUsageStore } from "../../providerUsageStore";
+import { isHostRepairEligibleThreadError } from "../chat/ThreadErrorBanner";
+import { type PushToTalkTerminalTarget } from "../chat/useChatPushToTalk";
+import { useChatThreadHistory } from "../chat/useChatThreadHistory";
 import {
-  authoritativeThreadSettingsFingerprint,
-  buildLocalDraftThread,
   buildLoadingThreadFromShell,
-  canQueueLocalMessageDuringReconnect,
-  deriveActiveSessionProviderDriver,
-  isThreadAlreadyExistsError,
-  shouldCreateServerThreadForTerminalStart,
-  shouldPersistComposerModelDefaults,
+  buildLocalDraftThread,
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
   LastInvokedScriptByProjectSchema,
-  PullRequestDialogState,
+  type PullRequestDialogState,
   type QueuedMessagePromotionPhases,
-  deriveLockedProvider,
-  retainClosingSideChatThreadIds,
-  resolveDraftThreadCreateModelSelection,
   resolveVisibleServerThreadError,
-  startNewThreadForProject,
+  shouldPersistComposerModelDefaults,
 } from "../ChatView.logic";
-import { resolveThreadSyncPhase, threadSyncBlocksSend } from "../../threadSync";
-import { useLocalStorage } from "~/hooks/useLocalStorage";
-import { useComposerHandleContext } from "../../composerHandleContext";
 import { createProviderUsageRefreshCoordinator } from "../settings/providerUsageRefresh";
-import { previewEnvironment } from "../../state/preview";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
-import { ServerUpdateAction } from "../ServerUpdateAction";
 import {
-  buildVersionMismatchDismissalKey,
-  dismissVersionMismatch,
-  isVersionMismatchDismissed,
-  resolveServerConfigVersionMismatch,
-  resolveServerSelfUpdateCapability,
-  resolveVersionSkewDirection,
-  versionSkewGuidance,
-} from "../../versionSkew";
-import { shouldRouteTranscriptToTerminal } from "../../pushToTalk";
-import { TYPE_TO_FOCUS_EDITABLE_SELECTOR } from "../chat/typeToFocus";
-import {
-  EMPTY_PENDING_FILE_SURFACE_IDS,
   EMPTY_PROVIDERS,
-  observedAuthoritativeThreadSettings,
   type ChatViewContentProps,
-  type EnvironmentUnavailableState,
   type LocalThreadErrorEntry,
   type TerminalLaunchContext,
   type ThreadPlanCatalogEntry,
 } from "./chatViewTypes";
+import { useChatViewEnvironmentAndBannerState } from "./useChatViewEnvironmentAndBannerState";
+import { useChatViewMobileViewport } from "./useChatViewMobileViewport";
+import { useChatViewRightPanelAndPreviewState } from "./useChatViewRightPanelAndPreviewState";
+import { useChatViewTerminalSurfaceState } from "./useChatViewTerminalSurfaceState";
 
 export function useChatViewThreadState(props: ChatViewContentProps) {
   const {
@@ -500,14 +395,7 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     LastInvokedScriptByProjectSchema,
   );
   const legendListRef = useRef<LegendListRef | null>(null);
-  const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
-  const [composerOverlayHeight, setComposerOverlayHeight] = useState(0);
-  const [phoneComposerFocused, setPhoneComposerFocused] = useState(false);
-  const [phoneVisualViewportBottomInset, setPhoneVisualViewportBottomInset] = useState(0);
-  const floatingFooterBottomInset = composerViewportBottomInset({
-    composerHeight: composerOverlayHeight,
-    keyboardInset: phoneVisualViewportBottomInset,
-  });
+  const mobileViewport = useChatViewMobileViewport({ isPhonePortraitViewport });
   const isAtEndRef = useRef(true);
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
@@ -532,154 +420,6 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     activeThreadIdRef.current = threadId;
   }, [threadId]);
   const terminalUiOpenByThreadRef = useRef<Record<string, boolean>>({});
-
-  useLayoutEffect(() => {
-    if (!composerOverlayElement) return;
-
-    const updateHeight = () => {
-      const nextHeight = Math.ceil(composerOverlayElement.getBoundingClientRect().height);
-      if (nextHeight <= 0) return;
-      setComposerOverlayHeight((currentHeight) =>
-        currentHeight === nextHeight ? currentHeight : nextHeight,
-      );
-    };
-
-    updateHeight();
-    if (typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(composerOverlayElement);
-    return () => observer.disconnect();
-  }, [composerOverlayElement]);
-
-  useEffect(() => {
-    if (!isPhonePortraitViewport || !composerOverlayElement) {
-      setPhoneComposerFocused(false);
-      return;
-    }
-
-    let blurFrame: number | null = null;
-    const syncFocus = () => {
-      const activeElement = document.activeElement;
-      setPhoneComposerFocused((previouslyFocused) =>
-        resolvePhoneComposerFocus({
-          withinComposer:
-            activeElement instanceof Element && composerOverlayElement.contains(activeElement),
-          editable:
-            activeElement instanceof Element &&
-            activeElement.matches(TYPE_TO_FOCUS_EDITABLE_SELECTOR),
-          previouslyFocused,
-        }),
-      );
-    };
-    const onFocusIn = () => {
-      if (blurFrame !== null) window.cancelAnimationFrame(blurFrame);
-      syncFocus();
-    };
-    const onFocusOut = () => {
-      if (blurFrame !== null) window.cancelAnimationFrame(blurFrame);
-      blurFrame = window.requestAnimationFrame(() => {
-        blurFrame = null;
-        syncFocus();
-      });
-    };
-
-    composerOverlayElement.addEventListener("focusin", onFocusIn);
-    composerOverlayElement.addEventListener("focusout", onFocusOut);
-    syncFocus();
-    return () => {
-      if (blurFrame !== null) window.cancelAnimationFrame(blurFrame);
-      composerOverlayElement.removeEventListener("focusin", onFocusIn);
-      composerOverlayElement.removeEventListener("focusout", onFocusOut);
-    };
-  }, [composerOverlayElement, isPhonePortraitViewport]);
-
-  useLayoutEffect(() => {
-    if (!isPhonePortraitViewport || !composerOverlayElement) {
-      setPhoneVisualViewportBottomInset(0);
-      return;
-    }
-
-    const visualViewport = window.visualViewport;
-    let pendingFrame: number | null = null;
-    let lastResetOffsetTop = 0;
-    const applyInset = () => {
-      pendingFrame = null;
-      const paneBottom =
-        composerOverlayElement.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight;
-      setPhoneVisualViewportBottomInset((currentInset) =>
-        visualViewport
-          ? resolvePhoneKeyboardInset({
-              paneBottom,
-              visualViewportHeight: visualViewport.height,
-              visualViewportOffsetTop: resolveVisualViewportTopInRectSpace({
-                visualViewportOffsetTop: visualViewport.offsetTop,
-                documentTop: document.documentElement.getBoundingClientRect().top,
-                scrollY: window.scrollY,
-              }),
-              composerFocused: phoneComposerFocused,
-              currentInset,
-            })
-          : 0,
-      );
-    };
-    const scheduleInsetUpdate = () => {
-      // Typing in a focused contentEditable on iOS Safari transiently pans
-      // visualViewport.offsetTop even though the app shell is fixed-height
-      // (100dvh overflow-hidden) and the composer is already lifted above the
-      // keyboard. Resetting scrollY=0 before reading the inset on the next
-      // animation frame stops the marginBottom <-> visualViewport tug-of-war.
-      if (visualViewport) {
-        if (visualViewport.offsetTop <= 0.5) {
-          lastResetOffsetTop = 0;
-        } else if (
-          phoneComposerFocused &&
-          !composerOverlayElement.querySelector('[data-chat-composer-pending-surface="true"]') &&
-          visualViewport.scale <= 1.01 &&
-          visualViewport.offsetTop !== lastResetOffsetTop &&
-          document.documentElement.scrollHeight <= window.innerHeight + 1
-        ) {
-          lastResetOffsetTop = visualViewport.offsetTop;
-          window.scrollTo(0, 0);
-        }
-      }
-      if (pendingFrame !== null) return;
-      pendingFrame = window.requestAnimationFrame(applyInset);
-    };
-
-    applyInset();
-    visualViewport?.addEventListener("resize", scheduleInsetUpdate);
-    visualViewport?.addEventListener("scroll", scheduleInsetUpdate);
-    window.addEventListener("resize", scheduleInsetUpdate);
-    return () => {
-      if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
-      visualViewport?.removeEventListener("resize", scheduleInsetUpdate);
-      visualViewport?.removeEventListener("scroll", scheduleInsetUpdate);
-      window.removeEventListener("resize", scheduleInsetUpdate);
-    };
-  }, [composerOverlayElement, isPhonePortraitViewport, phoneComposerFocused]);
-
-  const terminalUiState = useTerminalUiStateStore((state) =>
-    selectThreadTerminalUiState(state.terminalUiStateByThreadKey, routeThreadRef),
-  );
-  const storeSetMainSurface = useTerminalUiStateStore((state) => state.setMainSurface);
-  const storeSetTerminalFullscreen = useTerminalUiStateStore(
-    (state) => state.setTerminalFullscreen,
-  );
-  const terminalMainSurfaceActive = !agentSurfaces && terminalUiState.mainSurface === "terminal";
-  const phoneTerminalLayout = useMediaQuery(PHONE_TERMINAL_LAYOUT_MEDIA_QUERY);
-  const terminalFullscreen = resolveTerminalModeFullscreen({
-    phoneLayout: phoneTerminalLayout,
-    storedFullscreen: terminalUiState.terminalFullscreen,
-  });
-  const storeSplitTerminal = useTerminalUiStateStore((s) => s.splitTerminal);
-  const storeSplitTerminalVertical = useTerminalUiStateStore((s) => s.splitTerminalVertical);
-  const storeNewTerminal = useTerminalUiStateStore((s) => s.newTerminal);
-  const storeSetActiveTerminal = useTerminalUiStateStore((s) => s.setActiveTerminal);
-  const storeCloseTerminal = useTerminalUiStateStore((s) => s.closeTerminal);
-  const storeRejectPendingTerminalOpen = useTerminalUiStateStore(
-    (state) => state.rejectPendingTerminalOpen,
-  );
 
   const fallbackDraftProjectRef = draftThread
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
@@ -797,495 +537,19 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const canCheckoutPullRequestIntoThread = isLocalDraftThread;
   const activeThreadId = activeThread?.id ?? null;
-  const runningTerminalIds = useThreadRunningTerminalIds({
-    environmentId: activeThread?.environmentId ?? null,
-    threadId: activeThreadId,
-  });
-  const activeThreadKnownSessionsRaw = useKnownTerminalSessions({
-    environmentId: activeThread?.environmentId ?? null,
-    threadId: activeThreadId,
-  });
-  const activeThreadKnownSessions = useMemo(() => {
-    if (activeThreadId === null) {
-      return [];
-    }
-    return activeThreadKnownSessionsRaw.filter(
-      (session) => session.target.threadId === activeThreadId,
-    );
-  }, [activeThreadId, activeThreadKnownSessionsRaw]);
-  const activeServerOrderedTerminalIds = useMemo(
-    () => activeThreadKnownSessions.map((session) => session.target.terminalId),
-    [activeThreadKnownSessions],
-  );
-  const activeKnownTerminalIds = useMemo(
-    () => [...new Set([...activeServerOrderedTerminalIds, ...terminalUiState.terminalIds])],
-    [activeServerOrderedTerminalIds, terminalUiState.terminalIds],
-  );
-  const activeTerminalLabelsById = useMemo(() => {
-    const labels = new Map<string, string>();
-    for (const session of activeThreadKnownSessions) {
-      labels.set(
-        session.target.terminalId,
-        resolveTerminalSessionLabel(session.target.terminalId, session.state.summary),
-      );
-    }
-    return labels;
-  }, [activeThreadKnownSessions]);
-  const activeTerminalActivity = useMemo(
-    () => deriveWorkingTerminalActivity(activeThreadKnownSessions),
-    [activeThreadKnownSessions],
-  );
   const activeThreadRef = useMemo(
     () => (activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null),
     [activeThread],
   );
-  // Fullscreen is a multi-pane affordance: once a single terminal remains the
-  // layout drops back so the pane never sits maximised with nothing to hide.
-  // A phone is exempt. There the tabbed layout is the only readable one, and a
-  // phone is usually down to exactly one terminal -- so this rule fired on the
-  // common case and kept pulling terminal mode back out of full screen.
-  useEffect(() => {
-    if (
-      !phoneTerminalLayout &&
-      terminalFullscreen &&
-      activeThreadRef &&
-      terminalUiState.terminalIds.length <= 1
-    ) {
-      storeSetTerminalFullscreen(activeThreadRef, false);
-    }
-  }, [
-    activeThreadRef,
-    phoneTerminalLayout,
-    storeSetTerminalFullscreen,
-    terminalFullscreen,
-    terminalUiState.terminalIds.length,
-  ]);
-  const runPushToTalkTerminalWrite = useAtomCommand(terminalEnvironment.write, "terminal write");
-  useLayoutEffect(() => {
-    resolvePushToTalkTerminalTargetRef.current = (eventTarget) => {
-      if (!activeThreadRef) return null;
-      const targetNode = eventTarget instanceof Node ? eventTarget : document.activeElement;
-      const targetElement =
-        targetNode instanceof Element ? targetNode : (targetNode?.parentElement ?? null);
-      const paneTerminalId = targetElement
-        ?.closest("[data-terminal-pane-id]")
-        ?.getAttribute("data-terminal-pane-id");
-      const terminalId = paneTerminalId || terminalUiState.activeTerminalId;
-      if (
-        !shouldRouteTranscriptToTerminal({
-          targetWithinTerminalSurface: Boolean(targetElement?.closest("[data-terminal-owner]")),
-          terminalMainSurfaceActive,
-          activeTerminalId: terminalId,
-        })
-      ) {
-        return null;
-      }
-      return {
-        environmentId: activeThreadRef.environmentId,
-        threadId: activeThreadRef.threadId,
-        terminalId,
-      };
-    };
-    writePushToTalkTranscriptRef.current = async (target, transcript) => {
-      const result = await runPushToTalkTerminalWrite({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, terminalId: target.terminalId, data: transcript },
-      });
-      if (result._tag === "Failure") {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Transcript not delivered",
-            description: "The transcribed text could not be typed into the terminal.",
-          }),
-        );
-      }
-    };
-  }, [
-    activeThreadRef,
-    runPushToTalkTerminalWrite,
-    terminalMainSurfaceActive,
-    terminalUiState.activeTerminalId,
-  ]);
   const persistComposerModelDefaults = shouldPersistComposerModelDefaults({
     embeddedSideChat,
     threadIsSideChat: activeThread?.isSideChat === true,
   });
-  const startupResumePendingByThreadKey = useStartupResumeStore(
-    (state) => state.pendingStartedAtByThreadKey,
-  );
-  const [closingSideChatThreadIds, setClosingSideChatThreadIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [promotingSideChatThreadId, setPromotingSideChatThreadId] = useState<string | null>(null);
-  const activeEnvironmentShell = useEnvironmentQuery(
-    activeThreadRef ? environmentShell.stateAtom(activeThreadRef.environmentId) : null,
-  );
-  const sideChatShellSnapshot =
-    activeEnvironmentShell.data?.snapshot._tag === "Some"
-      ? activeEnvironmentShell.data.snapshot.value
-      : null;
-  const sideChatShellThreads = sideChatShellSnapshot?.threads;
-  const sideChatChildShells = useMemo(
-    () =>
-      activeThreadRef && sideChatShellThreads
-        ? sideChatShellThreads
-            .filter(
-              (thread) =>
-                thread.isSideChat === true &&
-                thread.sideChatParentThreadId === activeThreadRef.threadId &&
-                thread.archivedAt === null,
-            )
-            .map((thread) => scopeThreadShell(activeThreadRef.environmentId, thread))
-        : [],
-    [activeThreadRef, sideChatShellThreads],
-  );
-  const allSideChatChildren = useMemo(
-    () =>
-      sideChatChildShells.map((thread) => ({
-        threadId: thread.id,
-        title: sideChatDisplayTitle(thread.title),
-      })),
-    [sideChatChildShells],
-  );
-  const sideChatChildren = useMemo(
-    () => allSideChatChildren.filter((thread) => !closingSideChatThreadIds.has(thread.threadId)),
-    [allSideChatChildren, closingSideChatThreadIds],
-  );
-  const activeSideChatActivity = useMemo(() => {
-    if (!activeThreadRef) return null;
-    return (
-      deriveWorkingSideChatsByParent(
-        sideChatChildShells.filter((thread) => !closingSideChatThreadIds.has(thread.id)),
-        startupResumePendingByThreadKey,
-      ).get(sideChatParentActivityKey(activeThreadRef.environmentId, activeThreadRef.threadId)) ??
-      null
-    );
-  }, [
-    activeThreadRef,
-    closingSideChatThreadIds,
-    sideChatChildShells,
-    startupResumePendingByThreadKey,
-  ]);
   /**
    * A waiting-on-you request the user tagged onto this message. Sending the
    * message is what closes it out, so it is read here rather than in the card.
    */
   const waitingOnYouAttachment = useWaitingOnYouAttachment(activeThreadKey);
-  const activeRightPanelKind = useRightPanelStore((state) =>
-    selectActiveRightPanel(state.byThreadKey, activeThreadRef),
-  );
-  const rightPanelOpen = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).isOpen,
-  );
-  const rightPanelMaximizedSetting = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).maximized === true,
-  );
-  const rightPanelWidth = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).panelWidth,
-  );
-  const rightPanelSurfaces = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).surfaces,
-  );
-  const rightPanelSplitDirection = useRightPanelStore((state) =>
-    selectThreadRightPanelState(state.byThreadKey, activeThreadRef).splitDirection === "vertical"
-      ? ("vertical" as const)
-      : ("horizontal" as const),
-  );
-  const rightPanelSplitRatio = useRightPanelStore((state) =>
-    clampRightPanelSplitRatio(
-      selectThreadRightPanelState(state.byThreadKey, activeThreadRef).splitRatio,
-    ),
-  );
-  const activeRightPanelSurface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state.byThreadKey, activeThreadRef),
-  );
-  const secondaryRightPanelSurface = useRightPanelStore((state) =>
-    selectSecondaryRightPanelSurface(state.byThreadKey, activeThreadRef),
-  );
-  // Sheet/mobile layouts render only the primary surface; never treat a
-  // hidden secondary surface as visible, open, or owning a browser/terminal.
-  const visibleSecondaryRightPanelSurface = shouldUsePlanSidebarSheet
-    ? null
-    : secondaryRightPanelSurface;
-  const diffOpen =
-    activeRightPanelKind === "diff" || visibleSecondaryRightPanelSurface?.kind === "diff";
-  const visibleRightPanelPreviewSurface =
-    activeRightPanelSurface?.kind === "preview"
-      ? activeRightPanelSurface
-      : visibleSecondaryRightPanelSurface?.kind === "preview"
-        ? visibleSecondaryRightPanelSurface
-        : null;
-  const visibleRightPanelTerminalSurface =
-    activeRightPanelSurface?.kind === "terminal"
-      ? activeRightPanelSurface
-      : visibleSecondaryRightPanelSurface?.kind === "terminal"
-        ? visibleSecondaryRightPanelSurface
-        : null;
-  const activePreviewState = useThreadPreviewState(activeThreadRef);
-  const previewOwnerThreadRef = useMemo<ScopedThreadRef | null>(() => {
-    if (!activeThreadRef) return null;
-    if (activeThread?.isSideChat === true && activeThread.sideChatParentThreadId) {
-      return {
-        environmentId: activeThreadRef.environmentId,
-        threadId: activeThread.sideChatParentThreadId,
-      };
-    }
-    return activeThreadRef;
-  }, [activeThread?.isSideChat, activeThread?.sideChatParentThreadId, activeThreadRef]);
-  const ownerPreviewState = useThreadPreviewState(previewOwnerThreadRef);
-  const serverTakenOverPreviewTabs = useMemo(
-    () => takenOverPreviewTabs(Object.values(ownerPreviewState.sessions)),
-    [ownerPreviewState.sessions],
-  );
-  const serverTakenOverPreviewKey = useMemo(
-    () => serverTakenOverPreviewTabs.map((tab) => `${tab.threadId}:${tab.tabId}`).join(","),
-    [serverTakenOverPreviewTabs],
-  );
-  const [optimisticallyHandedBackTabIds, setOptimisticallyHandedBackTabIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const [isHandingBackPreviewTabs, setIsHandingBackPreviewTabs] = useState(false);
-  useEffect(() => {
-    setOptimisticallyHandedBackTabIds((current) => (current.size === 0 ? current : new Set()));
-  }, [activeThreadKey, serverTakenOverPreviewKey]);
-  const visibleTakenOverPreviewTabs = useMemo(
-    () =>
-      serverTakenOverPreviewTabs.filter((tab) => !optimisticallyHandedBackTabIds.has(tab.tabId)),
-    [optimisticallyHandedBackTabIds, serverTakenOverPreviewTabs],
-  );
-  const handBackTakenOverPreviewTabs = useCallback(() => {
-    if (
-      !previewOwnerThreadRef ||
-      visibleTakenOverPreviewTabs.length === 0 ||
-      isHandingBackPreviewTabs
-    ) {
-      return;
-    }
-    const targets = [...visibleTakenOverPreviewTabs];
-    setIsHandingBackPreviewTabs(true);
-    setOptimisticallyHandedBackTabIds((current) => {
-      const next = new Set(current);
-      for (const tab of targets) next.add(tab.tabId);
-      return next;
-    });
-    void Promise.all(
-      targets.map((tab) =>
-        reportPreviewActivity({
-          environmentId: previewOwnerThreadRef.environmentId,
-          input: {
-            threadId: ThreadId.make(tab.threadId),
-            tabId: tab.tabId,
-            interacted: true,
-            requestControl: "agent",
-          },
-        }),
-      ),
-    )
-      .then((results) => {
-        const failedIds = targets
-          .filter((_, index) => results[index]?._tag === "Failure")
-          .map((tab) => tab.tabId);
-        if (failedIds.length > 0) {
-          setOptimisticallyHandedBackTabIds((current) => {
-            const next = new Set(current);
-            for (const id of failedIds) next.delete(id);
-            return next;
-          });
-        }
-      })
-      .finally(() => {
-        setIsHandingBackPreviewTabs(false);
-      });
-  }, [
-    isHandingBackPreviewTabs,
-    previewOwnerThreadRef,
-    reportPreviewActivity,
-    visibleTakenOverPreviewTabs,
-  ]);
-  const focusTakenOverPreviewTab = useCallback(
-    (tab: PreviewSessionSnapshot) => {
-      if (!previewOwnerThreadRef) return;
-      if (tab.simulator) {
-        useRightPanelStore
-          .getState()
-          .openSimulator(previewOwnerThreadRef, { tabId: tab.tabId, simulator: tab.simulator });
-      } else {
-        useRightPanelStore.getState().openBrowser(previewOwnerThreadRef, tab.tabId);
-      }
-      setActivePreviewTab(previewOwnerThreadRef, tab.tabId);
-    },
-    [previewOwnerThreadRef],
-  );
-  // Flattened to a plain controller-per-tab map so the tab strip re-renders on
-  // a controller change alone, not on every navigation or zoom the overlay
-  // also carries.
-  const pendingPreviewDownloadApprovals = useMemo(() => {
-    const pending: DesktopPreviewOverlay["pendingDownloadApprovals"][number][] = [];
-    for (const overlay of Object.values(activePreviewState.desktopByTabId)) {
-      pending.push(...overlay.pendingDownloadApprovals);
-    }
-    return pending;
-  }, [activePreviewState.desktopByTabId]);
-  // A client with no desktop overlay (a phone) reads who drives each tab from
-  // what the rendering desktop reported on it. Recomputed when that report
-  // changes, not on every navigation that also replaces the tab's snapshot.
-  const reportedPreviewControlKey = Object.values(activePreviewState.sessions)
-    .map((session) => `${session.tabId}:${session.agentControl ?? "none"}`)
-    .join(",");
-  const previewControllerByTabId = useMemo(() => {
-    const entries: Record<string, Pick<DesktopPreviewOverlay, "controller" | "agentActive">> = {};
-    for (const session of Object.values(activePreviewState.sessions)) {
-      if (session.agentControl === undefined || session.agentControl === "none") continue;
-      entries[session.tabId] = previewControllerFromAgentControl(session.agentControl);
-    }
-    for (const [tabId, overlay] of Object.entries(activePreviewState.desktopByTabId)) {
-      entries[tabId] = { controller: overlay.controller, agentActive: overlay.agentActive };
-    }
-    return entries;
-  }, [activePreviewState.desktopByTabId, reportedPreviewControlKey]);
-  const activePreviewMiniPlayer = usePreviewMiniPlayerStore((state) =>
-    selectThreadPreviewMiniPlayer(state.byThreadKey, activeThreadRef),
-  );
-  const floatingPreviewTabIds = useMemo(() => {
-    const tabIds = new Set<string>();
-    if (activePreviewMiniPlayer) tabIds.add(activePreviewMiniPlayer.tabId);
-    for (const [tabId, desktop] of Object.entries(activePreviewState.desktopByTabId)) {
-      if (desktop.pictureInPicture) tabIds.add(tabId);
-    }
-    return tabIds;
-  }, [activePreviewMiniPlayer, activePreviewState.desktopByTabId]);
-  const panelTerminalIds = useMemo(
-    () =>
-      new Set(
-        rightPanelSurfaces.flatMap((surface) =>
-          surface.kind === "terminal" ? surface.terminalIds : [],
-        ),
-      ),
-    [rightPanelSurfaces],
-  );
-  const previewPanelOpen =
-    visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
-  // When crossing from desktop inline panel into narrow sheet mode while the
-  // panel is open, suppress mounting RightPanelSheet open on the transition
-  // frame so Base UI never enters a 0->0 opacity close transition that strands
-  // an invisible backdrop over the viewport.
-  const [sheetEntryTransition, setSheetEntryTransition] = useState<{
-    readonly prevSheetMode: boolean;
-    readonly suppressOpen: boolean;
-  }>(() => ({
-    prevSheetMode: shouldUsePlanSidebarSheet,
-    suppressOpen: false,
-  }));
-  let suppressSheetOpen = sheetEntryTransition.suppressOpen;
-  if (sheetEntryTransition.prevSheetMode !== shouldUsePlanSidebarSheet) {
-    const entering = !sheetEntryTransition.prevSheetMode && shouldUsePlanSidebarSheet;
-    suppressSheetOpen = entering && rightPanelOpen;
-    setSheetEntryTransition({
-      prevSheetMode: shouldUsePlanSidebarSheet,
-      suppressOpen: suppressSheetOpen,
-    });
-  } else if (sheetEntryTransition.suppressOpen && !rightPanelOpen) {
-    suppressSheetOpen = false;
-    setSheetEntryTransition({
-      prevSheetMode: shouldUsePlanSidebarSheet,
-      suppressOpen: false,
-    });
-  }
-  useLayoutEffect(() => {
-    if (suppressSheetOpen && rightPanelOpen && activeThreadRef) {
-      useRightPanelStore.getState().close(activeThreadRef);
-    }
-  }, [activeThreadRef, rightPanelOpen, suppressSheetOpen]);
-  const visibleRightPanelOpen =
-    !embeddedSideChat && rightPanelOpen && !suppressSheetOpen && !terminalMainSurfaceActive;
-  const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
-  const rightPanelMaximized = canMaximizeRightPanel && rightPanelMaximizedSetting;
-  const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
-  const showWorkspaceHeader = !embeddedSideChat && !hideWorkspaceHeader;
-  const focusedRightPanelThreadKeyRef = useRef<string | null>(null);
-
-  // A side chat opened full-screen can open another, as its agent already can:
-  // the server files the new one under the same main thread, and the fork
-  // action opens it in that thread's panel.
-  const sideChatAvailable =
-    !embeddedSideChat && isServerThread && readEnvironmentSupportsSideChats(environmentId);
-
-  const liveSideChatShellSequence =
-    activeEnvironmentShell.data?.status === "live" && sideChatShellSnapshot
-      ? sideChatShellSnapshot.snapshotSequence
-      : null;
-  useEffect(() => {
-    if (!activeThreadRef) return;
-    useRightPanelStore
-      .getState()
-      .reconcileSideChatSurfaces(activeThreadRef, sideChatChildren, liveSideChatShellSequence);
-  }, [activeThreadRef, liveSideChatShellSequence, sideChatChildren]);
-
-  useLayoutEffect(() => {
-    const focus = resolveRightPanelThreadFocus(
-      focusedRightPanelThreadKeyRef.current,
-      activeThreadKey,
-    );
-    focusedRightPanelThreadKeyRef.current = focus.focusedThreadKey;
-    // Arriving at a chat whose panel is open with nothing in it folds the
-    // panel away; one opened empty while here stays (see rightPanelStore).
-    if (activeThreadRef && focus.shouldCloseEmptyPanel) {
-      useRightPanelStore.getState().closeEmptyOnFocus(activeThreadRef);
-    }
-  }, [activeThreadKey, activeThreadRef]);
-
-  useEffect(() => {
-    const presentThreadIds = new Set(allSideChatChildren.map((thread) => thread.threadId));
-    setClosingSideChatThreadIds((current) =>
-      retainClosingSideChatThreadIds(current, presentThreadIds),
-    );
-  }, [allSideChatChildren]);
-
-  const simulatorSessionsSeenRef = useRef<SimulatorSessionsSeen | null>(null);
-  useEffect(() => {
-    if (!activeThreadRef) return;
-    reconcileHydratedBrowserSurfaces(activeThreadRef, {
-      serverEpoch: activePreviewState.serverEpoch,
-      sessions: activePreviewState.sessions,
-    });
-    if (activePreviewState.serverEpoch === null) return;
-    // A device an agent just booted opens here on the server; show it.
-    const { seen, appeared } = resolveNewSimulatorSessions(simulatorSessionsSeenRef.current, {
-      threadKey: scopedThreadKey(activeThreadRef),
-      serverEpoch: activePreviewState.serverEpoch,
-      sessions: Object.values(activePreviewState.sessions),
-    });
-    simulatorSessionsSeenRef.current = seen;
-    const newest = appeared.at(-1);
-    if (newest !== undefined) {
-      useRightPanelStore.getState().openSimulator(activeThreadRef, newest);
-    }
-  }, [activePreviewState.serverEpoch, activePreviewState.sessions, activeThreadRef]);
-
-  useEffect(() => {
-    if (!activeThreadRef || !activePreviewMiniPlayer) return;
-    const miniTabStillExists = Boolean(activePreviewState.sessions[activePreviewMiniPlayer.tabId]);
-    const sameTabOpenInPanel =
-      previewPanelOpen &&
-      ((activeRightPanelSurface?.kind === "preview" &&
-        activeRightPanelSurface.resourceId === activePreviewMiniPlayer.tabId) ||
-        (visibleSecondaryRightPanelSurface?.kind === "preview" &&
-          visibleSecondaryRightPanelSurface.resourceId === activePreviewMiniPlayer.tabId));
-    if (!miniTabStillExists || sameTabOpenInPanel) {
-      usePreviewMiniPlayerStore.getState().close(activeThreadRef);
-    }
-  }, [
-    activePreviewMiniPlayer,
-    activePreviewState.sessions,
-    activeRightPanelSurface,
-    activeThreadRef,
-    previewPanelOpen,
-    visibleSecondaryRightPanelSurface,
-  ]);
-
-  const planSidebarOpen =
-    activeRightPanelKind === "plan" || visibleSecondaryRightPanelSurface?.kind === "plan";
 
   const activeLatestTurn = activeThread?.latestTurn ?? null;
   // The plan this thread's work implements outlives the turn that started it,
@@ -1333,652 +597,83 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
         : [],
     [activeProject, activeThreadId],
   );
-  const openTerminalWithRollback = useCallback(
-    async (
-      threadRef: ScopedThreadRef,
-      terminalId: string,
-      input: TerminalOpenInput,
-      rollbackSurface?: () => void,
-    ) => {
-      const result = await openTerminal({ environmentId: threadRef.environmentId, input });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        storeRejectPendingTerminalOpen(threadRef, terminalId);
-        rollbackSurface?.();
-      }
-      return result;
-    },
-    [openTerminal, storeRejectPendingTerminalOpen],
-  );
-  const handleNewThreadInActiveProject = useCallback(() => {
-    startNewThreadForProject(activeProjectRef, handleNewThread);
-  }, [activeProjectRef, handleNewThread]);
-  const persistLocalDraftThread = useCallback(
-    (options?: { notify?: boolean }): Promise<boolean> => {
-      if (draftThreadPersistedRef.current || isServerThread) {
-        return Promise.resolve(true);
-      }
-      if (persistDraftThreadPromiseRef.current) {
-        return persistDraftThreadPromiseRef.current;
-      }
-      if (
-        !shouldCreateServerThreadForTerminalStart({
-          isLocalDraftThread,
-          isServerThread,
-        }) ||
-        !activeThread ||
-        !activeProject
-      ) {
-        return Promise.resolve(false);
-      }
-      const notify = options?.notify !== false;
-      const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-      const persistedThreadId = activeThread.id;
-      const promise = (async () => {
-        const sendCtx = composerRef.current?.getSendContext();
-        const modelSelection = resolveDraftThreadCreateModelSelection({
-          composerModelSelection: sendCtx?.selectedModelSelection,
-          projectDefaultModelSelection: activeProject.defaultModelSelection,
-        });
-        if (modelSelection === null) {
-          if (notify) {
-            toastManager.add(
-              stackedThreadToast({
-                type: "warning",
-                title: "Could not save thread",
-                description: "No model is configured, so this workspace was not stored.",
-              }),
-            );
-          }
-          return false;
-        }
-        const createResult = await createThread({
-          environmentId,
-          input: {
-            threadId: persistedThreadId,
-            projectId: activeProject.id,
-            title: truncate(activeThread.title || "New thread"),
-            modelSelection,
-            runtimeMode,
-            interactionMode,
-            branch: activeThread.branch,
-            worktreePath: activeThread.worktreePath,
-            createdAt: activeThread.createdAt,
-          },
-        });
-        if (activeThreadIdRef.current !== persistedThreadId) {
-          return false;
-        }
-        if (createResult._tag === "Failure") {
-          if (isAtomCommandInterrupted(createResult)) {
-            return false;
-          }
-          const error = squashAtomCommandFailure(createResult);
-          if (isThreadAlreadyExistsError(error)) {
-            draftThreadPersistedRef.current = true;
-            markPromotedDraftThreadByRef(threadRef);
-            return true;
-          }
-          if (notify) {
-            toastManager.add(
-              stackedThreadToast({
-                type: "error",
-                title: "Could not save thread",
-                description:
-                  error instanceof Error ? error.message : "The terminal workspace was not stored.",
-              }),
-            );
-          }
-          return false;
-        }
-        draftThreadPersistedRef.current = true;
-        markPromotedDraftThreadByRef(threadRef);
-        return true;
-      })();
-      persistDraftThreadPromiseRef.current = promise;
-      void promise.finally(() => {
-        if (persistDraftThreadPromiseRef.current === promise) {
-          persistDraftThreadPromiseRef.current = null;
-        }
-      });
-      return promise;
-    },
-    [
-      activeProject,
-      activeThread,
-      createThread,
-      environmentId,
-      interactionMode,
-      isLocalDraftThread,
-      isServerThread,
-      runtimeMode,
-    ],
-  );
-  useEffect(() => {
-    draftThreadPersistedRef.current = false;
-    persistDraftThreadPromiseRef.current = null;
-  }, [threadId]);
-  useEffect(() => {
-    if (isServerThread) {
-      draftThreadPersistedRef.current = true;
-    }
-  }, [isServerThread]);
-  const persistLocalDraftThreadRef = useRef(persistLocalDraftThread);
-  useLayoutEffect(() => {
-    persistLocalDraftThreadRef.current = persistLocalDraftThread;
-  }, [persistLocalDraftThread]);
-  const handleMainSurfaceChange = useCallback(
-    (surface: "chat" | "terminal") => {
-      if (!routeThreadRef || agentSurfaces) {
-        return;
-      }
-      // A thread with no terminals shows the launch pad instead of an
-      // auto-opened shell, so the first switch never spawns anything.
-      if (surface === "terminal") {
-        requestTerminalGeometryActivation(routeThreadRef);
-        setTerminalFocusRequestId((value) => value + 1);
-      }
-      storeSetMainSurface(routeThreadRef, surface);
-      if (surface === "terminal") {
-        void persistLocalDraftThreadRef.current();
-      }
-    },
-    [agentSurfaces, routeThreadRef, storeSetMainSurface],
-  );
-  useEffect(() => {
-    if (terminalMainSurfaceActive) {
-      void persistLocalDraftThreadRef.current({ notify: false });
-    }
-  }, [terminalMainSurfaceActive]);
-  const deferredCommands = useEnvironmentQuery(environmentShell.deferredAtom(environmentId));
-  const pendingSends = useMemo(
-    () =>
-      (deferredCommands.data ?? []).filter(
-        (entry) =>
-          entry.command.type === "thread.turn.start" && entry.command.threadId === threadId,
-      ),
-    [deferredCommands.data, threadId],
-  );
-  const recoveredSendMessages = useMemo(
-    () => pendingSendMessages(pendingSends, threadId),
-    [pendingSends, threadId],
-  );
-  const outboxMessages = useMemo(
-    () =>
-      pendingSends.flatMap((entry): OfflineOutboxMessage[] =>
-        !entry.accepted && entry.command.type === "thread.turn.start"
-          ? [
-              {
-                id: entry.command.commandId,
-                text: entry.command.message.text,
-                attachmentCount: entry.command.message.attachments.length,
-                savedAt: entry.enqueuedAt,
-                error: entry.error,
-                sent: entry.sent === true,
-              },
-            ]
-          : [],
-      ),
-    [pendingSends],
-  );
-  const updateOutboxMessage = useAtomCommand(threadEnvironment.updateOutboxMessage);
-  // Saved messages the user took back out, so the chip doesn't call them sent.
-  const [removedOutboxIds, setRemovedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
-  const outboxChipPhase = useOfflineOutboxChipPhase(outboxMessages, removedOutboxIds);
-  const retryOutboxMessage = (commandId: string) =>
-    void updateOutboxMessage({
-      environmentId,
-      input: { threadId, commandId: CommandId.make(commandId), action: "retry" },
-    });
-  const activeEnvironmentBootstrapComplete = activeEnvironmentShell.data?.snapshot._tag === "Some";
-  const activeProjectKey = activeProject
-    ? `${activeProject.environmentId}:${activeProject.workspaceRoot}`
-    : null;
-  const [pendingFileSurfaceIdsByProject, setPendingFileSurfaceIdsByProject] = useState<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(() => new Map());
-  const [pendingCodePathsByThreadKey, setPendingCodePathsByThreadKey] = useState<
-    ReadonlyMap<string, ReadonlySet<string>>
-  >(() => new Map());
-  const pendingCodePathsByThreadKeyRef = useRef(pendingCodePathsByThreadKey);
-  useLayoutEffect(() => {
-    pendingCodePathsByThreadKeyRef.current = pendingCodePathsByThreadKey;
-  }, [pendingCodePathsByThreadKey]);
-  const codeSurfaceSaveControlRef = useRef<{
-    readonly pauseAutoSave: () => void;
-    readonly resumeAutoSave: () => void;
-    readonly discard: () => void;
-  } | null>(null);
-  const pendingFileSurfaceIds = useMemo(() => {
-    const fileSet = activeProjectKey
-      ? (pendingFileSurfaceIdsByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS)
-      : EMPTY_PENDING_FILE_SURFACE_IDS;
-    const codePendingCount = activeThreadKey
-      ? (pendingCodePathsByThreadKey.get(activeThreadKey)?.size ?? 0)
-      : 0;
-    if (codePendingCount === 0) return fileSet;
-    const combined = new Set(fileSet);
-    combined.add("code");
-    return combined;
-  }, [
-    activeProjectKey,
-    activeThreadKey,
-    pendingCodePathsByThreadKey,
-    pendingFileSurfaceIdsByProject,
-  ]);
-  const clearCodePendingForThread = useCallback((threadKey: string) => {
-    setPendingCodePathsByThreadKey((currentByThread) => {
-      if (!currentByThread.has(threadKey)) return currentByThread;
-      const nextByThread = new Map(currentByThread);
-      nextByThread.delete(threadKey);
-      return nextByThread;
-    });
-  }, []);
-  const handleCodePendingChange = useCallback(
-    (relativePath: string, pending: boolean) => {
-      if (!activeThreadKey) return;
-      setPendingCodePathsByThreadKey((currentByThread) => {
-        const current = currentByThread.get(activeThreadKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS;
-        if (current.has(relativePath) === pending) return currentByThread;
-        const next = new Set(current);
-        if (pending) next.add(relativePath);
-        else next.delete(relativePath);
-        const nextByThread = new Map(currentByThread);
-        if (next.size === 0) nextByThread.delete(activeThreadKey);
-        else nextByThread.set(activeThreadKey, next);
-        return nextByThread;
-      });
-    },
-    [activeThreadKey],
-  );
-  const handleFilePendingChange = useCallback(
-    (relativePath: string, pending: boolean) => {
-      if (!activeProjectKey) return;
-      setPendingFileSurfaceIdsByProject((currentByProject) => {
-        const current = currentByProject.get(activeProjectKey) ?? EMPTY_PENDING_FILE_SURFACE_IDS;
-        const surfaceId = `file:${relativePath}`;
-        if (current.has(surfaceId) === pending) return currentByProject;
-        const next = new Set(current);
-        if (pending) next.add(surfaceId);
-        else next.delete(surfaceId);
-        const nextByProject = new Map(currentByProject);
-        if (next.size === 0) nextByProject.delete(activeProjectKey);
-        else nextByProject.set(activeProjectKey, next);
-        return nextByProject;
-      });
-    },
-    [activeProjectKey],
-  );
-  const configuredPreviewUrls = useMemo(
-    () => getConfiguredPreviewUrls(visibleProjectScripts),
-    [visibleProjectScripts],
-  );
 
-  useEffect(() => {
-    if (!activeThreadRef || !activeEnvironmentBootstrapComplete) return;
-    useRightPanelStore.getState().reconcileFileSurfaces(activeThreadRef, activeProject !== null);
-  }, [activeEnvironmentBootstrapComplete, activeProject, activeThreadRef]);
-
-  // Compute the list of environments this logical project spans, used to
-  // drive the environment picker in BranchToolbar.
-  const allProjects = useProjects();
-  const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
-  const activeEnvironmentConnectionPhase = activeEnvironment?.connection.phase ?? "available";
-  const composerEnvironment = routeEnvironment;
-  const canReferenceLocalFiles = canReferenceLocalComposerFiles({
-    hasDesktopPathResolver:
-      typeof window !== "undefined" && typeof window.desktopBridge?.getPathForFile === "function",
-    // Drafts do not have an active thread yet, so resolve against the route's
-    // environment instead of the thread-derived environment.
-    environmentTargetKind: composerEnvironment?.entry.target._tag ?? null,
-  });
-  const activeEnvironmentUnavailable =
-    activeEnvironment !== null && activeEnvironmentConnectionPhase !== "connected";
-  const canQueueLocalMessage = canQueueLocalMessageDuringReconnect({
-    targetKind: activeEnvironment?.entry.target._tag ?? null,
-    phase: activeEnvironmentConnectionPhase,
-    threadDetailLoaded: activeThread !== null && !threadDetailLoading,
-  });
-  const showThreadSyncOverlay = threadDetailLoading && !activeEnvironmentUnavailable;
-  const scrollToEndChipVisible =
-    showScrollToBottom && !showThreadSyncOverlay && chatTransitionPhase === "visible";
-  const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
-  const activeEnvironmentUnavailableState = useMemo<EnvironmentUnavailableState | null>(() => {
-    if (!activeEnvironmentUnavailable || !activeEnvironmentUnavailableLabel || !activeEnvironment) {
-      return null;
-    }
-
-    return {
-      environmentId: activeEnvironment.environmentId,
-      label: activeEnvironmentUnavailableLabel,
-      connection: activeEnvironment.connection,
-    };
-  }, [activeEnvironment, activeEnvironmentUnavailable, activeEnvironmentUnavailableLabel]);
-  const connectionChipShown = useConnectionChipShown(
-    activeEnvironmentUnavailableState !== null,
-    activeEnvironmentUnavailableState?.connection.phase === "error",
-  );
-  const handleReconnectActiveEnvironment = useCallback(
-    async (environmentId: EnvironmentId) => {
-      const result = await retryEnvironment(environmentId);
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not reconnect environment",
-            description: error instanceof Error ? error.message : "Failed to reconnect.",
-          }),
-        );
-      }
-    },
-    [retryEnvironment],
-  );
-  const projectGroupingSettings = selectProjectGroupingSettings(settings);
-  const logicalProjectEnvironments = useMemo(() => {
-    if (!activeProject) return [];
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
-    const memberProjects = allProjects.filter(
-      (p) => deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) === logicalKey,
-    );
-    const seen = new Set<string>();
-    const envs: Array<{
-      environmentId: EnvironmentId;
-      projectId: ProjectId;
-      label: string;
-      isPrimary: boolean;
-    }> = [];
-    for (const p of memberProjects) {
-      if (seen.has(p.environmentId)) continue;
-      seen.add(p.environmentId);
-      const isPrimary = p.environmentId === primaryEnvironmentId;
-      const label = environmentLabelsById.get(p.environmentId) ?? p.environmentId;
-      envs.push({
-        environmentId: p.environmentId,
-        projectId: p.id,
-        label,
-        isPrimary,
-      });
-    }
-    // Sort: primary first, then alphabetical
-    envs.sort((a, b) => {
-      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
-      return a.label.localeCompare(b.label);
-    });
-    return envs;
-  }, [
-    activeProject,
-    allProjects,
-    projectGroupingSettings,
-    primaryEnvironmentId,
-    environmentLabelsById,
-  ]);
-  const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
-
-  const openPullRequestDialog = useCallback(
-    (reference?: string) => {
-      if (!canCheckoutPullRequestIntoThread) {
-        return;
-      }
-      setPullRequestDialogState({
-        initialReference: reference ?? null,
-        key: Date.now(),
-      });
-    },
-    [canCheckoutPullRequestIntoThread],
-  );
-
-  const closePullRequestDialog = useCallback(() => {
-    setPullRequestDialogState(null);
-  }, []);
-
-  const openOrReuseProjectDraftThread = useCallback(
-    async (input: { branch: string; worktreePath: string | null; envMode: DraftThreadEnvMode }) => {
-      if (!activeProject) {
-        throw new Error("No active project is available for this pull request.");
-      }
-      const activeProjectRef = scopeProjectRef(activeProject.environmentId, activeProject.id);
-      const logicalProjectKey = deriveLogicalProjectKeyFromSettings(
-        activeProject,
-        projectGroupingSettings,
-      );
-      const storedDraftSession = getDraftSessionByLogicalProjectKey(logicalProjectKey);
-      if (storedDraftSession) {
-        setDraftThreadContext(storedDraftSession.draftId, input);
-        setLogicalProjectDraftThreadId(
-          logicalProjectKey,
-          activeProjectRef,
-          storedDraftSession.draftId,
-          {
-            threadId: storedDraftSession.threadId,
-            ...input,
-          },
-        );
-        if (routeKind !== "draft" || draftId !== storedDraftSession.draftId) {
-          await navigate({
-            to: "/draft/$draftId",
-            params: buildDraftThreadRouteParams(storedDraftSession.draftId),
-          });
-        }
-        return storedDraftSession.threadId;
-      }
-
-      const activeDraftSession = routeKind === "draft" && draftId ? getDraftSession(draftId) : null;
-      if (
-        !isServerThread &&
-        activeDraftSession?.logicalProjectKey === logicalProjectKey &&
-        draftId
-      ) {
-        setDraftThreadContext(draftId, input);
-        setLogicalProjectDraftThreadId(logicalProjectKey, activeProjectRef, draftId, {
-          threadId: activeDraftSession.threadId,
-          createdAt: activeDraftSession.createdAt,
-          runtimeMode: activeDraftSession.runtimeMode,
-          interactionMode: activeDraftSession.interactionMode,
-          ...input,
-        });
-        return activeDraftSession.threadId;
-      }
-
-      const nextDraftId = newDraftId();
-      const nextThreadId = newThreadId();
-      setLogicalProjectDraftThreadId(logicalProjectKey, activeProjectRef, nextDraftId, {
-        threadId: nextThreadId,
-        createdAt: new Date().toISOString(),
-        runtimeMode: DEFAULT_RUNTIME_MODE,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-        ...input,
-      });
-      await navigate({
-        to: "/draft/$draftId",
-        params: buildDraftThreadRouteParams(nextDraftId),
-      });
-      return nextThreadId;
-    },
-    [
-      activeProject,
-      draftId,
-      getDraftSession,
-      getDraftSessionByLogicalProjectKey,
-      isServerThread,
-      navigate,
-      projectGroupingSettings,
-      routeKind,
-      setDraftThreadContext,
-      setLogicalProjectDraftThreadId,
-    ],
-  );
-
-  const handlePreparedPullRequestThread = useCallback(
-    async (input: { branch: string; worktreePath: string | null }) => {
-      await openOrReuseProjectDraftThread({
-        branch: input.branch,
-        worktreePath: input.worktreePath,
-        envMode: input.worktreePath ? "worktree" : "local",
-      });
-    },
-    [openOrReuseProjectDraftThread],
-  );
-
-  const selectedProviderByThreadId = composerActiveProvider ?? null;
-  useLayoutEffect(() => {
-    if (!isServerThread || !activeThread || !activeThreadKey) return;
-    const fingerprint = authoritativeThreadSettingsFingerprint(activeThread);
-    if (observedAuthoritativeThreadSettings.get(activeThreadKey) === fingerprint) return;
-    observedAuthoritativeThreadSettings.set(activeThreadKey, fingerprint);
-    const nextSelection = activeThread.modelSelection;
-    setComposerDraftModelSelection(
-      scopeThreadRef(activeThread.environmentId, activeThread.id),
-      nextSelection,
-      { replaceOptions: true },
-    );
-    setComposerDraftRuntimeMode(composerDraftTarget, activeThread.runtimeMode);
-    setComposerDraftInteractionMode(composerDraftTarget, activeThread.interactionMode);
-  }, [
-    activeThread,
-    activeThreadKey,
-    composerDraftTarget,
+  const terminalSurfaceState = useChatViewTerminalSurfaceState({
+    environmentId,
+    threadId,
+    routeThreadRef,
+    agentSurfaces,
     isServerThread,
-    setComposerDraftInteractionMode,
+    isLocalDraftThread,
+    activeThread,
+    activeThreadId,
+    activeThreadRef,
+    activeThreadIdRef,
+    activeProject,
+    activeProjectRef,
+    runtimeMode,
+    interactionMode,
+    composerRef,
+    draftThreadPersistedRef,
+    persistDraftThreadPromiseRef,
+    resolvePushToTalkTerminalTargetRef,
+    writePushToTalkTranscriptRef,
+    setTerminalFocusRequestId,
+    handleNewThread,
+    openTerminal,
+    createThread,
+  });
+
+  const rightPanelAndPreviewState = useChatViewRightPanelAndPreviewState({
+    environmentId,
+    embeddedSideChat,
+    hideWorkspaceHeader,
+    shouldUsePlanSidebarSheet,
+    terminalMainSurfaceActive: terminalSurfaceState.terminalMainSurfaceActive,
+    isServerThread,
+    activeThread,
+    activeThreadRef,
+    activeThreadKey,
+    reportPreviewActivity,
+  });
+
+  const environmentAndBannerState = useChatViewEnvironmentAndBannerState({
+    environmentId,
+    threadId,
+    routeKind,
+    draftId,
+    chatTransitionPhase,
+    threadDetailLoading,
+    showScrollToBottom,
+    isServerThread,
+    activeThread,
+    activeThreadRef,
+    activeThreadKey,
+    activeProject,
+    visibleProjectScripts,
+    routeEnvironment,
+    activeEnvironment,
+    primaryEnvironment,
+    environmentLabelsById,
+    activeEnvironmentBootstrapComplete:
+      rightPanelAndPreviewState.activeEnvironmentBootstrapComplete,
+    activeProviderAuthenticationPaused,
+    pendingPreviewDownloadApprovals: rightPanelAndPreviewState.pendingPreviewDownloadApprovals,
+    canCheckoutPullRequestIntoThread,
+    setPullRequestDialogState,
+    settings,
+    composerDraftTarget,
+    composerActiveProvider,
     setComposerDraftModelSelection,
     setComposerDraftRuntimeMode,
-  ]);
-  const threadProvider =
-    activeThread?.modelSelection.instanceId ??
-    activeProject?.defaultModelSelection?.instanceId ??
-    null;
-  const lockedProvider = deriveLockedProvider({
-    thread: activeThread,
-    selectedProvider: selectedProviderByThreadId,
-    threadProvider,
-  });
-  // Once a thread selects an environment, never substitute the primary
-  // environment's config while the selected environment is still loading.
-  const serverConfig = activeThread
-    ? (activeEnvironment?.serverConfig ?? null)
-    : (primaryEnvironment?.serverConfig ?? null);
-  const versionMismatch = resolveServerConfigVersionMismatch(serverConfig);
-  const versionMismatchDismissKey =
-    versionMismatch && activeThread
-      ? buildVersionMismatchDismissalKey(activeThread.environmentId, versionMismatch)
-      : null;
-  const [dismissedVersionMismatchKey, setDismissedVersionMismatchKey] = useState<string | null>(
-    null,
-  );
-  const versionMismatchDismissed =
-    versionMismatchDismissKey === dismissedVersionMismatchKey ||
-    isVersionMismatchDismissed(versionMismatchDismissKey);
-  const showVersionMismatchBanner =
-    versionMismatch !== null && versionMismatchDismissKey !== null && !versionMismatchDismissed;
-  const hasMultipleRegisteredEnvironments = environmentLabelsById.size > 1;
-  const versionMismatchServerLabel =
-    hasMultipleRegisteredEnvironments && activeThread
-      ? `${environmentLabelsById.get(activeThread.environmentId) ?? serverConfig?.environment.label ?? activeThread.environmentId} server`
-      : "server";
-  const versionMismatchEnvironmentId =
-    versionMismatch && activeThread ? activeThread.environmentId : null;
-  const versionMismatchSelfUpdate = resolveServerSelfUpdateCapability(serverConfig);
-  const systemComposerBannerItems = useMemo<ComposerBannerStackItem[]>(() => {
-    const items: ComposerBannerStackItem[] = [];
-    if (activeProviderAuthenticationPaused) {
-      const instanceId =
-        activeThread?.session?.providerInstanceId ??
-        activeThread?.modelSelection.instanceId ??
-        null;
-      items.push({
-        id: `provider-authentication-required:${instanceId ?? "unknown"}`,
-        variant: "error",
-        icon: <LogInIcon />,
-        title: "Provider sign-in required",
-        description:
-          "This chat is paused because its provider login expired. It will continue automatically after sign-in.",
-        actions: (
-          <Button
-            size="xs"
-            disabled={instanceId === null}
-            onClick={() => {
-              if (instanceId !== null) requestProviderAccountSwitchRef.current(instanceId);
-            }}
-          >
-            Sign in
-          </Button>
-        ),
-      });
-    }
-    if (pendingPreviewDownloadApprovals.length > 0) {
-      const first = pendingPreviewDownloadApprovals[0]!;
-      items.push({
-        id: `preview-download-approval:${first.id}`,
-        variant: "warning",
-        icon: <DownloadIcon />,
-        title: "Browser download waiting for you",
-        description: `${previewDownloadApprovalSource(first)} wants to save ${first.fileName}. The agent is paused until you choose.`,
-        actionLayout: "footer-on-narrow",
-        actions: <PreviewDownloadApprovalActions approval={first} size="xs" />,
-      });
-    }
-    if (
-      showVersionMismatchBanner &&
-      versionMismatch &&
-      versionMismatchDismissKey &&
-      versionMismatchEnvironmentId
-    ) {
-      const hasServerUpdateAction =
-        versionMismatchSelfUpdate !== "desktop-managed" &&
-        resolveVersionSkewDirection(versionMismatch) !== "client-behind";
-      items.push({
-        id: `version-mismatch:${versionMismatchDismissKey}`,
-        variant: "warning",
-        icon: <TriangleAlertIcon />,
-        title: "Client and server versions differ",
-        description: (
-          <>
-            Client {versionMismatch.clientVersion} is connected to {versionMismatchServerLabel}{" "}
-            {versionMismatch.serverVersion}.{" "}
-            {versionSkewGuidance({
-              direction: resolveVersionSkewDirection(versionMismatch),
-              capability: versionMismatchSelfUpdate,
-              serverLabel: versionMismatchServerLabel,
-            })}
-          </>
-        ),
-        ...(hasServerUpdateAction ? { actionLayout: "footer-on-narrow" as const } : {}),
-        // The desktop-managed guidance is already the description; the action
-        // slot would only repeat it. A client that is *behind* gets no server
-        // action at all — updating a server that is already ahead cannot clear
-        // the banner.
-        actions: hasServerUpdateAction ? (
-          <ServerUpdateAction
-            environmentId={versionMismatchEnvironmentId}
-            serverLabel={versionMismatchServerLabel}
-            selfUpdate={versionMismatchSelfUpdate}
-            targetVersion={versionMismatch.clientVersion}
-          />
-        ) : undefined,
-        dismissLabel: "Dismiss version mismatch warning",
-        onDismiss: () => {
-          dismissVersionMismatch(versionMismatchDismissKey);
-          setDismissedVersionMismatchKey(versionMismatchDismissKey);
-        },
-      });
-    }
-    return items;
-  }, [
-    activeProviderAuthenticationPaused,
-    activeThread?.modelSelection.instanceId,
-    activeThread?.session?.providerInstanceId,
-    setDismissedVersionMismatchKey,
-    showVersionMismatchBanner,
-    versionMismatch,
-    versionMismatchDismissKey,
-    versionMismatchEnvironmentId,
-    versionMismatchSelfUpdate,
-    versionMismatchServerLabel,
-    pendingPreviewDownloadApprovals,
-  ]);
-  const providerStatuses = serverConfig?.providers ?? EMPTY_PROVIDERS;
-  const activeSessionProviderDriver = deriveActiveSessionProviderDriver({
-    thread: activeThread,
-    providers: providerStatuses,
+    setComposerDraftInteractionMode,
+    setDraftThreadContext,
+    getDraftSessionByLogicalProjectKey,
+    getDraftSession,
+    setLogicalProjectDraftThreadId,
+    requestProviderAccountSwitchRef,
+    retryEnvironment,
+    navigate,
   });
 
   return {
@@ -2145,15 +840,7 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     lastInvokedScriptByProjectId,
     setLastInvokedScriptByProjectId,
     legendListRef,
-    composerOverlayElement,
-    setComposerOverlayElement,
-    composerOverlayHeight,
-    setComposerOverlayHeight,
-    phoneComposerFocused,
-    setPhoneComposerFocused,
-    phoneVisualViewportBottomInset,
-    setPhoneVisualViewportBottomInset,
-    floatingFooterBottomInset,
+    ...mobileViewport,
     isAtEndRef,
     attachmentPreviewHandoffByMessageIdRef,
     attachmentPreviewPromotionInFlightByMessageIdRef,
@@ -2164,18 +851,6 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     persistDraftThreadPromiseRef,
     activeThreadIdRef,
     terminalUiOpenByThreadRef,
-    terminalUiState,
-    storeSetMainSurface,
-    storeSetTerminalFullscreen,
-    terminalMainSurfaceActive,
-    phoneTerminalLayout,
-    terminalFullscreen,
-    storeSplitTerminal,
-    storeSplitTerminalVertical,
-    storeNewTerminal,
-    storeSetActiveTerminal,
-    storeCloseTerminal,
-    storeRejectPendingTerminalOpen,
     fallbackDraftProjectRef,
     fallbackDraftProject,
     localDraftError,
@@ -2201,73 +876,9 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     isLocalDraftThread,
     canCheckoutPullRequestIntoThread,
     activeThreadId,
-    runningTerminalIds,
-    activeThreadKnownSessionsRaw,
-    activeThreadKnownSessions,
-    activeServerOrderedTerminalIds,
-    activeKnownTerminalIds,
-    activeTerminalLabelsById,
-    activeTerminalActivity,
     activeThreadRef,
-    runPushToTalkTerminalWrite,
     persistComposerModelDefaults,
-    startupResumePendingByThreadKey,
-    closingSideChatThreadIds,
-    setClosingSideChatThreadIds,
-    promotingSideChatThreadId,
-    setPromotingSideChatThreadId,
-    activeEnvironmentShell,
-    sideChatShellSnapshot,
-    sideChatShellThreads,
-    sideChatChildShells,
-    allSideChatChildren,
-    sideChatChildren,
-    activeSideChatActivity,
     waitingOnYouAttachment,
-    activeRightPanelKind,
-    rightPanelSurfaces,
-    rightPanelWidth,
-    activeRightPanelSurface,
-    secondaryRightPanelSurface,
-    visibleSecondaryRightPanelSurface,
-    diffOpen,
-    rightPanelSplitDirection,
-    rightPanelSplitRatio,
-    visibleRightPanelPreviewSurface,
-    visibleRightPanelTerminalSurface,
-    activePreviewState,
-    previewOwnerThreadRef,
-    ownerPreviewState,
-    serverTakenOverPreviewTabs,
-    serverTakenOverPreviewKey,
-    optimisticallyHandedBackTabIds,
-    setOptimisticallyHandedBackTabIds,
-    isHandingBackPreviewTabs,
-    setIsHandingBackPreviewTabs,
-    visibleTakenOverPreviewTabs,
-    handBackTakenOverPreviewTabs,
-    focusTakenOverPreviewTab,
-    pendingPreviewDownloadApprovals,
-    reportedPreviewControlKey,
-    previewControllerByTabId,
-    activePreviewMiniPlayer,
-    floatingPreviewTabIds,
-    panelTerminalIds,
-    previewPanelOpen,
-    rightPanelOpen,
-    sheetEntryTransition,
-    setSheetEntryTransition,
-    suppressSheetOpen,
-    visibleRightPanelOpen,
-    canMaximizeRightPanel,
-    rightPanelMaximized,
-    inlineRightPanelOwnsTitleBar,
-    showWorkspaceHeader,
-    focusedRightPanelThreadKeyRef,
-    sideChatAvailable,
-    liveSideChatShellSequence,
-    simulatorSessionsSeenRef,
-    planSidebarOpen,
     activeLatestTurn,
     activeSourceProposedPlan,
     activeThreadEnvironmentId,
@@ -2279,70 +890,9 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     activeProjectRef,
     activeProject,
     visibleProjectScripts,
-    openTerminalWithRollback,
-    handleNewThreadInActiveProject,
-    persistLocalDraftThread,
-    persistLocalDraftThreadRef,
-    handleMainSurfaceChange,
-    deferredCommands,
-    pendingSends,
-    recoveredSendMessages,
-    outboxMessages,
-    updateOutboxMessage,
-    removedOutboxIds,
-    setRemovedOutboxIds,
-    outboxChipPhase,
-    retryOutboxMessage,
-    activeEnvironmentBootstrapComplete,
-    activeProjectKey,
-    pendingFileSurfaceIdsByProject,
-    setPendingFileSurfaceIdsByProject,
-    pendingCodePathsByThreadKey,
-    setPendingCodePathsByThreadKey,
-    pendingCodePathsByThreadKeyRef,
-    codeSurfaceSaveControlRef,
-    pendingFileSurfaceIds,
-    clearCodePendingForThread,
-    handleCodePendingChange,
-    handleFilePendingChange,
-    configuredPreviewUrls,
-    allProjects,
-    primaryEnvironmentId,
-    activeEnvironmentConnectionPhase,
-    composerEnvironment,
-    canReferenceLocalFiles,
-    activeEnvironmentUnavailable,
-    canQueueLocalMessage,
-    showThreadSyncOverlay,
-    scrollToEndChipVisible,
-    activeEnvironmentUnavailableLabel,
-    activeEnvironmentUnavailableState,
-    connectionChipShown,
-    handleReconnectActiveEnvironment,
-    projectGroupingSettings,
-    logicalProjectEnvironments,
-    hasMultipleEnvironments,
-    openPullRequestDialog,
-    closePullRequestDialog,
-    openOrReuseProjectDraftThread,
-    handlePreparedPullRequestThread,
-    selectedProviderByThreadId,
-    threadProvider,
-    lockedProvider,
-    serverConfig,
-    versionMismatch,
-    versionMismatchDismissKey,
-    dismissedVersionMismatchKey,
-    setDismissedVersionMismatchKey,
-    versionMismatchDismissed,
-    showVersionMismatchBanner,
-    hasMultipleRegisteredEnvironments,
-    versionMismatchServerLabel,
-    versionMismatchEnvironmentId,
-    versionMismatchSelfUpdate,
-    systemComposerBannerItems,
-    providerStatuses,
-    activeSessionProviderDriver,
+    ...terminalSurfaceState,
+    ...rightPanelAndPreviewState,
+    ...environmentAndBannerState,
     pendingServerThreadStartFromOriginByThreadId,
     setPendingServerThreadStartFromOriginByThreadId,
   };

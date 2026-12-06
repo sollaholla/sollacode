@@ -24,7 +24,8 @@ function read(relativePath: string): string {
   return NodeFS.readFileSync(NodeURL.fileURLToPath(new URL(relativePath, import.meta.url)), "utf8");
 }
 
-const CHAT_VIEW = read("./components/ChatView.tsx");
+const CHAT_VIEW_RIGHT_PANEL = read("./components/chatView/useChatViewRightPanel.tsx");
+const CHAT_VIEW_THREAD_STATE = read("./components/chatView/useChatViewThreadState.tsx");
 const COMMAND_PALETTE = read("./components/CommandPalette.tsx");
 
 /** The body of a `const <name> = useCallback(() => { … }` declaration. */
@@ -36,30 +37,39 @@ function callbackBody(source: string, name: string): string {
 
 describe("composer restore-focus policy", () => {
   it("gates ChatView's focusComposer on the policy", () => {
-    expect(callbackBody(CHAT_VIEW, "focusComposer")).toContain("shouldRestoreComposerFocus");
+    expect(callbackBody(CHAT_VIEW_RIGHT_PANEL, "focusComposer")).toContain(
+      "shouldRestoreComposerFocus",
+    );
   });
 
   it("keeps scheduleComposerFocus delegating rather than focusing itself", () => {
     // If it reached for the composer ref directly it would bypass the gate,
     // and it is the variant most call sites use.
-    const body = callbackBody(CHAT_VIEW, "scheduleComposerFocus");
+    const body = callbackBody(CHAT_VIEW_RIGHT_PANEL, "scheduleComposerFocus");
     expect(body).toContain("focusComposer()");
     expect(body).not.toContain("composerRef.current");
   });
 
   it("gates the command palette's restore-focus on the same policy", () => {
-    // Closing the palette returned the caret to the composer unconditionally,
-    // which is one of the routes that kept raising the keyboard.
-    const start = COMMAND_PALETTE.indexOf("finalFocus={");
-    expect(start, "the palette should still set finalFocus").toBeGreaterThan(-1);
-    const body = COMMAND_PALETTE.slice(start, COMMAND_PALETTE.indexOf("}}", start));
+    // Closing the palette delegates restore-focus to its post-unmount effect
+    // (`finalFocus={() => false}`), and every branch that focuses the composer
+    // must stay gated behind `shouldRestoreComposerFocus`.
+    expect(COMMAND_PALETTE).toContain("finalFocus={() => false}");
+    const start = COMMAND_PALETTE.indexOf("const restoreFocus = () => {");
+    expect(start, "the palette should define restoreFocus").toBeGreaterThan(-1);
+    const body = COMMAND_PALETTE.slice(start, COMMAND_PALETTE.indexOf("    };", start));
     expect(body).toContain("shouldRestoreComposerFocus");
+    const composerFocusMatches =
+      body.match(/composerHandleRef\?\.current\?\.focusAtEnd\(\)/g) ?? [];
+    const policyGateMatches = body.match(/shouldRestoreComposerFocus\(/g) ?? [];
+    expect(composerFocusMatches.length).toBeGreaterThan(0);
+    expect(policyGateMatches.length).toBeGreaterThanOrEqual(composerFocusMatches.length);
   });
 
   it("reads the keyboard condition from the shared hook, not an ad-hoc query", () => {
     // A hand-rolled media query is how the first attempt went wrong: it also
     // demanded a narrow portrait viewport, so tablets fell straight through.
-    expect(CHAT_VIEW).toContain("useOnScreenKeyboard()");
+    expect(CHAT_VIEW_THREAD_STATE).toContain("useOnScreenKeyboard()");
     expect(COMMAND_PALETTE).toContain("useOnScreenKeyboard()");
     expect(read("./hooks/useOnScreenKeyboard.ts")).toContain('pointer: "coarse"');
   });
