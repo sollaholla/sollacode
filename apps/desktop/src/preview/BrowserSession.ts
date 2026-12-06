@@ -930,22 +930,26 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     const purgeEnabled = yield* Effect.tryPromise(() =>
       storageCleanupEnabled(environment.serverSettingsPath),
     ).pipe(Effect.orElseSucceed(() => false));
-    const plan = planProfileSweep({
-      partitionsDir: partitionsDir(),
-      manifest: manifest(),
-      inventories,
-      hostedEnvironmentIds,
-      openDirectories: new Set([...sessions.keys()].map(directoryOfPartition)),
-      nowMs,
-    });
+    const plan = yield* Effect.tryPromise(() =>
+      planProfileSweep({
+        partitionsDir: partitionsDir(),
+        manifest: manifest(),
+        inventories,
+        hostedEnvironmentIds,
+        openDirectories: new Set([...sessions.keys()].map(directoryOfPartition)),
+        nowMs,
+      }),
+    );
     if (plan.retire.length === 0 && plan.purge.length === 0 && plan.forget.length === 0) return;
-    const applied = applyProfileSweep({
-      partitionsDir: partitionsDir(),
-      manifest: manifest(),
-      plan,
-      nowMs,
-      purgeEnabled,
-    });
+    const applied = yield* Effect.tryPromise(() =>
+      applyProfileSweep({
+        partitionsDir: partitionsDir(),
+        manifest: manifest(),
+        plan,
+        nowMs,
+        purgeEnabled,
+      }),
+    );
     saveManifest(applied.manifest);
     yield* Effect.logInfo("Browser profile sweep complete.", {
       retired: applied.retired.length,

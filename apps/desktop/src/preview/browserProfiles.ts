@@ -2,6 +2,7 @@
 // @effect-diagnostics globalDate:off - Retention stamps are written from synchronous filesystem paths.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
@@ -350,6 +351,20 @@ function retireDirectory(partitionsDir: string, directory: string, nowMs: number
   NodeFS.renameSync(source, `${source}.retired-${Math.trunc(nowMs)}`);
 }
 
+async function retireDirectoryAsync(
+  partitionsDir: string,
+  directory: string,
+  nowMs: number,
+): Promise<void> {
+  const source = NodePath.join(partitionsDir, directory);
+  try {
+    await NodeFSP.rename(source, `${source}.retired-${Math.trunc(nowMs)}`);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
+    throw cause;
+  }
+}
+
 function bestGoogleSession(
   summaries: ReadonlyArray<CookieJarSummary>,
   liveBySession: ReadonlyMap<string, number>,
@@ -530,22 +545,24 @@ export async function foldThreadProfilesIntoProjects(input: {
 }
 
 /** Newest write inside a profile, ignoring the caches that refill on their own. */
-function profileActivityMs(profileDir: string): number {
+async function profileActivityMs(profileDir: string): Promise<number> {
   let newest = 0;
-  const visit = (directory: string, depth: number): void => {
-    for (const entry of NodeFS.readdirSync(directory, { withFileTypes: true })) {
+  const visit = async (directory: string, depth: number): Promise<void> => {
+    const entries = await NodeFSP.readdir(directory, { withFileTypes: true });
+    for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       if (depth === 0 && (entry.name === "Cache" || entry.name === "Code Cache")) continue;
-      const path = NodePath.join(directory, entry.name);
+      const entryPath = NodePath.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (depth < 3) visit(path, depth + 1);
+        if (depth < 3) await visit(entryPath, depth + 1);
         continue;
       }
-      const modified = NodeFS.statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      const stat = await NodeFSP.stat(entryPath).catch(() => null);
+      const modified = stat?.mtimeMs ?? 0;
       if (modified > newest) newest = modified;
     }
   };
-  visit(profileDir, 0);
+  await visit(profileDir, 0);
   return newest;
 }
 
@@ -566,21 +583,22 @@ export interface ProfileSweepPlan {
  * every hosted environment has been folded, so another environment's unfolded
  * folder is never mistaken for one, and until it has been idle for a while.
  */
-export function planProfileSweep(input: {
+export async function planProfileSweep(input: {
   readonly partitionsDir: string;
   readonly manifest: BrowserProfileManifest;
   readonly inventories: ReadonlyMap<string, BrowserProfileInventory>;
   readonly hostedEnvironmentIds: ReadonlyArray<string>;
   readonly openDirectories: ReadonlySet<string>;
   readonly nowMs: number;
-}): ProfileSweepPlan {
+}): Promise<ProfileSweepPlan> {
   const { partitionsDir, manifest, nowMs } = input;
   const retire: Array<string> = [];
   const purge: Array<string> = [];
   const forget: Array<string> = [];
-  const entries = NodeFS.existsSync(partitionsDir)
-    ? NodeFS.readdirSync(partitionsDir, { withFileTypes: true })
-    : [];
+  const entries = await NodeFSP.readdir(partitionsDir, { withFileTypes: true }).catch((cause) => {
+    if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw cause;
+  });
   const allFolded =
     input.hostedEnvironmentIds.length > 0 &&
     input.hostedEnvironmentIds.every((id) => manifest.migratedEnvironments.includes(id));
@@ -618,7 +636,7 @@ export function planProfileSweep(input: {
       continue;
     }
     try {
-      const idleMs = nowMs - profileActivityMs(NodePath.join(partitionsDir, entry.name));
+      const idleMs = nowMs - (await profileActivityMs(NodePath.join(partitionsDir, entry.name)));
       if (idleMs >= UNOWNED_PROFILE_MIN_AGE_MS) retire.push(entry.name);
     } catch {
       // Unreadable folders are never cleanup candidates.
@@ -628,32 +646,35 @@ export function planProfileSweep(input: {
 }
 
 /** Apply a sweep plan, one folder at a time so one failure cannot stop the rest. */
-export function applyProfileSweep(input: {
+export async function applyProfileSweep(input: {
   readonly partitionsDir: string;
   readonly manifest: BrowserProfileManifest;
   readonly plan: ProfileSweepPlan;
   readonly nowMs: number;
   readonly purgeEnabled: boolean;
-}): {
+}): Promise<{
   readonly manifest: BrowserProfileManifest;
   readonly retired: ReadonlyArray<string>;
   readonly purged: ReadonlyArray<string>;
   readonly failures: ReadonlyArray<{ readonly directory: string; readonly message: string }>;
-} {
+}> {
   const retired: Array<string> = [];
   const purged: Array<string> = [];
   const failures: Array<{ directory: string; message: string }> = [];
   const profiles = { ...input.manifest.profiles };
   for (const directory of input.plan.retire) {
     try {
-      retireDirectory(input.partitionsDir, directory, input.nowMs);
+      await retireDirectoryAsync(input.partitionsDir, directory, input.nowMs);
       retired.push(directory);
     } catch (cause) {
       failures.push({ directory, message: String(cause) });
     }
   }
   for (const directory of input.plan.forget) {
-    if (!NodeFS.existsSync(NodePath.join(input.partitionsDir, directory))) {
+    const stillPresent = await NodeFSP.access(NodePath.join(input.partitionsDir, directory))
+      .then(() => true)
+      .catch(() => false);
+    if (!stillPresent) {
       delete profiles[directory];
     }
   }
@@ -662,8 +683,9 @@ export function applyProfileSweep(input: {
       const target = NodePath.join(input.partitionsDir, directory);
       try {
         // Only ever a real folder directly under Partitions, never a link out of it.
-        if (NodeFS.lstatSync(target).isDirectory() && RETIRED_DIRECTORY.test(directory)) {
-          NodeFS.rmSync(target, { recursive: true, force: true });
+        const stat = await NodeFSP.lstat(target);
+        if (stat.isDirectory() && RETIRED_DIRECTORY.test(directory)) {
+          await NodeFSP.rm(target, { recursive: true, force: true });
           purged.push(directory);
         }
       } catch (cause) {

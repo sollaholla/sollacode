@@ -368,7 +368,9 @@ export const setVoiceCaptureSystemAudioMuted = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.setVoiceCaptureSystemAudioMuted")(function* (input) {
     const platform = yield* HostProcessPlatform;
-    return setSystemAudioMutedForVoiceCapture(platform, input.owner, input.muted);
+    return yield* Effect.promise(() =>
+      setSystemAudioMutedForVoiceCapture(platform, input.owner, input.muted),
+    );
   }),
 });
 

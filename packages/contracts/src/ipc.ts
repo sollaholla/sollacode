@@ -794,9 +794,9 @@ export interface DesktopPreviewWebviewConfig {
   /** `persist:t3code-preview` (or whatever the desktop chose). */
   partition: string;
   /**
-   * Canonical `<webview webpreferences="...">` string. Encodes the security
-   * posture (sandboxed but contextIsolation off so the picker preload can
-   * read the page's React DevTools hook). Always present.
+   * Canonical `<webview webpreferences="...">` string. Encodes the hardened
+   * guest security posture (sandboxed, contextIsolation enabled, and
+   * nodeIntegration disabled). Always present.
    */
   webPreferences: string;
   /**

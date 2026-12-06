@@ -302,7 +302,7 @@ describe("planProfileSweep", () => {
     NodeFS.utimesSync(NodePath.join(profile, "Cookies"), time, time);
   };
 
-  it("retires a folder whose project is gone and forgets its record once it moves", () => {
+  it("retires a folder whose project is gone and forgets its record once it moves", async () => {
     const directory = projectDirectory("project-gone");
     seedJar(directory, [{ host: ".site.com", name: "a", value: "b", seenMs: NOW }]);
     const manifest = {
@@ -312,7 +312,7 @@ describe("planProfileSweep", () => {
       },
       accountLinks: [{ provider: "google", profiles: [directory, "other"] }],
     } as typeof migrated;
-    const plan = planProfileSweep({
+    const plan = await planProfileSweep({
       partitionsDir,
       manifest,
       inventories: inventories(),
@@ -322,7 +322,7 @@ describe("planProfileSweep", () => {
     });
     expect(plan.retire).toEqual([directory]);
 
-    const applied = applyProfileSweep({
+    const applied = await applyProfileSweep({
       partitionsDir,
       manifest,
       plan,
@@ -334,10 +334,10 @@ describe("planProfileSweep", () => {
     expect(NodeFS.existsSync(NodePath.join(partitionsDir, directory))).toBe(false);
   });
 
-  it("keeps a folder for an environment that has not reported yet", () => {
+  it("keeps a folder for an environment that has not reported yet", async () => {
     const directory = projectDirectory("project-elsewhere");
     seedJar(directory, [{ host: ".site.com", name: "a", value: "b", seenMs: NOW }]);
-    const plan = planProfileSweep({
+    const plan = await planProfileSweep({
       partitionsDir,
       manifest: {
         ...migrated,
@@ -353,11 +353,11 @@ describe("planProfileSweep", () => {
     expect(plan.retire).toEqual([]);
   });
 
-  it("waits on an unowned folder until every environment is folded and it has gone idle", () => {
+  it("waits on an unowned folder until every environment is folded and it has gone idle", async () => {
     seedJar(unowned, [{ host: ".site.com", name: "a", value: "b", seenMs: NOW }]);
     age(unowned, UNOWNED_PROFILE_MIN_AGE_MS + 1_000);
 
-    const notFolded = planProfileSweep({
+    const notFolded = await planProfileSweep({
       partitionsDir,
       manifest: migrated,
       inventories: inventories(),
@@ -367,7 +367,7 @@ describe("planProfileSweep", () => {
     });
     expect(notFolded.retire).toEqual([]);
 
-    const folded = planProfileSweep({
+    const folded = await planProfileSweep({
       partitionsDir,
       manifest: migrated,
       inventories: inventories(),
@@ -378,39 +378,43 @@ describe("planProfileSweep", () => {
     expect(folded.retire).toEqual([unowned]);
   });
 
-  it("does not retire a recently used unowned folder, or one that is open", () => {
+  it("does not retire a recently used unowned folder, or one that is open", async () => {
     seedJar(unowned, [{ host: ".site.com", name: "a", value: "b", seenMs: NOW }]);
     age(unowned, 1_000);
     expect(
-      planProfileSweep({
-        partitionsDir,
-        manifest: migrated,
-        inventories: inventories(),
-        hostedEnvironmentIds: [ENVIRONMENT],
-        openDirectories: new Set(),
-        nowMs: NOW,
-      }).retire,
+      (
+        await planProfileSweep({
+          partitionsDir,
+          manifest: migrated,
+          inventories: inventories(),
+          hostedEnvironmentIds: [ENVIRONMENT],
+          openDirectories: new Set(),
+          nowMs: NOW,
+        })
+      ).retire,
     ).toEqual([]);
 
     age(unowned, UNOWNED_PROFILE_MIN_AGE_MS + 1_000);
     expect(
-      planProfileSweep({
-        partitionsDir,
-        manifest: migrated,
-        inventories: inventories(),
-        hostedEnvironmentIds: [ENVIRONMENT],
-        openDirectories: new Set([unowned]),
-        nowMs: NOW,
-      }).retire,
+      (
+        await planProfileSweep({
+          partitionsDir,
+          manifest: migrated,
+          inventories: inventories(),
+          hostedEnvironmentIds: [ENVIRONMENT],
+          openDirectories: new Set([unowned]),
+          nowMs: NOW,
+        })
+      ).retire,
     ).toEqual([]);
   });
 
-  it("purges retired folders only after their window, and never when cleanup is off", () => {
+  it("purges retired folders only after their window, and never when cleanup is off", async () => {
     const expired = `${unowned}.retired-${NOW - RETIRED_PROFILE_RETENTION_MS - 1}`;
     const recent = `${unowned}.retired-${NOW - 1_000}`;
     NodeFS.mkdirSync(NodePath.join(partitionsDir, expired));
     NodeFS.mkdirSync(NodePath.join(partitionsDir, recent));
-    const plan = planProfileSweep({
+    const plan = await planProfileSweep({
       partitionsDir,
       manifest: migrated,
       inventories: inventories(),
@@ -420,18 +424,30 @@ describe("planProfileSweep", () => {
     });
     expect(plan.purge).toEqual([expired]);
 
-    applyProfileSweep({ partitionsDir, manifest: migrated, plan, nowMs: NOW, purgeEnabled: false });
+    await applyProfileSweep({
+      partitionsDir,
+      manifest: migrated,
+      plan,
+      nowMs: NOW,
+      purgeEnabled: false,
+    });
     expect(NodeFS.existsSync(NodePath.join(partitionsDir, expired))).toBe(true);
 
-    applyProfileSweep({ partitionsDir, manifest: migrated, plan, nowMs: NOW, purgeEnabled: true });
+    await applyProfileSweep({
+      partitionsDir,
+      manifest: migrated,
+      plan,
+      nowMs: NOW,
+      purgeEnabled: true,
+    });
     expect(NodeFS.existsSync(NodePath.join(partitionsDir, expired))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(partitionsDir, recent))).toBe(true);
   });
 
-  it("ignores anything that does not look like a profile", () => {
+  it("ignores anything that does not look like a profile", async () => {
     NodeFS.mkdirSync(NodePath.join(partitionsDir, "something-else"));
     NodeFS.writeFileSync(NodePath.join(partitionsDir, PROFILE_MANIFEST_FILE), "{}");
-    const plan = planProfileSweep({
+    const plan = await planProfileSweep({
       partitionsDir,
       manifest: migrated,
       inventories: inventories(),

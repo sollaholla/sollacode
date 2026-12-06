@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - Synchronous Electron will-attach-webview guards normalize preload URLs/paths directly.
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -57,6 +61,107 @@ type DesktopWindowRuntimeServices =
 export type DesktopWindowError =
   | ElectronWindow.ElectronWindowCreateError
   | PreviewManager.PreviewManagerError;
+
+export function isAllowedPreviewWebviewSrc(src: unknown): boolean {
+  if (src === undefined || src === null || src === "") {
+    return true;
+  }
+  if (typeof src !== "string") {
+    return false;
+  }
+  const trimmed = src.trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "about:blank") {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function normalizePreloadCandidate(value: string, platform: NodeJS.Platform): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  let filePath = trimmed;
+  if (trimmed.toLowerCase().startsWith("file:")) {
+    try {
+      filePath = NodeURL.fileURLToPath(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  const resolved = NodePath.resolve(filePath);
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isAllowedPreviewWebviewPreload(
+  candidate: unknown,
+  allowedPreloadPath: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (candidate === undefined || candidate === null || candidate === "") {
+    return true;
+  }
+  if (typeof candidate !== "string") {
+    return false;
+  }
+  const normalizedCandidate = normalizePreloadCandidate(candidate, platform);
+  const normalizedAllowed = normalizePreloadCandidate(allowedPreloadPath, platform);
+  return (
+    normalizedCandidate !== null &&
+    normalizedAllowed !== null &&
+    normalizedCandidate === normalizedAllowed
+  );
+}
+
+/**
+ * Enforces Electron Security Checklist #12 before any `<webview>` guest attaches:
+ * requires an owned preview partition, an allowed `about:blank`/`http(s):` src,
+ * an empty or exact allowlisted picker preload path, and hardened webPreferences.
+ */
+export function guardPreviewWebviewAttachment(input: {
+  readonly event: { preventDefault: () => void };
+  readonly webPreferences: Electron.WebPreferences;
+  readonly params: Record<string, string>;
+  readonly isBrowserPartition: (partition: string) => boolean;
+  readonly allowedPreloadPath: string;
+  readonly platform: NodeJS.Platform;
+}): boolean {
+  const { event, webPreferences, params, platform } = input;
+  if (typeof params.partition !== "string" || !input.isBrowserPartition(params.partition)) {
+    delete webPreferences.preload;
+    event.preventDefault();
+    return false;
+  }
+  if (!isAllowedPreviewWebviewSrc(params.src)) {
+    delete webPreferences.preload;
+    event.preventDefault();
+    return false;
+  }
+  if (
+    !isAllowedPreviewWebviewPreload(webPreferences.preload, input.allowedPreloadPath, platform) ||
+    !isAllowedPreviewWebviewPreload(params.preload, input.allowedPreloadPath, platform)
+  ) {
+    delete webPreferences.preload;
+    event.preventDefault();
+    return false;
+  }
+
+  webPreferences.sandbox = true;
+  webPreferences.nodeIntegration = false;
+  webPreferences.nodeIntegrationInSubFrames = false;
+  webPreferences.contextIsolation = true;
+  // This must be applied to the guest itself. Disabling throttling on the
+  // host BrowserWindow keeps its renderer alive, but a background webview
+  // otherwise still suspends auth hydration and reports a hidden page
+  // until the user focuses the window, owning thread, and preview tab.
+  webPreferences.backgroundThrottling = false;
+  return true;
+}
 
 export class DesktopWindow extends Context.Service<
   DesktopWindow,
@@ -625,23 +730,19 @@ export const make = Effect.gen(function* () {
     flushMainWindowBounds = flushBoundsPersist;
 
     yield* previewManager.setMainWindow(window);
+    const allowedPreviewPreloadPath = NodePath.resolve(
+      NodePath.dirname(environment.preloadPath),
+      "preview-pick-preload.cjs",
+    );
     window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-      if (
-        typeof params.partition !== "string" ||
-        !previewManager.isBrowserPartition(params.partition)
-      ) {
-        event.preventDefault();
-        return;
-      }
-      webPreferences.sandbox = true;
-      webPreferences.nodeIntegration = false;
-      webPreferences.nodeIntegrationInSubFrames = false;
-      webPreferences.contextIsolation = true;
-      // This must be applied to the guest itself. Disabling throttling on the
-      // host BrowserWindow keeps its renderer alive, but a background webview
-      // otherwise still suspends auth hydration and reports a hidden page
-      // until the user focuses the window, owning thread, and preview tab.
-      webPreferences.backgroundThrottling = false;
+      guardPreviewWebviewAttachment({
+        event,
+        webPreferences,
+        params,
+        isBrowserPartition: (partition) => previewManager.isBrowserPartition(partition),
+        allowedPreloadPath: allowedPreviewPreloadPath,
+        platform: environment.platform,
+      });
     });
 
     window.webContents.on("context-menu", (event, params) => {

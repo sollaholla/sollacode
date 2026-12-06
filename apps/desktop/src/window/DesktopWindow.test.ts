@@ -1309,4 +1309,90 @@ describe("DesktopWindow", () => {
       }).pipe(Effect.provide(scenario.layer));
     }),
   );
+
+  it("hardens preview webviews and rejects disallowed preloads, partitions, and non-http(s) src URLs", () => {
+    const allowedPreloadPath = "/app/dist-electron/preview-pick-preload.cjs";
+    const isBrowserPartition = (partition: string) =>
+      partition.startsWith("persist:t3code-preview-");
+
+    const run = (
+      webPreferences: Electron.WebPreferences,
+      params: Record<string, string>,
+    ): { allowed: boolean; prevented: boolean; webPreferences: Electron.WebPreferences } => {
+      let prevented = false;
+      const allowed = DesktopWindow.guardPreviewWebviewAttachment({
+        event: {
+          preventDefault: () => {
+            prevented = true;
+          },
+        },
+        webPreferences,
+        params,
+        isBrowserPartition,
+        allowedPreloadPath,
+        platform: "darwin",
+      });
+      return { allowed, prevented, webPreferences };
+    };
+
+    const allowedWithPicker = run(
+      { preload: `file://${allowedPreloadPath}`, nodeIntegration: true, contextIsolation: false },
+      {
+        partition: "persist:t3code-preview-abc",
+        src: "https://example.com/app",
+        preload: `file://${allowedPreloadPath}`,
+      },
+    );
+    assert.equal(allowedWithPicker.allowed, true);
+    assert.equal(allowedWithPicker.prevented, false);
+    assert.equal(allowedWithPicker.webPreferences.sandbox, true);
+    assert.equal(allowedWithPicker.webPreferences.nodeIntegration, false);
+    assert.equal(allowedWithPicker.webPreferences.nodeIntegrationInSubFrames, false);
+    assert.equal(allowedWithPicker.webPreferences.contextIsolation, true);
+    assert.equal(allowedWithPicker.webPreferences.backgroundThrottling, false);
+
+    const allowedBlank = run({}, { partition: "persist:t3code-preview-abc", src: "about:blank" });
+    assert.equal(allowedBlank.allowed, true);
+    assert.equal(allowedBlank.prevented, false);
+
+    const badPreload = run(
+      { preload: "/app/dist-electron/preload.cjs" },
+      { partition: "persist:t3code-preview-abc", src: "http://127.0.0.1:3000" },
+    );
+    assert.equal(badPreload.allowed, false);
+    assert.equal(badPreload.prevented, true);
+    assert.equal(badPreload.webPreferences.preload, undefined);
+
+    const badParamPreload = run(
+      {},
+      {
+        partition: "persist:t3code-preview-abc",
+        src: "http://127.0.0.1:3000",
+        preload: "file:///app/dist-electron/preload.cjs",
+      },
+    );
+    assert.equal(badParamPreload.allowed, false);
+    assert.equal(badParamPreload.prevented, true);
+
+    for (const disallowedSrc of [
+      "file:///etc/passwd",
+      "sollacode://app/index.html",
+      "javascript:alert(1)",
+    ]) {
+      const badSrc = run(
+        { preload: allowedPreloadPath },
+        { partition: "persist:t3code-preview-abc", src: disallowedSrc },
+      );
+      assert.equal(badSrc.allowed, false);
+      assert.equal(badSrc.prevented, true);
+      assert.equal(badSrc.webPreferences.preload, undefined);
+    }
+
+    const badPartition = run(
+      { preload: allowedPreloadPath },
+      { partition: "persist:other", src: "https://example.com" },
+    );
+    assert.equal(badPartition.allowed, false);
+    assert.equal(badPartition.prevented, true);
+  });
 });
