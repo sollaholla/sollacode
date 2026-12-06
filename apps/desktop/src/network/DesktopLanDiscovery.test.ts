@@ -17,6 +17,8 @@ import {
   lanBroadcastAddresses,
   LanPairingRateLimiter,
   pairingRequestErrorDetail,
+  peerBackendUrl,
+  readJsonBody,
   upsertBoundedLanPeer,
   validateLanPairingUrlForRemote,
 } from "./DesktopLanDiscovery.ts";
@@ -35,12 +37,51 @@ describe("DesktopLanDiscovery private-network boundary", () => {
     expect(isPrivateLanAddress(address)).toBe(true);
   });
 
-  it.each(["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111"])(
-    "rejects public address %s",
-    (address) => {
-      expect(isPrivateLanAddress(address)).toBe(false);
-    },
-  );
+  it.each([
+    "8.8.8.8",
+    "172.32.0.1",
+    "100.128.0.1",
+    "2606:4700:4700::1111",
+    "fc.evil.com",
+    "fd.attacker.org",
+    "fe80:.evil.com",
+    "10.evil.com",
+    "192.168.evil.com",
+    "172.16.evil.com",
+    "100.64.evil.com",
+  ])("rejects public or non-IP address %s", (address) => {
+    expect(isPrivateLanAddress(address)).toBe(false);
+  });
+
+  it("sanitizes peerBackendUrl to protocol, verified private remote IP, and port only", () => {
+    expect(
+      peerBackendUrl(
+        { backendUrl: "http://10.0.0.2:3773/injected?a=1#frag" },
+        { address: "192.168.1.40" },
+      ),
+    ).toBe("http://192.168.1.40:3773");
+    expect(
+      peerBackendUrl({ backendUrl: "http://user:pass@10.0.0.2:3773" }, { address: "192.168.1.40" }),
+    ).toBeNull();
+    expect(
+      peerBackendUrl({ backendUrl: "http://10.0.0.2:3773" }, { address: "fc.evil.com" }),
+    ).toBeNull();
+    expect(peerBackendUrl({ backendUrl: "http://10.0.0.2:3773" }, { address: "fd00::42" })).toBe(
+      "http://[fd00::42]:3773",
+    );
+  });
+
+  it("times out slow-body LAN pairing reads", async () => {
+    const stalled = Object.assign(
+      new NodeStream.Readable({
+        read() {
+          // Never push data to simulate a slow-loris peer.
+        },
+      }),
+      { socket: { remoteAddress: "192.168.1.50" } },
+    ) as unknown as NodeHttp.IncomingMessage;
+    await expect(readJsonBody(stalled, 25)).rejects.toThrow(/timed out/i);
+  });
 
   it("broadcasts on every private IPv4 subnet instead of one OS-selected adapter", () => {
     expect(
@@ -272,7 +313,7 @@ describe("DesktopLanDiscovery security hardening", () => {
 
         // 1. Spoofed initiatorPairingUrl is rejected with 400 before any OS dialog opens.
         const spoofed = createFakePairingHttpPair({
-          remoteAddress: "192.168.1.50",
+          remoteAddress: "192.168.1.99",
           body: {
             requestId: "req-spoof",
             instanceId: "peer-attacker",

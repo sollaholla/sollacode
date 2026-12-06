@@ -13,6 +13,7 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { QRCodeSvg } from "../ui/qr-code";
 import { Spinner } from "../ui/spinner";
+import { confirmSensitiveReveal } from "./RedactedSensitiveText";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { sparkPairingLink, sparkTailscaleBase } from "./sparkPairing";
 import { SparkSummarySettingsSection } from "./SparkSummarySettings";
@@ -155,13 +156,24 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
   const base = useSparkPairingBase();
   const [state, setState] = useState<PairingState>({ status: "idle" });
   const activeId = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const requestGenerationRef = useRef(0);
+  const confirmGenerationRef = useRef(0);
 
   const release = useCallback(() => {
+    requestGenerationRef.current += 1;
     const id = activeId.current;
     activeId.current = null;
     if (id !== null) void revokeServerPairingLink(id).catch(() => undefined);
   }, []);
-  useEffect(() => release, [release]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      confirmGenerationRef.current += 1;
+      release();
+    };
+  }, [release]);
 
   const show = async () => {
     if (base === null) {
@@ -172,13 +184,25 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
       });
       return;
     }
+    const confirmGeneration = ++confirmGenerationRef.current;
+    const confirmed = await confirmSensitiveReveal(
+      "Reveal a one-time Spark pairing QR code? Anyone who scans it may be able to connect Spark to Solla Code.",
+    );
+    if (!confirmed || !mountedRef.current || confirmGeneration !== confirmGenerationRef.current) {
+      return;
+    }
     release();
+    const generation = requestGenerationRef.current;
     setState({ status: "creating" });
     try {
       const credential = await createServerPairingCredential({
         label: "Spark",
         scopes: [...SPARK_CLIENT_SCOPES],
       });
+      if (!mountedRef.current || generation !== requestGenerationRef.current) {
+        void revokeServerPairingLink(credential.id).catch(() => undefined);
+        return;
+      }
       activeId.current = credential.id;
       setState({
         status: "ready",
@@ -186,6 +210,7 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
         link: sparkPairingLink(base, credential.credential),
       });
     } catch (cause) {
+      if (!mountedRef.current || generation !== requestGenerationRef.current) return;
       setState({
         status: "error",
         message: cause instanceof Error ? cause.message : "Couldn't make a pairing code.",
@@ -212,8 +237,8 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
           size="sm"
           variant="ghost"
           onClick={() => {
-            // The phone used it, or the person is done: either way it goes.
-            activeId.current = null;
+            // Revoke the pairing credential if unused; already-consumed tokens ignore errors.
+            release();
             setState({ status: "idle" });
             props.onPaired();
           }}

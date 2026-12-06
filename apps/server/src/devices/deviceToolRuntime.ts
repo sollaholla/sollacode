@@ -148,7 +148,13 @@ export function runBinary(
     NodeChildProcess.execFile(
       command,
       args,
-      { encoding: "buffer", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env, windowsHide: true },
+      {
+        encoding: "buffer",
+        timeout: 10_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: scrubServerProcessEnv(env),
+        windowsHide: true,
+      },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });

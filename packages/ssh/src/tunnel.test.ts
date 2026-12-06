@@ -114,7 +114,10 @@ describe("ssh tunnel scripts", () => {
     assert.include(script, "T3_NODE_SCRIPT_PATH=''");
     assert.include(script, 'exec t3 "$@"');
     assert.include(script, 'exec "$T3_CLI_PATH" "$@"');
-    assert.include(script, "could not install 't3@latest'");
+    assert.include(
+      script,
+      "could not install %s because node/npm/npx are unavailable on PATH. Install Node or configure a supported version manager for non-interactive shells.\\n' 't3@latest' >&2",
+    );
     assert.include(script, "require_installed_t3_cli npx --yes --package 't3@latest'");
     assert.include(script, "require_installed_t3_cli npm exec --yes --package 't3@latest'");
     assert.include(script, "npm produced no t3 executable");
@@ -144,16 +147,45 @@ describe("ssh tunnel scripts", () => {
     assert.notInclude(script, TEST_NODE_ENGINE_RANGE);
   });
 
-  it("shell-quotes package specs in the remote t3 runner", () => {
-    const script = buildRemoteT3RunnerScript({
-      packageSpec: "t3@nightly; touch /tmp/t3-owned",
-    });
+  it("shell-quotes package specs safely across all runner lines without command injection", () => {
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-ssh-quote-"));
+    const canaryPath = NodePath.join(tempDir, "t3-owned");
+    const adversarialSpec = `t3@nightly; touch ${canaryPath}; $(touch ${canaryPath}); \`touch ${canaryPath}\`; 'quoted'`;
+    try {
+      const script = buildRemoteT3RunnerScript({
+        packageSpec: adversarialSpec,
+      });
 
-    assert.include(
-      script,
-      "require_installed_t3_cli npx --yes --package 't3@nightly; touch /tmp/t3-owned'",
-    );
-    assert.notInclude(script, "exec npx --yes t3@nightly; touch /tmp/t3-owned");
+      const syntaxCheck = NodeChildProcess.spawnSync("/bin/sh", ["-n"], {
+        input: script,
+        encoding: "utf8",
+      });
+      assert.equal(
+        syntaxCheck.status,
+        0,
+        `generated runner has syntax error: ${syntaxCheck.stderr}`,
+      );
+
+      // Execute the generated runner with an empty PATH and empty HOME so it
+      // traverses the final "missing t3 CLI and could not install %s" printf
+      // fallback — verifying zero command execution and literal stderr output.
+      const runResult = NodeChildProcess.spawnSync("/bin/sh", ["-s"], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          HOME: tempDir,
+          PATH: "",
+        },
+      });
+      assert.equal(runResult.status, 1);
+      assert.isFalse(
+        NodeFS.existsSync(canaryPath),
+        "adversarial packageSpec must never execute shell commands",
+      );
+      assert.include(runResult.stderr, adversarialSpec);
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("builds the remote t3 runner with a node script override", () => {

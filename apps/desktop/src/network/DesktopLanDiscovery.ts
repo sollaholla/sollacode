@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as NodeCrypto from "node:crypto";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
@@ -39,6 +40,9 @@ const LAN_PEER_STALE_AFTER_MS = 8_000;
 const LAN_DISCOVERY_RETRY_INTERVAL_MS = 5_000;
 const LAN_PAIRING_TIMEOUT_MS = 120_000;
 const LAN_PAIRING_BODY_MAX_BYTES = 64 * 1024;
+const LAN_PAIRING_BODY_READ_TIMEOUT_MS = 5_000;
+const LAN_PAIRING_SERVER_HEADERS_TIMEOUT_MS = 5_000;
+const LAN_PAIRING_SERVER_REQUEST_TIMEOUT_MS = 10_000;
 const LAN_ENVIRONMENT_DESCRIPTOR_TIMEOUT_MS = 3_000;
 export const LAN_MAX_DISCOVERED_PEERS = 64;
 const LAN_MAX_PENDING_INCOMING_PAIRINGS = 8;
@@ -159,22 +163,39 @@ export function normalizeLanAddress(rawAddress: string): string {
   const trimmed = rawAddress.trim().toLowerCase();
   const unbracketed =
     trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  return unbracketed.replace(/^::ffff:/u, "");
+  const zoneIndex = unbracketed.indexOf("%");
+  const withoutZone = zoneIndex >= 0 ? unbracketed.slice(0, zoneIndex) : unbracketed;
+  return withoutZone.replace(/^::ffff:/u, "");
 }
 
 export function isPrivateLanAddress(rawAddress: string): boolean {
   const address = normalizeLanAddress(rawAddress);
-  if (address === "::1" || address === "127.0.0.1") return true;
-  if (address.startsWith("10.") || address.startsWith("192.168.")) return true;
-  if (address.startsWith("169.254.")) return true;
-  if (address.startsWith("fc") || address.startsWith("fd") || address.startsWith("fe80:")) {
-    return true;
+  const ipVersion = NodeNet.isIP(address);
+  if (ipVersion === 4) {
+    const parts = address.split(".").map((part) => Number.parseInt(part, 10));
+    if (
+      parts.length !== 4 ||
+      parts.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
+    ) {
+      return false;
+    }
+    const [first, second] = parts as [number, number, number, number];
+    if (first === 127 || first === 10) return true;
+    if (first === 192 && second === 168) return true;
+    if (first === 169 && second === 254) return true;
+    if (first === 172 && second >= 16 && second <= 31) return true;
+    return first === 100 && second >= 64 && second <= 127;
   }
-  const parts = address.split(".");
-  const first = Number(parts[0]);
-  const second = Number(parts[1]);
-  if (first === 172 && second >= 16 && second <= 31) return true;
-  return first === 100 && second >= 64 && second <= 127;
+  if (ipVersion === 6) {
+    if (address === "::1") return true;
+    const firstHextetRaw = address.split(":", 1)[0];
+    if (!firstHextetRaw) return false;
+    const firstHextet = Number.parseInt(firstHextetRaw, 16);
+    if (!Number.isInteger(firstHextet)) return false;
+    // fc00::/7 (Unique Local) and fe80::/10 (Link-Local)
+    return (firstHextet & 0xfe00) === 0xfc00 || (firstHextet & 0xffc0) === 0xfe80;
+  }
+  return false;
 }
 
 export function sanitizeLanDeviceLabel(rawLabel: string): string {
@@ -362,6 +383,22 @@ export function createLanPairingRequestHandler<EDialog = never, ESend = never>(o
       respondJson(response, 404, { error: "Not found." });
       return;
     }
+    if (options.pendingIncoming.size >= LAN_MAX_PENDING_INCOMING_PAIRINGS) {
+      respondJson(response, 429, { error: "Too many nearby pairing requests are in progress." });
+      return;
+    }
+    if (activePromptInFlight) {
+      respondJson(response, 429, {
+        error: "Another nearby pairing request is already awaiting confirmation.",
+      });
+      return;
+    }
+    if (!rateLimiter.allow(remoteAddress, now())) {
+      respondJson(response, 429, {
+        error: "Too many nearby pairing requests from this device. Try again in a minute.",
+      });
+      return;
+    }
 
     const rawBody = yield* Effect.tryPromise({
       try: () => readJsonBody(request),
@@ -392,22 +429,6 @@ export function createLanPairingRequestHandler<EDialog = never, ESend = never>(o
 
     if (options.pendingIncoming.has(pairingRequest.requestId)) {
       respondJson(response, 409, { error: "That nearby pairing request is already pending." });
-      return;
-    }
-    if (options.pendingIncoming.size >= LAN_MAX_PENDING_INCOMING_PAIRINGS) {
-      respondJson(response, 429, { error: "Too many nearby pairing requests are in progress." });
-      return;
-    }
-    if (activePromptInFlight) {
-      respondJson(response, 429, {
-        error: "Another nearby pairing request is already awaiting confirmation.",
-      });
-      return;
-    }
-    if (!rateLimiter.allow(remoteAddress, now())) {
-      respondJson(response, 429, {
-        error: "Too many nearby pairing requests from this device. Try again in a minute.",
-      });
       return;
     }
 
@@ -450,15 +471,22 @@ export function createLanPairingRequestHandler<EDialog = never, ESend = never>(o
   });
 }
 
-function peerBackendUrl(
-  advertisement: LanAdvertisement,
-  remote: NodeDgram.RemoteInfo,
+export function peerBackendUrl(
+  advertisement: Pick<LanAdvertisement, "backendUrl">,
+  remote: Pick<NodeDgram.RemoteInfo, "address">,
 ): string | null {
+  const normalizedRemote = normalizeLanAddress(remote.address);
+  if (!normalizedRemote || !isPrivateLanAddress(normalizedRemote)) return null;
   try {
     const url = new URL(advertisement.backendUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    url.hostname = remote.address;
-    return url.toString().replace(/\/$/u, "");
+    if (url.username || url.password) return null;
+    if (url.port) {
+      const port = Number(url.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
+    }
+    const host = NodeNet.isIPv6(normalizedRemote) ? `[${normalizedRemote}]` : normalizedRemote;
+    return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
   } catch {
     return null;
   }
@@ -473,16 +501,34 @@ function respondJson(response: NodeHttp.ServerResponse, status: number, body: un
   response.end(JSON.stringify(body));
 }
 
-async function readJsonBody(request: NodeHttp.IncomingMessage): Promise<unknown> {
+export async function readJsonBody(
+  request: NodeHttp.IncomingMessage,
+  timeoutMs = LAN_PAIRING_BODY_READ_TIMEOUT_MS,
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += bytes.length;
-    if (total > LAN_PAIRING_BODY_MAX_BYTES) {
-      throw new Error("Nearby pairing request was too large.");
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    request.destroy(new Error("Nearby pairing request body timed out."));
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bytes.length;
+      if (total > LAN_PAIRING_BODY_MAX_BYTES) {
+        throw new Error("Nearby pairing request was too large.");
+      }
+      chunks.push(bytes);
     }
-    chunks.push(bytes);
+  } catch (cause) {
+    if (timedOut) {
+      throw new Error("Nearby pairing request body timed out.", { cause });
+    }
+    throw cause;
+  } finally {
+    clearTimeout(timer);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
@@ -668,6 +714,8 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+  httpServer.headersTimeout = LAN_PAIRING_SERVER_HEADERS_TIMEOUT_MS;
+  httpServer.requestTimeout = LAN_PAIRING_SERVER_REQUEST_TIMEOUT_MS;
 
   const handleAdvertisement = (message: Buffer, remote: NodeDgram.RemoteInfo) => {
     if (!isPrivateLanAddress(remote.address)) return;

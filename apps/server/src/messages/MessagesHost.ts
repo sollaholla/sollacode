@@ -17,6 +17,7 @@ import * as NodeTimers from "node:timers";
 import * as NodeTimersPromises from "node:timers/promises";
 
 import type { MessagesPrivacyPane, VmAgentMessagesAccess } from "@t3tools/contracts";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 
 import { normalizeHandle, type MessagesRow } from "./messagesLogic.ts";
 
@@ -396,7 +397,7 @@ const runOsascript = (script: string, args: ReadonlyArray<string>, timeoutMs: nu
     NodeChildProcess.execFile(
       "/usr/bin/osascript",
       ["-e", script, ...args],
-      { timeout: timeoutMs, maxBuffer: 64 * 1024 },
+      { timeout: timeoutMs, maxBuffer: 64 * 1024, env: scrubServerProcessEnv(process.env) },
       (error, stdout, stderr) => {
         if (error === null) resolve(String(stdout).trim());
         else reject(new Error(String(stderr).trim() || error.message));
@@ -682,8 +683,11 @@ export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => 
   },
   openPrivacySettings: (pane) =>
     new Promise<void>((resolve, reject) => {
-      NodeChildProcess.execFile("/usr/bin/open", [PRIVACY_SETTINGS_URLS[pane]], (error) =>
-        error === null ? resolve() : reject(error),
+      NodeChildProcess.execFile(
+        "/usr/bin/open",
+        [PRIVACY_SETTINGS_URLS[pane]],
+        { env: scrubServerProcessEnv(process.env) },
+        (error) => (error === null ? resolve() : reject(error)),
       );
     }),
   watch: (onChange) => {
