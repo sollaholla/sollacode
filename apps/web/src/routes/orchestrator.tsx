@@ -92,6 +92,7 @@ function OrchestratorFullScreenView() {
           <GalacticOrb
             size={orbDiameter}
             tint={resolveVoiceOrbTint(session.state, session.working, presentation.live)}
+            animated={presentation.live}
             intensity={presentation.live ? 0.6 : 0}
           >
             <span className="text-2xl font-medium">{presentation.live ? "Stop" : "Talk"}</span>

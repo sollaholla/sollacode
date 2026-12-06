@@ -27,7 +27,7 @@ const HALOS: Record<OrbTint, string> = {
 export function GalacticOrb({
   size,
   tint,
-  animated = true,
+  animated = false,
   intensity = 0,
   scale = 1,
   className,

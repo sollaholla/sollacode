@@ -230,6 +230,7 @@ export function VoiceOrb({
         ref={orbRef}
         size={112}
         tint={speaker}
+        animated
         className="transition-opacity duration-300"
         style={{ willChange: "transform, opacity" }}
       >

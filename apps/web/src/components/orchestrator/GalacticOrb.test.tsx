@@ -77,3 +77,23 @@ it("skips mounting the video element on iOS WebKit to avoid CoreMedia decoder al
     await act(async () => root.unmount());
   }
 });
+
+it("defaults to static rest state without starting corona animation or video playback", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<GalacticOrb size={44} tint="user" intensity={0.4} />);
+    });
+    const orb = container.querySelector(".galactic-orb");
+    expect(orb?.hasAttribute("data-orb-animated")).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

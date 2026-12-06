@@ -477,7 +477,7 @@ export function OrchestratorSettingsPanel() {
                 className="mr-4 flex size-14 items-center justify-center"
                 aria-hidden
               >
-                <GalacticOrb size={44} tint="user" intensity={0.4} />
+                <GalacticOrb size={44} tint="user" intensity={0.4} animated={false} />
               </span>
               <Switch
                 checked={orchestrator.floatingBubble}
