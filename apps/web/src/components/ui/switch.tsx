@@ -16,11 +16,11 @@ function Switch({ className, ...props }: SwitchPrimitive.Root.Props) {
     >
       <span
         aria-hidden="true"
-        className="inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] items-center rounded-full p-px transition-colors duration-200 [--thumb-size:--spacing(5)] group-data-checked/switch:bg-primary group-data-unchecked/switch:bg-zinc-500 dark:group-data-unchecked/switch:bg-zinc-500 sm:[--thumb-size:--spacing(4)]"
+        className="inline-flex h-[calc(var(--thumb-size)+2px)] w-[calc(var(--thumb-size)*2-2px)] items-center rounded-full p-px transition-colors duration-200 [--thumb-size:--spacing(5)] group-data-checked/switch:bg-primary dark:group-data-checked/switch:bg-gold-600 dark:group-data-checked/switch:ring-1 dark:group-data-checked/switch:ring-inset dark:group-data-checked/switch:ring-gold-400/45 group-data-unchecked/switch:bg-zinc-500 dark:group-data-unchecked/switch:bg-zinc-700 dark:group-data-unchecked/switch:ring-1 dark:group-data-unchecked/switch:ring-inset dark:group-data-unchecked/switch:ring-zinc-500 sm:[--thumb-size:--spacing(4)]"
       >
         <SwitchPrimitive.Thumb
           className={cn(
-            "pointer-events-none block aspect-square h-full origin-left in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:not-data-disabled:scale-x-110 in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:rounded-[var(--thumb-size)/calc(var(--thumb-size)*1.1)] rounded-(--thumb-size) bg-background shadow-sm/5 will-change-transform [transition:translate_.15s,border-radius_.15s,scale_.1s_.1s,transform-origin_.15s] data-checked:origin-[var(--thumb-size)_50%] data-checked:translate-x-[calc(var(--thumb-size)-4px)]",
+            "pointer-events-none block aspect-square h-full origin-left in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:not-data-disabled:scale-x-110 in-[[role=switch]:active,[data-slot=label]:active,[data-slot=field-label]:active]:rounded-[var(--thumb-size)/calc(var(--thumb-size)*1.1)] rounded-(--thumb-size) bg-white dark:bg-zinc-100 shadow-xs will-change-transform [transition:translate_.15s,border-radius_.15s,scale_.1s_.1s,transform-origin_.15s] data-checked:origin-[var(--thumb-size)_50%] data-checked:translate-x-[calc(var(--thumb-size)-4px)]",
           )}
           data-slot="switch-thumb"
         />

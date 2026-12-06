@@ -80,8 +80,6 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
           <TooltipTrigger
             render={
               <span
-                role="status"
-                aria-label={`Battery: ${describeBattery(battery)}`}
                 className={cn(
                   "inline-flex items-center gap-1",
                   TOOLBAR_STATUS_CLASS,
@@ -91,7 +89,8 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
             }
           >
             <BatteryIcon className="size-3.5" aria-hidden />
-            {battery.percent}%
+            <span aria-hidden="true">{battery.percent}%</span>
+            <span className="sr-only">Battery: {describeBattery(battery)}</span>
           </TooltipTrigger>
           <TooltipPopup side="bottom">Battery: {describeBattery(battery)}</TooltipPopup>
         </Tooltip>

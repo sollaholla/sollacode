@@ -219,7 +219,7 @@ function OpenThreadImageViewer(props: ViewerProps & { readonly gallery: ThreadIm
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Annotate image"
-              className="mt-2 size-10 items-center justify-center rounded-full border border-white/20 bg-white/15 active:bg-white/25"
+              className="mt-2 size-11 items-center justify-center rounded-full border border-white/20 bg-white/15 active:bg-white/25"
               onPress={() => setEditing({ uri: viewerImageUri(uri, false), name: image.name })}
             >
               <IconSparkles size={18} color="#fff" />
@@ -228,7 +228,7 @@ function OpenThreadImageViewer(props: ViewerProps & { readonly gallery: ThreadIm
           {canShowOriginal ? (
             <Pressable
               accessibilityRole="button"
-              className="mt-2 rounded-full bg-white/15 px-4 py-1.5 active:bg-white/25"
+              className="mt-2 min-h-11 items-center justify-center rounded-full bg-white/15 px-4 active:bg-white/25"
               disabled={loadingOriginals.has(image.id)}
               onPress={() => showOriginal(image.id, uri)}
             >

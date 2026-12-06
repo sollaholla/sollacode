@@ -63,6 +63,7 @@ describe("HostVitalsChip", () => {
     const html = render(remote);
     expect(html).toContain('data-environment="remote"');
     expect(html).toContain("Battery: 87%, on battery");
+    expect(html).not.toContain('role="status"');
   });
 
   it("hides the local chip when no storage data is available", () => {
