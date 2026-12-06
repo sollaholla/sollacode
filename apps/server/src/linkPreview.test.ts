@@ -1,9 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
+import * as NodeHttp from "node:http";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   clearLinkPreviewCaches,
   fetchLinkPreviewHeroImage,
   fetchLinkPreviewMetadata,
+  fetchWithPinnedIp,
   isPrivateOrDisallowedIp,
   isPublicPreviewHostname,
   parseHtmlLinkPreview,
@@ -159,5 +162,68 @@ describe("linkPreview", () => {
     });
     expect(meta.title).toBe("100%_report.png");
     expect(meta.imageUrl).toBe("https://example.com/charts/100%_report.png");
+  });
+
+  it("coalesces concurrent metadata requests for the same URL", async () => {
+    const lookup = async () => [{ address: "93.184.216.34" }];
+    let fetchCount = 0;
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const fetchImpl = (async () => {
+      fetchCount += 1;
+      await gate;
+      return new Response(
+        '<html><head><meta property="og:title" content="Coalesced"></head></html>',
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const first = fetchLinkPreviewMetadata("https://example.com/shared", { fetchImpl, lookup });
+    const second = fetchLinkPreviewMetadata("https://example.com/shared", { fetchImpl, lookup });
+    releaseFetch();
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(fetchCount).toBe(1);
+    expect(a.title).toBe("Coalesced");
+    expect(b.title).toBe("Coalesced");
+  });
+
+  it("aborts slow-drip responses once the total wall-clock deadline elapses", async () => {
+    const timers: Array<ReturnType<typeof setInterval>> = [];
+    const server = NodeHttp.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.write("<html><head>");
+      const interval = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.write("<!-- drip -->");
+        }
+      }, 15);
+      timers.push(interval);
+      res.on("close", () => clearInterval(interval));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Expected TCP server address");
+      }
+      const response = await fetchWithPinnedIp(
+        {
+          url: new URL(`http://127.0.0.1:${address.port}/drip`),
+          address: "127.0.0.1",
+          family: 4,
+        },
+        { Accept: "text/html" },
+        80,
+      );
+      await expect(response.text()).rejects.toThrow(/timed out/iu);
+    } finally {
+      for (const timer of timers) clearInterval(timer);
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

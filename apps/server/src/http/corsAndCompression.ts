@@ -52,7 +52,7 @@ function varyByAcceptEncoding(value: string | undefined): string {
  * phone on a weak connection could not finish downloading it, and every failed
  * download reloaded the page and started over.
  */
-function isCompressibleContentType(contentType: string): boolean {
+export function isCompressibleContentType(contentType: string): boolean {
   return (
     contentType.startsWith("application/json") ||
     contentType.startsWith("text/") ||

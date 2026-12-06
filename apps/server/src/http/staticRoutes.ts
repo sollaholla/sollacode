@@ -10,7 +10,9 @@ import * as ServerConfig from "../config.ts";
 import { isPathWithinCanonicalRoot, resolveByteRange } from "../fileView.ts";
 import { isLoopbackHostname } from "../httpSecurity.ts";
 import { assetFileEtag, heldAssetEtag } from "./assetHeaders.ts";
-import { acceptsEncoding } from "./corsAndCompression.ts";
+import { acceptsEncoding, isCompressibleContentType } from "./corsAndCompression.ts";
+
+const STATIC_INLINE_COMPRESS_MAX_BYTES = 4 * 1024 * 1024;
 
 export const STATIC_HTML_CACHE_CONTROL = "no-store, max-age=0";
 // Defense-in-depth headers for the production SPA shell HTML: restrict script
@@ -260,21 +262,35 @@ export const staticAndDevRouteLayer = HttpRouter.add(
         ),
       );
     }
-    const data = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
-    if (!data) {
-      return HttpServerResponse.text("Internal Server Error", { status: 500 });
+    const sharedHeaders = {
+      "Accept-Ranges": "bytes",
+      "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff",
+      ...(contentType.startsWith("text/html") ? STATIC_SPA_HTML_SECURITY_HEADERS : {}),
+      ...(etag === null ? {} : { etag }),
+    };
+
+    // Only buffer small compressible text/bundle assets so httpCompressionLayer
+    // can gzip them; stream all binary media/images/fonts and large files from
+    // disk directly without holding them in Node heap memory.
+    if (isCompressibleContentType(contentType) && fileSize <= STATIC_INLINE_COMPRESS_MAX_BYTES) {
+      const data = yield* fileSystem.readFile(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (!data) {
+        return HttpServerResponse.text("Internal Server Error", { status: 500 });
+      }
+      return HttpServerResponse.uint8Array(data, {
+        status: 200,
+        contentType,
+        headers: sharedHeaders,
+      });
     }
 
-    return HttpServerResponse.uint8Array(data, {
+    return yield* HttpServerResponse.file(filePath, {
       status: 200,
-      contentType,
-      headers: {
-        "Accept-Ranges": "bytes",
-        "Cache-Control": cacheControl,
-        "X-Content-Type-Options": "nosniff",
-        ...(contentType.startsWith("text/html") ? STATIC_SPA_HTML_SECURITY_HEADERS : {}),
-        ...(etag === null ? {} : { etag }),
-      },
-    });
+      headers: sharedHeaders,
+    }).pipe(
+      Effect.map((response) => HttpServerResponse.setHeader(response, "content-type", contentType)),
+      Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+    );
   }),
 );
