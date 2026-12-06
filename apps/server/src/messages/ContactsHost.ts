@@ -6,7 +6,7 @@
  * Full-Access auto-approved) add/update changes through Contacts.app via JXA.
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -58,12 +58,17 @@ export class ContactsAccessError extends Error {
 
 export interface ContactsHost {
   readonly supported: boolean;
-  readonly listContacts: () => ReadonlyArray<MacContactRecord>;
+  readonly listContacts: () =>
+    | Promise<ReadonlyArray<MacContactRecord>>
+    | ReadonlyArray<MacContactRecord>;
   readonly findContact: (query: {
     readonly handle?: string | null | undefined;
     readonly name?: string | null | undefined;
-  }) => MacContactRecord | null;
-  readonly searchContacts: (query: string, limit?: number) => ReadonlyArray<MacContactRecord>;
+  }) => Promise<MacContactRecord | null> | MacContactRecord | null;
+  readonly searchContacts: (
+    query: string,
+    limit?: number,
+  ) => Promise<ReadonlyArray<MacContactRecord>> | ReadonlyArray<MacContactRecord>;
   readonly applyContactChange: (request: ContactChangeRequest) => Promise<AppliedContactChange>;
   readonly contactsAccess: () => VmAgentMessagesAccess;
 }
@@ -156,16 +161,25 @@ export const contactRecordToProfileFields = (record: MacContactRecord): ContactP
   ...(record.note ? { note: record.note } : {}),
 });
 
-const addressBookPaths = (): ReadonlyArray<string> => {
-  const paths = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
+const addressBookPaths = async (): Promise<ReadonlyArray<string>> => {
+  const candidates = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
   try {
-    for (const source of NodeFS.readdirSync(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
-      paths.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
+    for (const source of await NodeFSP.readdir(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
+      candidates.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
     }
   } catch {
     // No account stores.
   }
-  return paths.filter((path) => NodeFS.existsSync(path));
+  const existing: Array<string> = [];
+  for (const candidate of candidates) {
+    try {
+      await NodeFSP.access(candidate);
+      existing.push(candidate);
+    } catch {
+      // Store does not exist.
+    }
+  }
+  return existing;
 };
 
 const readContactsFromDatabase = (dbPath: string): ReadonlyArray<MacContactRecord> => {
@@ -576,11 +590,11 @@ const runJxa = (script: string, args: ReadonlyArray<string>, timeoutMs: number) 
   });
 
 export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => {
-  const listContacts = (): ReadonlyArray<MacContactRecord> => {
+  const listContacts = async (): Promise<ReadonlyArray<MacContactRecord>> => {
     if (platform !== "darwin") return [];
     const seenIds = new Set<string>();
     const all: Array<MacContactRecord> = [];
-    for (const dbPath of addressBookPaths()) {
+    for (const dbPath of await addressBookPaths()) {
       try {
         for (const record of readContactsFromDatabase(dbPath)) {
           if (seenIds.has(record.id)) continue;
@@ -597,8 +611,9 @@ export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => 
   return {
     supported: platform === "darwin",
     listContacts,
-    findContact: (query) => findContactInList(listContacts(), query),
-    searchContacts: (query, limit = 15) => searchContactsInList(listContacts(), query, limit),
+    findContact: async (query) => findContactInList(await listContacts(), query),
+    searchContacts: async (query, limit = 15) =>
+      searchContactsInList(await listContacts(), query, limit),
     applyContactChange: async (request) => {
       if (platform !== "darwin") {
         throw new ContactsAccessError("denied", "macOS Contacts is only available on a Mac.");
@@ -660,9 +675,10 @@ export const makeAgentContacts = (host: ContactsHost): AgentContactsShape => {
     supported: host.supported,
     revision: Effect.sync(() => writeRevision),
     contactsAccess: Effect.sync(() => host.contactsAccess()),
-    listContacts: Effect.sync(() => host.listContacts()),
-    findContact: (query) => Effect.sync(() => host.findContact(query)),
-    searchContacts: (query, limit) => Effect.sync(() => host.searchContacts(query, limit)),
+    listContacts: Effect.promise(() => Promise.resolve(host.listContacts())),
+    findContact: (query) => Effect.promise(() => Promise.resolve(host.findContact(query))),
+    searchContacts: (query, limit) =>
+      Effect.promise(() => Promise.resolve(host.searchContacts(query, limit))),
     applyContactChange: (request) =>
       Effect.tryPromise({
         try: () => host.applyContactChange(request),

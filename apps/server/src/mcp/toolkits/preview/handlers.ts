@@ -129,13 +129,16 @@ const saveRootsForThisChat = Effect.fn("PreviewToolkit.saveRootsForThisChat")(fu
       folders.push(project.value.workspaceRoot);
     }
   }
-  return [
-    ...realRoots(folders),
-    ...agentAttachmentRoots({
-      agentsWorkspaceDir: config.agentsWorkspaceDir,
-      agentThreadId: invocation.threadId,
-    }),
-  ];
+  const [resolvedFolders, attachmentRoots] = yield* Effect.promise(() =>
+    Promise.all([
+      realRoots(folders),
+      agentAttachmentRoots({
+        agentsWorkspaceDir: config.agentsWorkspaceDir,
+        agentThreadId: invocation.threadId,
+      }),
+    ]),
+  );
+  return [...resolvedFolders, ...attachmentRoots];
 });
 
 const describeFailure = (cause: unknown): string =>
@@ -150,7 +153,7 @@ const evaluateToFile = Effect.fn("PreviewToolkit.evaluateToFile")(function* (
     new PreviewAutomationSaveRefusedError({ path: saveTo, reason });
   const roots = yield* saveRootsForThisChat();
   // Before evaluating, so a refused path never runs the page's code.
-  const target = yield* Effect.try({
+  const target = yield* Effect.tryPromise({
     try: () => resolveSaveTarget(saveTo, roots),
     catch: (cause) =>
       refused(cause instanceof SaveTargetRefused ? cause.message : describeFailure(cause)),

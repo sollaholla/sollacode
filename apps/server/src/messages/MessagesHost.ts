@@ -9,6 +9,7 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -94,11 +95,19 @@ export interface MessagesHost {
    */
   readonly sendAccess: () => VmAgentMessagesAccess;
   /** Names from the user's Contacts, with optional unified contact key grouping linked cards and multi-handle cards. */
-  readonly contacts: () => ReadonlyArray<{
-    readonly handle: string;
-    readonly name: string;
-    readonly contactKey?: string;
-  }>;
+  readonly contacts: () =>
+    | Promise<
+        ReadonlyArray<{
+          readonly handle: string;
+          readonly name: string;
+          readonly contactKey?: string;
+        }>
+      >
+    | ReadonlyArray<{
+        readonly handle: string;
+        readonly name: string;
+        readonly contactKey?: string;
+      }>;
   /** Opens System Settings › Privacy & Security at the page that grants `pane`. */
   readonly openPrivacySettings: (pane: MessagesPrivacyPane) => Promise<void>;
   /** Calls `onChange` whenever the history may have new rows; returns a stop function. */
@@ -124,16 +133,25 @@ const ADDRESS_BOOK_DIR = NodePath.join(
 );
 
 /** Every Contacts store: the local one and one per account (iCloud, Google…). */
-const addressBookPaths = (): ReadonlyArray<string> => {
-  const paths = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
+const addressBookPaths = async (): Promise<ReadonlyArray<string>> => {
+  const candidates = [NodePath.join(ADDRESS_BOOK_DIR, "AddressBook-v22.abcddb")];
   try {
-    for (const source of NodeFS.readdirSync(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
-      paths.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
+    for (const source of await NodeFSP.readdir(NodePath.join(ADDRESS_BOOK_DIR, "Sources"))) {
+      candidates.push(NodePath.join(ADDRESS_BOOK_DIR, "Sources", source, "AddressBook-v22.abcddb"));
     }
   } catch {
     // No account stores.
   }
-  return paths.filter((path) => NodeFS.existsSync(path));
+  const existing: Array<string> = [];
+  for (const candidate of candidates) {
+    try {
+      await NodeFSP.access(candidate);
+      existing.push(candidate);
+    } catch {
+      // Store does not exist.
+    }
+  }
+  return existing;
 };
 
 const displayName = (row: RawRow): string | null => {
@@ -596,10 +614,10 @@ export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => 
       return "unknown";
     }
   },
-  contacts: () => {
+  contacts: async () => {
     const contacts: Array<{ handle: string; name: string; contactKey?: string }> = [];
     const seen = new Set<string>();
-    for (const [storeIndex, path] of addressBookPaths().entries()) {
+    for (const [storeIndex, path] of (await addressBookPaths()).entries()) {
       try {
         const database = new NodeSqlite.DatabaseSync(path, { readOnly: true });
         try {

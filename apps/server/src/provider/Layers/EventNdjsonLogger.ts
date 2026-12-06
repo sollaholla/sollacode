@@ -5,7 +5,8 @@
  * Native and canonical views share batching, rotation, and retention state so
  * they cannot race while appending to the same thread-scoped file.
  */
-import * as NodeFS from "node:fs";
+import type * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import type { ThreadId } from "@t3tools/contracts";
@@ -161,6 +162,7 @@ interface RetentionResult {
 interface DrainResult {
   readonly attributions: ReadonlyArray<AttributionSummary>;
   readonly failures: ReadonlyArray<FileOperationFailure>;
+  readonly retentionActiveFilePaths: ReadonlySet<string> | null;
 }
 
 function logWarning(message: string, context: Record<string, unknown>): Effect.Effect<void> {
@@ -252,34 +254,38 @@ export function writeBatchedMessages(
   flush();
 }
 
-function isProviderLogFile(filePath: string, fileName: string, filePrefix: string): boolean {
+async function isProviderLogFile(
+  filePath: string,
+  fileName: string,
+  filePrefix: string,
+): Promise<boolean> {
   if (!/\.log(?:\.\d+)?$/u.test(fileName)) return false;
   if (fileName.startsWith(filePrefix)) return true;
 
-  const descriptor = NodeFS.openSync(filePath, "r");
+  const handle = await NodeFSP.open(filePath, "r");
   try {
     const header = Buffer.alloc(256);
-    const bytesRead = NodeFS.readSync(descriptor, header, 0, header.byteLength, 0);
+    const { bytesRead } = await handle.read(header, 0, header.byteLength, 0);
     return /^\[[^\]\r\n]+\] (?:NTIVE|CANON|ORCH): /u.test(header.toString("utf8", 0, bytesRead));
   } finally {
-    NodeFS.closeSync(descriptor);
+    await handle.close();
   }
 }
 
-function enforceRetention(input: {
+async function enforceRetention(input: {
   readonly directory: string;
   readonly maxTotalBytes: number;
   readonly maxAgeMs: number;
   readonly activeFilePaths: ReadonlySet<string>;
   readonly filePrefix: string;
   readonly now: number;
-}): RetentionResult {
+}): Promise<RetentionResult> {
   const failures: Array<FileOperationFailure> = [];
   const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
 
   let entries: ReadonlyArray<NodeFS.Dirent>;
   try {
-    entries = NodeFS.readdirSync(input.directory, { withFileTypes: true });
+    entries = await NodeFSP.readdir(input.directory, { withFileTypes: true });
   } catch (cause) {
     return { failures: [{ filePath: input.directory, cause }] };
   }
@@ -288,8 +294,8 @@ function enforceRetention(input: {
     if (!entry.isFile()) continue;
     const filePath = NodePath.join(input.directory, entry.name);
     try {
-      if (!isProviderLogFile(filePath, entry.name, input.filePrefix)) continue;
-      const stat = NodeFS.statSync(filePath);
+      if (!(await isProviderLogFile(filePath, entry.name, input.filePrefix))) continue;
+      const stat = await NodeFSP.stat(filePath);
       files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
     } catch (cause) {
       failures.push({ filePath, cause });
@@ -297,10 +303,10 @@ function enforceRetention(input: {
   }
 
   let totalBytes = files.reduce((total, file) => total + file.size, 0);
-  const remove = (file: (typeof files)[number]) => {
+  const remove = async (file: (typeof files)[number]) => {
     if (input.activeFilePaths.has(file.filePath)) return false;
     try {
-      NodeFS.rmSync(file.filePath, { force: true });
+      await NodeFSP.rm(file.filePath, { force: true });
       totalBytes -= file.size;
       return true;
     } catch (cause) {
@@ -309,16 +315,20 @@ function enforceRetention(input: {
     }
   };
 
-  const retained = files.filter((file) => {
-    if (input.now - file.mtimeMs <= input.maxAgeMs) return true;
-    return !remove(file);
-  });
+  const retained: Array<(typeof files)[number]> = [];
+  for (const file of files) {
+    if (input.now - file.mtimeMs <= input.maxAgeMs) {
+      retained.push(file);
+    } else if (!(await remove(file))) {
+      retained.push(file);
+    }
+  }
 
   for (const file of retained.toSorted(
     (left, right) => left.mtimeMs - right.mtimeMs || left.filePath.localeCompare(right.filePath),
   )) {
     if (totalBytes <= input.maxTotalBytes) break;
-    remove(file);
+    await remove(file);
   }
 
   return { failures };
@@ -379,7 +389,7 @@ function drainPending(input: {
   readonly close: boolean;
 }): readonly [DrainResult, StoreState] {
   if (input.state.closed) {
-    return [{ attributions: [], failures: [] }, input.state];
+    return [{ attributions: [], failures: [], retentionActiveFilePaths: null }, input.state];
   }
 
   const sinks = new Map(input.state.sinks);
@@ -435,20 +445,13 @@ function drainPending(input: {
 
   const retentionDue =
     input.now - input.state.lastRetentionAt >= input.options.retentionCheckIntervalMs;
-  const retention = retentionDue
-    ? enforceRetention({
-        directory: input.directory,
-        maxTotalBytes: input.options.maxTotalBytes,
-        maxAgeMs: input.options.maxAgeMs,
-        activeFilePaths: new Set(
-          Array.from(sinks.keys(), (threadSegment) =>
-            providerLogPath(input.directory, input.filePrefix, threadSegment),
-          ),
+  const retentionActiveFilePaths = retentionDue
+    ? new Set(
+        Array.from(sinks.keys(), (threadSegment) =>
+          providerLogPath(input.directory, input.filePrefix, threadSegment),
         ),
-        filePrefix: input.filePrefix,
-        now: input.now,
-      })
-    : { failures: [] };
+      )
+    : null;
 
   return [
     {
@@ -456,7 +459,8 @@ function drainPending(input: {
         stream,
         ...value,
       })),
-      failures: [...failures, ...retention.failures],
+      failures,
+      retentionActiveFilePaths,
     },
     {
       pending: [],
@@ -517,13 +521,13 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
   const directory = NodePath.dirname(filePath);
   const filePrefix = providerLogPrefix(filePath);
 
-  yield* Effect.try({
-    try: () => NodeFS.mkdirSync(directory, { recursive: true }),
+  yield* Effect.tryPromise({
+    try: () => NodeFSP.mkdir(directory, { recursive: true }),
     catch: (cause) => new EventNdjsonLogDirectoryError({ directory, cause }),
   });
 
   const initializedAt = yield* Clock.currentTimeMillis;
-  const initialRetention = yield* Effect.sync(() =>
+  const initialRetention = yield* Effect.promise(() =>
     enforceRetention({
       directory,
       maxTotalBytes: resolved.maxTotalBytes,
@@ -553,8 +557,8 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
   const flush = Effect.fnUntraced(function* (timerFired: boolean, close: boolean) {
     const startedAt = yield* Clock.currentTimeMillis;
     const result = yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
-      Effect.sync(() =>
-        drainPending({
+      Effect.gen(function* () {
+        const [drainResult, nextState] = drainPending({
           directory,
           options: resolved,
           state,
@@ -562,8 +566,28 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
           now: startedAt,
           timerFired,
           close,
-        }),
-      ),
+        });
+        if (drainResult.retentionActiveFilePaths === null) {
+          return [drainResult, nextState] as const;
+        }
+        const retention = yield* Effect.promise(() =>
+          enforceRetention({
+            directory,
+            maxTotalBytes: resolved.maxTotalBytes,
+            maxAgeMs: resolved.maxAgeMs,
+            activeFilePaths: drainResult.retentionActiveFilePaths!,
+            filePrefix,
+            now: startedAt,
+          }),
+        );
+        return [
+          {
+            ...drainResult,
+            failures: [...drainResult.failures, ...retention.failures],
+          },
+          nextState,
+        ] as const;
+      }),
     );
 
     for (const failure of result.failures) {

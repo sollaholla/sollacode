@@ -16,36 +16,39 @@ const tempDir = (prefix: string) =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
 
 describe("agent attachments", () => {
-  it("allows the agent's own folders under any name, and temp", () => {
+  it("allows the agent's own folders under any name, and temp", async () => {
     const agents = tempDir("agents-");
     NodeFS.mkdirSync(NodePath.join(agents, "Old Name--thread-a"));
     NodeFS.mkdirSync(NodePath.join(agents, "New Name--thread-a"));
     NodeFS.mkdirSync(NodePath.join(agents, "Someone Else--thread-b"));
-    const roots = agentAttachmentRoots({ agentsWorkspaceDir: agents, agentThreadId: "thread-a" });
+    const roots = await agentAttachmentRoots({
+      agentsWorkspaceDir: agents,
+      agentThreadId: "thread-a",
+    });
     expect(roots).toContain(NodePath.join(agents, "Old Name--thread-a"));
     expect(roots).toContain(NodePath.join(agents, "New Name--thread-a"));
     expect(roots).not.toContain(NodePath.join(agents, "Someone Else--thread-b"));
     expect(roots).toContain(NodeFS.realpathSync(NodeOS.tmpdir()));
   });
 
-  it("refuses a link that leads outside the allowed folders", () => {
+  it("refuses a link that leads outside the allowed folders", async () => {
     const root = tempDir("root-");
     const elsewhere = tempDir("elsewhere-");
     const secret = NodePath.join(elsewhere, "secret.png");
     NodeFS.writeFileSync(secret, "private");
     const link = NodePath.join(root, "innocent.png");
     NodeFS.symlinkSync(secret, link);
-    expect(() =>
+    await expect(
       stageAttachments({
         paths: [link],
         roots: [root],
         stagingDir: tempDir("staging-"),
         nowMs: Date.now(),
       }),
-    ).toThrow(/outside the folders/);
+    ).rejects.toThrow(/outside the folders/);
   });
 
-  it("refuses a folder, an empty file, and a sibling folder sharing the root's prefix", () => {
+  it("refuses a folder, an empty file, and a sibling folder sharing the root's prefix", async () => {
     const parent = tempDir("parent-");
     const root = NodePath.join(parent, "agent");
     NodeFS.mkdirSync(root);
@@ -53,21 +56,23 @@ describe("agent attachments", () => {
     NodeFS.writeFileSync(NodePath.join(root, "empty.png"), "");
     NodeFS.mkdirSync(NodePath.join(parent, "agent-other"));
     NodeFS.writeFileSync(NodePath.join(parent, "agent-other", "x.png"), "x");
-    const stage = (path: string) => () =>
+    const stage = (path: string) =>
       stageAttachments({ paths: [path], roots: [root], stagingDir: parent, nowMs: 1 });
-    expect(stage(NodePath.join(root, "pictures.png"))).toThrow(/isn't a file/);
-    expect(stage(NodePath.join(root, "empty.png"))).toThrow(/is empty/);
-    expect(stage(NodePath.join(parent, "agent-other", "x.png"))).toThrow(/outside the folders/);
+    await expect(stage(NodePath.join(root, "pictures.png"))).rejects.toThrow(/isn't a file/);
+    await expect(stage(NodePath.join(root, "empty.png"))).rejects.toThrow(/is empty/);
+    await expect(stage(NodePath.join(parent, "agent-other", "x.png"))).rejects.toThrow(
+      /outside the folders/,
+    );
   });
 
-  it("removes only its own staged folders once they are old", () => {
+  it("removes only its own staged folders once they are old", async () => {
     const staging = tempDir("staging-");
     const now = 10 * STAGED_ATTACHMENT_MAX_AGE_MS;
     const old = NodePath.join(staging, `${now - STAGED_ATTACHMENT_MAX_AGE_MS - 1}-0123abcd`);
     const fresh = NodePath.join(staging, `${now - 1_000}-89abcdef`);
     const foreign = NodePath.join(staging, "keep-me");
     for (const directory of [old, fresh, foreign]) NodeFS.mkdirSync(directory);
-    pruneStagedAttachments(staging, now);
+    await pruneStagedAttachments(staging, now);
     expect(NodeFS.existsSync(old)).toBe(false);
     expect(NodeFS.existsSync(fresh)).toBe(true);
     expect(NodeFS.existsSync(foreign)).toBe(true);

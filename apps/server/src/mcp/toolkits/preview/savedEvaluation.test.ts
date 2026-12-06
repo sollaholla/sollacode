@@ -32,13 +32,13 @@ describe("evaluation results saved to a file", () => {
     expect(JSON.parse(json.bytes.toString("utf8"))).toEqual({ width: 640, height: 480 });
   });
 
-  it("saves inside an allowed folder, creating the folders on the way", () => {
+  it("saves inside an allowed folder, creating the folders on the way", async () => {
     const root = tempDir("save-root-");
-    const target = resolveSaveTarget(NodePath.join(root, "renders", "front.png"), [root]);
+    const target = await resolveSaveTarget(NodePath.join(root, "renders", "front.png"), [root]);
     expect(target).toBe(NodePath.join(root, "renders", "front.png"));
   });
 
-  it("refuses a relative path, another folder, a sibling sharing the prefix, a link out, and a folder", () => {
+  it("refuses a relative path, another folder, a sibling sharing the prefix, a link out, and a folder", async () => {
     const parent = tempDir("save-parent-");
     const root = NodePath.join(parent, "project");
     NodeFS.mkdirSync(root);
@@ -47,24 +47,26 @@ describe("evaluation results saved to a file", () => {
     const elsewhere = tempDir("save-elsewhere-");
     NodeFS.symlinkSync(elsewhere, NodePath.join(root, "escape"));
     NodeFS.symlinkSync(NodePath.join(elsewhere, "x.png"), NodePath.join(root, "pointer.png"));
-    const roots = realRoots([root]);
+    const roots = await realRoots([root]);
 
-    const refusal = (path: string) => {
+    const refusal = async (path: string) => {
       try {
-        resolveSaveTarget(path, roots);
+        await resolveSaveTarget(path, roots);
         return null;
       } catch (error) {
         return (error as Error).message;
       }
     };
-    expect(refusal("renders/front.png")).toMatch(/absolute path/);
-    expect(refusal(NodePath.join(elsewhere, "front.png"))).toMatch(/outside the folders/);
-    expect(refusal(NodePath.join(parent, "project-other", "front.png"))).toMatch(
+    expect(await refusal("renders/front.png")).toMatch(/absolute path/);
+    expect(await refusal(NodePath.join(elsewhere, "front.png"))).toMatch(/outside the folders/);
+    expect(await refusal(NodePath.join(parent, "project-other", "front.png"))).toMatch(
       /outside the folders/,
     );
-    expect(refusal(NodePath.join(root, "escape", "front.png"))).toMatch(/outside the folders/);
-    expect(refusal(NodePath.join(root, "pointer.png"))).toMatch(/link to nothing|outside/);
-    expect(refusal(NodePath.join(root, "shots.png"))).toMatch(/other than a file/);
-    expect(refusal(NodePath.join(root, "fine.png"))).toBeNull();
+    expect(await refusal(NodePath.join(root, "escape", "front.png"))).toMatch(
+      /outside the folders/,
+    );
+    expect(await refusal(NodePath.join(root, "pointer.png"))).toMatch(/link to nothing|outside/);
+    expect(await refusal(NodePath.join(root, "shots.png"))).toMatch(/other than a file/);
+    expect(await refusal(NodePath.join(root, "fine.png"))).toBeNull();
   });
 });

@@ -9,7 +9,7 @@
  * picture that way, every piece passing through its context twice. Here the
  * page returns the whole data URL once and the host writes the decoded bytes.
  */
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 export class SaveTargetRefused extends Error {}
@@ -55,24 +55,43 @@ export function evaluationFileContents(value: unknown): EvaluationFile {
 const isInside = (path: string, root: string): boolean =>
   path === root || path.startsWith(root.endsWith(NodePath.sep) ? root : `${root}${NodePath.sep}`);
 
+const pathExists = async (filePath: string): Promise<boolean> => {
+  try {
+    await NodeFSP.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * The real path `requested` would be written at, or a `SaveTargetRefused`
  * naming why not. Links are followed before the check, so a link inside an
  * allowed folder can't send the file anywhere else; `roots` must be real
  * paths already.
  */
-export function resolveSaveTarget(requested: string, roots: ReadonlyArray<string>): string {
+export async function resolveSaveTarget(
+  requested: string,
+  roots: ReadonlyArray<string>,
+): Promise<string> {
   if (!NodePath.isAbsolute(requested)) {
     throw new SaveTargetRefused("it isn't an absolute path. Give the full path.");
   }
   const resolved = NodePath.resolve(requested);
   let existing = NodePath.dirname(resolved);
-  while (!NodeFS.existsSync(existing)) existing = NodePath.dirname(existing);
-  let target = NodePath.join(NodeFS.realpathSync(existing), NodePath.relative(existing, resolved));
-  const current = NodeFS.lstatSync(target, { throwIfNoEntry: false });
+  while (!(await pathExists(existing))) {
+    const parent = NodePath.dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  let target = NodePath.join(
+    await NodeFSP.realpath(existing),
+    NodePath.relative(existing, resolved),
+  );
+  const current = await NodeFSP.lstat(target).catch(() => undefined);
   if (current?.isSymbolicLink()) {
     try {
-      target = NodeFS.realpathSync(target);
+      target = await NodeFSP.realpath(target);
     } catch {
       throw new SaveTargetRefused("it is a link to nothing.");
     }
@@ -82,7 +101,7 @@ export function resolveSaveTarget(requested: string, roots: ReadonlyArray<string
       "it is outside the folders this can write to: the chat's project folder, its agent folder, and the temp folder.",
     );
   }
-  const stat = NodeFS.statSync(target, { throwIfNoEntry: false });
+  const stat = await NodeFSP.stat(target).catch(() => undefined);
   if (stat !== undefined && !stat.isFile()) {
     throw new SaveTargetRefused("something other than a file is already there.");
   }
@@ -90,11 +109,11 @@ export function resolveSaveTarget(requested: string, roots: ReadonlyArray<string
 }
 
 /** Real paths of the folders that exist, without repeats. */
-export function realRoots(paths: ReadonlyArray<string>): ReadonlyArray<string> {
+export async function realRoots(paths: ReadonlyArray<string>): Promise<ReadonlyArray<string>> {
   const roots = new Set<string>();
   for (const path of paths) {
     try {
-      roots.add(NodeFS.realpathSync(path));
+      roots.add(await NodeFSP.realpath(path));
     } catch {
       // A folder that doesn't exist can't hold the file.
     }

@@ -148,7 +148,9 @@ export interface SentText {
 /** Where an agent's files may come from and where their copies go. */
 export interface AgentMessagesFiles {
   /** The folders this agent may text files from. */
-  readonly roots: (agentThreadId: string | null) => ReadonlyArray<string>;
+  readonly roots: (
+    agentThreadId: string | null,
+  ) => Promise<ReadonlyArray<string>> | ReadonlyArray<string>;
 }
 
 export interface AgentMessagesShape {
@@ -382,7 +384,7 @@ export const makeAgentMessages = (
     let namesCache: {
       readonly at: number;
       readonly revision: number;
-      readonly directory: ReturnType<MessagesHost["contacts"]>;
+      readonly directory: Awaited<ReturnType<MessagesHost["contacts"]>>;
       readonly names: ReadonlyMap<string, string>;
       readonly handleAliases: ContactHandleAliases;
       readonly contactKeyByHandle: ReadonlyMap<string, string>;
@@ -400,7 +402,11 @@ export const makeAgentMessages = (
         namesCache.revision !== rev ||
         now - namesCache.at >= 10_000
       ) {
-        const directory = host.supported ? host.contacts() : [];
+        const rawDirectory = host.supported ? host.contacts() : [];
+        const directory =
+          rawDirectory instanceof Promise
+            ? yield* Effect.promise(() => rawDirectory)
+            : rawDirectory;
         const names = new Map(directory.map(({ handle, name }) => [normalizeHandle(handle), name]));
         const handleAliases = buildContactHandleAliases(directory);
         const contactKeyByHandle = new Map<string, string>();
@@ -1338,10 +1344,10 @@ export const makeAgentMessages = (
                   .pipe(Effect.orElseSucceed(() => Option.none()));
                 const agentThreadId = Option.isSome(agent) ? agent.value.threadId : null;
                 return yield* Effect.tryPromise({
-                  try: () =>
+                  try: async () =>
                     prepareOutboundBridgeImages({
                       paths: attachmentPaths,
-                      roots: files.roots(agentThreadId),
+                      roots: await files.roots(agentThreadId),
                     }),
                   catch: (error) =>
                     fail(
@@ -1403,12 +1409,12 @@ export const makeAgentMessages = (
             .pipe(Effect.orElseSucceed(() => Option.none()));
           const agentThreadId = Option.isSome(agent) ? agent.value.threadId : null;
           const nowMs = yield* Clock.currentTimeMillis;
-          staged = yield* Effect.try({
-            try: () => {
-              pruneStagedAttachments(host.attachmentStagingDir, nowMs);
-              return stageAttachments({
+          staged = yield* Effect.tryPromise({
+            try: async () => {
+              await pruneStagedAttachments(host.attachmentStagingDir, nowMs);
+              return await stageAttachments({
                 paths,
-                roots: files.roots(agentThreadId),
+                roots: await files.roots(agentThreadId),
                 stagingDir: host.attachmentStagingDir,
                 nowMs,
               });
@@ -2255,7 +2261,7 @@ export const makeAgentMessages = (
         const now = yield* Clock.currentTimeMillis;
         const staged =
           images !== undefined && images.length > 0
-            ? yield* Effect.try({
+            ? yield* Effect.tryPromise({
                 try: () =>
                   stageReceivedBridgeImages({
                     images,
