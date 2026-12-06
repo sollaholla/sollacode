@@ -73,6 +73,7 @@ import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { useClientSettings } from "../hooks/useSettings";
 import { openWelcomeTourReplay } from "./onboarding/welcomeTourStore";
 import { RedactedSensitiveText } from "./settings/RedactedSensitiveText";
+import { syncAriaHiddenInert } from "./ui/modalInert";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -603,20 +604,39 @@ function CommandPaletteDialog(props: {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = props.open;
     if (!wasOpen || props.open) return;
-    // If executing a command already focused a new dialog or control, keep it.
-    if (isActiveFocusInDocumentContent()) return;
 
-    if (shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })) {
-      composerHandleRef?.current?.focusAtEnd();
+    const restoreFocus = () => {
+      syncAriaHiddenInert();
+      // If executing a command already focused a new dialog or control, keep it.
       if (isActiveFocusInDocumentContent()) return;
-    }
 
-    if (focusElementIfAvailable(lastFocusedBeforeOpenRef.current)) return;
+      if (
+        shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
+      ) {
+        composerHandleRef?.current?.focusAtEnd();
+        if (isActiveFocusInDocumentContent()) return;
+      }
 
-    const fallback = document.querySelector<HTMLElement>(
-      'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"]), [data-slot="sidebar"] button:not([disabled]), button:not([disabled])',
-    );
-    focusElementIfAvailable(fallback);
+      if (focusElementIfAvailable(lastFocusedBeforeOpenRef.current)) return;
+
+      const candidates = document.querySelectorAll<HTMLElement>(
+        'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"]), [data-slot="sidebar"] button:not([disabled]), button:not([disabled])',
+      );
+      for (const candidate of candidates) {
+        if (focusElementIfAvailable(candidate)) return;
+      }
+    };
+
+    restoreFocus();
+    if (typeof requestAnimationFrame !== "function") return;
+    // Also verify after the next paint in case Base UI's close transition or
+    // Lexical's async focus queue settled after unmount.
+    const rafId = requestAnimationFrame(() => {
+      if (!isActiveFocusInDocumentContent()) {
+        restoreFocus();
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
   }, [composerHandleRef, props.open, usesOnScreenKeyboard]);
 
   if (!props.open) {

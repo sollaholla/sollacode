@@ -368,6 +368,10 @@ export function useModalInertBackground(): void {
         modalOpenOrder.clear();
         clearManagedInert();
       } else {
+        // Synchronously un-inert the background when the topmost modal unmounts
+        // so dialog `finalFocus` handlers and close effects can immediately
+        // return keyboard focus without being silently swallowed by `inert`.
+        syncAriaHiddenInert();
         scheduleSyncAriaHiddenInert();
       }
     };
