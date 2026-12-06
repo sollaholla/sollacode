@@ -264,6 +264,8 @@ export function relayUpstreamUrl(
 const RELAY_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 /** Bounded per-direction queue capacity for piped relay WebSockets. */
 const RELAY_SOCKET_QUEUE_CAPACITY = 256;
+/** Maximum queued bytes per direction for piped relay WebSockets (32 MiB). */
+export const RELAY_SOCKET_MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 /** One-time WS tickets observed from authenticated `/api/auth/websocket-ticket` relay calls. */
 const RELAY_WS_TICKET_TTL_MS = 120_000;
 const RELAY_WS_TICKET_MAX_ENTRIES = 1_024;
@@ -677,34 +679,88 @@ export function relayBuffersForCompression(
   return declared === undefined || Number(declared) <= RELAY_COMPRESS_MAX_BYTES;
 }
 
+class RelaySocketBackpressureError extends Data.TaggedError("RelaySocketBackpressureError")<{
+  readonly queuedBytes: number;
+}> {}
+
+function relayFrameByteLength(data: string | Uint8Array): number {
+  return typeof data === "string" ? Buffer.byteLength(data, "utf8") : data.byteLength;
+}
+
 /**
  * Carries frames both ways, in order, until either side closes. Incoming
  * frames are queued synchronously: socket handlers run in their own fibers, so
- * writing from inside them could reorder a burst.
+ * writing from inside them could reorder a burst. Both frame count and total
+ * queued bytes are bounded per direction so a stalled peer cannot force
+ * unbounded heap growth on the relay host.
  */
-export const pipeSockets = (left: Socket.Socket, right: Socket.Socket) =>
+export const pipeSockets = (
+  left: Socket.Socket,
+  right: Socket.Socket,
+  options?: {
+    readonly queueCapacity?: number;
+    readonly maxQueuedBytes?: number;
+  },
+) =>
   Effect.scoped(
     Effect.gen(function* () {
+      const capacity = options?.queueCapacity ?? RELAY_SOCKET_QUEUE_CAPACITY;
+      const maxQueuedBytes = options?.maxQueuedBytes ?? RELAY_SOCKET_MAX_QUEUED_BYTES;
       const writeLeft = yield* left.writer;
       const writeRight = yield* right.writer;
-      const toLeft = yield* Queue.bounded<string | Uint8Array>(RELAY_SOCKET_QUEUE_CAPACITY);
-      const toRight = yield* Queue.bounded<string | Uint8Array>(RELAY_SOCKET_QUEUE_CAPACITY);
-      yield* Queue.take(toRight).pipe(
-        Effect.flatMap(writeRight),
-        Effect.forever,
+      const makeBoundedPipe = <E>(write: (chunk: string | Uint8Array) => Effect.Effect<void, E>) =>
+        Effect.gen(function* () {
+          const queue = yield* Queue.bounded<{
+            readonly data: string | Uint8Array;
+            readonly bytes: number;
+          }>(capacity);
+          let queuedFrames = 0;
+          let queuedBytes = 0;
+          const drain = Queue.take(queue).pipe(
+            Effect.flatMap((entry) =>
+              write(entry.data).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    queuedFrames = Math.max(0, queuedFrames - 1);
+                    queuedBytes = Math.max(0, queuedBytes - entry.bytes);
+                  }),
+                ),
+              ),
+            ),
+            Effect.forever,
+            Effect.ignore,
+          );
+          yield* Effect.forkScoped(drain);
+          const enqueue = (data: string | Uint8Array) =>
+            Effect.suspend(() => {
+              const bytes = relayFrameByteLength(data);
+              if (
+                queuedFrames >= capacity ||
+                bytes > maxQueuedBytes ||
+                queuedBytes + bytes > maxQueuedBytes
+              ) {
+                return Effect.fail(new RelaySocketBackpressureError({ queuedBytes }));
+              }
+              queuedFrames += 1;
+              queuedBytes += bytes;
+              return Queue.offer(queue, { data, bytes }).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    queuedFrames = Math.max(0, queuedFrames - 1);
+                    queuedBytes = Math.max(0, queuedBytes - bytes);
+                  }),
+                ),
+                Effect.asVoid,
+              );
+            });
+          return enqueue;
+        });
+
+      const enqueueToRight = yield* makeBoundedPipe(writeRight);
+      const enqueueToLeft = yield* makeBoundedPipe(writeLeft);
+      yield* Effect.raceFirst(left.runRaw(enqueueToRight), right.runRaw(enqueueToLeft)).pipe(
         Effect.ignore,
-        Effect.forkScoped,
       );
-      yield* Queue.take(toLeft).pipe(
-        Effect.flatMap(writeLeft),
-        Effect.forever,
-        Effect.ignore,
-        Effect.forkScoped,
-      );
-      yield* Effect.raceFirst(
-        left.runRaw((data) => Queue.offer(toRight, data)),
-        right.runRaw((data) => Queue.offer(toLeft, data)),
-      ).pipe(Effect.ignore);
     }),
   );
 

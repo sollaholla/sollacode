@@ -19,6 +19,7 @@ import {
   messageAuthorizesExternalImagePath,
   threadFileMentionTerms,
 } from "../../assets/ThreadAssetAuthorization.ts";
+import { resolveOwningThreadIdWith } from "../../mcp/owningThread.ts";
 import * as ProjectionSnapshotQuery from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { type WorkspaceWsHandlers, type WsRpcSessionContext } from "../shared.ts";
 import { type WorkspaceAuthorizer } from "../workspaceAuthorization.ts";
@@ -46,9 +47,13 @@ export const makeAssetWorkspaceHandlers = (
               input.resource._tag === "artifact-icon"
             ) {
               const artifactResource = input.resource;
+              const owningThreadId = yield* resolveOwningThreadIdWith(
+                projectionSnapshotQuery,
+                artifactResource.threadId,
+              );
               const detail = yield* threadArtifacts
                 .get({
-                  threadId: artifactResource.threadId,
+                  threadId: owningThreadId,
                   artifactId: artifactResource.artifactId,
                 })
                 .pipe(
@@ -68,7 +73,9 @@ export const makeAssetWorkspaceHandlers = (
                   resource: artifactResource,
                 });
               }
-              return yield* issueAssetUrl({ resource: artifactResource });
+              return yield* issueAssetUrl({
+                resource: { ...artifactResource, threadId: owningThreadId },
+              });
             }
             if (input.resource._tag === "thread-file") {
               const homeDirectory = NodeOS.homedir();

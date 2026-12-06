@@ -64,6 +64,7 @@ import {
   type OrchestrationWsHandlers,
   type WsRpcSessionContext,
 } from "./shared.ts";
+import { makeWorkspaceAuthorizer } from "./workspaceAuthorization.ts";
 
 export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
   Effect.gen(function* () {
@@ -92,6 +93,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
     const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
     const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const projectFolderUsage = yield* ProjectFolderUsage.ProjectFolderUsage;
+    const workspaceAuth = yield* makeWorkspaceAuthorizer;
 
     const subscribeShellStream = makeOrchestrationShellSubscription({
       projectionSnapshotQuery,
@@ -108,6 +110,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
       gitWorkflow,
       vcsStatusBroadcaster,
       projectSetupScriptRunner,
+      workspaceAuth,
     });
 
     const dispatchNormalizedCommand = (

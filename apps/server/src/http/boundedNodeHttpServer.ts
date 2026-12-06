@@ -14,6 +14,7 @@ import type * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
 
 import { MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "../media/MediaRelay.ts";
+import { parseRelayPath } from "../relay/relayRoute.ts";
 
 /** Maximum single inbound WebSocket message allowed on `/ws` (32 MiB). */
 export const WS_RPC_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
@@ -25,11 +26,11 @@ export type BoundedNodeHttpServerOptions = NodeNet.ListenOptions & {
   readonly mediaMaxPayloadBytes?: number | undefined;
 };
 
-function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
+export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl) return false;
   const queryIndex = rawUrl.indexOf("?");
   const pathname = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl;
-  return pathname === MEDIA_CHANNEL_PATH;
+  return pathname === MEDIA_CHANNEL_PATH || parseRelayPath(pathname)?.path === MEDIA_CHANNEL_PATH;
 }
 
 const makeBoundedWebSocketServer = (

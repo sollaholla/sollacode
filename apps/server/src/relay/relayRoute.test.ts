@@ -19,6 +19,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../auth/EnvironmentAuth.ts";
 import { httpCompressionLayer } from "../http.ts";
+import { isMediaChannelUpgradeUrl } from "../http/boundedNodeHttpServer.ts";
 import * as HttpResponseCompression from "../httpCompression/HttpResponseCompression.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
@@ -27,6 +28,7 @@ import {
   authorizeRelayPath,
   createRelayGuardState,
   parseRelayPath,
+  pipeSockets,
   RELAY_HOP_HEADER,
   RELAY_SCOPES_HEADER,
   readBoundedRelayBody,
@@ -621,5 +623,45 @@ describe("RelayedEnvironments", () => {
       const current = yield* service.get(windows);
       expect(current._tag === "Some" ? current.value.bearerToken : null).toBe("published");
     }).pipe(Effect.provide(ServerSettings.layerTest())),
+  );
+});
+
+describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
+  it("routes both direct and relayed /ws/media upgrades to the 4 MiB media WebSocket cap", () => {
+    expect(isMediaChannelUpgradeUrl("/ws/media?ticket=abc")).toBe(true);
+    expect(isMediaChannelUpgradeUrl(`/api/relay/${windows}/ws/media?ticket=abc`)).toBe(true);
+    expect(isMediaChannelUpgradeUrl("/ws?wsTicket=abc")).toBe(false);
+    expect(isMediaChannelUpgradeUrl(`/api/relay/${windows}/ws?wsTicket=abc`)).toBe(false);
+  });
+
+  effectIt.effect("closes pipeSockets when a stalled peer exceeds the byte queue budget", () =>
+    Effect.gen(function* () {
+      const writtenToRight: Array<string | Uint8Array> = [];
+      let framesAccepted = 0;
+
+      const left = {
+        writer: Effect.succeed(() => Effect.void),
+        runRaw: <E>(handler: (data: string | Uint8Array) => Effect.Effect<void, E>) =>
+          Effect.gen(function* () {
+            for (let i = 0; i < 4; i += 1) {
+              yield* handler(new Uint8Array(64));
+              framesAccepted += 1;
+            }
+          }),
+      } as never;
+
+      const right = {
+        writer: Effect.succeed((chunk: string | Uint8Array) =>
+          Effect.sync(() => {
+            writtenToRight.push(chunk);
+          }).pipe(Effect.andThen(Effect.never)),
+        ),
+        runRaw: () => Effect.never,
+      } as never;
+
+      yield* pipeSockets(left, right, { queueCapacity: 16, maxQueuedBytes: 128 });
+      // At most 2 frames (128 bytes) can be accepted before the 3rd trips the byte cap.
+      expect(framesAccepted).toBeLessThanOrEqual(2);
+    }),
   );
 });

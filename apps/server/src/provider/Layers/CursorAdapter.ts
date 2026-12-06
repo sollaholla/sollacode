@@ -22,7 +22,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
@@ -92,7 +91,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
   const makeAcpNativeLoggers = yield* makeAcpNativeLoggerFactory();
 
   const sessions = new Map<ThreadId, CursorSessionContext>();
-  const threadLocksRef = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+  const threadLocksRef = yield* SynchronizedRef.make(
+    new Map<string, { readonly semaphore: Semaphore.Semaphore; waiters: number }>(),
+  );
   const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
 
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
@@ -113,26 +114,43 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
   const offerRuntimeEvent = (event: ProviderRuntimeEvent) =>
     PubSub.publish(runtimeEventPubSub, event).pipe(Effect.asVoid);
 
-  const getThreadSemaphore = (threadId: string) =>
+  const acquireThreadLockEntry = (threadId: string) =>
     SynchronizedRef.modifyEffect(threadLocksRef, (current) => {
-      const existing: Option.Option<Semaphore.Semaphore> = Option.fromNullishOr(
-        current.get(threadId),
+      const existing = current.get(threadId);
+      if (existing) {
+        existing.waiters += 1;
+        return Effect.succeed([existing, current] as const);
+      }
+      return Semaphore.make(1).pipe(
+        Effect.map((semaphore) => {
+          const entry = { semaphore, waiters: 1 };
+          const next = new Map(current);
+          next.set(threadId, entry);
+          return [entry, next] as const;
+        }),
       );
-      return Option.match(existing, {
-        onNone: () =>
-          Semaphore.make(1).pipe(
-            Effect.map((semaphore) => {
-              const next = new Map(current);
-              next.set(threadId, semaphore);
-              return [semaphore, next] as const;
-            }),
-          ),
-        onSome: (semaphore) => Effect.succeed([semaphore, current] as const),
-      });
+    });
+
+  const releaseThreadLockEntry = (
+    threadId: string,
+    entry: { readonly semaphore: Semaphore.Semaphore; waiters: number },
+  ) =>
+    SynchronizedRef.update(threadLocksRef, (current) => {
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (entry.waiters > 0 || current.get(threadId) !== entry) {
+        return current;
+      }
+      const next = new Map(current);
+      next.delete(threadId);
+      return next;
     });
 
   const withThreadLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(getThreadSemaphore(threadId), (semaphore) => semaphore.withPermit(effect));
+    Effect.acquireUseRelease(
+      acquireThreadLockEntry(threadId),
+      (entry) => entry.semaphore.withPermit(effect),
+      (entry) => releaseThreadLockEntry(threadId, entry),
+    );
 
   const logNative = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -740,14 +758,29 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
       return c !== undefined && !c.stopped;
     });
 
+  const clearIdleThreadLocks = SynchronizedRef.update(threadLocksRef, (current) => {
+    let changed = false;
+    const next = new Map(current);
+    for (const [threadId, entry] of current) {
+      if (entry.waiters <= 0) {
+        next.delete(threadId);
+        changed = true;
+      }
+    }
+    return changed ? next : current;
+  });
+
   const stopAll: CursorAdapterShape["stopAll"] = () =>
-    Effect.forEach(sessions.values(), stopSessionInternal, { discard: true });
+    Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
+      Effect.ensuring(clearIdleThreadLocks),
+    );
 
   yield* Effect.addFinalizer(() =>
     Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
       Effect.catch((cause) =>
         Effect.logError("Failed to emit Cursor session shutdown event.", { cause }),
       ),
+      Effect.tap(() => clearIdleThreadLocks),
       Effect.tap(() => PubSub.shutdown(runtimeEventPubSub)),
       Effect.tap(() => managedNativeEventLogger?.close() ?? Effect.void),
     ),

@@ -55,6 +55,16 @@ export const makeMcpBridgeAdapter = Effect.fn("makeMcpBridgeAdapter")(function* 
   const runtimeServices = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(runtimeServices);
   const sessions = new Map<ThreadId, McpBridgeSessionContext>();
+  const registeredSensitiveTokens = new Map<ThreadId, Set<string>>();
+
+  const retireThreadSensitiveTokens = (threadId: ThreadId): void => {
+    const tokens = registeredSensitiveTokens.get(threadId);
+    if (!tokens) return;
+    registeredSensitiveTokens.delete(threadId);
+    for (const token of tokens) {
+      input.connection.removeSensitiveValue?.(token);
+    }
+  };
 
   const emit = (event: ProviderRuntimeEvent): void => {
     runFork(PubSub.publish(runtimeEvents, event).pipe(Effect.asVoid));
@@ -83,7 +93,20 @@ export const makeMcpBridgeAdapter = Effect.fn("makeMcpBridgeAdapter")(function* 
   const mcpServerArguments = (threadId: ThreadId) => {
     const mcpSession = McpProviderSession.readMcpProviderSession(threadId);
     if (!mcpSession) return {};
-    input.connection.addSensitiveValue?.(mcpSession.authorizationHeader.replace(/^Bearer\s+/i, ""));
+    const token = mcpSession.authorizationHeader.replace(/^Bearer\s+/i, "");
+    let tokens = registeredSensitiveTokens.get(threadId);
+    if (!tokens) {
+      tokens = new Set<string>();
+      registeredSensitiveTokens.set(threadId, tokens);
+    }
+    for (const previous of tokens) {
+      if (previous !== token) {
+        input.connection.removeSensitiveValue?.(previous);
+        tokens.delete(previous);
+      }
+    }
+    tokens.add(token);
+    input.connection.addSensitiveValue?.(token);
     return {
       mcpServer: {
         url: mcpSession.endpoint,
@@ -458,6 +481,7 @@ export const makeMcpBridgeAdapter = Effect.fn("makeMcpBridgeAdapter")(function* 
             updatedAt: nowIsoUnsafe(),
           };
           sessions.delete(threadId);
+          retireThreadSensitiveTokens(threadId);
         }
       },
       catch: (cause) => adapterError("provider_bridge.session_stop", cause),
@@ -503,7 +527,15 @@ export const makeMcpBridgeAdapter = Effect.fn("makeMcpBridgeAdapter")(function* 
     Effect.forEach([...sessions.keys()], (threadId) => stopSession(threadId).pipe(Effect.ignore), {
       discard: true,
       concurrency: "unbounded",
-    });
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          for (const threadId of registeredSensitiveTokens.keys()) {
+            retireThreadSensitiveTokens(threadId);
+          }
+        }),
+      ),
+    );
 
   return {
     provider: MCP_BRIDGE_DRIVER_KIND,

@@ -1,3 +1,4 @@
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,6 +14,7 @@ import type * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRun
 import type * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { nowIso, projectSetupScriptCompatibilityDetail } from "./helpers.ts";
 import { isOrchestrationDispatchCommandError, type WsRpcSessionContext } from "./shared.ts";
+import type { WorkspaceAuthorizer } from "./workspaceAuthorization.ts";
 
 export interface BootstrapTurnStartDeps {
   readonly serverEventId: WsRpcSessionContext["serverEventId"];
@@ -22,6 +24,10 @@ export interface BootstrapTurnStartDeps {
   readonly gitWorkflow: GitWorkflowService.GitWorkflowService["Service"];
   readonly vcsStatusBroadcaster: VcsStatusBroadcaster.VcsStatusBroadcaster["Service"];
   readonly projectSetupScriptRunner: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
+  readonly workspaceAuth: Pick<
+    WorkspaceAuthorizer,
+    "canonicalizePathBestEffort" | "verifyAuthorizedWorkspaceCwd"
+  >;
 }
 
 const toBootstrapDispatchCommandCauseError = (cause: Cause.Cause<unknown>) => {
@@ -47,6 +53,7 @@ export function makeBootstrapTurnStartDispatcher(deps: BootstrapTurnStartDeps) {
     gitWorkflow,
     vcsStatusBroadcaster,
     projectSetupScriptRunner,
+    workspaceAuth,
   } = deps;
 
   const refreshGitStatus = (cwd: string) =>
@@ -261,21 +268,59 @@ export function makeBootstrapTurnStartDispatcher(deps: BootstrapTurnStartDeps) {
         }
 
         if (bootstrap?.prepareWorktree) {
+          const resolvedProjectId =
+            targetProjectId ??
+            existingThread?.projectId ??
+            (yield* projectionSnapshotQuery
+              .getThreadShellById(command.threadId)
+              .pipe(Effect.map(Option.getOrUndefined)))?.projectId;
+          if (!resolvedProjectId) {
+            return yield* new OrchestrationDispatchCommandError({
+              message: "Could not resolve the target project for worktree preparation.",
+            });
+          }
+          const targetProject = yield* projectionSnapshotQuery
+            .getProjectShellById(resolvedProjectId)
+            .pipe(Effect.map(Option.getOrUndefined));
+          if (!targetProject) {
+            return yield* new OrchestrationDispatchCommandError({
+              message: "Target project was not found for worktree preparation.",
+            });
+          }
+          const [verifiedCwd, canonicalProjectRoot, platform] = yield* Effect.all([
+            workspaceAuth.verifyAuthorizedWorkspaceCwd(bootstrap.prepareWorktree.projectCwd),
+            workspaceAuth.canonicalizePathBestEffort(targetProject.workspaceRoot),
+            HostProcessPlatform,
+          ]);
+          const matchesTargetProject =
+            platform === "win32"
+              ? verifiedCwd.canonicalCwd.toLowerCase() === canonicalProjectRoot.toLowerCase()
+              : verifiedCwd.canonicalCwd === canonicalProjectRoot;
+          if (!verifiedCwd.authorized || !matchesTargetProject) {
+            return yield* new OrchestrationDispatchCommandError({
+              message:
+                "Worktree preparation path is not authorized for the target project workspace.",
+            });
+          }
+          const authorizedProjectCwd = verifiedCwd.canonicalCwd;
+          targetProjectId = resolvedProjectId;
+          targetProjectCwd = authorizedProjectCwd;
+
           let worktreeBaseRef = bootstrap.prepareWorktree.baseBranch;
           if (bootstrap.prepareWorktree.startFromOrigin) {
             yield* gitWorkflow.fetchRemote({
-              cwd: bootstrap.prepareWorktree.projectCwd,
+              cwd: authorizedProjectCwd,
               remoteName: "origin",
             });
             const resolvedRemoteBase = yield* gitWorkflow.resolveRemoteTrackingCommit({
-              cwd: bootstrap.prepareWorktree.projectCwd,
+              cwd: authorizedProjectCwd,
               refName: bootstrap.prepareWorktree.baseBranch,
               fallbackRemoteName: "origin",
             });
             worktreeBaseRef = resolvedRemoteBase.commitSha;
           }
           const worktree = yield* gitWorkflow.createWorktree({
-            cwd: bootstrap.prepareWorktree.projectCwd,
+            cwd: authorizedProjectCwd,
             refName: worktreeBaseRef,
             newRefName: bootstrap.prepareWorktree.branch,
             baseRefName: bootstrap.prepareWorktree.baseBranch,

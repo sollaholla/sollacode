@@ -275,7 +275,10 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
     const makeAcpNativeLoggers = yield* makeAcpNativeLoggerFactory();
 
     const sessions = new Map<ThreadId, KimiSessionContext>();
-    const startLocks = new Map<string, Semaphore.Semaphore>();
+    const startLocks = new Map<
+      string,
+      { readonly semaphore: Semaphore.Semaphore; waiters: number }
+    >();
     const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
 
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
@@ -306,14 +309,25 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
       );
 
     const withStartLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => {
-        let lock = startLocks.get(threadId);
-        if (!lock) {
-          lock = Semaphore.makeUnsafe(1);
-          startLocks.set(threadId, lock);
-        }
-        return lock.withPermit(effect);
-      });
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          let entry = startLocks.get(threadId);
+          if (!entry) {
+            entry = { semaphore: Semaphore.makeUnsafe(1), waiters: 0 };
+            startLocks.set(threadId, entry);
+          }
+          entry.waiters += 1;
+          return entry;
+        }),
+        (entry) => entry.semaphore.withPermit(effect),
+        (entry) =>
+          Effect.sync(() => {
+            entry.waiters = Math.max(0, entry.waiters - 1);
+            if (entry.waiters === 0 && startLocks.get(threadId) === entry) {
+              startLocks.delete(threadId);
+            }
+          }),
+      );
 
     const logNative = (threadId: ThreadId, method: string, payload: unknown) =>
       Effect.gen(function* () {
@@ -988,14 +1002,23 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
         return ctx !== undefined && !ctx.stopped;
       });
 
+    const clearIdleStartLocks = Effect.sync(() => {
+      for (const [threadId, entry] of startLocks) {
+        if (entry.waiters <= 0) startLocks.delete(threadId);
+      }
+    });
+
     const stopAll: KimiAdapterShape["stopAll"] = () =>
-      Effect.forEach(sessions.values(), stopSessionInternal, { discard: true });
+      Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
+        Effect.ensuring(clearIdleStartLocks),
+      );
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(sessions.values(), stopSessionInternal, { discard: true }).pipe(
         Effect.catch((cause) =>
           Effect.logError("Failed to emit Kimi session shutdown event.", { cause }),
         ),
+        Effect.tap(() => clearIdleStartLocks),
         Effect.tap(() => PubSub.shutdown(runtimeEventPubSub)),
       ),
     );

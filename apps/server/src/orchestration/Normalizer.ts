@@ -171,9 +171,56 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       } satisfies OrchestrationCommand;
     }
 
+    if (canonicalCommand.type === "thread.create" && canonicalCommand.worktreePath !== null) {
+      return {
+        ...canonicalCommand,
+        worktreePath: yield* normalizeProjectWorkspaceRoot(canonicalCommand.worktreePath),
+      } satisfies OrchestrationCommand;
+    }
+
+    if (
+      canonicalCommand.type === "thread.meta.update" &&
+      canonicalCommand.worktreePath !== undefined &&
+      canonicalCommand.worktreePath !== null
+    ) {
+      return {
+        ...canonicalCommand,
+        worktreePath: yield* normalizeProjectWorkspaceRoot(canonicalCommand.worktreePath),
+      } satisfies OrchestrationCommand;
+    }
+
     if (canonicalCommand.type !== "thread.turn.start") {
       return canonicalCommand as OrchestrationCommand;
     }
+
+    const normalizedBootstrap = canonicalCommand.bootstrap
+      ? {
+          ...canonicalCommand.bootstrap,
+          ...(canonicalCommand.bootstrap.createThread
+            ? {
+                createThread: {
+                  ...canonicalCommand.bootstrap.createThread,
+                  worktreePath:
+                    canonicalCommand.bootstrap.createThread.worktreePath !== null
+                      ? yield* normalizeProjectWorkspaceRoot(
+                          canonicalCommand.bootstrap.createThread.worktreePath,
+                        )
+                      : null,
+                },
+              }
+            : {}),
+          ...(canonicalCommand.bootstrap.prepareWorktree
+            ? {
+                prepareWorktree: {
+                  ...canonicalCommand.bootstrap.prepareWorktree,
+                  projectCwd: yield* normalizeProjectWorkspaceRoot(
+                    canonicalCommand.bootstrap.prepareWorktree.projectCwd,
+                  ),
+                },
+              }
+            : {}),
+        }
+      : undefined;
 
     const normalizedAttachments = yield* Effect.forEach(
       canonicalCommand.message.attachments,
@@ -322,6 +369,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
 
     return {
       ...canonicalCommand,
+      ...(normalizedBootstrap !== undefined ? { bootstrap: normalizedBootstrap } : {}),
       message: {
         ...canonicalCommand.message,
         attachments: normalizedAttachments,

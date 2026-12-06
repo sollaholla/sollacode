@@ -20,6 +20,7 @@ import * as DateTime from "effect/DateTime";
 
 const STDERR_LIMIT = 32 * 1024;
 const MAX_RESTART_BACKOFF_MS = 4_000;
+const MAX_EXTRA_SENSITIVE_VALUES = 256;
 
 export interface McpBridgeConnectionOptions {
   readonly command: string;
@@ -39,6 +40,11 @@ export interface McpBridgeClient {
    * fakes need not implement it.
    */
   readonly addSensitiveValue?: (value: string) => void;
+  /**
+   * Retire a previously registered runtime secret after eagerly scrubbing any
+   * already-buffered stderr so expired tokens are not retained in memory.
+   */
+  readonly removeSensitiveValue?: (value: string) => void;
   call(
     tool: McpBridgeToolName,
     argumentsValue: Readonly<Record<string, unknown>>,
@@ -126,7 +132,25 @@ export class McpBridgeConnection {
   }
 
   readonly addSensitiveValue = (value: string): void => {
-    if (value.length >= 4) this.extraSensitiveValues.add(value);
+    if (value.length < 4) return;
+    this.scrubStderrBuffer(value);
+    if (this.extraSensitiveValues.has(value)) {
+      // Refresh recency in insertion-order Set.
+      this.extraSensitiveValues.delete(value);
+    } else if (this.extraSensitiveValues.size >= MAX_EXTRA_SENSITIVE_VALUES) {
+      const oldest = this.extraSensitiveValues.values().next().value;
+      if (oldest !== undefined) {
+        this.scrubStderrBuffer(oldest);
+        this.extraSensitiveValues.delete(oldest);
+      }
+    }
+    this.extraSensitiveValues.add(value);
+  };
+
+  readonly removeSensitiveValue = (value: string): void => {
+    if (value.length < 4) return;
+    this.scrubStderrBuffer(value);
+    this.extraSensitiveValues.delete(value);
   };
 
   get pid(): number | null {
@@ -134,7 +158,15 @@ export class McpBridgeConnection {
   }
 
   get stderr(): string {
-    let value = this.stderrBuffer;
+    return this.redactText(this.stderrBuffer);
+  }
+
+  get descriptor(): McpBridgeDescriptor | null {
+    return this.descriptorValue;
+  }
+
+  private redactText(text: string): string {
+    let value = text;
     for (const sensitive of [
       ...(this.options.sensitiveValues ?? []),
       ...this.extraSensitiveValues,
@@ -144,13 +176,15 @@ export class McpBridgeConnection {
     return value;
   }
 
-  get descriptor(): McpBridgeDescriptor | null {
-    return this.descriptorValue;
+  private scrubStderrBuffer(sensitive: string): void {
+    if (sensitive.length >= 4 && this.stderrBuffer.includes(sensitive)) {
+      this.stderrBuffer = this.stderrBuffer.split(sensitive).join("[REDACTED]");
+    }
   }
 
   private appendStderr(chunk: unknown): void {
-    const next = this.stderrBuffer + String(chunk);
-    this.stderrBuffer = next.slice(Math.max(0, next.length - STDERR_LIMIT));
+    const next = this.stderrBuffer + this.redactText(String(chunk));
+    this.stderrBuffer = this.redactText(next.slice(Math.max(0, next.length - STDERR_LIMIT)));
   }
 
   private async closeCurrent(): Promise<void> {
@@ -338,5 +372,9 @@ export class McpBridgeConnection {
       ).catch(() => undefined);
     }
     await this.closeCurrent();
+    for (const sensitive of this.extraSensitiveValues) {
+      this.scrubStderrBuffer(sensitive);
+    }
+    this.extraSensitiveValues.clear();
   }
 }

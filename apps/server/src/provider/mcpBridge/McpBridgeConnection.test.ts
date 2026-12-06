@@ -239,4 +239,43 @@ describe("McpBridgeConnection", () => {
     expect(connection.pid).toBeNull();
     expect(() => process.kill(pid!, 0)).toThrow();
   });
+
+  it("evicts retired per-thread bearer secrets while keeping buffered stderr redacted", async () => {
+    const connection = new McpBridgeConnection({
+      command: process.execPath,
+      args: [fixture],
+      env: process.env,
+    });
+    const secret = "mcp-thread-secret-987654";
+    connection.addSensitiveValue(secret);
+    // Simulate stderr written while the token was live.
+    (connection as unknown as { appendStderr: (chunk: unknown) => void }).appendStderr(
+      `Authorization: Bearer ${secret}\n`,
+    );
+    expect(connection.stderr).not.toContain(secret);
+    expect(connection.stderr).toContain("[REDACTED]");
+
+    connection.removeSensitiveValue(secret);
+    expect(
+      (connection as unknown as { extraSensitiveValues: Set<string> }).extraSensitiveValues.has(
+        secret,
+      ),
+    ).toBe(false);
+    // Already-buffered stderr remains scrubbed even after the secret is evicted.
+    expect(connection.stderr).not.toContain(secret);
+    expect(connection.stderr).toContain("[REDACTED]");
+
+    // Hard cap prevents unbounded growth across thousands of short-lived threads.
+    for (let i = 0; i < 300; i += 1) {
+      connection.addSensitiveValue(`ephemeral-token-${String(i).padStart(4, "0")}`);
+    }
+    expect(
+      (connection as unknown as { extraSensitiveValues: Set<string> }).extraSensitiveValues.size,
+    ).toBeLessThanOrEqual(256);
+
+    await connection.shutdown();
+    expect(
+      (connection as unknown as { extraSensitiveValues: Set<string> }).extraSensitiveValues.size,
+    ).toBe(0);
+  });
 });
