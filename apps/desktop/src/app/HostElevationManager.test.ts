@@ -1,11 +1,23 @@
+// @effect-diagnostics nodeBuiltinImport:off - Tests filesystem token storage and inspects native C# source.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildMacosDetectedPrompt,
+  buildWindowsServiceInstallScript,
+  buildWindowsServiceUninstallScript,
+  getWindowsElevationPipeAuthToken,
   HostElevationManager,
   parseMacosAuthWindowProbeOutput,
   parseMacosDialogButtonsOutput,
   parseWindowsScQueryState,
+  resolveWindowsElevationPipeTokenPath,
+  resolveWindowsServiceBinaryTarget,
+  resolveWindowsServiceConfigPath,
+  resolveWindowsServiceDirectory,
+  setWindowsElevationUserDataDir,
 } from "./HostElevationManager.ts";
 
 describe("HostElevationManager helpers", () => {
@@ -350,5 +362,105 @@ describe("macOS dialog button output", () => {
     expect(parseMacosDialogButtonsOutput(`["${"x".repeat(65)}","OK"]`)).toEqual(["OK"]);
     expect(parseMacosDialogButtonsOutput("not json")).toEqual([]);
     expect(parseMacosDialogButtonsOutput('{"title":"Allow"}')).toEqual([]);
+  });
+});
+
+describe("Windows elevation service hardening", () => {
+  it("installs the service binary and authorized-client config under ProgramData, never AppData", () => {
+    const dir = resolveWindowsServiceDirectory(String.raw`C:\ProgramData`);
+    const binary = resolveWindowsServiceBinaryTarget(String.raw`C:\ProgramData`);
+    const config = resolveWindowsServiceConfigPath(String.raw`C:\ProgramData`);
+
+    expect(dir).toBe(String.raw`C:\ProgramData\Solla Code\ElevationService`);
+    expect(binary).toBe(
+      String.raw`C:\ProgramData\Solla Code\ElevationService\SollaElevationService.exe`,
+    );
+    expect(config).toBe(
+      String.raw`C:\ProgramData\Solla Code\ElevationService\authorized-client.json`,
+    );
+    expect(binary.toLowerCase()).not.toContain("appdata");
+  });
+
+  it("locks down directory ownership and ACLs before compiling inside the protected directory", () => {
+    const script = buildWindowsServiceInstallScript({
+      sourcePath: String.raw`C:\Program Files\Solla Code\resources\windows-elevation-service\SollaElevationService.cs`,
+      binaryPath: resolveWindowsServiceBinaryTarget(String.raw`C:\ProgramData`),
+      configPath: resolveWindowsServiceConfigPath(String.raw`C:\ProgramData`),
+      tokenPath: String.raw`C:\Users\me\AppData\Roaming\Solla Code\windows-elevation-pipe-token`,
+      clientExePath: String.raw`C:\Program Files\Solla Code\Solla Code.exe`,
+      cscPath: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`,
+      wpfRefDir: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF`,
+    });
+
+    const dirAclIndex = script.indexOf(
+      "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'",
+    );
+    const compileIndex = script.indexOf("& $csc /nologo /target:exe");
+    const cfgAclIndex = script.indexOf(
+      "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
+    );
+
+    expect(dirAclIndex).toBeGreaterThan(-1);
+    expect(compileIndex).toBeGreaterThan(dirAclIndex);
+    expect(cfgAclIndex).toBeGreaterThan(compileIndex);
+    expect(script).toContain("ReparsePoint");
+    expect(script).toContain("New-Service -Name $svc -BinaryPathName ('\"' + $bin + '\"')");
+    expect(script).toContain("clientExePath = $clientExe; authToken = $token");
+    expect(script).toContain(
+      String.raw`$staged = 'C:\ProgramData\Solla Code\ElevationService\SollaElevationService.staging.exe'`,
+    );
+  });
+
+  it("rejects control characters in installer paths and removes service artifacts on uninstall", () => {
+    expect(() =>
+      buildWindowsServiceInstallScript({
+        sourcePath: "C:\\bad\npath.cs",
+        binaryPath: resolveWindowsServiceBinaryTarget(String.raw`C:\ProgramData`),
+        configPath: resolveWindowsServiceConfigPath(String.raw`C:\ProgramData`),
+        tokenPath: String.raw`C:\Users\me\token`,
+        clientExePath: String.raw`C:\Program Files\Solla Code\Solla Code.exe`,
+        cscPath: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`,
+        wpfRefDir: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF`,
+      }),
+    ).toThrow(/control character/i);
+
+    const uninstall = buildWindowsServiceUninstallScript({
+      binaryPath: resolveWindowsServiceBinaryTarget(String.raw`C:\ProgramData`),
+      configPath: resolveWindowsServiceConfigPath(String.raw`C:\ProgramData`),
+    });
+    expect(uninstall).toContain("sc.exe stop $svc");
+    expect(uninstall).toContain("sc.exe delete $svc");
+    expect(uninstall).toContain("Remove-Item -LiteralPath $target -Force");
+  });
+
+  it("loads only valid 64-hex pipe auth tokens from userDataDir", async () => {
+    const dir = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-elev-token-"));
+    try {
+      setWindowsElevationUserDataDir(dir);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBeNull();
+
+      const tokenPath = resolveWindowsElevationPipeTokenPath(dir);
+      await NodeFS.promises.writeFile(tokenPath, "too-short", "utf8");
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBeNull();
+
+      const validToken = "a".repeat(64);
+      await NodeFS.promises.writeFile(tokenPath, `${validToken}\n`, "utf8");
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(validToken);
+    } finally {
+      await NodeFS.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies SollaElevationService.cs enforces kernel caller identity and constant-time token auth", async () => {
+    const sourcePath = NodePath.resolve(
+      import.meta.dirname,
+      "../../native/windows-elevation-service/SollaElevationService.cs",
+    );
+    const source = await NodeFS.promises.readFile(sourcePath, "utf8");
+    expect(source).toContain("GetNamedPipeClientProcessId");
+    expect(source).toContain("QueryFullProcessImageNameW");
+    expect(source).toContain("VerifyAuthorizedClient");
+    expect(source).toContain("FixedTimeEquals");
+    expect(source).toContain('request.Remove("authToken")');
   });
 });

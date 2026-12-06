@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Interacts with platform OS helpers (Windows named pipes, sc.exe, csc.exe, macOS osascript/security PTY).
 // @effect-diagnostics globalTimers:off globalDate:off - The host-owned preference expires by wall time, including time spent asleep.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -17,6 +18,57 @@ import type {
 
 export const WINDOWS_ELEVATION_SERVICE_NAME = "SollaElevationService";
 export const WINDOWS_ELEVATION_PIPE_PATH = String.raw`\\.\pipe\solla-elevation-v1`;
+export const WINDOWS_ELEVATION_CONFIG_FILENAME = "authorized-client.json";
+export const WINDOWS_ELEVATION_PIPE_TOKEN_FILENAME = "windows-elevation-pipe-token";
+
+const WINDOWS_PIPE_AUTH_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+let activeWindowsElevationUserDataDir: string | null = null;
+let cachedWindowsPipeAuthToken: { readonly dir: string; readonly token: string } | null = null;
+
+/**
+ * Registers the desktop `userData` directory used to locate the owner-only
+ * Windows elevation pipe authentication token without storing secrets in `process.env`.
+ */
+export function setWindowsElevationUserDataDir(userDataDir: string): void {
+  const trimmed = userDataDir.trim();
+  if (!trimmed) return;
+  if (activeWindowsElevationUserDataDir !== trimmed) {
+    activeWindowsElevationUserDataDir = trimmed;
+    if (cachedWindowsPipeAuthToken && cachedWindowsPipeAuthToken.dir !== trimmed) {
+      cachedWindowsPipeAuthToken = null;
+    }
+  }
+}
+
+export function resolveWindowsElevationPipeTokenPath(userDataDir: string): string {
+  return NodePath.join(userDataDir, WINDOWS_ELEVATION_PIPE_TOKEN_FILENAME);
+}
+
+/**
+ * Loads the persisted 256-bit hex authentication token required by
+ * `SollaElevationService` alongside kernel caller-executable verification.
+ */
+export async function getWindowsElevationPipeAuthToken(
+  userDataDir = activeWindowsElevationUserDataDir ?? "",
+): Promise<string | null> {
+  const trimmedDir = userDataDir.trim();
+  if (!trimmedDir) return null;
+  if (cachedWindowsPipeAuthToken?.dir === trimmedDir) {
+    return cachedWindowsPipeAuthToken.token;
+  }
+  try {
+    const raw = await NodeFS.promises.readFile(
+      resolveWindowsElevationPipeTokenPath(trimmedDir),
+      "utf8",
+    );
+    const token = raw.trim();
+    if (!WINDOWS_PIPE_AUTH_TOKEN_PATTERN.test(token)) return null;
+    cachedWindowsPipeAuthToken = { dir: trimmedDir, token };
+    return token;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Distinguishes login keychain, authentication, and system permission windows
@@ -342,10 +394,13 @@ export async function captureWindowsSecureDesktopFrame(
   };
 }
 
-function queryWindowsElevationPipe(
+async function queryWindowsElevationPipe(
   payload: Record<string, unknown>,
   timeoutMs = 4_000,
+  userDataDir?: string,
 ): Promise<Record<string, unknown> | null> {
+  const authToken = await getWindowsElevationPipeAuthToken(userDataDir);
+  if (!authToken) return null;
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: Record<string, unknown> | null) => {
@@ -364,7 +419,7 @@ function queryWindowsElevationPipe(
     let buffer = "";
     socket.once("error", () => finish(null));
     socket.once("connect", () => {
-      socket.write(`${JSON.stringify(payload)}\n`);
+      socket.write(`${JSON.stringify({ ...payload, authToken })}\n`);
     });
     socket.on("data", (chunk: Buffer | string) => {
       buffer += String(chunk);
@@ -381,7 +436,7 @@ function queryWindowsElevationPipe(
   });
 }
 
-function resolveWindowsServiceSourcePath(): string | null {
+async function resolveWindowsServiceSourcePath(): Promise<string | null> {
   const candidates = [
     NodePath.resolve(
       process.resourcesPath ?? "",
@@ -398,13 +453,134 @@ function resolveWindowsServiceSourcePath(): string | null {
     ),
   ];
   for (const candidate of candidates) {
-    if (NodeFS.existsSync(candidate)) return candidate;
+    try {
+      await NodeFS.promises.access(candidate, NodeFS.constants.R_OK);
+      return candidate;
+    } catch {
+      // Try next candidate.
+    }
   }
   return null;
 }
 
-function resolveWindowsServiceBinaryTarget(userDataDir: string): string {
-  return NodePath.join(userDataDir, "windows-elevation-service", "SollaElevationService.exe");
+/**
+ * Returns the machine-wide admin-owned directory for the Windows Elevation
+ * Service binary and authorized-client config, never inside user-writable `%APPDATA%`.
+ */
+export function resolveWindowsServiceDirectory(
+  programDataDir = process.env.ProgramData ?? String.raw`C:\ProgramData`,
+): string {
+  return NodePath.win32.join(programDataDir, "Solla Code", "ElevationService");
+}
+
+export function resolveWindowsServiceBinaryTarget(programDataDir?: string): string {
+  return NodePath.win32.join(
+    resolveWindowsServiceDirectory(programDataDir),
+    "SollaElevationService.exe",
+  );
+}
+
+export function resolveWindowsServiceConfigPath(programDataDir?: string): string {
+  return NodePath.win32.join(
+    resolveWindowsServiceDirectory(programDataDir),
+    WINDOWS_ELEVATION_CONFIG_FILENAME,
+  );
+}
+
+function quotePowerShellLiteral(value: string): string {
+  if (value.includes("\0") || value.includes("\r") || value.includes("\n")) {
+    throw new Error("Invalid control character in Windows service installer path.");
+  }
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+export interface WindowsServiceInstallScriptOptions {
+  readonly sourcePath: string;
+  readonly binaryPath: string;
+  readonly configPath: string;
+  readonly tokenPath: string;
+  readonly clientExePath: string;
+  readonly cscPath: string;
+  readonly wpfRefDir: string;
+  readonly serviceName?: string;
+}
+
+/**
+ * Builds the elevated PowerShell script that locks down the `%ProgramData%`
+ * service directory with administrator ownership and strict ACLs before
+ * compiling `SollaElevationService.cs` directly inside that protected directory
+ * and writing the SYSTEM/Administrators-only `authorized-client.json` config.
+ */
+export function buildWindowsServiceInstallScript(
+  options: WindowsServiceInstallScriptOptions,
+): string {
+  const serviceName = options.serviceName ?? WINDOWS_ELEVATION_SERVICE_NAME;
+  const serviceDir = NodePath.win32.dirname(options.binaryPath);
+  const serviceParentDir = NodePath.win32.dirname(serviceDir);
+  const stagedBinaryPath = NodePath.win32.join(serviceDir, "SollaElevationService.staging.exe");
+
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$parentDir = ${quotePowerShellLiteral(serviceParentDir)}`,
+    `$dir = ${quotePowerShellLiteral(serviceDir)}`,
+    `$bin = ${quotePowerShellLiteral(options.binaryPath)}`,
+    `$staged = ${quotePowerShellLiteral(stagedBinaryPath)}`,
+    `$cfg = ${quotePowerShellLiteral(options.configPath)}`,
+    `$src = ${quotePowerShellLiteral(options.sourcePath)}`,
+    `$tokenPath = ${quotePowerShellLiteral(options.tokenPath)}`,
+    `$clientExe = ${quotePowerShellLiteral(options.clientExePath)}`,
+    `$csc = ${quotePowerShellLiteral(options.cscPath)}`,
+    `$wpf = ${quotePowerShellLiteral(options.wpfRefDir)}`,
+    `$svc = ${quotePowerShellLiteral(serviceName)}`,
+    "foreach ($checkDir in @($parentDir, $dir)) { if (Test-Path -LiteralPath $checkDir) { $item = Get-Item -LiteralPath $checkDir -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' } } }",
+    "New-Item -ItemType Directory -Path $dir -Force | Out-Null",
+    "& icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service directory owner.' }",
+    "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service directory ACLs.' }",
+    "foreach ($target in @($staged, $bin, $cfg)) { if (Test-Path -LiteralPath $target) { $item = Get-Item -LiteralPath $target -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to overwrite a symlinked service file.' } } }",
+    "if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }",
+    "& $csc /nologo /target:exe /optimize+ /platform:x64 /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll ('/r:' + (Join-Path $wpf 'UIAutomationClient.dll')) ('/r:' + (Join-Path $wpf 'UIAutomationTypes.dll')) ('/r:' + (Join-Path $wpf 'WindowsBase.dll')) ('/out:' + $staged) $src",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to compile Windows Elevation Service.' }",
+    "$token = [System.IO.File]::ReadAllText($tokenPath).Trim()",
+    "if ($token -notmatch '^[0-9a-f]{64}$') { throw 'Invalid Windows Elevation Service authentication token.' }",
+    "$configJson = @{ clientExePath = $clientExe; authToken = $token } | ConvertTo-Json -Compress",
+    "[System.IO.File]::WriteAllText($cfg, $configJson, (New-Object System.Text.UTF8Encoding($false)))",
+    "& icacls.exe $cfg /setowner '*S-1-5-32-544' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to set authorized-client config owner.' }",
+    "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply authorized-client config ACLs.' }",
+    "& sc.exe stop $svc | Out-Null",
+    "for ($i = 0; $i -lt 20; $i++) { $s = Get-Service $svc -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 150 }",
+    "& sc.exe delete $svc | Out-Null",
+    "Start-Sleep -Milliseconds 300",
+    "Move-Item -LiteralPath $staged -Destination $bin -Force",
+    "& icacls.exe $bin /setowner '*S-1-5-32-544' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service binary owner.' }",
+    "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service binary ACLs.' }",
+    "New-Service -Name $svc -BinaryPathName ('\"' + $bin + '\"') -DisplayName 'Solla Code Elevation Service' -StartupType Automatic | Out-Null",
+    "Start-Service -Name $svc",
+  ].join("\n");
+}
+
+export function buildWindowsServiceUninstallScript(options: {
+  readonly binaryPath: string;
+  readonly configPath: string;
+  readonly serviceName?: string;
+}): string {
+  const serviceName = options.serviceName ?? WINDOWS_ELEVATION_SERVICE_NAME;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$svc = ${quotePowerShellLiteral(serviceName)}`,
+    `$bin = ${quotePowerShellLiteral(options.binaryPath)}`,
+    `$cfg = ${quotePowerShellLiteral(options.configPath)}`,
+    "& sc.exe stop $svc | Out-Null",
+    "for ($i = 0; $i -lt 20; $i++) { $s = Get-Service $svc -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 150 }",
+    "& sc.exe delete $svc | Out-Null",
+    "Start-Sleep -Milliseconds 300",
+    "foreach ($target in @($cfg, $bin)) { if (Test-Path -LiteralPath $target) { $item = Get-Item -LiteralPath $target -Force; if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $target -Force } } }",
+  ].join("\n");
 }
 
 function normalizePlatform(platform: NodeJS.Platform): DesktopHostElevationStatus["platform"] {
@@ -587,6 +763,7 @@ export class HostElevationManager {
   }) {
     this.platform = options.platform;
     this.userDataDir = options.userDataDir;
+    setWindowsElevationUserDataDir(options.userDataDir);
     this.probeMacos = options.probeMacos ?? probeMacosAuthWindow;
     this.unlockMacos = options.unlockMacos ?? unlockMacosLoginKeychain;
     this.macosDialog = options.macosDialog ?? macosDialogControl;
@@ -629,7 +806,7 @@ export class HostElevationManager {
 
   async installWindowsService(): Promise<DesktopHostElevationStatus> {
     if (this.platform !== "win32") return this.getStatus();
-    const sourcePath = resolveWindowsServiceSourcePath();
+    const sourcePath = await resolveWindowsServiceSourcePath();
     if (!sourcePath) {
       return {
         ...(await this.getStatus()),
@@ -638,83 +815,72 @@ export class HostElevationManager {
       };
     }
 
-    const binaryPath = resolveWindowsServiceBinaryTarget(this.userDataDir);
-    const stagedBinaryPath = `${binaryPath}.staging.exe`;
-    const binaryDir = NodePath.dirname(binaryPath);
-    NodeFS.mkdirSync(binaryDir, { recursive: true });
+    const binaryPath = resolveWindowsServiceBinaryTarget();
+    const configPath = resolveWindowsServiceConfigPath();
+    const tokenPath = resolveWindowsElevationPipeTokenPath(this.userDataDir);
+    const authToken = NodeCrypto.randomBytes(32).toString("hex");
+    await NodeFS.promises.mkdir(this.userDataDir, { recursive: true });
+    await NodeFS.promises.writeFile(tokenPath, authToken, { encoding: "utf8", mode: 0o600 });
+    cachedWindowsPipeAuthToken = { dir: this.userDataDir, token: authToken };
 
-    const cscPath = NodePath.join(
-      process.env.WINDIR ?? String.raw`C:\Windows`,
+    const clientExePath = await NodeFS.promises
+      .realpath(process.execPath)
+      .catch(() => process.execPath);
+    const windir = process.env.WINDIR ?? String.raw`C:\Windows`;
+    const cscPath = NodePath.win32.join(
+      windir,
       "Microsoft.NET",
       "Framework64",
       "v4.0.30319",
       "csc.exe",
     );
-    const wpfRefDir = NodePath.join(
-      process.env.WINDIR ?? String.raw`C:\Windows`,
+    const wpfRefDir = NodePath.win32.join(
+      windir,
       "Microsoft.NET",
       "Framework64",
       "v4.0.30319",
       "WPF",
     );
-    const compile = await runCommandWithTimeout(
+
+    const installScript = buildWindowsServiceInstallScript({
+      sourcePath,
+      binaryPath,
+      configPath,
+      tokenPath,
+      clientExePath,
       cscPath,
-      [
-        "/nologo",
-        "/target:exe",
-        "/optimize+",
-        "/platform:x64",
-        "/r:System.ServiceProcess.dll",
-        "/r:System.Drawing.dll",
-        "/r:System.Web.Extensions.dll",
-        `/r:${NodePath.join(wpfRefDir, "UIAutomationClient.dll")}`,
-        `/r:${NodePath.join(wpfRefDir, "UIAutomationTypes.dll")}`,
-        `/r:${NodePath.join(wpfRefDir, "WindowsBase.dll")}`,
-        `/out:${stagedBinaryPath}`,
-        sourcePath,
-      ],
-      { timeoutMs: 20_000 },
-    );
-    if (compile.exitCode !== 0) {
-      return {
-        ...(await this.getStatus()),
-        windowsServiceDetail: `Failed to compile Windows Elevation Service: ${(compile.stderr || compile.stdout).trim().slice(0, 240)}`,
-      };
-    }
+      wpfRefDir,
+    });
+    const encodedScript = Buffer.from(installScript, "utf16le").toString("base64");
 
-    const installScript = [
-      `$bin = '${binaryPath.replaceAll("'", "''")}'`,
-      `$staged = '${stagedBinaryPath.replaceAll("'", "''")}'`,
-      `$svc = '${WINDOWS_ELEVATION_SERVICE_NAME}'`,
-      `sc.exe stop $svc | Out-Null`,
-      `for ($i = 0; $i -lt 20; $i++) { $s = Get-Service $svc -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 150 }`,
-      `sc.exe delete $svc | Out-Null`,
-      `Start-Sleep -Milliseconds 300`,
-      `Move-Item -LiteralPath $staged -Destination $bin -Force`,
-      `sc.exe create $svc binPath= "\\"$bin\\"" start= auto obj= LocalSystem DisplayName= "Solla Code Elevation Service" | Out-Null`,
-      `sc.exe start $svc | Out-Null`,
-    ].join("; ");
-
-    await runCommandWithTimeout(
+    const installResult = await runCommandWithTimeout(
       "powershell.exe",
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-NonInteractive','-Command','${installScript.replaceAll("'", "''")}'`,
+        `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encodedScript}'; exit $p.ExitCode`,
       ],
       { timeoutMs: 60_000, windowsHide: false },
     );
-    return this.getStatus();
+    const status = await this.getStatus();
+    if (installResult.exitCode !== 0 && status.windowsServiceState !== "running") {
+      return {
+        ...status,
+        windowsServiceDetail:
+          "Could not install the Solla Windows Elevation Service. Confirm the Windows UAC prompt and try again.",
+      };
+    }
+    return status;
   }
 
   async uninstallWindowsService(): Promise<DesktopHostElevationStatus> {
     if (this.platform !== "win32") return this.getStatus();
-    const uninstallScript = [
-      `$svc = '${WINDOWS_ELEVATION_SERVICE_NAME}'`,
-      `sc.exe stop $svc | Out-Null`,
-      `sc.exe delete $svc | Out-Null`,
-    ].join("; ");
+    const uninstallScript = buildWindowsServiceUninstallScript({
+      binaryPath: resolveWindowsServiceBinaryTarget(),
+      configPath: resolveWindowsServiceConfigPath(),
+    });
+    const encodedScript = Buffer.from(uninstallScript, "utf16le").toString("base64");
 
     await runCommandWithTimeout(
       "powershell.exe",
@@ -722,10 +888,16 @@ export class HostElevationManager {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-NonInteractive','-Command','${uninstallScript.replaceAll("'", "''")}'`,
+        `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encodedScript}'; exit $p.ExitCode`,
       ],
       { timeoutMs: 60_000, windowsHide: false },
     );
+    if (this.userDataDir) {
+      await NodeFS.promises
+        .rm(resolveWindowsElevationPipeTokenPath(this.userDataDir), { force: true })
+        .catch(() => {});
+    }
+    cachedWindowsPipeAuthToken = null;
     return this.getStatus();
   }
 
@@ -738,7 +910,7 @@ export class HostElevationManager {
       return null;
     }
     if (this.platform === "win32") {
-      const reply = await queryWindowsElevationPipe({ kind: "poll" }, 3_000);
+      const reply = await queryWindowsElevationPipe({ kind: "poll" }, 3_000, this.userDataDir);
       if (!reply || reply.ok !== true || !reply.prompt || typeof reply.prompt !== "object") {
         return null;
       }
@@ -944,6 +1116,7 @@ export class HostElevationManager {
           ...(input.secret !== undefined ? { secret: input.secret } : {}),
         },
         5_000,
+        this.userDataDir,
       );
       if (!reply || reply.ok !== true) {
         return {

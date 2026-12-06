@@ -9,7 +9,10 @@ import * as NodeReadline from "node:readline";
 
 import type { DesktopRemoteControlInput } from "@t3tools/contracts";
 
-import { WINDOWS_ELEVATION_PIPE_PATH } from "./HostElevationManager.ts";
+import {
+  getWindowsElevationPipeAuthToken,
+  WINDOWS_ELEVATION_PIPE_PATH,
+} from "./HostElevationManager.ts";
 
 const MACOS_REMOTE_INPUT_SOURCE = String.raw`
 ObjC.import("ApplicationServices");
@@ -1283,7 +1286,9 @@ const ELEVATED_PIPE_HANDSHAKE_TIMEOUT_MS = 1_200;
 const ELEVATED_PIPE_RETRY_BACKOFF_MS = 5_000;
 const ELEVATED_PIPE_MISS_BACKOFF_MS = 10_000;
 
-function connectDefaultWindowsElevatedPipe(): Promise<RemoteInputPipeSession | null> {
+async function connectDefaultWindowsElevatedPipe(): Promise<RemoteInputPipeSession | null> {
+  const authToken = await getWindowsElevationPipeAuthToken();
+  if (!authToken) return null;
   return new Promise((resolve) => {
     let settled = false;
     const socket = NodeNet.createConnection(WINDOWS_ELEVATION_PIPE_PATH);
@@ -1388,7 +1393,7 @@ function connectDefaultWindowsElevatedPipe(): Promise<RemoteInputPipeSession | n
     socket.once("end", onHandshakeEnd);
     socket.on("data", onHandshakeData);
     socket.once("connect", () => {
-      socket.write(`${JSON.stringify({ kind: "remote-input-session" })}\n`);
+      socket.write(`${JSON.stringify({ kind: "remote-input-session", authToken })}\n`);
     });
   });
 }

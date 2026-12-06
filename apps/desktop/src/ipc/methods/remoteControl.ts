@@ -22,7 +22,10 @@ import * as Electron from "electron";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
-import { captureWindowsSecureDesktopFrame } from "../../app/HostElevationManager.ts";
+import {
+  captureWindowsSecureDesktopFrame,
+  setWindowsElevationUserDataDir,
+} from "../../app/HostElevationManager.ts";
 import { copyHostSelection } from "../../app/RemoteCopy.ts";
 import { remoteInputControllerForPlatform } from "../../app/RemoteInput.ts";
 
@@ -196,6 +199,7 @@ async function tryCaptureWindowsSecureDesktop(input: {
   readonly maxWidth: number;
   readonly jpegQuality: number;
 }) {
+  setWindowsElevationUserDataDir(Electron.app.getPath("userData"));
   const allDisplays = Electron.screen.getAllDisplays();
   const primary = Electron.screen.getPrimaryDisplay();
   const mappedDisplay =
@@ -521,6 +525,9 @@ export const sendRemoteControlInput = DesktopIpc.makeIpcMethod({
         // A blocked host comes back as a result, not a rejection: the OS
         // refusing input while a UAC prompt is up is a condition to wait out,
         // and raising it here is what used to end the whole session.
+        if (platform === "win32") {
+          setWindowsElevationUserDataDir(Electron.app.getPath("userData"));
+        }
         return await remoteInputControllerForPlatform(platform).send(
           toVirtualDesktopInput(input.input, input.displayId),
         );
@@ -548,6 +555,9 @@ export const readRemoteControlPointerLock = DesktopIpc.makeIpcMethod({
     const platform = yield* HostProcessPlatform;
     // A host that cannot answer is reported as unlocked rather than failing the
     // poll: an unavailable signal must not take the session down with it.
+    if (platform === "win32") {
+      setWindowsElevationUserDataDir(Electron.app.getPath("userData"));
+    }
     return yield* Effect.tryPromise({
       try: () => remoteInputControllerForPlatform(platform).readHostState(),
       catch: captureError,
