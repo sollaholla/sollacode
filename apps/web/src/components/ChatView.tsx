@@ -11606,7 +11606,6 @@ function ChatViewContent(props: ChatViewContentProps) {
                   : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
               )}
             >
-              {!visibleRightPanelOpen ? panelLayoutControls : null}
               <ChatHeader
                 activeThreadEnvironmentId={activeThread.environmentId}
                 activeThreadId={activeThread.id}
@@ -11635,6 +11634,7 @@ function ChatViewContent(props: ChatViewContentProps) {
                 onDeleteProjectScript={deleteProjectScript}
                 projectActionAgentRequest={projectActionAgentRequest}
               />
+              {!visibleRightPanelOpen ? panelLayoutControls : null}
             </header>
           ) : null}
           {chatColumnHeader}
