@@ -214,7 +214,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0px] sm:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
           // The right-panel toggle is parked absolutely over this row's end
           // while the panel is closed. Stop one ordinary gap before it: its
           // footprint plus this row's gap, less the header's own padding.
@@ -322,9 +322,16 @@ export const ChatHeader = memo(function ChatHeader({
           <span className="inline-flex sm:hidden">
             <Menu>
               <MenuTrigger
-                render={<ToolbarControl className="w-11 px-0" aria-label="More chat actions" />}
+                render={
+                  <ToolbarControl
+                    className="max-sm:h-11 max-sm:w-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0"
+                    aria-label="More chat actions"
+                  />
+                }
               >
-                <EllipsisIcon className="size-4" aria-hidden />
+                <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+                  <EllipsisIcon className="size-4" aria-hidden />
+                </span>
               </MenuTrigger>
               <MenuPopup align="end" side="bottom">
                 {mainSurface !== undefined && onMainSurfaceChange ? (

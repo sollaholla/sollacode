@@ -488,7 +488,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                   setBranchTooltipOpen((open) => !open);
                 }}
                 className={cn(
-                  "pointer-events-auto relative z-10 inline-flex shrink-0 cursor-pointer items-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+                  "pointer-events-auto relative z-10 inline-flex size-6 max-md:size-11 max-md:-my-2.5 max-md:-mr-1.5 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                   branchMismatch ? "text-warning" : "text-sidebar-muted-foreground",
                 )}
               />

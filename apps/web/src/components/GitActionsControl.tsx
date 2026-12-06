@@ -737,12 +737,17 @@ export default function GitActionsControl({
             render={
               <ToolbarControl
                 aria-label="Git actions"
-                className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
+                className={cn(
+                  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                  "max-sm:h-11 max-sm:w-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                )}
               />
             }
             disabled={isGitActionRunning}
           >
-            <GitQuickActionIcon quickAction={quickAction} SourceControlIcon={SourceControlIcon} />
+            <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+              <GitQuickActionIcon quickAction={quickAction} SourceControlIcon={SourceControlIcon} />
+            </span>
           </MenuTrigger>
           {gitActionsMenuPopup}
         </Menu>

@@ -353,7 +353,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
+          <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
             <MessageCopyButton text={parsedShipIt.prompt} variant="ghost" />
             <DeleteMessageButton messageId={row.message.id} />
           </div>
@@ -477,7 +477,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
+          <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
             {ctx.onEditUserMessage !== undefined && parsedEdit.editedText.trim().length > 0 ? (
               <EditUserMessageButton onClick={() => setEditing(true)} />
             ) : null}
@@ -598,7 +598,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
           </TooltipPopup>
         </Tooltip>
-        <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
+        <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
           {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
           {canEditUserMessage ? <EditUserMessageButton onClick={() => setEditing(true)} /> : null}
           {Boolean(row.message.senderThreadId) && displayedUserMessage.copyText ? (

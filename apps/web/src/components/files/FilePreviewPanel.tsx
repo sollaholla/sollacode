@@ -390,6 +390,7 @@ export default function FilePreviewPanel({
         {explorerOpen || relativePath === null ? (
           <aside
             data-file-explorer-aside
+            aria-label="File explorer"
             className={cn(
               "flex min-h-0 shrink-0 bg-background",
               relativePath

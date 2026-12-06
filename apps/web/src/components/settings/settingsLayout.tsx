@@ -91,7 +91,9 @@ export function SettingsRow({
           {status ? <div className="pt-1 text-xs text-muted-foreground">{status}</div> : null}
         </div>
         {control ? (
-          <div className="flex shrink-0 items-center gap-2 sm:w-auto sm:justify-end">{control}</div>
+          <div className="flex shrink-0 items-center gap-2 max-sm:has-[[data-slot=select-trigger]]:w-full sm:w-auto sm:justify-end">
+            {control}
+          </div>
         ) : null}
       </div>
       {children}
@@ -108,7 +110,7 @@ export function SettingResetButton({ label, onClick }: { label: string; onClick:
             size="icon-xs"
             variant="ghost"
             aria-label={`Reset ${label} to default`}
-            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 max-md:size-11 max-md:-m-2.5 pointer-coarse:size-11 pointer-coarse:-m-2.5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
             onClick={(event) => {
               event.stopPropagation();
               onClick();

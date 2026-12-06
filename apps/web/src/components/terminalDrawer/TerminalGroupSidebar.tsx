@@ -127,6 +127,7 @@ export function TerminalGroupSidebar({
 
   return (
     <aside
+      aria-label="Terminal groups"
       className="relative flex shrink-0 flex-col border-r border-[var(--line)]"
       style={{ width: `${effectiveSidebarWidth}px` }}
     >

@@ -499,12 +499,14 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           </div>
         ) : null}
         {row.showAssistantMeta ? (
-          <div className="mt-1.5 flex items-center gap-2 max-md:gap-5 pointer-coarse:gap-5 text-xs tabular-nums">
+          <div className="mt-1.5 flex items-center gap-2 max-md:-ml-3 max-md:gap-0 pointer-coarse:-ml-3 pointer-coarse:gap-0 text-xs tabular-nums">
             <AssistantCopyButton row={row} />
             {!row.message.streaming && (
               <Tooltip>
                 <TooltipTrigger
-                  render={<p className="text-muted-foreground text-xs tabular-nums" />}
+                  render={
+                    <p className="text-muted-foreground text-xs tabular-nums max-md:ml-2 pointer-coarse:ml-2" />
+                  }
                 >
                   {formatShortTimestamp(row.message.updatedAt, ctx.timestampFormat)}
                 </TooltipTrigger>

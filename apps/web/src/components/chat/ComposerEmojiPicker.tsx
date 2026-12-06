@@ -1,5 +1,5 @@
 import { EllipsisIcon, SearchIcon, SmilePlusIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
@@ -7,6 +7,8 @@ import {
   recordComposerEmojiUsage,
   searchComposerEmojis,
 } from "./composerEmoji";
+
+const EMOJI_GRID_COLUMNS = 8;
 
 export function ComposerEmojiPicker(props: {
   disabled: boolean;
@@ -16,9 +18,51 @@ export function ComposerEmojiPicker(props: {
   const [quickDrawerOpen, setQuickDrawerOpen] = useState(false);
   const [fullPickerOpen, setFullPickerOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const [recentEmojis, setRecentEmojis] = useState(loadRecentComposerEmojis);
   const results = useMemo(() => searchComposerEmojis(query), [query]);
+  const resolvedActiveIndex = results.length === 0 ? 0 : Math.min(activeIndex, results.length - 1);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const focusOptionAt = (nextIndex: number) => {
+    if (results.length === 0) return;
+    const clamped = Math.max(0, Math.min(results.length - 1, nextIndex));
+    setActiveIndex(clamped);
+    optionRefs.current[clamped]?.focus();
+  };
+
+  const handleGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (results.length === 0) return;
+    switch (event.key) {
+      case "ArrowRight":
+        event.preventDefault();
+        focusOptionAt((resolvedActiveIndex + 1) % results.length);
+        break;
+      case "ArrowLeft":
+        event.preventDefault();
+        focusOptionAt((resolvedActiveIndex - 1 + results.length) % results.length);
+        break;
+      case "ArrowDown":
+        event.preventDefault();
+        focusOptionAt(Math.min(results.length - 1, resolvedActiveIndex + EMOJI_GRID_COLUMNS));
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        focusOptionAt(Math.max(0, resolvedActiveIndex - EMOJI_GRID_COLUMNS));
+        break;
+      case "Home":
+        event.preventDefault();
+        focusOptionAt(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusOptionAt(results.length - 1);
+        break;
+      default:
+        break;
+    }
+  };
 
   const closeDrawer = () => {
     setQuickDrawerOpen(false);
@@ -63,7 +107,7 @@ export function ComposerEmojiPicker(props: {
       data-chat-composer-emoji-picker="true"
       data-chat-composer-emoji-underlay={props.hasTextUnderlay ? "true" : "false"}
       className={cn(
-        "flex h-7 items-center rounded-md px-0.5 shadow-sm ring-1 ring-border/50 transition-opacity duration-150",
+        "flex min-h-7 max-sm:min-h-11 pointer-coarse:min-h-11 items-center rounded-md px-0.5 shadow-sm ring-1 ring-border/50 transition-opacity duration-150",
         quickDrawerOpen ? "bg-background" : "bg-background/90",
         // Fades only while draft text runs underneath it. 12% was effectively
         // invisible on a pointer device — you had to already know it was there
@@ -102,14 +146,14 @@ export function ComposerEmojiPicker(props: {
         <div
           className={cn(
             "flex min-w-0 items-center",
-            quickDrawerOpen ? "overflow-visible pointer-coarse:gap-0.5" : "overflow-hidden",
+            quickDrawerOpen ? "overflow-visible gap-0.5" : "overflow-hidden",
           )}
         >
           {recentEmojis.map((emoji) => (
             <button
               key={emoji}
               type="button"
-              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none pointer-coarse:size-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none max-sm:size-11 pointer-coarse:size-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label={`Insert ${emoji}`}
               title={`Insert ${emoji}`}
@@ -124,11 +168,12 @@ export function ComposerEmojiPicker(props: {
             open={fullPickerOpen}
             onOpenChange={(nextOpen) => {
               setFullPickerOpen(nextOpen);
+              setActiveIndex(0);
               if (!nextOpen) setQuery("");
             }}
           >
             <PopoverTrigger
-              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:size-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors max-sm:size-11 pointer-coarse:size-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label="Open searchable emoji picker"
               title="More emoji"
@@ -153,7 +198,16 @@ export function ComposerEmojiPicker(props: {
                   autoFocus
                   type="search"
                   value={query}
-                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setQuery(event.currentTarget.value);
+                    setActiveIndex(0);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowDown" && results.length > 0) {
+                      event.preventDefault();
+                      focusOptionAt(0);
+                    }
+                  }}
                   placeholder="Search emoji"
                   aria-label="Search emoji"
                   className="h-9 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
@@ -162,17 +216,23 @@ export function ComposerEmojiPicker(props: {
               <div
                 role="listbox"
                 aria-label="Emoji results"
+                onKeyDown={handleGridKeyDown}
                 className="grid max-h-64 grid-cols-8 gap-0.5 overflow-y-auto pr-1"
               >
-                {results.map((item) => (
+                {results.map((item, index) => (
                   <button
                     key={item.emoji}
+                    ref={(node) => {
+                      optionRefs.current[index] = node;
+                    }}
                     type="button"
                     role="option"
-                    aria-selected={false}
+                    tabIndex={index === resolvedActiveIndex ? 0 : -1}
+                    aria-selected={index === resolvedActiveIndex}
                     aria-label={item.label}
                     title={item.label}
                     className="flex aspect-square items-center justify-center rounded-md text-xl hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onFocus={() => setActiveIndex(index)}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => selectEmoji(item.emoji)}
                   >

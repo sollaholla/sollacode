@@ -205,13 +205,13 @@ export function StorageCleanupPopover({
         render={
           <ToolbarControl
             className={cn(
-              "group/storage-trigger max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+              "group/storage-trigger border-[var(--line)] max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
               className,
             )}
           />
         }
       >
-        <span className="inline-flex h-7 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] px-2.5 transition-colors group-hover/storage-trigger:border-foreground/40 sm:contents">
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 transition-colors group-hover/storage-trigger:border-foreground/40 sm:contents">
           {askingChats ? (
             <LoaderCircleIcon
               className="size-3.5 animate-spin motion-reduce:animate-none"

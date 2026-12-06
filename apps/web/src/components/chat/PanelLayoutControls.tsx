@@ -44,21 +44,30 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             <ToolbarControl
               size="icon-xs"
               className={cn(
-                "shrink-0 [-webkit-app-region:no-drag]",
+                "shrink-0 [-webkit-app-region:no-drag] max-sm:h-11 max-sm:w-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
                 !isSheetClose &&
                   rightPanelOpen &&
-                  "border-gold-600 bg-[var(--gold-tint-strong)] dark:border-gold-500",
+                  "sm:border-gold-600 sm:bg-[var(--gold-tint-strong)] sm:dark:border-gold-500",
               )}
               aria-pressed={isSheetClose ? undefined : rightPanelOpen}
               onClick={onToggleRightPanel}
               aria-label={isSheetClose ? "Close workspace panel" : "Toggle right panel"}
               disabled={!rightPanelAvailable}
             >
-              {isSheetClose ? (
-                <XIcon className="size-3.5" />
-              ) : (
-                <PanelRightIcon className="size-3.5" />
-              )}
+              <span
+                className={cn(
+                  "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents",
+                  !isSheetClose &&
+                    rightPanelOpen &&
+                    "max-sm:border-gold-600 max-sm:bg-[var(--gold-tint-strong)] max-sm:dark:border-gold-500",
+                )}
+              >
+                {isSheetClose ? (
+                  <XIcon className="size-3.5" />
+                ) : (
+                  <PanelRightIcon className="size-3.5" />
+                )}
+              </span>
             </ToolbarControl>
           }
         />

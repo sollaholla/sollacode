@@ -1530,7 +1530,7 @@ describe("MessagesTimeline", () => {
       />,
     );
     expect(assistantMarkup).toContain(
-      'class="mt-1.5 flex items-center gap-2 max-md:gap-5 pointer-coarse:gap-5 text-xs tabular-nums"',
+      'class="mt-1.5 flex items-center gap-2 max-md:-ml-3 max-md:gap-0 pointer-coarse:-ml-3 pointer-coarse:gap-0 text-xs tabular-nums"',
     );
     expect(assistantMarkup).not.toContain(
       'class="mt-1.5 flex items-center gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/assistant:opacity-100"',

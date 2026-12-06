@@ -437,6 +437,7 @@ export function TerminalDrawerWorkspace({
   if (normalizedTerminalIds.length === 0) {
     return (
       <aside
+        aria-label="Terminal workspace"
         data-terminal-owner={focusOwner ?? (isPanel ? "right-panel" : "drawer")}
         className={cn(
           "thread-terminal-drawer relative flex min-w-0 flex-col overflow-hidden bg-background",
@@ -519,6 +520,7 @@ export function TerminalDrawerWorkspace({
 
   return (
     <aside
+      aria-label="Terminal workspace"
       data-terminal-owner={focusOwner ?? (isPanel ? "right-panel" : "drawer")}
       className={cn(
         "thread-terminal-drawer relative flex min-w-0 flex-col overflow-hidden bg-background",

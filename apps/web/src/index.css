@@ -2176,8 +2176,10 @@ label:has(> select#reasoning-effort) select {
     border-color 140ms ease;
 }
 
-.settings-row:hover {
-  background-color: color-mix(in srgb, var(--surface-hover) 45%, var(--card));
+@media (hover: hover) and (pointer: fine) {
+  .settings-row:hover {
+    background-color: color-mix(in srgb, var(--surface-hover) 45%, var(--card));
+  }
 }
 
 .settings-row:first-child,
