@@ -2,6 +2,7 @@
 // @effect-diagnostics globalDate:off - Attempts are aged from synchronous guest message handlers.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import type {
   PreviewAccountPrompt,
   PreviewAccountPromptAnswer,
@@ -240,7 +241,7 @@ export class BrowserSignInPrompts {
     this.dropPrompt(held.tabId, held.promptId);
     const { action } = held;
     if (answer === "never-for-site" && action.kind === "remember") {
-      this.addNeverSite(action.attempt.origin);
+      await this.addNeverSite(action.attempt.origin);
       return;
     }
     if (answer !== "accept") return;
@@ -528,11 +529,11 @@ export class BrowserSignInPrompts {
     return this.loadNeverSites().has(origin);
   }
 
-  private addNeverSite(origin: string): void {
+  private async addNeverSite(origin: string): Promise<void> {
     const sites = this.loadNeverSites();
     sites.add(origin);
     try {
-      NodeFS.writeFileSync(this.dependencies.neverListPath, JSON.stringify([...sites]), {
+      await NodeFSP.writeFile(this.dependencies.neverListPath, JSON.stringify([...sites]), {
         mode: 0o600,
       });
     } catch (cause) {

@@ -8,6 +8,7 @@
 import type { Session } from "electron";
 import { app, Notification, session } from "electron";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -800,11 +801,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                     // nothing to approve, so drop the card and the staged bytes.
                     heldDownloads.delete(id);
                     notifyApproval(webContentsId, { kind: "settled", id });
-                    try {
-                      NodeFS.rmSync(stagingPath, { force: true });
-                    } catch {
-                      // Nothing worth failing a cancelled download over.
-                    }
+                    void NodeFSP.rm(stagingPath, { force: true }).catch(() => undefined);
                     return;
                   }
                   held.landed = true;
@@ -1069,11 +1066,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
           // An item that already finished cannot be cancelled; the staged
           // file below is removed either way.
         }
-        try {
-          NodeFS.rmSync(held.stagingPath, { force: true });
-        } catch {
-          // A staged file we cannot remove is not worth failing the answer over.
-        }
+        void NodeFSP.rm(held.stagingPath, { force: true }).catch(() => undefined);
         return;
       }
       settleHeldDownload(id, held);
