@@ -12,6 +12,11 @@ import * as Option from "effect/Option";
 
 import { startedChatInteractionMode } from "../../../agentMode/agentModeSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import {
+  defaultChildInteractionMode,
+  isInteractionModeEscalation,
+  isRuntimeModeMorePermissive,
+} from "../../runtimeModeCeiling.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -125,6 +130,24 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
   switch (input.action) {
     case "set_model": {
       const family = yield* readFamily();
+      if (
+        input.runtimeMode !== undefined &&
+        isRuntimeModeMorePermissive(input.runtimeMode, family.caller.runtimeMode)
+      ) {
+        return yield* toOperationError(
+          "cannot widen access mode above the calling chat's current access mode",
+          invocation.threadId,
+        );
+      }
+      if (
+        input.interactionMode !== undefined &&
+        isInteractionModeEscalation(input.interactionMode, family.caller.interactionMode)
+      ) {
+        return yield* toOperationError(
+          "cannot escalate interaction mode above the calling chat's current interaction mode",
+          invocation.threadId,
+        );
+      }
       yield* validateModel(input.modelSelection, true);
       if (!modelSelectionsEqual(family.caller.modelSelection, input.modelSelection)) {
         yield* dispatch(
@@ -203,8 +226,28 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
       const owningParentThreadId =
         source.isSideChat === true ? (source.sideChatParentThreadId ?? source.id) : source.id;
       const modelSelection = input.modelSelection ?? source.modelSelection;
+      if (
+        input.runtimeMode !== undefined &&
+        isRuntimeModeMorePermissive(input.runtimeMode, source.runtimeMode)
+      ) {
+        return yield* toOperationError(
+          "cannot create a side chat with broader access than the calling chat",
+          invocation.threadId,
+        );
+      }
+      if (
+        input.interactionMode !== undefined &&
+        isInteractionModeEscalation(input.interactionMode, source.interactionMode)
+      ) {
+        return yield* toOperationError(
+          "cannot create a side chat with broader interaction mode than the calling chat",
+          invocation.threadId,
+        );
+      }
       const runtimeMode = input.runtimeMode ?? source.runtimeMode;
-      const interactionMode = input.interactionMode ?? (yield* startedChatInteractionMode);
+      const interactionMode =
+        input.interactionMode ??
+        defaultChildInteractionMode(source.interactionMode, yield* startedChatInteractionMode);
       const title = input.title ?? "Side task";
       yield* validateModel(modelSelection, input.modelSelection !== undefined);
       const sideChatThreadId = ThreadId.make(yield* randomId);

@@ -66,6 +66,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import { AgentMessages } from "../../messages/AgentMessages.ts";
 import {
   increment,
   providerMetricAttributes,
@@ -740,8 +741,19 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         isAgentBuilderThreadId(threadId) ||
         isOrchestratorThreadId(threadId) ||
         (yield* isAgentManagingWorker(threadId));
+      const messagesService = yield* Effect.serviceOption(AgentMessages);
+      const contactsEnabled = yield* Option.match(messagesService, {
+        onNone: () => Effect.succeed(false),
+        onSome: (messages) =>
+          messages.contactsApprovalMode.pipe(
+            Effect.map((mode) => mode !== "disabled"),
+            Effect.orElseSucceed(() => false),
+          ),
+      });
+      const canAccessContacts = contactsEnabled && (isVmAgent || isOrchestratorThreadId(threadId));
       const extraCapabilities = [
         ...(canUpdateDesktopApp ? ["app-update" as const] : []),
+        ...(canAccessContacts ? ["contacts" as const] : []),
         ...(isVmAgent ? ["vm" as const] : []),
         ...(managesAgents ? ["agent-builder" as const] : []),
       ];

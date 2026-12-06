@@ -60,6 +60,7 @@ function makeTestEnv(options: {
   runtimeMode: "full-access" | "approval-required";
   approvalMode: ContactsChangeApprovalMode;
   existingContacts?: ReadonlyArray<MacContactRecord>;
+  capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
 }) {
   const applied: Array<unknown> = [];
   const prompted: Array<unknown> = [];
@@ -98,7 +99,8 @@ function makeTestEnv(options: {
       threadId: THREAD_ID,
       providerSessionId: "session-1",
       providerInstanceId: ProviderInstanceId.make("codex"),
-      capabilities: new Set<McpInvocationContext.McpCapability>(),
+      capabilities:
+        options.capabilities ?? new Set<McpInvocationContext.McpCapability>(["contacts"]),
       issuedAt: 1_700_000_000_000,
     }),
     Layer.succeed(AgentContacts, makeAgentContacts(contactsHost)),
@@ -216,6 +218,29 @@ describe("Contacts MCP toolkit", () => {
       const found = yield* handleLookupContact({ query: "Alex" }).pipe(Effect.provide(env.layer));
       expect(found.contacts).toHaveLength(1);
       expect(found.contacts[0]?.displayName).toBe("Alex Rivera");
+    }),
+  );
+
+  it.effect("blocks lookup_contact without contacts capability or when contacts are disabled", () =>
+    Effect.gen(function* () {
+      const noCapEnv = makeTestEnv({
+        runtimeMode: "full-access",
+        approvalMode: "full-access-auto",
+        capabilities: new Set(),
+      });
+      const noCapError = yield* Effect.flip(
+        handleLookupContact({ query: "Alex" }).pipe(Effect.provide(noCapEnv.layer)),
+      );
+      expect(noCapError._tag).toBe("ContactsToolError");
+
+      const disabledEnv = makeTestEnv({
+        runtimeMode: "full-access",
+        approvalMode: "disabled",
+      });
+      const disabledError = yield* Effect.flip(
+        handleLookupContact({ query: "Alex" }).pipe(Effect.provide(disabledEnv.layer)),
+      );
+      expect(disabledError._tag).toBe("ContactsToolError");
     }),
   );
 });

@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream";
 import { ServerEnvironment } from "../../../environment/ServerEnvironment.ts";
 import { RelayedEnvironments } from "../../../relay/RelayedEnvironments.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { startedChatRuntimeMode } from "../../runtimeModeCeiling.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -1004,6 +1005,12 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
               // the thread belongs to that project and should behave like its others.
               const modelSelection = (project.defaultModelSelection ??
                 shell.threads[0]?.modelSelection)!;
+              const consultedRuntimeMode =
+                callerThread !== undefined
+                  ? startedChatRuntimeMode(callerThread.runtimeMode)
+                  : "auto";
+              const consultedInteractionMode =
+                callerThread?.interactionMode === "plan" ? ("plan" as const) : ("default" as const);
               yield* engine
                 .dispatch({
                   type: "thread.create",
@@ -1020,13 +1027,11 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
                       }
                     : {}),
                   modelSelection,
-                  interactionMode: "default",
-                  // `auto` rather than the app default `full-access`: a consulted
-                  // thread must be able to investigate without a human approving each
-                  // step (or `ask` would always time out), but a thread another chat
-                  // opened in someone's real project should not silently receive the
-                  // highest privilege tier.
-                  runtimeMode: "auto",
+                  interactionMode: consultedInteractionMode,
+                  // Clamped to `min(caller.runtimeMode, "auto")`: a consulted
+                  // thread never widens past its starter and never silently
+                  // receives `full-access` in another project.
+                  runtimeMode: consultedRuntimeMode,
                   branch: null,
                   worktreePath: null,
                   createdAt: askedAt,
@@ -1047,8 +1052,8 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
                   },
                   modelSelection,
                   titleSeed: input.title ?? titleFromQuestion(question),
-                  runtimeMode: "auto",
-                  interactionMode: "default",
+                  runtimeMode: consultedRuntimeMode,
+                  interactionMode: consultedInteractionMode,
                   createdAt: askedAt,
                 })
                 .pipe(Effect.mapError(failed("asking the question")));

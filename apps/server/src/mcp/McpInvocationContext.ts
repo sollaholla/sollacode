@@ -12,6 +12,7 @@ export type McpCapability =
   | "app-update"
   | "artifacts"
   | "collaboration"
+  | "contacts"
   | "history"
   | "preview"
   | "terminals"

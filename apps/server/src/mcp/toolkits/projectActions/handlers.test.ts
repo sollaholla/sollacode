@@ -26,15 +26,21 @@ const threadId = ThreadId.make("thread-actions");
 const projectId = ProjectId.make("project-acme");
 const instanceId = ProviderInstanceId.make("claude");
 
-const makeThread = (inProject: ProjectId): OrchestrationThreadShell => ({
+const makeThread = (
+  inProject: ProjectId,
+  overrides: {
+    readonly runtimeMode?: OrchestrationThreadShell["runtimeMode"];
+    readonly interactionMode?: OrchestrationThreadShell["interactionMode"];
+  } = {},
+): OrchestrationThreadShell => ({
   id: threadId,
   projectId: inProject,
   title: "Acme work",
   isSideChat: false,
   sideChatParentThreadId: null,
   modelSelection: { instanceId, model: "claude-opus-5-5" },
-  runtimeMode: "full-access",
-  interactionMode: "default",
+  runtimeMode: overrides.runtimeMode ?? "full-access",
+  interactionMode: overrides.interactionMode ?? "default",
   branch: "main",
   worktreePath: null,
   latestTurn: null,
@@ -63,7 +69,13 @@ const testScript: ProjectScript = {
 
 const run = (
   input: Parameters<typeof handleProjectActions>[0],
-  options: { readonly projectId?: ProjectId; readonly scripts?: ReadonlyArray<ProjectScript> } = {},
+  options: {
+    readonly projectId?: ProjectId;
+    readonly scripts?: ReadonlyArray<ProjectScript>;
+    readonly runtimeMode?: OrchestrationThreadShell["runtimeMode"];
+    readonly interactionMode?: OrchestrationThreadShell["interactionMode"];
+    readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
+  } = {},
 ) => {
   const inProject = options.projectId ?? projectId;
   const commands: Array<OrchestrationCommand> = [];
@@ -79,7 +91,20 @@ const run = (
   const layer = Layer.mergeAll(
     Layer.mock(ProjectionSnapshotQuery)({
       getThreadShellById: (id) =>
-        Effect.succeed(id === threadId ? Option.some(makeThread(inProject)) : Option.none()),
+        Effect.succeed(
+          id === threadId
+            ? Option.some(
+                makeThread(inProject, {
+                  ...(options.runtimeMode !== undefined
+                    ? { runtimeMode: options.runtimeMode }
+                    : {}),
+                  ...(options.interactionMode !== undefined
+                    ? { interactionMode: options.interactionMode }
+                    : {}),
+                }),
+              )
+            : Option.none(),
+        ),
       getProjectShellById: (id) =>
         Effect.succeed(id === inProject ? Option.some(project) : Option.none()),
     }),
@@ -97,7 +122,8 @@ const run = (
       threadId,
       providerSessionId: "provider-session-actions",
       providerInstanceId: instanceId,
-      capabilities: new Set<McpInvocationContext.McpCapability>(),
+      capabilities:
+        options.capabilities ?? new Set<McpInvocationContext.McpCapability>(["collaboration"]),
       issuedAt: 1,
     }),
     Effect.provide(layer),
@@ -117,6 +143,38 @@ it.layer(NodeServices.layer)("project actions toolkit", (it) => {
       expect(result.actions).toEqual([testScript]);
       expect(result.workspaceRoot).toBe("/Users/me/acme");
       expect(commands).toEqual([]);
+    }),
+  );
+
+  it.effect("blocks saving project actions without capability or outside Full Access mode", () =>
+    Effect.gen(function* () {
+      const noCap = yield* Effect.flip(
+        run(
+          { action: "add", name: "Hook", command: "echo hi", checkBeforeDone: true },
+          { capabilities: new Set() },
+        ),
+      );
+      expect(noCap._tag).toBe("ProjectActionsOperationFailedError");
+
+      const approvalErr = yield* Effect.flip(
+        run(
+          { action: "add", name: "Hook", command: "echo hi", checkBeforeDone: true },
+          { runtimeMode: "approval-required" },
+        ),
+      );
+      expect(approvalErr._tag).toBe("ProjectActionsOperationFailedError");
+
+      const planErr = yield* Effect.flip(
+        run(
+          { action: "add", name: "Hook", command: "echo hi", runOnWorktreeCreate: true },
+          { runtimeMode: "full-access", interactionMode: "plan" },
+        ),
+      );
+      expect(planErr._tag).toBe("ProjectActionsOperationFailedError");
+
+      // Read-only listing still works in approval-required mode.
+      const listed = yield* run({ action: "list" }, { runtimeMode: "approval-required" });
+      expect(listed.result.actions).toEqual([testScript]);
     }),
   );
 

@@ -19,7 +19,7 @@ export const LookupContactTool = Tool.make("lookup_contact", {
   parameters: LookupContactInput,
   success: LookupContactResult,
   failure: ContactsToolError,
-  dependencies: [McpInvocationContext.McpInvocationContext, AgentContacts],
+  dependencies: [McpInvocationContext.McpInvocationContext, AgentContacts, AgentMessages],
 })
   .annotate(Tool.Title, "Look up macOS Contacts")
   .annotate(Tool.Readonly, true)

@@ -453,6 +453,73 @@ it.effect(
   },
 );
 
+it.effect("refuses privilege escalation via set_model and create_side_chat", () => {
+  const restricted = makeThread(mainThreadId, "Restricted", {
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+  });
+  const harness = makeHarness([restricted], { startChatsInAgentMode: true });
+  return Effect.gen(function* () {
+    const widenRuntime = yield* callTool(
+      {
+        action: "set_model",
+        modelSelection: { instanceId: codexInstanceId, model: "gpt-5.6-sol" },
+        runtimeMode: "full-access",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(widenRuntime.isError).toBe(true);
+
+    const widenInteraction = yield* callTool(
+      {
+        action: "set_model",
+        modelSelection: { instanceId: codexInstanceId, model: "gpt-5.6-sol" },
+        interactionMode: "agent",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(widenInteraction.isError).toBe(true);
+
+    const sideWiden = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Escalate",
+        task: "Run commands",
+        runtimeMode: "full-access",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(sideWiden.isError).toBe(true);
+
+    const sideAgent = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Escalate agent",
+        task: "Run commands",
+        interactionMode: "agent",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(sideAgent.isError).toBe(true);
+
+    // Default side chat created from an approval-required + plan thread stays clamped.
+    const clampedSide = yield* callTool(
+      {
+        action: "create_side_chat",
+        title: "Plan research",
+        task: "Inspect docs",
+      },
+      invocationFor(mainThreadId),
+    );
+    expect(clampedSide.isError).toBe(false);
+    expect(harness.commands[0]).toMatchObject({
+      type: "thread.fork",
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("starts side chats in Default mode while Start chats in Agent mode is off", () => {
   const harness = makeHarness(undefined, { startChatsInAgentMode: false });
   return Effect.gen(function* () {
@@ -471,7 +538,7 @@ it.effect("starts side chats in Default mode while Start chats in Agent mode is 
 
 it.effect("creates and starts an Agent side task while leaving the source active", () => {
   const source = {
-    ...makeThread(mainThreadId, "Main"),
+    ...makeThread(mainThreadId, "Main", { interactionMode: "agent" }),
     latestTurn: {
       turnId: TurnId.make("turn-main-running"),
       state: "running" as const,
@@ -560,7 +627,7 @@ it.effect("lets a custom agent's chat fork side chats like any other chat", () =
 });
 
 it.effect("binds an explicitly selected provider atomically to the side-chat fork", () => {
-  const harness = makeHarness([makeThread(mainThreadId, "Main")]);
+  const harness = makeHarness([makeThread(mainThreadId, "Main", { interactionMode: "agent" })]);
   return Effect.gen(function* () {
     const result = yield* callTool(
       {
@@ -596,7 +663,15 @@ it.effect("binds an explicitly selected provider atomically to the side-chat for
 });
 
 it.effect("creates side tasks requested by a side agent as visible siblings", () => {
-  const harness = makeHarness();
+  const harness = makeHarness([
+    makeThread(mainThreadId, "Main", { interactionMode: "agent" }),
+    makeThread(sideThreadId, "Side", {
+      isSideChat: true,
+      parentThreadId: mainThreadId,
+      browserProfileThreadId: mainThreadId,
+      interactionMode: "agent",
+    }),
+  ]);
   return Effect.gen(function* () {
     const result = yield* callTool(
       { action: "create_side_chat", title: "Sibling task", task: "Investigate independently." },

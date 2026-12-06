@@ -6,7 +6,6 @@ import {
   ThreadId,
   type OrchestrationThreadShell,
   type ProviderInteractionMode,
-  type RuntimeMode,
 } from "@t3tools/contracts";
 import { spawnedChatStatus, type SpawnedChatStatus } from "@t3tools/shared/spawnedChats";
 import * as Clock from "effect/Clock";
@@ -23,6 +22,7 @@ import {
   type SpawnedChatIndex,
 } from "../../../spawnedChats/SpawnedChatWatches.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { startedChatRuntimeMode } from "../../runtimeModeCeiling.ts";
 import { ProjectChatToolkit } from "./tools.ts";
 import {
   ProjectChatFailedError,
@@ -37,26 +37,7 @@ import {
 const MAX_OPEN_CREATED_THREADS = 10;
 const DELEGATION_WORKER_THREAD_PREFIX = "delegation-worker:";
 
-/** Least to most access. A started chat is never to the right of its starter. */
-const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
-  "approval-required",
-  "auto-accept-edits",
-  "auto",
-  "full-access",
-];
-/**
- * What a started chat gets when its starter has at least this much: enough to
- * work without a person approving each step, short of the highest tier, which
- * a chat another chat opened in someone's project does not receive silently.
- */
-const STARTED_CHAT_RUNTIME_MODE: RuntimeMode = "auto";
-
-/** The access a started chat runs with: the default, or the starter's own when that is less. */
-export function startedChatRuntimeMode(starter: RuntimeMode): RuntimeMode {
-  return RUNTIME_MODES.indexOf(starter) < RUNTIME_MODES.indexOf(STARTED_CHAT_RUNTIME_MODE)
-    ? starter
-    : STARTED_CHAT_RUNTIME_MODE;
-}
+export { startedChatRuntimeMode };
 
 const isInternalProject = (projectId: string): boolean =>
   isAgentsProjectId(projectId) || isOrchestratorProjectId(projectId);

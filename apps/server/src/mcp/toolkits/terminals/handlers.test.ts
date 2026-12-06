@@ -200,25 +200,47 @@ it.layer(NodeServices.layer)("thread terminals toolkit", (it) => {
     }),
   );
 
-  it.effect("lists every live terminal when threadId is omitted", () =>
+  it.effect("lists terminals inside the calling chat family and excludes unrelated threads", () =>
     Effect.gen(function* () {
+      const sideChatId = ThreadId.make("thread-side");
       const harness = makeHarness({
+        threads: [
+          makeThread(callerThreadId, "Update Solla Code"),
+          {
+            ...makeThread(sideChatId, "Side task"),
+            isSideChat: true,
+            sideChatParentThreadId: callerThreadId,
+          },
+          makeThread(otherThreadId, "Other work"),
+        ],
         terminals: [
           makeTerminalSummary(),
           makeTerminalSummary({
+            threadId: sideChatId,
+            terminalId: "term-side",
+            label: "zsh",
+            hasRunningSubprocess: false,
+          }),
+          makeTerminalSummary({
             threadId: otherThreadId,
             terminalId: "term-2",
-            label: "zsh",
+            label: "secret",
             hasRunningSubprocess: false,
           }),
         ],
         snapshots: [
           makeSnapshot({ history: "Grok 4.6 (xhigh)\nClaude is still not resuming\n" }),
           makeSnapshot({
-            threadId: otherThreadId,
-            terminalId: "term-2",
+            threadId: sideChatId,
+            terminalId: "term-side",
             label: "zsh",
             history: "ready>\n",
+          }),
+          makeSnapshot({
+            threadId: otherThreadId,
+            terminalId: "term-2",
+            label: "secret",
+            history: "private output\n",
           }),
         ],
       });
@@ -236,16 +258,34 @@ it.layer(NodeServices.layer)("thread terminals toolkit", (it) => {
         }>;
       };
       expect(result.callerThreadId).toBe(callerThreadId);
-      expect(result.terminals.map((terminal) => terminal.terminalId)).toEqual(["term-1", "term-2"]);
+      expect(result.terminals.map((terminal) => terminal.terminalId)).toEqual([
+        "term-1",
+        "term-side",
+      ]);
       expect(result.terminals[0]).toMatchObject({
         threadTitle: "Update Solla Code",
         belongsToThisChat: true,
         preview: expect.stringContaining("Claude is still not resuming"),
       });
       expect(result.terminals[1]).toMatchObject({
-        threadTitle: "Other work",
+        threadTitle: "Side task",
         belongsToThisChat: false,
       });
+
+      const crossReadError = yield* Effect.flip(
+        runAs(
+          callerThreadId,
+          harness,
+          handleThreadTerminals({
+            action: "read_terminal",
+            threadId: otherThreadId,
+            terminalId: "term-2",
+          }),
+        ),
+      );
+      expect((crossReadError as { readonly _tag: string })._tag).toBe(
+        "ThreadTerminalsOperationFailedError",
+      );
     }),
   );
 
@@ -317,5 +357,64 @@ it.layer(NodeServices.layer)("thread terminals toolkit", (it) => {
       expect((error as { readonly _tag: string })._tag).toBe("ThreadTerminalsOperationFailedError");
       expect(harness.writes).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "blocks terminal writes from approval-required or plan threads and across unrelated threads",
+    () =>
+      Effect.gen(function* () {
+        const approvalThread = {
+          ...makeThread(callerThreadId, "Approval chat"),
+          runtimeMode: "approval-required" as const,
+        };
+        const approvalHarness = makeHarness({
+          threads: [approvalThread, makeThread(otherThreadId, "Other")],
+          terminals: [
+            makeTerminalSummary(),
+            makeTerminalSummary({ threadId: otherThreadId, terminalId: "term-2" }),
+          ],
+          snapshots: [
+            makeSnapshot(),
+            makeSnapshot({ threadId: otherThreadId, terminalId: "term-2" }),
+          ],
+        });
+        const approvalErr = yield* Effect.flip(
+          runAs(
+            callerThreadId,
+            approvalHarness,
+            handleThreadTerminals({
+              action: "write_to_terminal",
+              terminalId: "term-1",
+              data: "whoami",
+            }),
+          ),
+        );
+        expect((approvalErr as { readonly _tag: string })._tag).toBe(
+          "ThreadTerminalsOperationFailedError",
+        );
+        expect(approvalHarness.writes).toEqual([]);
+
+        const fullAccessHarness = makeHarness({
+          threads: [makeThread(callerThreadId, "Full access"), makeThread(otherThreadId, "Other")],
+          terminals: [makeTerminalSummary({ threadId: otherThreadId, terminalId: "term-2" })],
+          snapshots: [makeSnapshot({ threadId: otherThreadId, terminalId: "term-2" })],
+        });
+        const crossWriteErr = yield* Effect.flip(
+          runAs(
+            callerThreadId,
+            fullAccessHarness,
+            handleThreadTerminals({
+              action: "write_to_terminal",
+              threadId: otherThreadId,
+              terminalId: "term-2",
+              data: "whoami",
+            }),
+          ),
+        );
+        expect((crossWriteErr as { readonly _tag: string })._tag).toBe(
+          "ThreadTerminalsOperationFailedError",
+        );
+        expect(fullAccessHarness.writes).toEqual([]);
+      }),
   );
 });

@@ -106,7 +106,11 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     toolkit: ThreadTerminalsToolkit,
     isAvailable: requiresCapability("terminals"),
   },
-  { category: "t3-projects", toolkit: ProjectActionsToolkit, isAvailable: alwaysAvailable },
+  {
+    category: "t3-projects",
+    toolkit: ProjectActionsToolkit,
+    isAvailable: requiresCapability("collaboration"),
+  },
   { category: "t3-code", toolkit: ShipItToolkit, isAvailable: alwaysAvailable },
   {
     category: "t3-workspace",
@@ -119,7 +123,11 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     isAvailable: requiresCapability("collaboration"),
   },
   { category: "t3-agents", toolkit: AgentWorkspaceToolkit, isAvailable: requiresCapability("vm") },
-  { category: "t3-contacts", toolkit: ContactsToolkit, isAvailable: alwaysAvailable },
+  {
+    category: "t3-contacts",
+    toolkit: ContactsToolkit,
+    isAvailable: requiresCapability("contacts"),
+  },
   {
     category: "t3-agents",
     toolkit: AgentBuilderToolkit,
