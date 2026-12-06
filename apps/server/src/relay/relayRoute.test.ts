@@ -24,6 +24,7 @@ import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import {
   allowRelayMediaDial,
   parseRelayPath,
+  RELAY_HOP_HEADER,
   recordActiveRelayClient,
   readBoundedRelayBody,
   relayBuffersForCompression,
@@ -73,8 +74,14 @@ describe("relay paths", () => {
         { authorization: "Bearer caller", cookie: "session=caller", range: "bytes=0-9" },
         "host-token",
       ),
-    ).toEqual({ authorization: "Bearer host-token", range: "bytes=0-9" });
-    expect(relayRequestHeaders({ authorization: "Bearer caller" }, null)).toEqual({});
+    ).toEqual({
+      authorization: "Bearer host-token",
+      range: "bytes=0-9",
+      [RELAY_HOP_HEADER]: "1",
+    });
+    expect(relayRequestHeaders({ authorization: "Bearer caller" }, null)).toEqual({
+      [RELAY_HOP_HEADER]: "1",
+    });
   });
 
   it("drops cookies and encodings the relay cannot vouch for", () => {
@@ -448,6 +455,44 @@ describe("relay route", () => {
       expect(
         (await call("someone-else/api/x", { headers: { authorization: "Bearer caller" } })).status,
       ).toBe(404);
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("blocks nested relay paths, detects hop loops, and rewrites artifact CSP using trusted forwarded origin", async () => {
+    expect(parseRelayPath("/api/relay/env-a/api/relay/env-b/ws")).toBeNull();
+    expect(parseRelayPath("/api/relay/env-a/api/relay")).toBeNull();
+    expect(relayRequestHeaders({}, null)[RELAY_HOP_HEADER]).toBe("1");
+
+    const { app, call, upstream } = relayFixture(() => {
+      return new Response("<html></html>", {
+        headers: {
+          "content-type": "text/html",
+          "content-security-policy": "default-src 'none'; img-src http://10.0.0.5:3773/api/assets/",
+        },
+      });
+    });
+    try {
+      // Requests carrying x-solla-relay-hop are rejected immediately with 508 Loop Detected.
+      const loopResp = await call(`${windows}/api/assets/tok/index.html`, {
+        headers: { [RELAY_HOP_HEADER]: "1" },
+      });
+      expect(loopResp.status).toBe(508);
+      expect(upstream).toHaveLength(0);
+
+      // Behind a loopback reverse proxy, CSP assetRoot uses the public forwarded origin.
+      const okResp = await call(`${windows}/api/assets/tok/index.html`, {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "studio.example.ts.net",
+        },
+      });
+      expect(okResp.status).toBe(200);
+      expect(upstream[0]?.headers[RELAY_HOP_HEADER]).toBe("1");
+      expect(okResp.headers.get("content-security-policy")).toContain(
+        `https://studio.example.ts.net/api/relay/${windows}/api/assets/`,
+      );
     } finally {
       await app.dispose();
     }

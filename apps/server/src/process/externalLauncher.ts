@@ -65,6 +65,43 @@ interface TargetPathAndPosition {
 }
 
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
+const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]+:/u;
+const WINDOWS_ABSOLUTE_PATH_PATTERN = /^(?:[A-Za-z]:[/\\]|\\\\)/u;
+const MACOS_EXECUTABLE_BUNDLE_PATTERN = /\.(?:app|bundle|pkg|prefpane|action|workflow)$/iu;
+
+/**
+ * Strips an optional `:line[:col]` suffix and rejects CLI option flags
+ * (leading `-`), URL schemes, control characters, and relative paths before
+ * passing a target path to an editor or file manager subprocess.
+ */
+export function validateEditorLaunchTarget(
+  rawTarget: string,
+  platform: NodeJS.Platform,
+): { readonly target: string; readonly filePath: string } | null {
+  const target = rawTarget.trim();
+  if (
+    target.length === 0 ||
+    target.includes("\0") ||
+    target.includes("\r") ||
+    target.includes("\n")
+  ) {
+    return null;
+  }
+  const parsed = parseTargetPathAndPosition(target);
+  const filePath = Option.isSome(parsed) ? parsed.value.path : target;
+  if (filePath.length === 0 || filePath.startsWith("-")) {
+    return null;
+  }
+  if (URL_SCHEME_PATTERN.test(filePath)) {
+    return null;
+  }
+  const isAbsolute =
+    platform === "win32" ? WINDOWS_ABSOLUTE_PATH_PATTERN.test(filePath) : filePath.startsWith("/");
+  if (!isAbsolute) {
+    return null;
+  }
+  return { target, filePath };
+}
 const POWERSHELL_ARGUMENTS_PREFIX = [
   "-NoProfile",
   "-NonInteractive",
@@ -330,6 +367,8 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   input: LaunchEditorInput,
 ): Effect.fn.Return<EditorLaunch, ExternalLauncherError, FileSystem.FileSystem | Path.Path> {
   const platform = yield* HostProcessPlatform;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const env = yield* readCommandLookupEnv;
   yield* Effect.annotateCurrentSpan({
     "externalLauncher.editor": input.editor,
@@ -341,6 +380,19 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     return yield* new ExternalLauncherUnknownEditorError({ editor: input.editor });
   }
 
+  const validated = validateEditorLaunchTarget(input.cwd, platform);
+  if (validated === null) {
+    return yield* new ExternalLauncherEditorSpawnError({
+      editor: editorDef.id,
+      target: input.cwd,
+      command: editorDef.commands?.[0] ?? fileManagerCommandForPlatform(platform),
+      args: [],
+      cause: new Error(
+        `Refused to launch editor for invalid or non-absolute target path: ${input.cwd}`,
+      ),
+    });
+  }
+
   if (editorDef.commands) {
     const command = Option.getOrElse(
       yield* resolveAvailableCommand(editorDef.commands, env),
@@ -348,9 +400,9 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     );
     return {
       editor: editorDef.id,
-      target: input.cwd,
+      target: validated.target,
       command,
-      args: resolveEditorArgs(editorDef, input.cwd),
+      args: resolveEditorArgs(editorDef, validated.target),
     };
   }
 
@@ -358,11 +410,34 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
     return yield* new ExternalLauncherUnsupportedEditorError({ editor: input.editor });
   }
 
+  const command = fileManagerCommandForPlatform(platform);
+  const targetStat = yield* fileSystem
+    .stat(validated.filePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  const isPlainDirectory =
+    targetStat?.type === "Directory" &&
+    !(platform === "darwin" && MACOS_EXECUTABLE_BUNDLE_PATTERN.test(validated.filePath));
+  // Never pass files or executable app bundles directly to `open` / `xdg-open`
+  // / `explorer`, which would execute scripts or apps. Reveal them safely in
+  // the file manager instead while still opening plain directories directly.
+  const args =
+    platform === "darwin"
+      ? isPlainDirectory
+        ? ["--", validated.filePath]
+        : ["-R", "--", validated.filePath]
+      : platform === "win32"
+        ? isPlainDirectory
+          ? [validated.filePath]
+          : [`/select,${validated.filePath}`]
+        : isPlainDirectory
+          ? [validated.filePath]
+          : [path.dirname(validated.filePath)];
+
   return {
     editor: editorDef.id,
-    target: input.cwd,
-    command: fileManagerCommandForPlatform(platform),
-    args: [input.cwd],
+    target: validated.filePath,
+    command,
+    args,
   };
 });
 

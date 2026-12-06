@@ -2,14 +2,20 @@ import * as Option from "effect/Option";
 import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveClientRemoteIp } from "./httpSecurity.ts";
+import { resolveClientRemoteIp, resolvePublicRequestOrigin } from "./httpSecurity.ts";
 
 function fakeRequest(input: {
   readonly remoteAddress?: string | undefined;
   readonly xForwardedFor?: string | undefined;
+  readonly xForwardedHost?: string | undefined;
+  readonly xForwardedProto?: string | undefined;
 }): HttpServerRequest.HttpServerRequest {
   return {
-    headers: input.xForwardedFor ? { "x-forwarded-for": input.xForwardedFor } : {},
+    headers: {
+      ...(input.xForwardedFor ? { "x-forwarded-for": input.xForwardedFor } : {}),
+      ...(input.xForwardedHost ? { "x-forwarded-host": input.xForwardedHost } : {}),
+      ...(input.xForwardedProto ? { "x-forwarded-proto": input.xForwardedProto } : {}),
+    },
     remoteAddress: input.remoteAddress ? Option.some(input.remoteAddress) : Option.none(),
     source: undefined,
   } as unknown as HttpServerRequest.HttpServerRequest;
@@ -37,5 +43,29 @@ describe("resolveClientRemoteIp", () => {
       resolveClientRemoteIp(fakeRequest({ remoteAddress: "::1", xForwardedFor: " , " }), "local"),
     ).toBe("::1");
     expect(resolveClientRemoteIp(fakeRequest({}), "unknown")).toBe("unknown");
+  });
+});
+
+describe("resolvePublicRequestOrigin", () => {
+  it("uses X-Forwarded-Proto and X-Forwarded-Host behind a trusted loopback proxy", () => {
+    const req = fakeRequest({
+      remoteAddress: "127.0.0.1",
+      xForwardedProto: "https",
+      xForwardedHost: "studio.example.ts.net",
+    });
+    expect(resolvePublicRequestOrigin(req, new URL("http://127.0.0.1:3773/api/relay/env/x"))).toBe(
+      "https://studio.example.ts.net",
+    );
+  });
+
+  it("ignores forwarded headers from untrusted non-loopback peers", () => {
+    const req = fakeRequest({
+      remoteAddress: "192.0.2.55",
+      xForwardedProto: "https",
+      xForwardedHost: "evil.example",
+    });
+    expect(resolvePublicRequestOrigin(req, new URL("http://192.0.2.10:3773/api/relay/env/x"))).toBe(
+      "http://192.0.2.10:3773",
+    );
   });
 });

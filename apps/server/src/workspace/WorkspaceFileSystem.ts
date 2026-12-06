@@ -8,8 +8,11 @@
  * @module WorkspaceFileSystem
  */
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
+import * as ServerConfig from "../config.ts";
+import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 
 import {
   PROJECT_WRITE_FILE_MAX_BYTES,
@@ -28,6 +31,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -257,6 +261,20 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const canonicalizeOptionalPath = (target: string | undefined) =>
+    target && target.length > 0
+      ? fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)))
+      : Effect.succeed(undefined);
+  const sensitiveHostOptions = {
+    homeDir: yield* canonicalizeOptionalPath(NodeOS.homedir()),
+    stateDir: yield* canonicalizeOptionalPath(
+      Option.isSome(serverConfigOption) ? serverConfigOption.value.stateDir : undefined,
+    ),
+    baseDir: yield* canonicalizeOptionalPath(
+      Option.isSome(serverConfigOption) ? serverConfigOption.value.baseDir : undefined,
+    ),
+  };
 
   const assertNotProtected = Effect.fn("WorkspaceFileSystem.assertNotProtected")(function* (
     workspaceRoot: string,
@@ -272,7 +290,7 @@ export const make = Effect.gen(function* () {
 
   const resolveRealWorkspaceRoot = Effect.fn("WorkspaceFileSystem.resolveRealWorkspaceRoot")(
     function* (workspaceRoot: string, relativePath: string, resolvedPath: string) {
-      return yield* Effect.tryPromise({
+      const realWorkspaceRoot = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(workspaceRoot),
         catch: (cause) =>
           new WorkspaceFileSystemOperationError({
@@ -284,6 +302,15 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       });
+      if (isHardDeniedSensitiveHostPath(realWorkspaceRoot, sensitiveHostOptions)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: realWorkspaceRoot,
+        });
+      }
+      return realWorkspaceRoot;
     },
   );
 
@@ -295,7 +322,10 @@ export const make = Effect.gen(function* () {
       realCandidatePath: string,
       options?: { readonly allowProtected?: boolean },
     ) {
-      if (!isWithinRealRoot(path, realWorkspaceRoot, realCandidatePath)) {
+      if (
+        !isWithinRealRoot(path, realWorkspaceRoot, realCandidatePath) ||
+        isHardDeniedSensitiveHostPath(realCandidatePath, sensitiveHostOptions)
+      ) {
         return yield* new WorkspaceFilePathEscapeError({
           workspaceRoot,
           relativePath,

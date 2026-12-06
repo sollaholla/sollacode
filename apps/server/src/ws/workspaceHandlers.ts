@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -10,6 +11,7 @@ import {
   type OrchestrationCommand,
   type GitActionProgressEvent,
   type GitManagerServiceError,
+  ExternalLauncherEditorSpawnError,
   OrchestrationDispatchCommandError,
   MessageId,
   ProjectId,
@@ -33,6 +35,8 @@ import {
   type TerminalAttachStreamItem,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as ServerConfig from "../config.ts";
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
 import {
   activityAuthorizesExternalFilePath,
   activityAuthorizesExternalImagePath,
@@ -89,10 +93,13 @@ export const makeWorkspaceRpcHandlers = (
     const { currentSessionId, observeRpcEffect, observeRpcStream, randomUUID, serverCommandId } =
       ctx;
     const { dispatchNormalizedCommand } = deps;
+    const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const platform = yield* HostProcessPlatform;
+    const serverConfig = yield* ServerConfig.ServerConfig;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
     const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
-    const executableConfirmations = createExecutableConfirmations(yield* HostProcessPlatform, () =>
+    const executableConfirmations = createExecutableConfirmations(platform, () =>
       performance.now(),
     );
     const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
@@ -131,6 +138,120 @@ export const makeWorkspaceRpcHandlers = (
         return { check };
       });
 
+    const canonicalizePathBestEffort = (target: string) =>
+      Effect.gen(function* () {
+        const resolved = path.resolve(target);
+        let probe = resolved;
+        const tail: string[] = [];
+        while (true) {
+          const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
+          if (Option.isSome(real)) {
+            return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
+          }
+          const parent = path.dirname(probe);
+          if (parent === probe) {
+            return resolved;
+          }
+          tail.push(path.basename(probe));
+          probe = parent;
+        }
+      });
+
+    const canonicalHomeDir = yield* canonicalizePathBestEffort(NodeOS.homedir());
+    const canonicalStateDir = yield* canonicalizePathBestEffort(serverConfig.stateDir);
+    const canonicalBaseDir = yield* canonicalizePathBestEffort(serverConfig.baseDir);
+    const canonicalKeybindingsPath = yield* canonicalizePathBestEffort(
+      serverConfig.keybindingsConfigPath,
+    );
+    const canonicalLogsDir = yield* canonicalizePathBestEffort(
+      path.join(serverConfig.stateDir, "logs"),
+    );
+    const sensitiveHostOptions = {
+      homeDir: canonicalHomeDir,
+      stateDir: canonicalStateDir,
+      baseDir: canonicalBaseDir,
+    };
+
+    const loadAuthorizedWorkspaceRoots = () =>
+      Effect.gen(function* () {
+        const snapshot = yield* projectionSnapshotQuery
+          .getShellSnapshot()
+          .pipe(Effect.orElseSucceed(() => null));
+        const candidateRoots = new Set<string>();
+        if (snapshot !== null) {
+          for (const project of snapshot.projects) {
+            if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
+          }
+          for (const thread of snapshot.threads) {
+            if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
+          }
+        }
+        return yield* Effect.forEach([...candidateRoots], canonicalizePathBestEffort, {
+          concurrency: 8,
+        });
+      });
+
+    /**
+     * Ensures `projects.*` RPCs only operate inside a registered project
+     * workspace root or thread worktree and never touch sensitive host
+     * credential/state paths.
+     */
+    const verifyAuthorizedWorkspaceCwd = (cwd: string) =>
+      Effect.gen(function* () {
+        const canonicalCwd = yield* canonicalizePathBestEffort(cwd);
+        if (isHardDeniedSensitiveHostPath(canonicalCwd, sensitiveHostOptions)) {
+          return { authorized: false as const, canonicalCwd };
+        }
+        const canonicalRoots = yield* loadAuthorizedWorkspaceRoots();
+        const authorized = canonicalRoots.some((root) =>
+          isPathWithinCanonicalRoot(canonicalCwd, root),
+        );
+        return { authorized, canonicalCwd };
+      });
+
+    const authorizeEditorTarget = (
+      rawTarget: string,
+      editor: ExternalLauncher.LaunchEditorInput["editor"],
+    ) =>
+      Effect.gen(function* () {
+        const validated = ExternalLauncher.validateEditorLaunchTarget(rawTarget, platform);
+        if (validated === null) {
+          return yield* new ExternalLauncherEditorSpawnError({
+            editor,
+            target: rawTarget,
+            command: editor,
+            args: [],
+            cause: new Error(`Invalid editor target path: ${rawTarget}`),
+          });
+        }
+        const canonicalTarget = yield* canonicalizePathBestEffort(validated.filePath);
+        if (
+          canonicalTarget === canonicalKeybindingsPath ||
+          isPathWithinCanonicalRoot(canonicalTarget, canonicalLogsDir)
+        ) {
+          return;
+        }
+        if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveHostOptions)) {
+          return yield* new ExternalLauncherEditorSpawnError({
+            editor,
+            target: rawTarget,
+            command: editor,
+            args: [],
+            cause: new Error(`Refused to open sensitive host path in editor: ${rawTarget}`),
+          });
+        }
+        const canonicalRoots = yield* loadAuthorizedWorkspaceRoots();
+        if (!canonicalRoots.some((root) => isPathWithinCanonicalRoot(canonicalTarget, root))) {
+          return yield* new ExternalLauncherEditorSpawnError({
+            editor,
+            target: rawTarget,
+            command: editor,
+            args: [],
+            cause: new Error(`Editor target is outside registered workspaces: ${rawTarget}`),
+          });
+        }
+      });
+
     const refreshGitStatus = (cwd: string) =>
       vcsStatusBroadcaster
         .refreshStatus(cwd)
@@ -166,35 +287,61 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.projectsSearchEntries]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsSearchEntries,
-          workspaceEntries.search(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectSearchEntriesError({
-                  cwd: input.cwd,
-                  queryLength: input.query.length,
-                  limit: input.limit,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectSearchEntriesError({
+                cwd: input.cwd,
+                queryLength: input.query.length,
+                limit: input.limit,
+                failure: "workspace_root_not_found",
+                normalizedCwd: check.canonicalCwd,
+                detail: "workspace_cwd_not_authorized",
+              });
+            }
+            return yield* workspaceEntries.search(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectSearchEntriesError({
+                    cwd: input.cwd,
+                    queryLength: input.query.length,
+                    limit: input.limit,
+                    ...projectEntriesFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsSearchContents]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsSearchContents,
-          workspaceEntries.searchContents(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectSearchContentsError({
-                  cwd: input.cwd,
-                  queryLength: input.query.length,
-                  limit: input.limit,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectSearchContentsError({
+                cwd: input.cwd,
+                queryLength: input.query.length,
+                limit: input.limit,
+                failure: "workspace_root_not_found",
+                normalizedCwd: check.canonicalCwd,
+                detail: "workspace_cwd_not_authorized",
+              });
+            }
+            return yield* workspaceEntries.searchContents(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectSearchContentsError({
+                    cwd: input.cwd,
+                    queryLength: input.query.length,
+                    limit: input.limit,
+                    ...projectEntriesFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsCheckWorkspaceRoot]: (input) =>
@@ -260,106 +407,179 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.projectsListEntries]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsListEntries,
-          workspaceEntries.list(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectListEntriesError({
-                  ...input,
-                  ...projectEntriesFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectListEntriesError({
+                ...input,
+                failure: "workspace_root_not_found",
+                normalizedCwd: check.canonicalCwd,
+                detail: "workspace_cwd_not_authorized",
+              });
+            }
+            return yield* workspaceEntries.list(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectListEntriesError({
+                    ...input,
+                    ...projectEntriesFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsReadFile]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsReadFile,
-          workspaceFileSystem.readFile(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectReadFileError({
-                  ...input,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectReadFileError({
+                ...input,
+                failure: "workspace_path_outside_root",
+                resolvedPath: check.canonicalCwd,
+              });
+            }
+            return yield* workspaceFileSystem.readFile(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectReadFileError({
+                    ...input,
+                    ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsWriteFile]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsWriteFile,
-          workspaceFileSystem.writeFile(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectWriteFileError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectWriteFileError({
+                cwd: input.cwd,
+                relativePath: input.relativePath,
+                failure: "workspace_path_outside_root",
+                resolvedPath: check.canonicalCwd,
+              });
+            }
+            return yield* workspaceFileSystem.writeFile(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectWriteFileError({
+                    cwd: input.cwd,
+                    relativePath: input.relativePath,
+                    ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsCreateDirectory]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsCreateDirectory,
-          workspaceFileSystem.createDirectory(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectCreateDirectoryError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectCreateDirectoryError({
+                cwd: input.cwd,
+                relativePath: input.relativePath,
+                failure: "workspace_path_outside_root",
+                resolvedPath: check.canonicalCwd,
+              });
+            }
+            return yield* workspaceFileSystem.createDirectory(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectCreateDirectoryError({
+                    cwd: input.cwd,
+                    relativePath: input.relativePath,
+                    ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsRenameEntry]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsRenameEntry,
-          workspaceFileSystem.renameEntry(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectRenameEntryError({
-                  cwd: input.cwd,
-                  relativePath:
-                    "relativePath" in cause && typeof cause.relativePath === "string"
-                      ? cause.relativePath
-                      : input.fromRelativePath,
-                  fromRelativePath: input.fromRelativePath,
-                  toRelativePath: input.toRelativePath,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectRenameEntryError({
+                cwd: input.cwd,
+                relativePath: input.fromRelativePath,
+                fromRelativePath: input.fromRelativePath,
+                toRelativePath: input.toRelativePath,
+                failure: "workspace_path_outside_root",
+                resolvedPath: check.canonicalCwd,
+              });
+            }
+            return yield* workspaceFileSystem.renameEntry(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectRenameEntryError({
+                    cwd: input.cwd,
+                    relativePath:
+                      "relativePath" in cause && typeof cause.relativePath === "string"
+                        ? cause.relativePath
+                        : input.fromRelativePath,
+                    fromRelativePath: input.fromRelativePath,
+                    toRelativePath: input.toRelativePath,
+                    ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsDeleteEntry]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsDeleteEntry,
-          workspaceFileSystem.deleteEntry(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectDeleteEntryError({
-                  cwd: input.cwd,
-                  relativePath: input.relativePath,
-                  ...projectFileFailureContext(cause),
-                  cause,
-                }),
-            ),
-          ),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new ProjectDeleteEntryError({
+                cwd: input.cwd,
+                relativePath: input.relativePath,
+                failure: "workspace_path_outside_root",
+                resolvedPath: check.canonicalCwd,
+              });
+            }
+            return yield* workspaceFileSystem.deleteEntry(input).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectDeleteEntryError({
+                    cwd: input.cwd,
+                    relativePath: input.relativePath,
+                    ...projectFileFailureContext(cause),
+                    cause,
+                  }),
+              ),
+            );
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.shellOpenInEditor]: (input) =>
-        observeRpcEffect(WS_METHODS.shellOpenInEditor, externalLauncher.launchEditor(input), {
-          "rpc.aggregate": "workspace",
-        }),
+        observeRpcEffect(
+          WS_METHODS.shellOpenInEditor,
+          authorizeEditorTarget(input.cwd, input.editor).pipe(
+            Effect.andThen(externalLauncher.launchEditor(input)),
+          ),
+          {
+            "rpc.aggregate": "workspace",
+          },
+        ),
       [WS_METHODS.shellInspectExecutable]: ({ path: targetPath }) =>
         observeRpcEffect(
           WS_METHODS.shellInspectExecutable,

@@ -584,5 +584,29 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(error.message).toContain("write-file");
       }),
     );
+
+    it.effect(
+      "blocks reading or writing sensitive Solla state/secret paths inside a workspace",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, ".solla-code/userdata/secrets/api-key.bin", "top-secret\n");
+
+          const readErr = yield* workspaceFileSystem
+            .readFile({ cwd, relativePath: ".solla-code/userdata/secrets/api-key.bin" })
+            .pipe(Effect.flip);
+          expect(readErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+
+          const writeErr = yield* workspaceFileSystem
+            .writeFile({
+              cwd,
+              relativePath: ".solla-code/userdata/secrets/api-key.bin",
+              contents: "overwritten",
+            })
+            .pipe(Effect.flip);
+          expect(writeErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+        }),
+    );
   });
 });

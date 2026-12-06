@@ -510,7 +510,9 @@ export function WorkspaceFileGlbPreview(props: {
       if (!cacheDir.exists) {
         cacheDir.create({ intermediates: true, idempotent: true });
       }
-      const safeName = props.fileName.replace(/[^A-Za-z0-9._-]/gu, "_") || "model.glb";
+      const sanitized = props.fileName.replace(/[^A-Za-z0-9._-]/gu, "_").replace(/^\.+/u, "");
+      const safeName =
+        sanitized.length > 0 && sanitized !== "." && sanitized !== ".." ? sanitized : "model.glb";
       const file = new File(cacheDir, safeName);
       file.write(phase.bytes);
       await Sharing.shareAsync(file.uri, {

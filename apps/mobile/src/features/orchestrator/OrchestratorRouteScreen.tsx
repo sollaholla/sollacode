@@ -7,6 +7,7 @@ import { AppText as Text } from "../../components/AppText";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useEnvironments } from "../../state/environments";
 import { usePreparedConnection } from "../../state/session";
+import { resolveWorkspaceFileOrigin } from "../files/workspaceFileWebPreview.logic";
 import {
   buildOrchestratorUrl,
   isSameEnvironmentOrigin,
@@ -61,7 +62,9 @@ export function EnvironmentWebScreen(props: {
     return uri === null ? null : { uri };
   }, [httpBaseUrl, props.query, props.routePath]);
 
-  if (source === null) {
+  const entryOrigin = source === null ? null : resolveWorkspaceFileOrigin(source.uri);
+
+  if (source === null || entryOrigin === null) {
     return (
       <View style={styles.empty}>
         <Text style={styles.emptyTitle}>Not connected</Text>
@@ -74,6 +77,9 @@ export function EnvironmentWebScreen(props: {
     <WebView
       source={source}
       style={styles.web}
+      originWhitelist={[`${entryOrigin}/*`, "about:blank"]}
+      javaScriptCanOpenWindowsAutomatically={false}
+      setSupportMultipleWindows={false}
       // The voice session starts audio without a further gesture once the user
       // taps the orb, and inline playback keeps it out of the fullscreen video
       // player on iOS.

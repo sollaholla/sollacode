@@ -230,3 +230,58 @@ it.effect("rejects unknown editors through the service API", () =>
     assert.equal(error.message, "Unknown editor: missing-editor");
   }).pipe(Effect.provide(testLayer({ platform: "linux", env: { PATH: "" } }))),
 );
+
+it.effect("rejects CLI flag injection, URL schemes, and relative targets in launchEditor", () =>
+  Effect.gen(function* () {
+    const launcher = yield* ExternalLauncher.ExternalLauncher;
+    for (const badTarget of [
+      "--inspect-brk=0",
+      "-r",
+      "https://evil.example/payload",
+      "file:///etc/passwd",
+      "relative/path.ts",
+    ]) {
+      const error = yield* launcher
+        .launchEditor({ editor: "vscode", cwd: badTarget })
+        .pipe(Effect.flip);
+      assert.instanceOf(error, ExternalLauncher.ExternalLauncherEditorSpawnError);
+    }
+  }).pipe(Effect.provide(testLayer({ platform: "darwin", env: { PATH: "" } }))),
+);
+
+it.effect("reveals files and macOS .app bundles in file-manager instead of executing them", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const binDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-fm-bin-" });
+    const openBin = path.join(binDir, "open");
+    yield* fileSystem.writeFileString(openBin, "#!/bin/sh\nexit 0\n");
+    yield* fileSystem.chmod(openBin, 0o755);
+    const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-fm-test-" });
+    const scriptFile = path.join(dir, "run.command");
+    yield* fileSystem.writeFileString(scriptFile, "#!/bin/sh\necho hi\n");
+    const appBundle = path.join(dir, "Helper.app");
+    yield* fileSystem.makeDirectory(appBundle);
+
+    const spawned: Array<ChildProcess.StandardCommand> = [];
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: dir });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: scriptFile });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: appBundle });
+    }).pipe(
+      Effect.provide(
+        testLayer({
+          platform: "darwin",
+          env: { PATH: binDir },
+          onSpawn: (cmd) => spawned.push(cmd),
+        }),
+      ),
+    );
+
+    assert.equal(spawned.length, 3);
+    assert.deepEqual(spawned[0]?.args, ["--", dir]);
+    assert.deepEqual(spawned[1]?.args, ["-R", "--", scriptFile]);
+    assert.deepEqual(spawned[2]?.args, ["-R", "--", appBundle]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

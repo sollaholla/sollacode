@@ -235,6 +235,21 @@ const makeDefaultOrchestrationReadModel = () => {
   };
 };
 
+const registeredWorkspaceProjectionLayer = (workspaceRoot: string) => ({
+  getShellSnapshot: () =>
+    Effect.succeed({
+      snapshotSequence: 1,
+      projects: [
+        {
+          ...makeDefaultOrchestrationReadModel().projects[0]!,
+          workspaceRoot,
+        },
+      ],
+      threads: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }),
+});
+
 const makeDefaultOrchestrationThreadShell = (
   overrides: Partial<OrchestrationThreadShell> = {},
 ): OrchestrationThreadShell => {
@@ -3853,7 +3868,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         "export const needle = 1;",
       );
 
-      yield* buildAppUnderTest();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
+        },
+      });
 
       const wsUrl = yield* getWsServerUrl("/ws");
       const response = yield* Effect.scoped(
@@ -3883,7 +3902,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         "export const answer = 42;\n",
       );
 
-      yield* buildAppUnderTest();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
+        },
+      });
 
       const wsUrl = yield* getWsServerUrl("/ws");
       const response = yield* Effect.scoped(
@@ -3931,6 +3954,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
           vcsDriver: {
             isInsideWorkTree: () => Effect.succeed(true),
             listWorkspaceFiles: () =>
@@ -3982,7 +4006,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       yield* fs.symlink(outsideFile, path.join(workspaceDir, "linked-outside.txt"));
       const resolvedOutsideFile = yield* fs.realPath(outsideFile);
 
-      yield* buildAppUnderTest();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
+        },
+      });
 
       const invalidWorkspace = path.join(workspaceDir, "missing-workspace");
       const missingBrowseParent = path.join(workspaceDir, "missing-browse");
@@ -4092,7 +4120,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       yield* fs.chmod(blockedRoot, 0o000);
 
       const result = yield* Effect.gen(function* () {
-        yield* buildAppUnderTest();
+        yield* buildAppUnderTest({
+          layers: {
+            projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceRoot),
+          },
+        });
         const wsUrl = yield* getWsServerUrl("/ws");
         return yield* Effect.scoped(
           withWsRpcClient(wsUrl, (client) =>
@@ -4117,7 +4149,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const path = yield* Path.Path;
       const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-project-write-" });
 
-      yield* buildAppUnderTest();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
+        },
+      });
 
       const wsUrl = yield* getWsServerUrl("/ws");
       const response = yield* Effect.scoped(
@@ -4867,7 +4903,11 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-project-write-" });
 
-      yield* buildAppUnderTest();
+      yield* buildAppUnderTest({
+        layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspaceDir),
+        },
+      });
 
       const wsUrl = yield* getWsServerUrl("/ws");
       const result = yield* Effect.scoped(
@@ -4901,6 +4941,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       let openedInput: { cwd: string; editor: EditorId } | null = null;
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/project"),
           externalLauncher: {
             launchEditor: (input) =>
               Effect.sync(() => {
@@ -4932,6 +4973,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/project"),
           externalLauncher: {
             launchEditor: () => Effect.fail(externalLauncherError),
           },
@@ -4950,6 +4992,78 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
       assertFailure(result, externalLauncherError);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "rejects unregistered cwd and sensitive paths on projects.* and shell.openInEditor RPCs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const registeredDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-registered-" });
+        const unregisteredDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-ws-unregistered-",
+        });
+        yield* fs.writeFileString(path.join(unregisteredDir, "secret.txt"), "top-secret");
+
+        let launchedTarget: string | null = null;
+        yield* buildAppUnderTest({
+          layers: {
+            projectionSnapshotQuery: registeredWorkspaceProjectionLayer(registeredDir),
+            externalLauncher: {
+              launchEditor: (input) =>
+                Effect.sync(() => {
+                  launchedTarget = input.cwd;
+                }),
+            },
+          },
+        });
+
+        const wsUrl = yield* getWsServerUrl("/ws");
+        const results = yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.all({
+              listUnregistered: client[WS_METHODS.projectsListEntries]({
+                cwd: unregisteredDir,
+              }).pipe(Effect.result),
+              readUnregistered: client[WS_METHODS.projectsReadFile]({
+                cwd: unregisteredDir,
+                relativePath: "secret.txt",
+              }).pipe(Effect.result),
+              writeUnregistered: client[WS_METHODS.projectsWriteFile]({
+                cwd: unregisteredDir,
+                relativePath: "pwned.txt",
+                contents: "nope",
+              }).pipe(Effect.result),
+              deleteUnregistered: client[WS_METHODS.projectsDeleteEntry]({
+                cwd: unregisteredDir,
+                relativePath: "secret.txt",
+              }).pipe(Effect.result),
+              editorUnregistered: client[WS_METHODS.shellOpenInEditor]({
+                cwd: unregisteredDir,
+                editor: "cursor",
+              }).pipe(Effect.result),
+              editorFlagInjection: client[WS_METHODS.shellOpenInEditor]({
+                cwd: "--inspect-brk=0",
+                editor: "cursor",
+              }).pipe(Effect.result),
+              editorRegistered: client[WS_METHODS.shellOpenInEditor]({
+                cwd: `${registeredDir}/index.ts:10:2`,
+                editor: "cursor",
+              }).pipe(Effect.result),
+            }),
+          ),
+        );
+
+        assert.equal(results.listUnregistered._tag, "Failure");
+        assert.equal(results.readUnregistered._tag, "Failure");
+        assert.equal(results.writeUnregistered._tag, "Failure");
+        assert.equal(results.deleteUnregistered._tag, "Failure");
+        assert.equal(results.editorUnregistered._tag, "Failure");
+        assert.equal(results.editorFlagInjection._tag, "Failure");
+        assert.equal(results.editorRegistered._tag, "Success");
+        assert.equal(launchedTarget, `${registeredDir}/index.ts:10:2`);
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect("routes websocket rpc git methods", () =>

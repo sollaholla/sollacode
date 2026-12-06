@@ -96,6 +96,31 @@ export function resolveClientRemoteIp(
   return direct && direct.length > 0 ? direct : fallback;
 }
 
+/**
+ * Resolves the browser-facing public origin of a request, honoring
+ * `X-Forwarded-Proto` and `X-Forwarded-Host` only when the request arrived
+ * through a trusted loopback reverse proxy (e.g., Tailscale Serve, Vite dev).
+ */
+export function resolvePublicRequestOrigin(
+  request: HttpServerRequest.HttpServerRequest,
+  fallbackUrl: URL,
+): string {
+  if (isTrustedForwardedProxy(request)) {
+    const forwardedHost = request.headers["x-forwarded-host"]?.split(",")[0]?.trim();
+    if (forwardedHost && !/[\s/@\\?#]/.test(forwardedHost)) {
+      const rawProto = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim().toLowerCase();
+      const proto =
+        rawProto === "https" || rawProto === "http" ? `${rawProto}:` : fallbackUrl.protocol;
+      try {
+        return new URL(`${proto}//${forwardedHost}`).origin;
+      } catch {
+        // Fall through to fallbackUrl.origin on malformed forwarded host.
+      }
+    }
+  }
+  return fallbackUrl.origin;
+}
+
 export function isSafeHttpMethod(method: string): boolean {
   return SAFE_HTTP_METHODS.has(method.toUpperCase());
 }

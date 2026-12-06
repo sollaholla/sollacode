@@ -31,6 +31,7 @@ import {
   isAllowedCookieBrowserOrigin,
   isTrustedForwardedProxy,
   resolveClientRemoteIp,
+  resolvePublicRequestOrigin,
 } from "../httpSecurity.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
 
@@ -81,6 +82,8 @@ export function parseRelayPath(pathname: string): RelayRequestPath | null {
   if (environmentId.length === 0) return null;
   const path = separator < 0 ? "/" : suffix.slice(separator);
   if (hasTraversalOrEncodedSeparator(path)) return null;
+  // Block multi-hop/cyclic relay chaining (`/api/relay/<A>/api/relay/<B>/...`).
+  if (path === RELAY_ROUTE_PREFIX || path.startsWith(`${RELAY_ROUTE_PREFIX}/`)) return null;
   return { environmentId, path };
 }
 
@@ -108,6 +111,8 @@ const FORWARDED_REQUEST_HEADERS = [
   "b3",
 ] as const;
 
+export const RELAY_HOP_HEADER = "x-solla-relay-hop";
+
 /** The caller's request headers worth passing on, signed with the host's credential. */
 export function relayRequestHeaders(
   incoming: Readonly<Record<string, string | undefined>>,
@@ -118,6 +123,7 @@ export function relayRequestHeaders(
     const value = incoming[name];
     if (value !== undefined) headers[name] = value;
   }
+  headers[RELAY_HOP_HEADER] = "1";
   if (bearerToken !== null) headers.authorization = `Bearer ${bearerToken}`;
   return headers;
 }
@@ -421,9 +427,10 @@ const relayHttp = Effect.fn("relay.http")(function* (
     }
   }
 
+  const publicOrigin = resolvePublicRequestOrigin(request, url);
   const headers = relayResponseHeaders(
     response.headers,
-    `${url.origin}/api/relay/${environmentId}/api/assets/`,
+    `${publicOrigin}/api/relay/${environmentId}/api/assets/`,
   );
   if (request.method === "HEAD" || response.status === 204 || response.status === 304) {
     return HttpServerResponse.empty({ status: response.status, headers });
@@ -652,6 +659,9 @@ export const relayRouteLayer = HttpRouter.add(
   `${RELAY_ROUTE_PREFIX}/*`,
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    if (request.headers[RELAY_HOP_HEADER] !== undefined) {
+      return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
+    }
     const url = HttpServerRequest.toURL(request);
     const parsed = Option.isSome(url) ? parseRelayPath(url.value.pathname) : null;
     if (Option.isNone(url) || parsed === null) {
