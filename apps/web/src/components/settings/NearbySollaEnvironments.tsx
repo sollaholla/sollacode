@@ -18,6 +18,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { addableNearbyPeers } from "./NearbySollaEnvironments.logic";
+import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { resolveDesktopPairingUrl } from "./pairingUrls";
 
@@ -136,7 +137,7 @@ export function NearbySollaEnvironments() {
           status={
             discovery.status === "retrying" ? (
               <span className="inline-flex items-center gap-1.5">
-                <Spinner className="size-3.5" />
+                <RadioTowerIcon className="size-3.5 text-muted-foreground" aria-hidden />
                 Retrying automatically
               </span>
             ) : null
@@ -149,14 +150,26 @@ export function NearbySollaEnvironments() {
         />
       ) : peers.length === 0 ? (
         <SettingsRow
-          title="Searching this network"
+          title="Listening on this network"
           description="Keep Solla Code open on both devices and connect them to the same private Wi-Fi or Ethernet. No Tailscale or access code is required."
         >
-          <Spinner className="size-4 text-muted-foreground" />
+          <RadioTowerIcon className="size-4 text-muted-foreground" aria-hidden />
         </SettingsRow>
       ) : (
         peers.map((peer) => (
-          <SettingsRow key={peer.id} title={peer.label} description={peer.backendUrl}>
+          <SettingsRow
+            key={peer.id}
+            title={peer.label}
+            description={
+              <RedactedSensitiveText
+                value={peer.backendUrl}
+                ariaLabel={`Toggle network address visibility for ${peer.label}`}
+                revealTooltip="Click to reveal network address"
+                hideTooltip="Click to hide network address"
+                className="font-mono text-xs text-muted-foreground"
+              />
+            }
+          >
             <Button
               size="sm"
               variant="outline"
