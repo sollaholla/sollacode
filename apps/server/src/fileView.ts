@@ -1,11 +1,12 @@
 import {
   FILE_VIEW_ROUTE_PREFIX,
   fileViewPath,
+  isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
 } from "@t3tools/shared/fileView";
 
-export { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot };
+export { isForbiddenWorkspaceRootPath, isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot };
 
 /**
  * What the plain-HTTP file viewer answers with; see `@t3tools/shared/fileView`
@@ -373,85 +374,6 @@ export function renderFileViewDirectoryPage(input: {
 }
 
 /** The page a signed-out browser gets instead of the file. */
-/**
- * Normalizes a filesystem path for prefix containment checks across POSIX and
- * Windows separators, stripping trailing slashes except on filesystem roots.
- */
-function normalizeContainmentPath(rawPath: string): string {
-  const unified = rawPath.replaceAll("\\", "/").replace(/\/+/g, "/");
-  const isWindowsDriveRoot = /^[A-Za-z]:\/$/u.test(unified);
-  const trimmed =
-    unified.length > 1 && !isWindowsDriveRoot ? unified.replace(/\/+$/u, "") : unified;
-  return /^[A-Za-z]:/u.test(trimmed) ? trimmed.toLowerCase() : trimmed;
-}
-
-const FORBIDDEN_WORKSPACE_SYSTEM_ROOTS = [
-  "/etc",
-  "/private/etc",
-  "/System",
-  "/usr",
-  "/bin",
-  "/sbin",
-  "/lib",
-  "/proc",
-  "/sys",
-  "/dev",
-  "/boot",
-  "/root",
-  "c:/windows",
-  "c:/program files",
-  "c:/program files (x86)",
-  "c:/programdata",
-] as const;
-
-const FORBIDDEN_WORKSPACE_EXACT_DIRS = [
-  "/var",
-  "/private/var",
-  "/Users",
-  "/home",
-  "/Volumes",
-] as const;
-
-/**
- * Paths that must never be registered as a Solla project workspace root or
- * git clone destination: filesystem roots, bare `$HOME`, OS system directories,
- * and any hard-denied sensitive host/Solla path. Ordinary subdirectories under
- * `$HOME` (such as `~/Documents/my-repo`) remain allowed.
- */
-export function isForbiddenWorkspaceRootPath(
-  canonicalPath: string,
-  options: {
-    readonly stateDir?: string | undefined;
-    readonly baseDir?: string | undefined;
-    readonly homeDir?: string | undefined;
-  },
-): boolean {
-  if (isHardDeniedSensitiveHostPath(canonicalPath, options)) {
-    return true;
-  }
-  const normalizedTarget = normalizeContainmentPath(canonicalPath);
-  if (normalizedTarget === "/" || /^[a-z]:\/$/u.test(normalizedTarget)) {
-    return true;
-  }
-  if (options.homeDir !== undefined && options.homeDir.length > 0) {
-    const normalizedHome = normalizeContainmentPath(options.homeDir);
-    if (normalizedTarget === normalizedHome) {
-      return true;
-    }
-  }
-  for (const exactDir of FORBIDDEN_WORKSPACE_EXACT_DIRS) {
-    if (normalizedTarget === normalizeContainmentPath(exactDir)) {
-      return true;
-    }
-  }
-  for (const systemRoot of FORBIDDEN_WORKSPACE_SYSTEM_ROOTS) {
-    if (isPathWithinCanonicalRoot(normalizedTarget, systemRoot)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function renderFileViewSignInPage(): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to Solla Code</title><style>${PAGE_STYLE}</style></head><body><h1>Sign in to Solla Code first</h1><p>This link shows a file from the Solla Code workspace. Open Solla Code in this browser, sign in, and then open the link again.</p><p class="note">Route: ${escapeHtml(FILE_VIEW_ROUTE_PREFIX)}</p></body></html>`;
 }

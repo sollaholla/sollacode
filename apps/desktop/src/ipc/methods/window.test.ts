@@ -203,8 +203,15 @@ describe("revealFile", () => {
     Layer.mergeAll(
       FileSystem.layerNoop({
         exists: () => Effect.succeed(input.exists),
+        realPath: (target) => Effect.succeed(target),
       }),
       Path.layer,
+      Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        homeDirectory: "/Users/me",
+        baseDir: "/Users/me/.solla-code",
+        stateDir: "/Users/me/.solla-code/userdata",
+        browserArtifactsDir: "/Users/me/.solla-code/userdata/browser-artifacts",
+      } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
       Layer.mock(ElectronShell.ElectronShell)({
         revealFile: (path) =>
           Effect.sync(() => {
@@ -239,6 +246,26 @@ describe("revealFile", () => {
       assert.deepEqual(revealedPaths, []);
     }).pipe(Effect.provide(provideRevealFile({ exists: true, revealedPaths })));
   });
+
+  it.effect(
+    "rejects sensitive host and state files while still allowing fallback browser downloads",
+    () => {
+      const revealedPaths: Array<string> = [];
+
+      return Effect.gen(function* () {
+        assert.isFalse(yield* revealFile.handler("/Users/me/.SSH/id_ed25519"));
+        assert.isFalse(yield* revealFile.handler("/Users/me/.solla-code/userdata/mcp-tools/t.cjs"));
+        assert.isTrue(
+          yield* revealFile.handler(
+            "/Users/me/.solla-code/userdata/browser-artifacts/downloads/report.pdf",
+          ),
+        );
+        assert.deepEqual(revealedPaths, [
+          "/Users/me/.solla-code/userdata/browser-artifacts/downloads/report.pdf",
+        ]);
+      }).pipe(Effect.provide(provideRevealFile({ exists: true, revealedPaths })));
+    },
+  );
 });
 
 describe("openPath", () => {

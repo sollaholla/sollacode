@@ -5,6 +5,7 @@ import {
   fileViewPath,
   hasExecutableBinaryHeader,
   hasShellExecutableExtension,
+  isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
 } from "./fileView.ts";
 
@@ -85,16 +86,50 @@ describe("shell executable and sensitive path guards", () => {
     expect(hasExecutableBinaryHeader(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 0o644)).toBe(false);
   });
 
-  it("denies sensitive host credential and Solla state files", () => {
+  it("denies sensitive host credential and Solla state files case-insensitively with strict stateDir allowlist", () => {
     const opts = {
       homeDir: "/Users/me",
       baseDir: "/Users/me/.solla-code",
       stateDir: "/Users/me/.solla-code/userdata",
     };
-    expect(isHardDeniedSensitiveHostPath("/Users/me/.ssh/id_ed25519", opts)).toBe(true);
-    expect(
-      isHardDeniedSensitiveHostPath("/Users/me/.solla-code/userdata/secrets/token", opts),
-    ).toBe(true);
-    expect(isHardDeniedSensitiveHostPath("/Users/me/proj/report.docx", opts)).toBe(false);
+    for (const denied of [
+      "/Users/me/.ssh/id_ed25519",
+      "/users/me/.ssh/config",
+      "/Users/me/.SSH/id_ed25519",
+      "/Users/me/.solla-code/userdata",
+      "/Users/me/.solla-code/userdata/secrets/token",
+      "/Users/me/.solla-code/userdata/SECRETS/token",
+      "/Users/me/.solla-code/userdata/mcp-tools/thread-1.cjs",
+      "/Users/me/.solla-code/userdata/browser-credentials.json",
+      "/Users/me/.solla-code/userdata/browser-passkeys.json",
+      "/Users/me/.solla-code/userdata/saved-environments.json",
+      "/Users/me/.solla-code/userdata/unknown-runtime-file.json",
+      "/etc/SHADOW",
+    ]) {
+      expect(isHardDeniedSensitiveHostPath(denied, opts), denied).toBe(true);
+    }
+
+    for (const allowed of [
+      "/Users/me/proj/report.docx",
+      "/Users/me/.solla-code/userdata/agents/research/notes.md",
+      "/Users/me/.solla-code/userdata/orchestrator/plan.md",
+      "/Users/me/.solla-code/userdata/quick-chat/draft.md",
+      "/Users/me/.solla-code/worktrees/feat/README.md",
+    ]) {
+      expect(isHardDeniedSensitiveHostPath(allowed, opts), allowed).toBe(false);
+    }
+
+    for (const forbidden of [
+      "/system",
+      "/System/Library",
+      "/users/me",
+      "/USERS/ME",
+      "/Users/me/.SSH",
+      "/Users/me/.solla-code/userdata/mcp-tools",
+      "C:\\Windows\\System32",
+    ]) {
+      expect(isForbiddenWorkspaceRootPath(forbidden, opts), forbidden).toBe(true);
+    }
+    expect(isForbiddenWorkspaceRootPath("/Users/me/Documents/acme-app", opts)).toBe(false);
   });
 });

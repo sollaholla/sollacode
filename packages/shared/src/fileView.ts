@@ -59,18 +59,34 @@ export function hasExecutableBinaryHeader(bytes: Uint8Array, mode = 0): boolean 
   return false;
 }
 
-function normalizeContainmentPath(filePath: string): string {
+function isCaseInsensitiveHostPlatform(): boolean {
+  const globalProcess = (globalThis as { readonly process?: { readonly platform?: string } })
+    .process;
+  const platform = globalProcess?.platform;
+  return platform === "darwin" || platform === "win32";
+}
+
+function normalizeContainmentPath(
+  filePath: string,
+  options?: { readonly caseInsensitive?: boolean },
+): string {
   const unified = filePath.replaceAll("\\", "/").replace(/\/+/g, "/");
   const isWindowsDriveRoot = /^[A-Za-z]:\/$/u.test(unified);
   const trimmed =
     unified.length > 1 && !isWindowsDriveRoot ? unified.replace(/\/+$/u, "") : unified;
-  return /^[A-Za-z]:/u.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+  const caseInsensitive =
+    options?.caseInsensitive ?? (isCaseInsensitiveHostPlatform() || /^[A-Za-z]:/u.test(trimmed));
+  return caseInsensitive ? trimmed.toLowerCase() : trimmed;
 }
 
 /** Whether `canonicalPath` equals or sits strictly beneath `canonicalRoot`. */
-export function isPathWithinCanonicalRoot(canonicalPath: string, canonicalRoot: string): boolean {
-  const target = normalizeContainmentPath(canonicalPath);
-  const root = normalizeContainmentPath(canonicalRoot);
+export function isPathWithinCanonicalRoot(
+  canonicalPath: string,
+  canonicalRoot: string,
+  options?: { readonly caseInsensitive?: boolean },
+): boolean {
+  const target = normalizeContainmentPath(canonicalPath, options);
+  const root = normalizeContainmentPath(canonicalRoot, options);
   if (target === root) return true;
   const prefix = root.endsWith("/") ? root : `${root}/`;
   return target.startsWith(prefix);
@@ -94,6 +110,7 @@ const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
   ".bash_profile",
   ".profile",
   ".config/gh",
+  ".config/gcloud",
   ".config/opencode",
   ".config/autostart",
   ".claude",
@@ -106,37 +123,38 @@ const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
 
 const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)(?:\/|$)/iu;
 
-const SENSITIVE_STATE_DIR_ENTRIES = [
-  "secrets",
-  "state.sqlite",
-  "state.sqlite-wal",
-  "state.sqlite-shm",
-  "state.sqlite-journal",
-  "settings.json",
-  "keybindings.json",
-  "server-runtime.json",
-  "environment-id",
-  "anonymous-id",
-] as const;
+/**
+ * Strict allowlist of user-facing workspace subdirectories permitted inside a
+ * Solla `stateDir` (`userdata` / `dev`). Everything else under `stateDir` —
+ * including `secrets`, `mcp-tools`, `browser-credentials.json`,
+ * `browser-passkeys.json`, `saved-environments.json`, `state.sqlite*`,
+ * `settings.json`, `logs`, `browser-artifacts`, and any future runtime state —
+ * fails closed and is hard-denied.
+ */
+const ALLOWED_STATE_DIR_WORKSPACE_ENTRIES = ["agents", "orchestrator", "quick-chat"] as const;
 
 const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] as const;
 
+const CASE_INSENSITIVE = { caseInsensitive: true } as const;
+
 function matchesSensitiveStateDirEntry(normalizedTarget: string, stateRoot: string): boolean {
-  const root = normalizeContainmentPath(stateRoot);
-  if (!isPathWithinCanonicalRoot(normalizedTarget, root)) return false;
-  for (const entry of SENSITIVE_STATE_DIR_ENTRIES) {
-    if (isPathWithinCanonicalRoot(normalizedTarget, `${root}/${entry}`)) return true;
+  const root = normalizeContainmentPath(stateRoot, CASE_INSENSITIVE);
+  if (!isPathWithinCanonicalRoot(normalizedTarget, root, CASE_INSENSITIVE)) return false;
+  for (const allowedEntry of ALLOWED_STATE_DIR_WORKSPACE_ENTRIES) {
+    if (isPathWithinCanonicalRoot(normalizedTarget, `${root}/${allowedEntry}`, CASE_INSENSITIVE)) {
+      return false;
+    }
   }
-  const relative = normalizedTarget.slice(root.endsWith("/") ? root.length : root.length + 1);
-  if (/^state\.sqlite/iu.test(relative)) return true;
-  return false;
+  return true;
 }
 
 /**
  * Paths that must never be served by `/api/view/*` or opened via desktop
- * `shell.openPath`: Solla's own secrets/database/settings files and standard
- * host credential stores. Workspace folders under `stateDir` (such as
- * `orchestrator` and `agents`) remain accessible when registered as workspaces.
+ * `shell.openPath`: Solla's own runtime state/secrets/token/vault files and
+ * standard host credential stores. Comparisons are unconditionally
+ * case-insensitive so APFS/HFS+/NTFS mixed-case paths cannot bypass them.
+ * Workspace folders under `stateDir` (`agents`, `orchestrator`, `quick-chat`)
+ * remain accessible when registered as workspaces.
  */
 export function isHardDeniedSensitiveHostPath(
   canonicalPath: string,
@@ -146,7 +164,7 @@ export function isHardDeniedSensitiveHostPath(
     readonly homeDir?: string | undefined;
   },
 ): boolean {
-  const normalizedTarget = normalizeContainmentPath(canonicalPath);
+  const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);
   if (
     options.stateDir !== undefined &&
     options.stateDir.length > 0 &&
@@ -155,7 +173,7 @@ export function isHardDeniedSensitiveHostPath(
     return true;
   }
   if (options.baseDir !== undefined && options.baseDir.length > 0) {
-    const base = normalizeContainmentPath(options.baseDir);
+    const base = normalizeContainmentPath(options.baseDir, CASE_INSENSITIVE);
     if (
       matchesSensitiveStateDirEntry(normalizedTarget, `${base}/userdata`) ||
       matchesSensitiveStateDirEntry(normalizedTarget, `${base}/dev`)
@@ -164,7 +182,7 @@ export function isHardDeniedSensitiveHostPath(
     }
   }
   for (const systemPath of SENSITIVE_SYSTEM_PATHS) {
-    if (isPathWithinCanonicalRoot(normalizedTarget, systemPath)) return true;
+    if (isPathWithinCanonicalRoot(normalizedTarget, systemPath, CASE_INSENSITIVE)) return true;
   }
   const nestedStateMatch = SENSITIVE_NESTED_STATE_DIR_RE.exec(normalizedTarget);
   if (nestedStateMatch !== null) {
@@ -174,7 +192,7 @@ export function isHardDeniedSensitiveHostPath(
     }
   }
   if (options.homeDir !== undefined && options.homeDir.length > 0) {
-    const home = normalizeContainmentPath(options.homeDir);
+    const home = normalizeContainmentPath(options.homeDir, CASE_INSENSITIVE);
     if (
       matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/userdata`) ||
       matchesSensitiveStateDirEntry(normalizedTarget, `${home}/.solla-code/dev`) ||
@@ -184,9 +202,78 @@ export function isHardDeniedSensitiveHostPath(
       return true;
     }
     for (const rel of SENSITIVE_HOME_RELATIVE_SEGMENTS) {
-      if (isPathWithinCanonicalRoot(normalizedTarget, `${home}/${rel}`)) {
+      if (isPathWithinCanonicalRoot(normalizedTarget, `${home}/${rel}`, CASE_INSENSITIVE)) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+const FORBIDDEN_WORKSPACE_SYSTEM_ROOTS = [
+  "/etc",
+  "/private/etc",
+  "/System",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/boot",
+  "/root",
+  "c:/windows",
+  "c:/program files",
+  "c:/program files (x86)",
+  "c:/programdata",
+] as const;
+
+const FORBIDDEN_WORKSPACE_EXACT_DIRS = [
+  "/var",
+  "/private/var",
+  "/Users",
+  "/home",
+  "/Volumes",
+] as const;
+
+/**
+ * Paths that must never be registered as a Solla project workspace root or
+ * git clone destination: filesystem roots, bare `$HOME`, OS system directories,
+ * and any hard-denied sensitive host/Solla path. Comparisons are
+ * unconditionally case-insensitive so mixed-case macOS/Windows paths cannot
+ * bypass containment. Ordinary subdirectories under `$HOME` (such as
+ * `~/Documents/my-repo`) remain allowed.
+ */
+export function isForbiddenWorkspaceRootPath(
+  canonicalPath: string,
+  options: {
+    readonly stateDir?: string | undefined;
+    readonly baseDir?: string | undefined;
+    readonly homeDir?: string | undefined;
+  },
+): boolean {
+  if (isHardDeniedSensitiveHostPath(canonicalPath, options)) {
+    return true;
+  }
+  const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);
+  if (normalizedTarget === "/" || /^[a-z]:\/$/u.test(normalizedTarget)) {
+    return true;
+  }
+  if (options.homeDir !== undefined && options.homeDir.length > 0) {
+    const normalizedHome = normalizeContainmentPath(options.homeDir, CASE_INSENSITIVE);
+    if (normalizedTarget === normalizedHome) {
+      return true;
+    }
+  }
+  for (const exactDir of FORBIDDEN_WORKSPACE_EXACT_DIRS) {
+    if (normalizedTarget === normalizeContainmentPath(exactDir, CASE_INSENSITIVE)) {
+      return true;
+    }
+  }
+  for (const systemRoot of FORBIDDEN_WORKSPACE_SYSTEM_ROOTS) {
+    if (isPathWithinCanonicalRoot(normalizedTarget, systemRoot, CASE_INSENSITIVE)) {
+      return true;
     }
   }
   return false;

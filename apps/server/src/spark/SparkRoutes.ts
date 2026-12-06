@@ -367,8 +367,8 @@ export const sparkRouteLayer = Layer.mergeAll(
       return HttpServerResponse.uint8Array(image.bytes, {
         contentType: image.contentType,
         headers: {
-          "cache-control": "private, max-age=1800",
-          "x-content-type-options": "nosniff",
+          ...fileViewResponseHeaders(image.contentType),
+          "Cache-Control": "private, max-age=1800",
         },
       });
     }),

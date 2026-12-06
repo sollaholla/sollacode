@@ -194,22 +194,33 @@ const path = require("node:path");
 const SENSITIVE_HOME_SEGMENTS = [
   ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".npmrc", ".pypirc",
   ".netrc", ".git-credentials", ".config/gh", ".config/gcloud",
+  ".config/opencode", ".config/autostart", ".claude", ".codex", ".cursor",
+  "Library/Keychains", "Library/LaunchAgents", "Library/LaunchDaemons",
+];
+const SENSITIVE_STATE_ROOTS = [
   ".solla-code/userdata", ".solla-code/dev", ".t3/userdata", ".t3/dev",
 ];
+const ALLOWED_STATE_WORKSPACES = ["agents", "orchestrator", "quick-chat"];
 const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"];
+const IS_CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32";
 
-function normalizeContainment(value) {
-  const replaced = value.replaceAll("\\", "/");
-  return replaced.length > 1 && replaced.endsWith("/") ? replaced.slice(0, -1) : replaced;
+function normalizeContainment(value, caseInsensitive) {
+  const replaced = value.replaceAll("\\", "/").replace(/\/+/g, "/");
+  const isWindowsRoot = /^[A-Za-z]:\/$/u.test(replaced);
+  const trimmed = replaced.length > 1 && !isWindowsRoot ? replaced.replace(/\/+$/u, "") : replaced;
+  const foldCase = caseInsensitive ?? (IS_CASE_INSENSITIVE_PLATFORM || /^[A-Za-z]:/u.test(trimmed));
+  return foldCase ? trimmed.toLowerCase() : trimmed;
 }
 
-function isWithinCanonical(target, root) {
-  const normTarget = normalizeContainment(target);
-  const normRoot = normalizeContainment(root);
+function isWithinCanonical(target, root, caseInsensitive) {
+  const normTarget = normalizeContainment(target, caseInsensitive);
+  const normRoot = normalizeContainment(root, caseInsensitive);
   if (normTarget === normRoot) return true;
   const prefix = normRoot.endsWith("/") ? normRoot : normRoot + "/";
   return normTarget.startsWith(prefix);
 }
+
+const nativeRealpathSync = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
 
 function safeRealpath(p) {
   const resolved = path.resolve(p);
@@ -217,7 +228,7 @@ function safeRealpath(p) {
   const tail = [];
   while (true) {
     try {
-      const real = fs.realpathSync(probe);
+      const real = nativeRealpathSync(probe);
       return tail.length === 0 ? real : path.join(real, ...tail.reverse());
     } catch {
       const parent = path.dirname(probe);
@@ -229,14 +240,23 @@ function safeRealpath(p) {
 }
 
 function isSensitiveHostPath(canonicalPath, canonicalHomeDir) {
-  const norm = normalizeContainment(canonicalPath);
+  const norm = normalizeContainment(canonicalPath, true);
   for (const sysPath of SENSITIVE_SYSTEM_PATHS) {
-    if (isWithinCanonical(norm, sysPath)) return true;
+    if (isWithinCanonical(norm, sysPath, true)) return true;
   }
   if (canonicalHomeDir) {
-    const home = normalizeContainment(canonicalHomeDir);
+    const home = normalizeContainment(canonicalHomeDir, true);
+    for (const stateRel of SENSITIVE_STATE_ROOTS) {
+      const stateRoot = home + "/" + stateRel;
+      if (isWithinCanonical(norm, stateRoot, true)) {
+        const isAllowedWorkspace = ALLOWED_STATE_WORKSPACES.some((entry) =>
+          isWithinCanonical(norm, stateRoot + "/" + entry, true),
+        );
+        if (!isAllowedWorkspace) return true;
+      }
+    }
     for (const rel of SENSITIVE_HOME_SEGMENTS) {
-      if (isWithinCanonical(norm, home + "/" + rel)) return true;
+      if (isWithinCanonical(norm, home + "/" + rel, true)) return true;
     }
   }
   return false;

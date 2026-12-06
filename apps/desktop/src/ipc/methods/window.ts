@@ -12,6 +12,7 @@ import {
   hasExecutableBinaryHeader,
   hasShellExecutableExtension,
   isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
 } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
@@ -318,6 +319,42 @@ export const saveThreadExportJson = DesktopIpc.makeIpcMethod({
   }),
 });
 
+const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopPath")(function* (
+  canonicalPath: string,
+  options?: { readonly allowBrowserDownloads?: boolean },
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const canonicalHomeDir = yield* fileSystem
+    .realPath(environment.homeDirectory)
+    .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
+  const canonicalBaseDir = yield* fileSystem
+    .realPath(environment.baseDir)
+    .pipe(Effect.orElseSucceed(() => environment.baseDir));
+  const canonicalStateDir = yield* fileSystem
+    .realPath(environment.stateDir)
+    .pipe(Effect.orElseSucceed(() => environment.stateDir));
+
+  if (options?.allowBrowserDownloads && environment.browserArtifactsDir) {
+    const path = yield* Path.Path;
+    const downloadsDir = path.join(environment.browserArtifactsDir, "downloads");
+    const canonicalDownloadsDir = yield* fileSystem
+      .realPath(downloadsDir)
+      .pipe(Effect.orElseSucceed(() => downloadsDir));
+    if (
+      isPathWithinCanonicalRoot(canonicalPath, canonicalDownloadsDir, { caseInsensitive: true })
+    ) {
+      return false;
+    }
+  }
+
+  return isHardDeniedSensitiveHostPath(canonicalPath, {
+    homeDir: canonicalHomeDir,
+    baseDir: canonicalBaseDir,
+    stateDir: canonicalStateDir,
+  });
+});
+
 export const revealFile = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_FILE_CHANNEL,
   payload: Schema.String,
@@ -327,8 +364,14 @@ export const revealFile = DesktopIpc.makeIpcMethod({
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
     if (!(yield* fileSystem.exists(requestedPath))) return false;
+    const canonicalPath = yield* fileSystem
+      .realPath(requestedPath)
+      .pipe(Effect.orElseSucceed(() => requestedPath));
+    if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
+      return false;
+    }
     const electronShell = yield* ElectronShell.ElectronShell;
-    yield* electronShell.revealFile(requestedPath);
+    yield* electronShell.revealFile(canonicalPath);
     return true;
   }),
 });
@@ -356,24 +399,7 @@ export const openPath = DesktopIpc.makeIpcMethod({
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
       .pipe(Effect.orElseSucceed(() => requestedPath));
-    const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const canonicalHomeDir = yield* fileSystem
-      .realPath(environment.homeDirectory)
-      .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
-    const canonicalBaseDir = yield* fileSystem
-      .realPath(environment.baseDir)
-      .pipe(Effect.orElseSucceed(() => environment.baseDir));
-    const canonicalStateDir = yield* fileSystem
-      .realPath(environment.stateDir)
-      .pipe(Effect.orElseSucceed(() => environment.stateDir));
-
-    if (
-      isHardDeniedSensitiveHostPath(canonicalPath, {
-        homeDir: canonicalHomeDir,
-        baseDir: canonicalBaseDir,
-        stateDir: canonicalStateDir,
-      })
-    ) {
+    if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
       return "Opening sensitive system or credential files is not allowed.";
     }
 
@@ -437,23 +463,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
       .pipe(Effect.orElseSucceed(() => requestedPath));
-    const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const canonicalHomeDir = yield* fileSystem
-      .realPath(environment.homeDirectory)
-      .pipe(Effect.orElseSucceed(() => environment.homeDirectory));
-    const canonicalBaseDir = yield* fileSystem
-      .realPath(environment.baseDir)
-      .pipe(Effect.orElseSucceed(() => environment.baseDir));
-    const canonicalStateDir = yield* fileSystem
-      .realPath(environment.stateDir)
-      .pipe(Effect.orElseSucceed(() => environment.stateDir));
-    if (
-      isHardDeniedSensitiveHostPath(canonicalPath, {
-        homeDir: canonicalHomeDir,
-        baseDir: canonicalBaseDir,
-        stateDir: canonicalStateDir,
-      })
-    ) {
+    if (yield* isSensitiveDesktopPath(canonicalPath)) {
       return false;
     }
     const electronWindow = yield* ElectronWindow.ElectronWindow;
