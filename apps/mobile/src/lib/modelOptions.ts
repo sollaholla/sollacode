@@ -1,8 +1,10 @@
 import { providerDriverPreferenceRank } from "@t3tools/client-runtime/state/model-selection";
-import type {
-  ModelCapabilities,
-  ModelSelection,
-  ServerConfig as T3ServerConfig,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ModelCapabilities,
+  type ModelSelection,
+  type ProviderDriverKind,
+  type ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
 import {
   antigravityCapabilitiesForSelection,
@@ -29,17 +31,15 @@ export type ProviderGroup = {
   readonly models: ReadonlyArray<ModelOption>;
 };
 
-function providerDisplayLabel(provider: {
+export function providerDisplayLabel(provider: {
   readonly displayName?: string | undefined;
   readonly driver: string;
   readonly instanceId: string;
 }): string {
-  if (provider.displayName) return provider.displayName;
-  if (provider.driver === "codex") return "Codex";
-  if (provider.driver === "claudeAgent") return "Claude";
-  if (provider.driver === "deepcode") return "Deep Code";
-  if (provider.driver === "muse") return "Muse Code";
-  if (provider.driver === "kimi") return "Kimi Code";
+  const customName = provider.displayName?.trim();
+  if (customName) return customName;
+  const known = PROVIDER_DISPLAY_NAMES[provider.driver as ProviderDriverKind];
+  if (known) return known;
   return provider.instanceId;
 }
 

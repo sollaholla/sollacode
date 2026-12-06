@@ -10,7 +10,6 @@ import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { cast } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -34,6 +33,11 @@ import { authenticateRawRouteWithScope } from "./auth.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+const OtlpTracePayloadSchema = Schema.Struct({
+  resourceSpans: Schema.Array(Schema.Unknown),
+});
+const decodeOtlpTracePayload = Schema.decodeUnknownOption(OtlpTracePayloadSchema);
 
 export const serverEnvironmentHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -71,13 +75,16 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
         HttpIncomingMessage.MaxBodySize,
         FileSystem.Size(OTLP_TRACES_MAX_BODY_BYTES),
       ),
-      Effect.map((raw) => cast<unknown, OtlpTracer.TraceData>(raw)),
       Effect.option,
     );
     if (Option.isNone(bodyJson)) {
       return HttpServerResponse.text("Invalid or oversized trace payload.", { status: 413 });
     }
-    const tracePayload = bodyJson.value;
+    const decodedPayload = decodeOtlpTracePayload(bodyJson.value);
+    if (Option.isNone(decodedPayload)) {
+      return HttpServerResponse.text("Invalid OTLP trace payload.", { status: 400 });
+    }
+    const tracePayload = decodedPayload.value as OtlpTracer.TraceData;
 
     yield* Effect.try({
       try: () => decodeOtlpTraceRecords(tracePayload),

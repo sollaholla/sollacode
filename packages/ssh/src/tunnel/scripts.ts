@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
 import { satisfiesSemverRange } from "@t3tools/shared/semver";
 
@@ -285,9 +287,9 @@ cleanup_runner_next() {
   rm -f "$RUNNER_NEXT"
 }
 trap cleanup_runner_next EXIT
-cat >"$RUNNER_NEXT" <<'SH'
+cat >"$RUNNER_NEXT" <<'@@T3_RUNNER_EOF@@'
 @@T3_RUNNER_SCRIPT@@
-SH
+@@T3_RUNNER_EOF@@
 RUNNER_CHANGED=0
 if [ ! -f "$RUNNER_FILE" ] || ! cmp -s "$RUNNER_NEXT" "$RUNNER_FILE"; then
   RUNNER_CHANGED=1
@@ -432,9 +434,9 @@ STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 DEFAULT_SERVER_HOME="$HOME/.t3"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
 mkdir -p "$STATE_DIR"
-cat >"$RUNNER_FILE" <<'SH'
+cat >"$RUNNER_FILE" <<'@@T3_RUNNER_EOF@@'
 @@T3_RUNNER_SCRIPT@@
-SH
+@@T3_RUNNER_EOF@@
 chmod 700 "$RUNNER_FILE"
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 "$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json
@@ -492,10 +494,21 @@ export function buildRemoteNodeEnvScript(input?: RemoteT3RunnerOptions): string 
   );
 }
 
+function makeSafeHeredocDelimiter(body: string): string {
+  while (true) {
+    const candidate = `SOLLA_RUNNER_EOF_${NodeCrypto.randomBytes(8).toString("hex")}`;
+    if (!body.includes(candidate)) {
+      return candidate;
+    }
+  }
+}
+
 export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
+  const runnerScript = stripTrailingNewlines(buildRemoteT3RunnerScript(input));
   return applyScriptPlaceholders(REMOTE_LAUNCH_SCRIPT, {
     T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
-    T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+    T3_RUNNER_EOF: makeSafeHeredocDelimiter(runnerScript),
+    T3_RUNNER_SCRIPT: runnerScript,
     T3_PICK_PORT_SCRIPT: stripTrailingNewlines(REMOTE_PICK_PORT_SCRIPT),
     T3_WAIT_READY_SCRIPT: stripTrailingNewlines(REMOTE_WAIT_READY_SCRIPT),
     T3_DEFAULT_REMOTE_PORT: String(DEFAULT_REMOTE_PORT),
@@ -510,9 +523,11 @@ export function buildRemotePairingScript(
   target: DesktopSshEnvironmentTarget,
   input?: RemoteT3RunnerOptions,
 ): string {
+  const runnerScript = stripTrailingNewlines(buildRemoteT3RunnerScript(input));
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: remoteStateKey(target),
-    T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
+    T3_RUNNER_EOF: makeSafeHeredocDelimiter(runnerScript),
+    T3_RUNNER_SCRIPT: runnerScript,
   });
 }
 
