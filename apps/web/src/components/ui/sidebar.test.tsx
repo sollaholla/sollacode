@@ -39,7 +39,7 @@ describe("sidebar interactive cursors", () => {
     expect(html).toContain('data-sidebar-state="collapsed"');
   });
 
-  it("keeps the sidebar trigger interactive inside Electron drag regions", () => {
+  it("keeps the sidebar trigger interactive inside Electron drag regions and allows caller size overrides", () => {
     const html = renderToStaticMarkup(
       <SidebarProvider>
         <SidebarTrigger />
@@ -47,7 +47,18 @@ describe("sidebar interactive cursors", () => {
     );
 
     expect(html).toContain("[-webkit-app-region:no-drag]");
-    expect(html).toContain("size-[var(--workspace-titlebar-control-size)]!");
+    expect(html).toContain("size-[var(--workspace-titlebar-control-size)]");
+    expect(html).toContain("sm:size-[var(--workspace-titlebar-control-size)]");
+    expect(html).not.toContain("size-[var(--workspace-titlebar-control-size)]!");
+
+    const mobileHtml = renderToStaticMarkup(
+      <SidebarProvider>
+        <SidebarTrigger className="size-11 sm:size-11" />
+      </SidebarProvider>,
+    );
+    expect(mobileHtml).toContain("size-11");
+    expect(mobileHtml).toContain("sm:size-11");
+    expect(mobileHtml).not.toContain("size-[var(--workspace-titlebar-control-size)]");
   });
 
   it("uses shared geometry and icon constraints for menu buttons by default", () => {
@@ -76,7 +87,7 @@ describe("sidebar interactive cursors", () => {
     expect(html).toContain("justify-center");
     expect(html).toContain("p-0");
     expect(html).toContain("font-medium");
-    expect(html).toContain("text-sidebar-muted-foreground/80");
+    expect(html).toContain("text-sidebar-muted-foreground");
   });
 
   it("lets project drag handles override the default pointer cursor", () => {

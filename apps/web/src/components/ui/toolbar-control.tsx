@@ -24,7 +24,7 @@ export function ToolbarControl({
       size={size}
       data-toolbar-control
       className={cn(
-        "h-7 min-w-7 gap-1.5 rounded-[10px] border-[var(--line)] bg-transparent px-2.5 text-xs text-foreground shadow-none transition-[background-color,border-color,color] duration-150 before:hidden hover:border-foreground/40 [:hover,[data-pressed]]:bg-transparent data-pressed:border-foreground/40 data-pressed:bg-transparent focus-visible:ring-gold-500/40 disabled:opacity-60 max-md:h-8 max-md:min-w-8 pointer-coarse:min-h-9 pointer-coarse:min-w-9 sm:h-7 sm:text-xs [&_svg]:mx-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+        "h-7 min-w-7 gap-1.5 rounded-[10px] border-[var(--line-strong)] bg-transparent px-2.5 text-xs text-foreground shadow-none transition-[background-color,border-color,color] duration-150 before:hidden hover:border-foreground/40 [:hover,[data-pressed]]:bg-transparent data-pressed:border-foreground/40 data-pressed:bg-transparent focus-visible:ring-gold-500/40 disabled:opacity-60 max-md:h-8 max-md:min-w-8 pointer-coarse:min-h-9 pointer-coarse:min-w-9 sm:h-7 sm:text-xs [&_svg]:mx-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
         size === "icon-xs" && "w-7 px-0 max-md:w-8 sm:w-7",
         className,
       )}

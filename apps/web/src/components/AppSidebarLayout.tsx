@@ -14,6 +14,9 @@ import {
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { CloseMobileSidebarOnNavigate } from "./sidebar/CloseMobileSidebarOnNavigate";
+import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SettingsSidebarNav } from "./settings/SettingsSidebarNav";
+import { isElectron } from "../env";
 
 import { shouldShowVoiceOverlay } from "../orchestrator/mobilePresentation";
 import { describeVoiceIssue, shouldAnnounceVoiceIssue } from "../orchestrator/voiceErrorNotice";
@@ -366,7 +369,12 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
           aria-label={isOnSettings ? "Settings navigation" : "Primary navigation"}
           className="flex min-h-0 flex-1 flex-col"
         >
-          {useSidebarV2 ? (
+          {isOnSettings ? (
+            <>
+              <SidebarChromeHeader isElectron={isElectron} />
+              <SettingsSidebarNav pathname={pathname} />
+            </>
+          ) : useSidebarV2 ? (
             <ThreadSidebarV2 />
           ) : (
             <Suspense fallback={null}>

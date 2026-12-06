@@ -376,7 +376,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     <>
       <SidebarContent className="overflow-x-hidden">
         <SidebarGroup className="px-2.5 pt-2.5 pb-1">
-          <label className="flex h-8 items-center gap-2 rounded-lg border border-[var(--line)] bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
+          <label className="flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <input
               ref={searchInputRef}
@@ -394,7 +394,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <XIcon className="size-3" />
               </button>

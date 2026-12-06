@@ -2,6 +2,7 @@ import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  Link,
   Outlet,
   createRootRoute,
   type ErrorComponentProps,
@@ -23,6 +24,7 @@ import { StartupResumeCoordinator } from "../components/StartupResumeCoordinator
 import { TaskCompletionSoundCoordinator } from "../components/TaskCompletionSoundCoordinator";
 import { LanPairingCoordinator } from "../components/LanPairingCoordinator";
 import { Button } from "../components/ui/button";
+import { SidebarInset } from "../components/ui/sidebar";
 import { AppConfirmHost } from "../components/ui/appConfirm";
 import { PendingContactChangeDialogHost } from "../components/chat/PendingContactChangeDialogHost";
 import { PendingResponseApprovalNotificationHost } from "../components/chat/PendingResponseApprovalNotificationHost";
@@ -155,6 +157,7 @@ export const Route = createRootRoute({
   },
   component: RootRouteView,
   errorComponent: RootRouteErrorView,
+  notFoundComponent: RootNotFound,
   head: () => ({
     meta: [{ name: "title", content: APP_DISPLAY_NAME }],
   }),
@@ -396,6 +399,29 @@ function HostedStaticEnvironmentBootstrap() {
   }, [activeEnvironmentId, environments]);
 
   return null;
+}
+
+/** Styled fallback for unmatched top-level URLs so users always have a heading, landmark, and recovery action. */
+export function RootNotFound() {
+  return (
+    <SidebarInset className="min-h-dvh">
+      <StartupSplashDone />
+      <div className="flex flex-1 items-center justify-center px-4 py-10 text-foreground sm:px-6">
+        <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+          <p className="text-[11px] font-semibold tracking-[0.18em] text-muted-foreground uppercase">
+            {APP_DISPLAY_NAME}
+          </p>
+          <h1 className="text-lg font-semibold tracking-tight text-foreground">Page not found</h1>
+          <p className="text-sm text-muted-foreground">
+            This page doesn&apos;t exist or may have moved.
+          </p>
+          <Button render={<Link to="/" />} size="sm">
+            Back to {APP_BASE_NAME}
+          </Button>
+        </div>
+      </div>
+    </SidebarInset>
+  );
 }
 
 function RootRouteErrorView({ error }: ErrorComponentProps) {

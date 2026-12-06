@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  NetworkAccessFallbackDescription,
   preferVerifiedTailscalePairingEndpoint,
   resolveAdvertisedEndpointPairingUrl,
   resolveVerifiedTailscaleWebEndpoint,
@@ -118,5 +119,21 @@ describe("Tailscale HTTPS QR access", () => {
     expect(pairingUrl.search).toBe("");
     expect(pairingUrl.hash).toBe("#token=ONE_TIME_SECRET");
     expect(pairingUrl.href).not.toContain("t3.codes");
+  });
+
+  it("redacts fallback network addresses and advertised hosts until explicitly revealed", () => {
+    const endpointMarkup = renderToStaticMarkup(
+      <NetworkAccessFallbackDescription endpointUrl="http://192.168.1.42:3773/" />,
+    );
+    expect(endpointMarkup).toContain("Reachable at");
+    expect(endpointMarkup).not.toContain("192.168.1.42");
+    expect(endpointMarkup).toContain('aria-label="Toggle network address visibility"');
+
+    const hostMarkup = renderToStaticMarkup(
+      <NetworkAccessFallbackDescription advertisedHost="studio.example-tailnet.ts.net" />,
+    );
+    expect(hostMarkup).toContain("Pairing links use");
+    expect(hostMarkup).not.toContain("studio.example-tailnet.ts.net");
+    expect(hostMarkup).toContain('aria-label="Toggle advertised host visibility"');
   });
 });

@@ -47,7 +47,7 @@ export function RedactedSensitiveText(props: {
             <button
               type="button"
               className={cn(
-                "inline-flex min-h-6 min-w-0 cursor-pointer items-center rounded-sm font-mono text-[11px] leading-none outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+                "relative inline-flex min-h-6 min-w-0 cursor-pointer items-center rounded-sm font-mono text-[11px] leading-none outline-none transition pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 revealed ? "text-muted-foreground" : "select-none text-muted-foreground blur-[2px]",
                 props.className,
               )}

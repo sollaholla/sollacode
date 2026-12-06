@@ -94,7 +94,7 @@ export const MobileTopBar = memo(function MobileTopBar({
       ) : (
         <SidebarTrigger
           aria-label="Open navigation"
-          className="size-11"
+          className="size-11 sm:size-11"
           {...(onSettings ? { closedIcon: <MenuIcon /> } : {})}
         />
       )}

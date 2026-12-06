@@ -104,7 +104,7 @@ export function ComposerEmojiPicker(props: {
             <button
               key={emoji}
               type="button"
-              className="flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label={`Insert ${emoji}`}
               title={`Insert ${emoji}`}
@@ -123,7 +123,7 @@ export function ComposerEmojiPicker(props: {
             }}
           >
             <PopoverTrigger
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label="Open searchable emoji picker"
               title="More emoji"
@@ -148,7 +148,7 @@ export function ComposerEmojiPicker(props: {
                   onChange={(event) => setQuery(event.currentTarget.value)}
                   placeholder="Search emoji"
                   aria-label="Search emoji"
-                  className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                  className="h-9 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>
               <div
@@ -163,7 +163,7 @@ export function ComposerEmojiPicker(props: {
                     role="option"
                     aria-label={item.label}
                     title={item.label}
-                    className="flex aspect-square items-center justify-center rounded-md text-xl hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="flex aspect-square items-center justify-center rounded-md text-xl hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => selectEmoji(item.emoji)}
                   >
@@ -187,7 +187,7 @@ export function ComposerEmojiPicker(props: {
           the ellipsis sits just inside it. */}
       <button
         type="button"
-        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+        className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
         disabled={props.disabled}
         aria-label={quickDrawerOpen ? "Close emoji shortcuts" : "Open emoji shortcuts"}
         aria-expanded={quickDrawerOpen}

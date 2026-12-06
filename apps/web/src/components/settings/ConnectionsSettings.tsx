@@ -1447,6 +1447,41 @@ const AdvertisedEndpointListRow = memo(function AdvertisedEndpointListRow({
   );
 });
 
+export function NetworkAccessFallbackDescription(props: {
+  readonly endpointUrl?: string | null | undefined;
+  readonly advertisedHost?: string | null | undefined;
+}) {
+  if (props.endpointUrl) {
+    return (
+      <span className="inline-flex min-w-0 max-w-full items-baseline gap-1">
+        <span className="shrink-0">Reachable at</span>
+        <RedactedSensitiveText
+          value={props.endpointUrl}
+          ariaLabel="Toggle network address visibility"
+          revealTooltip="Click to reveal network address"
+          hideTooltip="Click to hide network address"
+          className="max-w-full truncate font-sans text-xs leading-normal"
+        />
+      </span>
+    );
+  }
+  if (props.advertisedHost) {
+    return (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-1">
+        <span className="shrink-0">Exposed on all interfaces. Pairing links use</span>
+        <RedactedSensitiveText
+          value={props.advertisedHost}
+          ariaLabel="Toggle advertised host visibility"
+          revealTooltip="Click to reveal advertised host"
+          hideTooltip="Click to hide advertised host"
+          className="max-w-full truncate font-sans text-xs leading-normal"
+        />
+      </span>
+    );
+  }
+  return "Exposed on all interfaces.";
+}
+
 function NetworkAccessDescription({
   endpoint,
   hiddenEndpointCount,
@@ -3166,11 +3201,10 @@ export function ConnectionsSettings() {
             expanded={isAdvertisedEndpointListExpanded}
             onToggleExpanded={() => setIsAdvertisedEndpointListExpanded((expanded) => !expanded)}
             fallback={
-              desktopServerExposureState?.endpointUrl
-                ? `Reachable at ${desktopServerExposureState.endpointUrl}`
-                : desktopServerExposureState?.advertisedHost
-                  ? `Exposed on all interfaces. Pairing links use ${desktopServerExposureState.advertisedHost}.`
-                  : "Exposed on all interfaces."
+              <NetworkAccessFallbackDescription
+                endpointUrl={desktopServerExposureState?.endpointUrl}
+                advertisedHost={desktopServerExposureState?.advertisedHost}
+              />
             }
           />
         ) : desktopServerExposureState ? (

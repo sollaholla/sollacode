@@ -414,7 +414,7 @@ function SidebarTrigger({
   return (
     <Button
       className={cn(
-        "size-[var(--workspace-titlebar-control-size)]! [-webkit-app-region:no-drag]",
+        "size-[var(--workspace-titlebar-control-size)] sm:size-[var(--workspace-titlebar-control-size)] [-webkit-app-region:no-drag]",
         className,
       )}
       data-sidebar="trigger"
