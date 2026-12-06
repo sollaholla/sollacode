@@ -4,7 +4,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import type { MenuAction } from "@react-native-menu/menu";
-import { memo, useCallback, useEffect, useMemo, type ComponentProps } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Platform, Pressable, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
@@ -45,6 +45,7 @@ const STATUS_LABEL_BY_STATUS: Partial<
 > = {
   approval: { label: "Approval", className: "text-amber-700 dark:text-amber-300" },
   input: { label: "Input", className: "text-indigo-600 dark:text-indigo-300" },
+  paused: { label: "Paused", className: "text-amber-700 dark:text-amber-300" },
   working: { label: "Working", className: "text-sky-600 dark:text-sky-400" },
   failed: { label: "Failed", className: "text-red-700 dark:text-red-300" },
 };
@@ -618,5 +619,87 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         )}
       </ThreadSwipeable>
     </>
+  );
+});
+
+function formatSnoozeWakeLabel(snoozedUntil: string | null | undefined): string {
+  if (!snoozedUntil) return "Snoozed";
+  const ms = Date.parse(snoozedUntil);
+  if (Number.isNaN(ms)) return "Snoozed";
+  const diffMin = Math.max(1, Math.round((ms - Date.now()) / 60_000));
+  if (diffMin < 60) return `Wakes in ${diffMin}m`;
+  const diffHours = Math.round(diffMin / 60);
+  if (diffHours < 24) return `Wakes in ${diffHours}h`;
+  const diffDays = Math.round(diffHours / 24);
+  return `Wakes in ${diffDays}d`;
+}
+
+/**
+ * Collapsible Snoozed shelf giving mobile full reverse-state parity with web:
+ * users can inspect snoozed threads, jump into them, or wake them early.
+ */
+export const MobileSnoozedShelf = memo(function MobileSnoozedShelf(props: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onUnsnoozeThread: (thread: EnvironmentThreadShell) => void;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const borderColor = useThemeColor("--color-border");
+  if (props.threads.length === 0) return null;
+
+  const horizontalMargin = props.pane === "sidebar" ? "mx-2" : "mx-4";
+
+  return (
+    <View className={cn("mt-3", horizontalMargin)}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={`${expanded ? "Collapse" : "Expand"} snoozed threads (${props.threads.length})`}
+        onPress={() => setExpanded((current) => !current)}
+        className="min-h-11 flex-row items-center justify-between rounded-lg border border-border px-3 py-2"
+        style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+      >
+        <Text className="text-xs font-t3-medium uppercase tracking-wider text-foreground-muted">
+          Snoozed ({props.threads.length})
+        </Text>
+        <Text className="text-xs text-foreground-muted">{expanded ? "▴" : "▾"}</Text>
+      </Pressable>
+      {expanded ? (
+        <View className="mt-1.5 overflow-hidden rounded-lg border" style={{ borderColor }}>
+          {props.threads.map((thread, index) => (
+            <View
+              key={`${thread.environmentId}:${thread.id}`}
+              className="flex-row items-center gap-2 px-3 py-1.5"
+              style={index > 0 ? { borderTopWidth: 1, borderTopColor: borderColor } : undefined}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open snoozed thread ${thread.title}`}
+                onPress={() => props.onSelectThread(thread)}
+                className="min-h-11 min-w-0 flex-1 justify-center py-1"
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Text numberOfLines={1} className="text-sm font-t3-medium text-foreground">
+                  {thread.title}
+                </Text>
+                <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                  {formatSnoozeWakeLabel(thread.snoozedUntil)}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Wake ${thread.title}`}
+                onPress={() => props.onUnsnoozeThread(thread)}
+                className="min-h-11 shrink-0 items-center justify-center rounded-md border border-border px-3"
+                style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+              >
+                <Text className="text-xs font-t3-medium text-foreground">Wake</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
   );
 });

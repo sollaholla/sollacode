@@ -17,7 +17,6 @@ import {
   runsOnAnotherInstance,
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
-import { isThreadUsageLocked } from "@t3tools/client-runtime/state/thread-activity";
 import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 import * as Option from "effect/Option";
@@ -42,6 +41,7 @@ const STATUS = {
   ready: "Ready",
   approval: "Needs approval",
   input: "Needs input",
+  paused: "Usage paused",
   failed: "Failed",
   working: "Working",
 };
@@ -483,10 +483,8 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                       {notificationDisplayText(row.title)}
                     </Text>
                     <Text className="text-xs text-foreground-muted">
-                      {isThreadUsageLocked(row)
-                        ? "Usage paused"
-                        : STATUS[resolveThreadListV2Status(row)]}{" "}
-                      · {expandedTitle === row.id ? "▴" : "▾"}
+                      {STATUS[resolveThreadListV2Status(row)]} ·{" "}
+                      {expandedTitle === row.id ? "▴" : "▾"}
                     </Text>
                   </Pressable>
                 </View>

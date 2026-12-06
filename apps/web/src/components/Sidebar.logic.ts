@@ -3,9 +3,15 @@ import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   isSideChatSessionPreparing,
   isThreadUsageLocked,
-  isThreadWorking,
   liveBackgroundTasks,
 } from "@t3tools/client-runtime/state/thread-activity";
+import {
+  firstValidTimestampMs,
+  parseTimestampMs,
+  resolveThreadListV2Status,
+  sortThreadsForListV2,
+  type ThreadListV2StatusInput,
+} from "@t3tools/client-runtime/state/thread-list-v2";
 import * as React from "react";
 import { type ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
@@ -559,27 +565,7 @@ export function resolveSidebarV2Status(
   nowMs: number = Date.now(),
 ): SidebarV2Status {
   // Retain the last observed state while reconnecting; connectivity has its own indicator.
-  if (thread.hasPendingApprovals) {
-    return "approval";
-  }
-  if (thread.hasPendingUserInput) {
-    return "input";
-  }
-  if (isThreadUsageLocked(thread)) {
-    return "paused";
-  }
-  // Shared with the mobile list and the server's agent-facing thread
-  // summaries. It includes a started turn whose session projection lags it
-  // (the resume window, reported 2026-08-15 as a blank row beside a chat
-  // reading "Working for 3m"), unless the session failed, stopped, or was
-  // interrupted, so a turn left incomplete cannot spin forever.
-  if (isThreadWorking(thread, nowMs)) {
-    return "working";
-  }
-  if (thread.session?.status === "error") {
-    return "failed";
-  }
-  return "ready";
+  return resolveThreadListV2Status(thread as ThreadListV2StatusInput, nowMs);
 }
 
 /**
@@ -619,26 +605,7 @@ export function resolveAutoResumeStartedAt(input: {
   return input.nowMs - startedMs >= AUTO_RESUME_LABEL_MIN_AGE_MS ? startedAt : null;
 }
 
-/** NaN-safe Date.parse for sort comparators: a malformed timestamp must not
-    poison the whole ordering, so it sinks to the epoch instead. */
-export function parseTimestampMs(isoDate: string): number {
-  const parsed = Date.parse(isoDate);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-/** First VALID timestamp wins: `a ?? b` falls through on null, but a present-
-    yet-malformed string must also fall through to the next candidate rather
-    than sink the row to the epoch. */
-export function firstValidTimestampMs(
-  ...candidates: ReadonlyArray<string | null | undefined>
-): number {
-  for (const candidate of candidates) {
-    if (candidate == null) continue;
-    const parsed = Date.parse(candidate);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return 0;
-}
+export { firstValidTimestampMs, parseTimestampMs };
 
 /** String twin of firstValidTimestampMs for callers that need the ISO string
     (display labels, tick anchors) rather than epoch ms. */
@@ -656,15 +623,7 @@ export function firstValidTimestamp(
 // reorders the list — a row holds its position from open until settled, so
 // the screen only moves at lifecycle transitions. Status (including pending
 // approval) is carried by each card's edge strip, not by position.
-export function sortThreadsForSidebarV2<
-  T extends { readonly id: string; readonly createdAt: string },
->(threads: readonly T[]): T[] {
-  return [...threads].toSorted(
-    (left, right) =>
-      parseTimestampMs(right.createdAt) - parseTimestampMs(left.createdAt) ||
-      left.id.localeCompare(right.id),
-  );
-}
+export const sortThreadsForSidebarV2 = sortThreadsForListV2;
 
 type SettledTimestampInput = Pick<
   SidebarThreadSummary,

@@ -69,7 +69,11 @@ import {
   ThreadListRow,
   ThreadListShowMoreRow,
 } from "./thread-list-items";
-import { ThreadListV2PendingRow, ThreadListV2Row } from "./thread-list-v2-items";
+import {
+  MobileSnoozedShelf,
+  ThreadListV2PendingRow,
+  ThreadListV2Row,
+} from "./thread-list-v2-items";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
@@ -197,7 +201,7 @@ function ThreadNavigationSidebarPane(
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const headerIsOverContentRef = useRef(false);
   const sidebarScrollGesture = useMemo(() => Gesture.Native(), []);
-  const { archiveThread, confirmDeleteThread, settleThread, unsettleThread } =
+  const { archiveThread, confirmDeleteThread, settleThread, unsettleThread, unsnoozeThread } =
     useThreadListActions();
   const threadListV2Enabled = useThreadListV2Enabled();
   const pendingTasks = usePendingNewTasks();
@@ -477,7 +481,13 @@ function ThreadNavigationSidebarPane(
   }, [serverConfigs]);
   const threadListV2Layout = useMemo(() => {
     if (!threadListV2Enabled)
-      return { items: [], hiddenSettledCount: 0, snoozedCount: 0, nextSnoozeWakeAt: null };
+      return {
+        items: [],
+        hiddenSettledCount: 0,
+        snoozedThreads: [],
+        snoozedCount: 0,
+        nextSnoozeWakeAt: null,
+      };
     return buildThreadListV2Items({
       threads: threads.filter((thread) => thread.archivedAt === null),
       environmentId: options.selectedEnvironmentId,
@@ -1136,6 +1146,16 @@ function ThreadNavigationSidebarPane(
                   ) : null
                 }
                 ListEmptyComponent={listEmpty}
+                ListFooterComponent={
+                  threadListV2Enabled && threadListV2Layout.snoozedThreads.length > 0 ? (
+                    <MobileSnoozedShelf
+                      threads={threadListV2Layout.snoozedThreads}
+                      onSelectThread={handleSelectThread}
+                      onUnsnoozeThread={unsnoozeThread}
+                      pane="sidebar"
+                    />
+                  ) : null
+                }
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
@@ -1182,6 +1202,16 @@ function ThreadNavigationSidebarPane(
               showsVerticalScrollIndicator={false}
               style={styles.threadList}
               ListEmptyComponent={listEmpty}
+              ListFooterComponent={
+                threadListV2Enabled && threadListV2Layout.snoozedThreads.length > 0 ? (
+                  <MobileSnoozedShelf
+                    threads={threadListV2Layout.snoozedThreads}
+                    onSelectThread={handleSelectThread}
+                    onUnsnoozeThread={unsnoozeThread}
+                    pane="sidebar"
+                  />
+                ) : null
+              }
             />
           </GestureDetector>
         </SwipeableScrollGateProvider>

@@ -315,6 +315,10 @@
       "types": "./src/state/threadActivity.ts",
       "default": "./src/state/threadActivity.ts"
     },
+    "./state/thread-list-v2": {
+      "types": "./src/state/threadListV2.ts",
+      "default": "./src/state/threadListV2.ts"
+    },
     "./state/work-log-derivation": {
       "types": "./src/state/workLogDerivation.ts",
       "default": "./src/state/workLogDerivation.ts"

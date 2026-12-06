@@ -69,7 +69,7 @@ function resolveMobileAgentMood(input: {
   if (input.threadStatus === "approval" || input.threadStatus === "input") return "waiting";
   if (input.onCall) return "speaking";
   if (input.threadStatus === "working" || input.activeWork > 0) return "working";
-  if (input.hasOpenBlockers) return "waiting";
+  if (input.threadStatus === "paused" || input.hasOpenBlockers) return "waiting";
   if (input.threadStatus === "failed" || input.lastTurnFailed) return "blocked";
   return "idle";
 }
