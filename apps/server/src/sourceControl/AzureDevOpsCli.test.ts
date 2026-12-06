@@ -405,4 +405,46 @@ describe("AzureDevOpsCli.layer", () => {
       );
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect(
+    "rejects non-numeric PR ids, flag operands, and @file expansion arguments before spawning az",
+    () =>
+      Effect.gen(function* () {
+        const az = yield* AzureDevOpsCli.AzureDevOpsCli;
+        const badPr = yield* az
+          .getPullRequest({ cwd: "/repo", reference: "--organization=https://evil" })
+          .pipe(Effect.flip);
+        const badCheckoutId = yield* az
+          .checkoutPullRequest({ cwd: "/repo", reference: "@secrets.json" })
+          .pipe(Effect.flip);
+        const badRemote = yield* az
+          .checkoutPullRequest({ cwd: "/repo", reference: "42", remoteName: "@remote.txt" })
+          .pipe(Effect.flip);
+        const badCreateRepo = yield* az
+          .createRepository({
+            cwd: "/repo",
+            repository: "@project/repo",
+            visibility: "private",
+          })
+          .pipe(Effect.flip);
+        const badCreateRepoName = yield* az
+          .createRepository({
+            cwd: "/repo",
+            repository: "project/--evil",
+            visibility: "private",
+          })
+          .pipe(Effect.flip);
+        const badRepoClone = yield* az
+          .getRepositoryCloneUrls({ cwd: "/repo", repository: "@/etc/passwd" })
+          .pipe(Effect.flip);
+
+        expect(badPr._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badCheckoutId._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badRemote._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badCreateRepo._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badCreateRepoName._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badRepoClone._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(mockRun).not.toHaveBeenCalled();
+      }).pipe(Effect.provide(layer)),
+  );
 });

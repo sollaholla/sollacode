@@ -377,10 +377,18 @@ layer("GitLabCli.layer", (it) => {
       const badCheckout = yield* glab
         .checkoutMergeRequest({ cwd: "/repo", reference: "--branch=evil" })
         .pipe(Effect.flip);
+      const badCreateRepo = yield* glab
+        .createRepository({ cwd: "/repo", repository: "group/--evil", visibility: "private" })
+        .pipe(Effect.flip);
+      const badCreateNamespace = yield* glab
+        .createRepository({ cwd: "/repo", repository: "-group/repo", visibility: "private" })
+        .pipe(Effect.flip);
 
       expect(badMr._tag).toBe("GitLabCliCommandError");
       expect(badRepo._tag).toBe("GitLabCliCommandError");
       expect(badCheckout._tag).toBe("GitLabCliCommandError");
+      expect(badCreateRepo._tag).toBe("GitLabCliCommandError");
+      expect(badCreateNamespace._tag).toBe("GitLabCliCommandError");
       expect(mockedRun).not.toHaveBeenCalled();
     }),
   );

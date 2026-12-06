@@ -253,6 +253,33 @@ function normalizeChangeRequestId(reference: string): string {
   return urlMatch?.[1] ?? trimmed;
 }
 
+/**
+ * Validates an Azure CLI operand, blocking leading `-` flags, whitespace/control
+ * characters, and leading `@` (which Azure CLI expands as `@<filepath>`).
+ */
+function sanitizeAzureCliOperand(value: string): string | null {
+  const safe = SourceControlProvider.sanitizeSourceControlCliOperand(value);
+  if (safe === null || safe.startsWith("@")) {
+    return null;
+  }
+  return safe;
+}
+
+function sanitizeAzureChangeRequestId(reference: string): string | null {
+  const normalized = normalizeChangeRequestId(reference);
+  return /^\d+$/u.test(normalized) ? normalized : null;
+}
+
+function invalidAzureOperandError(cwd: string, message: string): AzureDevOpsCommandFailedError {
+  return new AzureDevOpsCommandFailedError({
+    operation: "execute",
+    command: "az",
+    cwd,
+    argumentCount: 0,
+    cause: new Error(message),
+  });
+}
+
 function toAzureStatus(state: "open" | "closed" | "merged" | "all"): string {
   switch (state) {
     case "open":
@@ -366,8 +393,12 @@ export const make = Effect.gen(function* () {
 
   return AzureDevOpsCli.of({
     execute,
-    listPullRequests: (input) =>
-      executeJson({
+    listPullRequests: (input) => {
+      const safeSourceBranch = sanitizeAzureCliOperand(SourceControlProvider.sourceBranch(input));
+      if (safeSourceBranch === null) {
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid source branch operand."));
+      }
+      return executeJson({
         cwd: input.cwd,
         args: [
           "repos",
@@ -376,7 +407,7 @@ export const make = Effect.gen(function* () {
           "--detect",
           "true",
           "--source-branch",
-          SourceControlProvider.sourceBranch(input),
+          safeSourceBranch,
           "--status",
           toAzureStatus(input.state),
           "--top",
@@ -405,19 +436,16 @@ export const make = Effect.gen(function* () {
                 }),
               ),
         ),
-      ),
-    getPullRequest: (input) =>
-      executeJson({
+      );
+    },
+    getPullRequest: (input) => {
+      const safeId = sanitizeAzureChangeRequestId(input.reference);
+      if (safeId === null) {
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid pull request identifier."));
+      }
+      return executeJson({
         cwd: input.cwd,
-        args: [
-          "repos",
-          "pr",
-          "show",
-          "--detect",
-          "true",
-          "--id",
-          normalizeChangeRequestId(input.reference),
-        ],
+        args: ["repos", "pr", "show", "--detect", "true", "--id", safeId],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -439,21 +467,12 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-      ),
-    getRepositoryCloneUrls: (input) => {
-      const safeRepository = SourceControlProvider.sanitizeSourceControlCliOperand(
-        input.repository,
       );
+    },
+    getRepositoryCloneUrls: (input) => {
+      const safeRepository = sanitizeAzureCliOperand(input.repository);
       if (safeRepository === null) {
-        return Effect.fail(
-          new AzureDevOpsCommandFailedError({
-            operation: "execute",
-            command: "az",
-            cwd: input.cwd,
-            argumentCount: 0,
-            cause: new Error("Invalid repository identifier."),
-          }),
-        );
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid repository identifier."));
       }
       return executeJson({
         cwd: input.cwd,
@@ -473,6 +492,12 @@ export const make = Effect.gen(function* () {
     },
     createRepository: (input) => {
       const repository = parseRepositorySpecifier(input.repository);
+      const safeName = sanitizeAzureCliOperand(repository.name);
+      const safeProject =
+        repository.project !== null ? sanitizeAzureCliOperand(repository.project) : null;
+      if (safeName === null || (repository.project !== null && safeProject === null)) {
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid repository identifier."));
+      }
       // Azure Repos access is governed by project/organization permissions.
       // `az repos create` does not expose a per-repository visibility flag, so
       // the generic source-control visibility input is intentionally not
@@ -485,8 +510,8 @@ export const make = Effect.gen(function* () {
           "--detect",
           "true",
           "--name",
-          repository.name,
-          ...(repository.project ? ["--project", repository.project] : []),
+          safeName,
+          ...(safeProject ? ["--project", safeProject] : []),
         ],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
@@ -496,8 +521,13 @@ export const make = Effect.gen(function* () {
         Effect.map(normalizeRepositoryCloneUrls),
       );
     },
-    createPullRequest: (input) =>
-      execute({
+    createPullRequest: (input) => {
+      const safeTargetBranch = sanitizeAzureCliOperand(input.target?.refName ?? input.baseBranch);
+      const safeSourceBranch = sanitizeAzureCliOperand(SourceControlProvider.sourceBranch(input));
+      if (safeTargetBranch === null || safeSourceBranch === null) {
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid pull request branch."));
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "repos",
@@ -507,15 +537,16 @@ export const make = Effect.gen(function* () {
           "--detect",
           "true",
           "--target-branch",
-          input.target?.refName ?? input.baseBranch,
+          safeTargetBranch,
           "--source-branch",
-          SourceControlProvider.sourceBranch(input),
+          safeSourceBranch,
           "--title",
           input.title,
           "--description",
           `@${input.bodyFile}`,
         ],
-      }).pipe(Effect.asVoid),
+      }).pipe(Effect.asVoid);
+    },
     getDefaultBranch: (input) =>
       executeJson({
         cwd: input.cwd,
@@ -527,8 +558,15 @@ export const make = Effect.gen(function* () {
         ),
         Effect.map((repo) => normalizeDefaultBranch(repo.defaultBranch)),
       ),
-    checkoutPullRequest: (input) =>
-      execute({
+    checkoutPullRequest: (input) => {
+      const safeId = sanitizeAzureChangeRequestId(input.reference);
+      const safeRemoteName = sanitizeAzureCliOperand(input.remoteName ?? "origin");
+      if (safeId === null || safeRemoteName === null) {
+        return Effect.fail(
+          invalidAzureOperandError(input.cwd, "Invalid pull request checkout operand."),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "repos",
@@ -538,11 +576,12 @@ export const make = Effect.gen(function* () {
           "--detect",
           "true",
           "--id",
-          normalizeChangeRequestId(input.reference),
+          safeId,
           "--remote-name",
-          input.remoteName ?? "origin",
+          safeRemoteName,
         ],
-      }).pipe(Effect.asVoid),
+      }).pipe(Effect.asVoid);
+    },
   });
 });
 

@@ -542,11 +542,39 @@ export const make = Effect.gen(function* () {
       );
     },
     createRepository: (input) => {
-      const { namespacePath, projectPath } = parseRepositoryPath(input.repository);
-      const namespaceId: Effect.Effect<number | null, GitLabCliError> = namespacePath
+      const safeRepository = SourceControlProvider.sanitizeSourceControlCliOperand(
+        input.repository,
+      );
+      if (safeRepository === null) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      const { namespacePath, projectPath } = parseRepositoryPath(safeRepository);
+      const safeProjectPath = SourceControlProvider.sanitizeSourceControlCliOperand(projectPath);
+      const safeNamespacePath =
+        namespacePath !== null
+          ? SourceControlProvider.sanitizeSourceControlCliOperand(namespacePath)
+          : null;
+      if (safeProjectPath === null || (namespacePath !== null && safeNamespacePath === null)) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid repository identifier."),
+          }),
+        );
+      }
+      const namespaceId: Effect.Effect<number | null, GitLabCliError> = safeNamespacePath
         ? execute({
             cwd: input.cwd,
-            args: ["api", `namespaces/${encodeURIComponent(namespacePath)}`],
+            args: ["api", `namespaces/${encodeURIComponent(safeNamespacePath)}`],
           }).pipe(
             Effect.map((result) => result.stdout.trim()),
             Effect.flatMap((raw) =>
@@ -557,7 +585,7 @@ export const make = Effect.gen(function* () {
                       operation: "createRepository",
                       command: "glab",
                       cwd: input.cwd,
-                      namespacePath,
+                      namespacePath: safeNamespacePath,
                       cause,
                     }),
                 ),
@@ -577,9 +605,9 @@ export const make = Effect.gen(function* () {
               "POST",
               "projects",
               "--raw-field",
-              `path=${projectPath}`,
+              `path=${safeProjectPath}`,
               "--raw-field",
-              `name=${projectPath}`,
+              `name=${safeProjectPath}`,
               "--raw-field",
               `visibility=${input.visibility}`,
               ...(resolvedNamespaceId === null
@@ -597,7 +625,7 @@ export const make = Effect.gen(function* () {
                   operation: "createRepository",
                   command: "glab",
                   cwd: input.cwd,
-                  repository: input.repository,
+                  repository: safeRepository,
                   cause,
                 }),
             ),
