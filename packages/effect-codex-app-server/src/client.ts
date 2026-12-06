@@ -110,11 +110,16 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     | ((method: string, params: unknown) => Effect.Effect<void, CodexError.CodexAppServerError>)
     | undefined;
 
+  const lookupMethodSchema = <K extends PropertyKey, S>(
+    table: Readonly<Record<K, unknown>>,
+    method: K,
+  ): S | undefined => table[method] as S | undefined;
+
   const getServerRequestParamSchema = <M extends CodexRpc.ServerRequestMethod>(
     method: M,
   ):
     | Schema.Codec<CodexRpc.ServerRequestParamsByMethod[M], CodexRpc.ServerRequestParamsByMethod[M]>
-    | undefined => CodexRpc.SERVER_REQUEST_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.SERVER_REQUEST_PARAMS, method);
 
   const getServerRequestResponseSchema = <M extends CodexRpc.ServerRequestMethod>(
     method: M,
@@ -123,13 +128,13 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ServerRequestResponsesByMethod[M],
         CodexRpc.ServerRequestResponsesByMethod[M]
       >
-    | undefined => CodexRpc.SERVER_REQUEST_RESPONSES[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.SERVER_REQUEST_RESPONSES, method);
 
   const getClientRequestParamSchema = <M extends CodexRpc.ClientRequestMethod>(
     method: M,
   ):
     | Schema.Codec<CodexRpc.ClientRequestParamsByMethod[M], CodexRpc.ClientRequestParamsByMethod[M]>
-    | undefined => CodexRpc.CLIENT_REQUEST_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_REQUEST_PARAMS, method);
 
   const getClientRequestResponseSchema = <M extends CodexRpc.ClientRequestMethod>(
     method: M,
@@ -138,7 +143,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ClientRequestResponsesByMethod[M],
         CodexRpc.ClientRequestResponsesByMethod[M]
       >
-    | undefined => CodexRpc.CLIENT_REQUEST_RESPONSES[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_REQUEST_RESPONSES, method);
 
   const getClientNotificationParamSchema = <M extends CodexRpc.ClientNotificationMethod>(
     method: M,
@@ -147,7 +152,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
         CodexRpc.ClientNotificationParamsByMethod[M],
         CodexRpc.ClientNotificationParamsByMethod[M]
       >
-    | undefined => CodexRpc.CLIENT_NOTIFICATION_PARAMS[method] as never;
+    | undefined => lookupMethodSchema(CodexRpc.CLIENT_NOTIFICATION_PARAMS, method);
 
   const dispatchNotification = (
     notification: CodexProtocol.CodexAppServerIncomingNotification,

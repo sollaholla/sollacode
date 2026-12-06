@@ -4302,18 +4302,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             substr(activities.created_at, 1, 10) AS day,
             CASE
               WHEN json_type(activities.payload_json, '$.automatedKind') = 'text'
-                OR user_msg.input_origin = 'agent-loop'
-                OR turns.pending_message_id LIKE 'vm-task:%'
-                OR turns.pending_message_id LIKE 'project-check:%'
-                OR turns.pending_message_id LIKE 'browser-tab-cleanup:%'
-                OR turns.pending_message_id LIKE 'blocker-resolved:%'
-                OR turns.pending_message_id LIKE 'action-approval-response:%'
-                OR turns.pending_message_id LIKE 'tab-control-taken:%'
-                OR turns.pending_message_id LIKE 'tab-control-returned:%'
-                OR turns.pending_message_id LIKE 'spawned-chat-%'
-                OR user_msg.text LIKE 'Continue working until the task is complete%'
-                OR user_msg.text LIKE 'Your last turn was interrupted%'
-                OR user_msg.text = 'Continue'
+                OR COALESCE(turns.is_automated, 0) = 1
               THEN 1
               ELSE 0
             END AS is_automated,
@@ -4377,21 +4366,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             )
             ELSE NULL
           END AS "providerHint",
-          CASE
-            WHEN turns.pending_message_id LIKE 'vm-task:%'
-              OR turns.pending_message_id LIKE 'project-check:%'
-              OR turns.pending_message_id LIKE 'browser-tab-cleanup:%'
-              OR turns.pending_message_id LIKE 'blocker-resolved:%'
-              OR turns.pending_message_id LIKE 'action-approval-response:%'
-              OR turns.pending_message_id LIKE 'tab-control-taken:%'
-              OR turns.pending_message_id LIKE 'tab-control-returned:%'
-              OR turns.pending_message_id LIKE 'spawned-chat-%'
-              OR user_msg.text LIKE 'Continue working until the task is complete%'
-              OR user_msg.text LIKE 'Your last turn was interrupted%'
-              OR user_msg.text = 'Continue'
-            THEN 1
-            ELSE 0
-          END AS "isAutomated",
+          COALESCE(turns.is_automated, 0) AS "isAutomated",
           COUNT(*) AS "turns",
           SUM(COALESCE(length(user_msg.text), 0)) AS "userChars",
           SUM(COALESCE(length(asst_msg.text), 0)) AS "assistantChars"

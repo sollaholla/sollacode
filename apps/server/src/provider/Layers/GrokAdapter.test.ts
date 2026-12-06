@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 
 import { attachmentRelativePath } from "../../attachmentStore.ts";
+import { watchFileUntil } from "./testFileWait.ts";
 import { ServerConfig } from "../../config.ts";
 import {
   grokPromptSettlementBelongsToContext,
@@ -82,24 +83,15 @@ function waitForFileContent(
   attempts = 40,
   expectedContent?: string,
 ): Effect.Effect<string> {
-  const readAttempt = (remainingAttempts: number): Effect.Effect<string> =>
-    Effect.gen(function* () {
-      if (remainingAttempts <= 0) {
-        return yield* Effect.die(new Error(`Timed out waiting for file content at ${filePath}`));
-      }
-      const raw = yield* Effect.tryPromise(() => NodeFSP.readFile(filePath, "utf8")).pipe(
-        Effect.orElseSucceed(() => ""),
-      );
-      if (
-        raw.trim().length > 0 &&
-        (expectedContent === undefined || raw.includes(expectedContent))
-      ) {
-        return raw;
-      }
-      yield* Effect.sleep("25 millis");
-      return yield* readAttempt(remainingAttempts - 1);
-    });
-  return readAttempt(attempts);
+  return watchFileUntil(
+    filePath,
+    (raw) =>
+      raw.trim().length > 0 && (expectedContent === undefined || raw.includes(expectedContent))
+        ? raw
+        : undefined,
+    attempts * 25,
+    `Timed out waiting for file content at ${filePath}`,
+  );
 }
 
 function processIsRunning(pid: number): boolean {
@@ -627,6 +619,16 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         input: "finish the original Grok turn",
         attachments: [],
       });
+      const successorTurnStarted = yield* Deferred.make<TurnId>();
+      const successorEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
+        String(event.threadId) === String(threadId) &&
+        event.type === "turn.started" &&
+        event.turnId !== undefined &&
+        event.turnId !== originalTurn.turnId
+          ? Deferred.succeed(successorTurnStarted, event.turnId).pipe(Effect.ignore)
+          : Effect.void,
+      ).pipe(Effect.forkChild);
+
       const successorMessageId = MessageId.make("grok-successor-turn");
       const successorFiber = yield* adapter
         .sendTurn({
@@ -637,21 +639,13 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         })
         .pipe(Effect.forkChild);
 
-      const successorTurnId = yield* Effect.gen(function* () {
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-          const sessions = yield* adapter.listSessions();
-          const session = sessions.find((entry) => entry.threadId === threadId);
-          if (
-            session?.status === "running" &&
-            session.activeTurnId !== undefined &&
-            session.activeTurnId !== originalTurn.turnId
-          ) {
-            return session.activeTurnId;
-          }
-          yield* Effect.sleep("10 millis");
-        }
-        return yield* Effect.die("Timed out waiting for the Grok successor turn.");
-      });
+      const successorTurnId = yield* Deferred.await(successorTurnStarted).pipe(
+        Effect.timeoutOrElse({
+          duration: "2 seconds",
+          orElse: () => Effect.die("Timed out waiting for the Grok successor turn."),
+        }),
+      );
+      yield* Fiber.interrupt(successorEventsFiber);
       yield* waitForFileContent(requestLogPath, 80, `"messageId":"${successorMessageId}"`);
 
       const staleMessageId = MessageId.make("grok-stale-live-steer");
@@ -847,8 +841,13 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       );
       const adapter = yield* makeTestAdapter(wrapperPath);
       const contentDelta = yield* Deferred.make<void>();
+      const turnCompleted = yield* Deferred.make<void>();
       const runtimeEventsFiber = yield* Stream.runForEach(adapter.streamEvents, (event) =>
-        event.type === "content.delta" ? Deferred.succeed(contentDelta, undefined) : Effect.void,
+        event.type === "content.delta"
+          ? Deferred.succeed(contentDelta, undefined).pipe(Effect.ignore)
+          : event.type === "turn.completed"
+            ? Deferred.succeed(turnCompleted, undefined).pipe(Effect.ignore)
+            : Effect.void,
       ).pipe(Effect.forkChild);
 
       yield* adapter.startSession({
@@ -872,12 +871,8 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         yield* Effect.yieldNow;
       }
       yield* Fiber.interrupt(sendTurnFiber);
-      // The mock agent is a real process, so its reply lands in real time.
-      let snapshot = yield* adapter.readThread(threadId);
-      for (let attempt = 0; attempt < 500 && snapshot.turns.length === 0; attempt += 1) {
-        yield* TestClock.withLive(Effect.sleep("10 millis"));
-        snapshot = yield* adapter.readThread(threadId);
-      }
+      yield* Deferred.await(turnCompleted).pipe(Effect.timeout("5 seconds"), TestClock.withLive);
+      const snapshot = yield* adapter.readThread(threadId);
       assert.equal(snapshot.turns.length, 1);
       assert.equal(snapshot.turns[0]?.items.length, 1);
 
@@ -942,9 +937,14 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
   it.effect("lets Stop unblock a fully silent Grok prompt and accept a follow-up turn", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-stop-after-full-silence");
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "grok-acp-silent-stop-")),
+      );
+      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
       const wrapperPath = yield* Effect.promise(() =>
         makeMockGrokWrapper({
           T3_ACP_HANG_FIRST_PROMPT_FOREVER: "1",
+          T3_ACP_REQUEST_LOG_PATH: requestLogPath,
         }),
       );
       const adapter = yield* makeTestAdapter(wrapperPath);
@@ -974,6 +974,7 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
 
       yield* Effect.gen(function* () {
         yield* Deferred.await(turnStarted);
+        yield* waitForFileContent(requestLogPath, 80, '"method":"session/prompt"');
         yield* adapter.interruptTurn(threadId);
       }).pipe(Effect.forkChild({ startImmediately: true }));
 
@@ -1172,21 +1173,15 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
       yield* waitForFileContent(requestLogPath, 80, '"method":"session/prompt"');
 
       yield* adapter.interruptTurn(threadId, firstTurnId).pipe(Effect.timeout("2 seconds"));
-      const cancelCount = yield* Effect.gen(function* () {
-        for (let attempt = 0; attempt < 80; attempt += 1) {
-          const raw = yield* Effect.tryPromise(() => NodeFSP.readFile(requestLogPath, "utf8")).pipe(
-            Effect.orElseSucceed(() => ""),
-          );
+      const cancelCount = yield* watchFileUntil(
+        requestLogPath,
+        (raw) => {
           const count = raw.split('"method":"session/cancel"').length - 1;
-          if (count >= 2) {
-            return count;
-          }
-          yield* Effect.sleep("25 millis");
-        }
-        return yield* Effect.die(
-          new Error("Timed out waiting for two session/cancel notifications"),
-        );
-      });
+          return count >= 2 ? count : undefined;
+        },
+        2_000,
+        "Timed out waiting for two session/cancel notifications",
+      );
       assert.isAtLeast(cancelCount, 2);
       assert.lengthOf(cancelProtocolTimes, 2);
       assert.isAtLeast(cancelProtocolTimes[1]! - cancelProtocolTimes[0]!, 30);

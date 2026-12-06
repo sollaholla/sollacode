@@ -29,8 +29,12 @@ export type IsoDateTime = typeof IsoDateTime.Type;
  * rejecting the payload would take down the connection over data the client
  * couldn't act on anyway. Encoding is the plain array encoding.
  */
-export const ForwardCompatibleArray = <Element extends Schema.Top>(element: Element) => {
-  const decodeElement = Schema.decodeUnknownOption(element as never);
+export const ForwardCompatibleArray = <
+  Element extends Schema.Top & { readonly DecodingServices: never },
+>(
+  element: Element,
+) => {
+  const decodeElement = Schema.decodeUnknownOption(element);
   return Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
       Schema.Array(element),

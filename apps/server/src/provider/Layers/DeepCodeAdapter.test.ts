@@ -13,6 +13,7 @@ import * as Ref from "effect/Ref";
 import { describe, expect } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import { makeDeepCodeAdapter } from "./DeepCodeAdapter.ts";
+import { watchFileUntil } from "./testFileWait.ts";
 import {
   DEEPCODE_PROGRESS_TIMEOUT_MESSAGE,
   DEEPCODE_STDIN_PROMPT,
@@ -181,19 +182,47 @@ const observe = Effect.fn("DeepCodeTest.observe")(function* (
   const first = yield* Deferred.make<void>();
   const second = yield* Deferred.make<void>();
   const delivered = yield* Deferred.make<void>();
+  const waiters = new Map<ProviderRuntimeEvent["type"], Array<Deferred.Deferred<void>>>();
   let completions = 0;
   yield* adapter.streamEvents.pipe(
     Stream.runForEach((event) =>
       Effect.gen(function* () {
-        events.push(decode(event));
+        const decoded = decode(event);
+        events.push(decoded);
         if (event.type === "message.delivered") yield* Deferred.succeed(delivered, undefined);
         if (event.type === "turn.completed")
           yield* Deferred.succeed(++completions === 1 ? first : second, undefined);
+        const pending = waiters.get(decoded.type);
+        if (pending !== undefined) {
+          waiters.delete(decoded.type);
+          for (const deferred of pending) {
+            yield* Deferred.succeed(deferred, undefined);
+          }
+        }
       }),
     ),
     Effect.forkScoped,
   );
-  return { events, first, second, delivered };
+  const waitForEvent = (type: ProviderRuntimeEvent["type"]) =>
+    Effect.gen(function* () {
+      if (events.some((event) => event.type === type)) return;
+      const waiter = yield* Deferred.make<void>();
+      const existing = waiters.get(type);
+      if (existing !== undefined) {
+        existing.push(waiter);
+      } else {
+        waiters.set(type, [waiter]);
+      }
+      if (events.some((event) => event.type === type)) return;
+      yield* Deferred.await(waiter).pipe(
+        Effect.timeoutOrElse({
+          duration: "10 seconds",
+          orElse: () =>
+            Effect.die(new Error(`no ${type} arrived while the turn was still running`)),
+        }),
+      );
+    });
+  return { events, first, second, delivered, waitForEvent };
 });
 
 describe("Deep Code adapter process lifecycle", () => {
@@ -420,20 +449,12 @@ describe("Deep Code adapter process lifecycle", () => {
         ...f.environment,
         DEEPCODE_TEST_RELEASE: releasePath,
       });
-      const { events, first } = yield* observe(adapter);
+      const { events, first, waitForEvent } = yield* observe(adapter);
       yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
       yield* Effect.forkScoped(adapter.sendTurn({ threadId, input: "stream" }));
 
-      const seen = (type: ProviderRuntimeEvent["type"]) =>
-        Effect.gen(function* () {
-          for (let attempt = 0; attempt < 400; attempt++) {
-            if (events.some((event) => event.type === type)) return;
-            yield* Effect.sleep("25 millis");
-          }
-          throw new Error(`no ${type} arrived while the turn was still running`);
-        });
-      yield* seen("item.updated");
-      yield* seen("item.started");
+      yield* waitForEvent("item.updated");
+      yield* waitForEvent("item.started");
 
       // Still mid-turn: the process is parked on the release file.
       expect(events.some((event) => event.type === "turn.completed")).toBe(false);
@@ -674,19 +695,12 @@ describe("Deep Code adapter process lifecycle", () => {
         // `message.delivered` fires as soon as the child is spawned, which can
         // beat the CLI's own startup. Interrupt a turn that has really begun —
         // otherwise this asserts against a session the CLI never registered.
-        yield* Effect.gen(function* () {
-          for (let attempt = 0; attempt < 200; attempt++) {
-            const written = yield* Effect.promise(() =>
-              NodeFSP.readFile(environment.DEEPCODE_TEST_SESSIONS_INDEX as string, "utf8").then(
-                (value) => value.includes(SESSION_ID),
-                () => false,
-              ),
-            );
-            if (written) return;
-            yield* Effect.sleep("25 millis");
-          }
-          throw new Error("the fixture never registered its session");
-        });
+        yield* watchFileUntil(
+          environment.DEEPCODE_TEST_SESSIONS_INDEX as string,
+          (value) => (value.includes(SESSION_ID) ? true : undefined),
+          5_000,
+          "the fixture never registered its session",
+        );
         yield* adapter.interruptTurn(threadId);
         yield* Deferred.await(first);
         // A stopped turn is an outcome, not a failed send. The reactor stops a

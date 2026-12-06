@@ -48,6 +48,7 @@ import {
   type FlushedUtterance,
 } from "./utteranceCoalesce";
 import { microphoneFailureMessage, openMicrophoneStream } from "./microphones";
+import { createWorkingLatch } from "./voiceSessionLifecycle";
 import { applyVoiceIsolation } from "./voiceIsolation";
 import {
   DISCONNECTED_GRACE_MS,
@@ -806,7 +807,7 @@ export function createVoiceSession(
    */
   const handledToolCallIds = new Set<string>();
   /** Last value handed to `onWorkingChange`, so it only fires on a change. */
-  let lastWorkingReported = false;
+  const workingLatch = createWorkingLatch(callbacks.onWorkingChange);
   let announcementBatchTimer: ReturnType<typeof setTimeout> | null = null;
   const pendingAnnouncements: Array<string> = [];
   const pendingAnnouncementKeys = new Set<string>();
@@ -875,10 +876,7 @@ export function createVoiceSession(
     });
     // Reported even when there is no cue player — the visual signal must not
     // depend on whether audio could be initialised.
-    if (waiting !== lastWorkingReported) {
-      lastWorkingReported = waiting;
-      callbacks.onWorkingChange?.(waiting);
-    }
+    workingLatch.report(waiting);
     if (waiting) {
       if (workingWatchdog === null) {
         workingWatchdog = setTimeout(giveUpStuckWait, WORKING_TONE_LIMIT_MS);
@@ -2314,10 +2312,7 @@ export function createVoiceSession(
     // call left the last report as true, and the next session's closure starts
     // its own dedupe at false — so nobody would ever say false again, and the
     // orb went on telling the user they could not speak.
-    if (lastWorkingReported) {
-      lastWorkingReported = false;
-      callbacks.onWorkingChange?.(false);
-    }
+    workingLatch.reset();
 
     if (audioElement) {
       audioElement.srcObject = null;

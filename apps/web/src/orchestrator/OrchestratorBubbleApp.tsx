@@ -38,6 +38,10 @@ const STATUS_TINTS: Record<DesktopOrchestratorBubbleState["status"], OrbTint> = 
   error: "error",
 };
 
+const reportBubbleBridgeError = (action: string, error: unknown): void => {
+  console.debug(`[orchestrator-bubble] ${action} failed:`, error);
+};
+
 export function OrchestratorBubbleApp() {
   const [state, setState] = useState<DesktopOrchestratorBubbleState>(IDLE_STATE);
   const orbRef = useRef<HTMLDivElement>(null);
@@ -104,7 +108,9 @@ export function OrchestratorBubbleApp() {
     const apply = (next: boolean) => {
       if (next === interactive) return;
       interactive = next;
-      void setInteractive?.(next).catch(() => undefined);
+      void setInteractive?.(next).catch((error) =>
+        reportBubbleBridgeError("setInteractive", error),
+      );
     };
     const controlAt = (x: number, y: number): "voice" | "thread" | null => {
       // Never hand the clicks back mid-drag: the cursor routinely leaves the
@@ -158,7 +164,9 @@ export function OrchestratorBubbleApp() {
       window.removeEventListener("blur", clearHover);
       window.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", onVisibility);
-      void setInteractive?.(true).catch(() => undefined);
+      void setInteractive?.(true).catch((error) =>
+        reportBubbleBridgeError("setInteractive(cleanup)", error),
+      );
     };
   }, []);
 
@@ -190,7 +198,9 @@ export function OrchestratorBubbleApp() {
     };
     // Main process latches the OS cursor vs window origin. Renderer screenX
     // on Windows unfocusable/DPI windows does not track setPosition.
-    void window.desktopBridge?.orchestratorBubble?.beginDrag?.().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.beginDrag?.()
+      .catch((error) => reportBubbleBridgeError("beginDrag", error));
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -208,7 +218,7 @@ export function OrchestratorBubbleApp() {
     if (bridge === undefined) return;
     void bridge
       .move({ x: event.screenX - drag.grabOffsetX, y: event.screenY - drag.grabOffsetY })
-      .catch(() => undefined);
+      .catch((error) => reportBubbleBridgeError("move", error));
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -222,11 +232,11 @@ export function OrchestratorBubbleApp() {
     const bridge = window.desktopBridge?.orchestratorBubble;
     if (bridge === undefined) return;
     if (drag.moved) {
-      void bridge.dragEnd().catch(() => undefined);
+      void bridge.dragEnd().catch((error) => reportBubbleBridgeError("dragEnd", error));
     } else {
       // A tap on the orb is the microphone: start or stop talking. Opening the
       // thread is the secondary button, so the common action needs no aim.
-      void bridge.toggleVoice?.().catch(() => undefined);
+      void bridge.toggleVoice?.().catch((error) => reportBubbleBridgeError("toggleVoice", error));
     }
   };
 
@@ -235,7 +245,9 @@ export function OrchestratorBubbleApp() {
     dragRef.current = null;
     pointerHandledRef.current = false;
     setHintTarget(null);
-    void window.desktopBridge?.orchestratorBubble?.dragEnd().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.dragEnd()
+      .catch((error) => reportBubbleBridgeError("dragEnd(cancel)", error));
   };
 
   const handleVoiceButtonClick = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -247,7 +259,9 @@ export function OrchestratorBubbleApp() {
     }
     pointerHandledRef.current = false;
     setHintTarget(null);
-    void window.desktopBridge?.orchestratorBubble?.toggleVoice?.().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.toggleVoice?.()
+      .catch((error) => reportBubbleBridgeError("toggleVoice(click)", error));
   };
 
   const handleOpenThreadPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -259,7 +273,9 @@ export function OrchestratorBubbleApp() {
 
   const handleOpenThreadClick = () => {
     setHintTarget(null);
-    void window.desktopBridge?.orchestratorBubble?.open().catch(() => undefined);
+    void window.desktopBridge?.orchestratorBubble
+      ?.open()
+      .catch((error) => reportBubbleBridgeError("open", error));
   };
 
   const tint = STATUS_TINTS[state.status];

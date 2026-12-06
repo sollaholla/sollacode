@@ -78,6 +78,15 @@ import { entriesSinceLastBoundary } from "./conversationBoundary";
 import type { ProposedPlanInput } from "./proposedPlan";
 import { createScreenWakeLock, findWakeLockRequester } from "./screenWakeLock";
 import { readPreferredMicrophone } from "./microphones";
+import {
+  cancelReconnectLifecycle,
+  deliverOrQueueAnnouncement,
+  deliverOrQueueWakeLine,
+  resolveAwaitedWorkForTurn,
+  shouldForgetAwaitedWorkOnEvent,
+  shouldReconnectAfterBackoff,
+  shouldStopForDisabledFeature,
+} from "./voiceSessionLifecycle";
 import { createVoiceSession, type VoiceSession, type VoiceSessionState } from "./realtimeSession";
 import type { RecentConversationEntry } from "./realtimeProtocol";
 import {
@@ -829,16 +838,17 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       // the caller said this turn is bookkeeping. Recording those too meant
       // the microphone could reopen later to narrate a settings marker as
       // "the user asked you to: [machine prompt]".
-      if (input.awaited !== false) {
-        awaitedRef.current = rememberAwaitedWork(awaitedRef.current, {
-          threadKey: `${input.environmentId}:${input.threadId}`,
-          threadTitle: shell.title,
-          // The label, not the raw message: for a plan approval the message is
-          // an entire plan markdown document, and the wake line quotes this
-          // back as what the user asked for.
-          request: input.requestLabel ?? input.message,
-          askedAt: Date.now(),
-        });
+      const awaitedWork = resolveAwaitedWorkForTurn({
+        awaited: input.awaited,
+        environmentId: input.environmentId,
+        threadId: input.threadId,
+        threadTitle: shell.title,
+        message: input.message,
+        requestLabel: input.requestLabel,
+        askedAt: Date.now(),
+      });
+      if (awaitedWork !== null) {
+        awaitedRef.current = rememberAwaitedWork(awaitedRef.current, awaitedWork);
       }
     },
     [startThreadTurn],
@@ -2096,8 +2106,15 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
               // Enabled is checked here and not only at the stop() chokepoint
               // because disabling during the backoff sees no session to stop:
               // this timer IS the session at that moment.
-              if (!sessionWantedRef.current || !orchestratorEnabledRef.current) return;
-              if (sessionRef.current !== null) return;
+              if (
+                !shouldReconnectAfterBackoff({
+                  sessionWanted: sessionWantedRef.current,
+                  orchestratorEnabled: orchestratorEnabledRef.current,
+                  hasActiveSession: sessionRef.current !== null,
+                })
+              ) {
+                return;
+              }
               startRef.current?.();
             }, decision.delayMs);
           },
@@ -2290,12 +2307,18 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
             // ended in silence. Hand it to whichever session next reaches
             // listening instead; a deliberate stop clears that queue, so
             // stopped-by-hand still means quiet until they start again.
-            const delivered = sessionRef.current === session && session.announce(text);
-            if (!delivered) pendingWakeLinesRef.current.push(text);
+            deliverOrQueueAnnouncement({
+              currentSession: sessionRef.current,
+              targetSession: session,
+              text,
+              pendingWakeLines: pendingWakeLinesRef.current,
+            });
           });
           // The result is on its way to the user one way or the other, so the
           // promise is kept.
-          awaitedRef.current = forgetAwaitedWork(awaitedRef.current, threadKey);
+          if (shouldForgetAwaitedWorkOnEvent(event.kind)) {
+            awaitedRef.current = forgetAwaitedWork(awaitedRef.current, threadKey);
+          }
         } else {
           const delivered = session.announce(describeEventFallback(event));
           // Every event becomes speech, so every event is worth a log line —
@@ -2364,10 +2387,12 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
         // A line queued behind an already-listening session waits for a
         // "listening" transition that never comes, then replays out of context
         // on some later reconnect — so deliver into the live session first.
-        const live = sessionRef.current;
-        if (live !== null && live.announce(line)) return;
-        pendingWakeLinesRef.current.push(line);
-        startRef.current?.();
+        deliverOrQueueWakeLine({
+          liveSession: sessionRef.current,
+          line,
+          pendingWakeLines: pendingWakeLinesRef.current,
+          startSession: () => startRef.current?.(),
+        });
       });
     }
   }, [announceCompletion, orchestrator.spokenEvents, recordToolCall, world]);
@@ -2432,7 +2457,13 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
     // but there is an intent to make one, and switching the feature off must
     // cancel that intent — not watch a timer reopen the microphone in a few
     // seconds with the setting already off.
-    if (!orchestrator.enabled && (sessionRef.current !== null || sessionWantedRef.current)) {
+    if (
+      shouldStopForDisabledFeature({
+        enabled: orchestrator.enabled,
+        hasSession: sessionRef.current !== null,
+        sessionWanted: sessionWantedRef.current,
+      })
+    ) {
       stopQuietly();
     }
   }, [orchestrator.enabled, stopQuietly]);
@@ -2442,11 +2473,10 @@ export function useOrchestratorSession(): OrchestratorSessionApi {
       startGenerationRef.current += 1;
       // Intent dies with the owner: a reconnect timer surviving unmount would
       // open a session no UI can see or stop.
-      sessionWantedRef.current = false;
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      cancelReconnectLifecycle({
+        sessionWantedRef,
+        reconnectTimerRef,
+      });
       sessionRef.current?.stop();
     },
     [],

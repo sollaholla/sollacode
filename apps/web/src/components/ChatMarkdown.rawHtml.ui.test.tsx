@@ -13,10 +13,16 @@ it("renders a message's HTML once the on-demand HTML parser loads", async () => 
   document.body.append(container);
   const root = createRoot(container);
   try {
-    await act(async () =>
-      root.render(<ChatMarkdown text="Press <kbd>Enter</kbd> to send." cwd={undefined} />),
-    );
-    await vi.waitFor(() => expect(container.querySelector("kbd")?.textContent).toBe("Enter"));
+    await act(async () => {
+      root.render(<ChatMarkdown text="Press <kbd>Enter</kbd> to send." cwd={undefined} />);
+    });
+    // Flush the lazy dynamic import("rehype-raw") promise inside act() so its
+    // resulting setLoaded(...) state update commits without a React act warning.
+    await act(async () => {
+      await import("rehype-raw");
+      await Promise.resolve();
+    });
+    expect(container.querySelector("kbd")?.textContent).toBe("Enter");
     expect(container.textContent).toContain("to send.");
   } finally {
     await act(async () => root.unmount());

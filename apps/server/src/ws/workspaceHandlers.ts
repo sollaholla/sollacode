@@ -1036,7 +1036,7 @@ export const makeWorkspaceRpcHandlers = (
                     artifactId: detail.artifact.artifactId,
                   })
                   .pipe(
-                    Effect.ignore(),
+                    Effect.ignoreCause({ log: true }),
                     Effect.andThen(
                       Effect.fail(
                         new ThreadArtifactStorageError({
@@ -1143,7 +1143,7 @@ export const makeWorkspaceRpcHandlers = (
                         })
                         .pipe(Effect.asVoid);
                 return rollback.pipe(
-                  Effect.ignore(),
+                  Effect.ignoreCause({ log: true }),
                   Effect.andThen(
                     Effect.fail(
                       new ThreadArtifactStorageError({

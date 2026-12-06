@@ -11,6 +11,7 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 import type { CursorSettings } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 
+import { watchFileUntil } from "./testFileWait.ts";
 import {
   buildCursorProviderSnapshot,
   buildCursorCapabilitiesFromConfigOptions,
@@ -114,19 +115,12 @@ const waitForFileContent = Effect.fn("waitForFileContent")(function* (
   filePath: string,
   attempts = 40,
 ) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const content = yield* fileSystem
-      .readFileString(filePath)
-      .pipe(Effect.catch(() => Effect.void));
-    if (content !== undefined) {
-      if (content.trim().length > 0) {
-        return content;
-      }
-    }
-    yield* Effect.sleep("50 millis");
-  }
-  return yield* Effect.die(`Timed out waiting for file content at ${filePath}`);
+  return yield* watchFileUntil(
+    filePath,
+    (content) => (content.trim().length > 0 ? content : undefined),
+    attempts * 50,
+    `Timed out waiting for file content at ${filePath}`,
+  );
 });
 
 const makeProviderStatusEnvFixture = Effect.fn("makeProviderStatusEnvFixture")(function* () {
