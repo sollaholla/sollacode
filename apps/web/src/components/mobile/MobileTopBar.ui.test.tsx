@@ -7,8 +7,15 @@ let portraitSettingsLayout = false;
 let routeParams: Record<string, string> = {};
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => (
-    <a {...props}>{children}</a>
+  Link: ({
+    children,
+    replace: _replace,
+    to,
+    ...props
+  }: React.PropsWithChildren<Record<string, unknown>>) => (
+    <a href={typeof to === "string" ? to : undefined} {...props}>
+      {children}
+    </a>
   ),
   useLocation: () => ({ pathname }),
   useParams: () => routeParams,
@@ -106,7 +113,7 @@ describe("MobileTopBar", () => {
     portraitSettingsLayout = true;
     pathname = "/settings/general";
     const onSection = renderToStaticMarkup(<MobileTopBar />);
-    expect(onSection).toContain('aria-label="Back to Settings"');
+    expect(onSection).toContain('<a href="/settings" aria-label="Back to Settings"');
     expect(onSection).toContain("General");
     expect(onSection).toContain('aria-label="Close settings"');
     expect(onSection).toContain("-mr-2.5");

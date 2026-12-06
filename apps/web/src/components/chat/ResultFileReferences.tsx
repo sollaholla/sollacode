@@ -192,7 +192,7 @@ export function ResultFileReferences(props: {
                 title={reference.path}
                 aria-label={`Preview ${reference.name}`}
                 onClick={() => setSelected(reference)}
-                className="inline-flex max-w-64 items-center gap-2 rounded-xl border border-[var(--line)] bg-surface-row px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex max-w-64 items-center gap-2 rounded-xl border border-input bg-surface-row px-2.5 py-2 text-left text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-red-500/12 text-red-500">
                   <FileTextIcon className="size-3.5" aria-hidden />
@@ -214,7 +214,7 @@ export function ResultFileReferences(props: {
               title={reference.path}
               aria-label={`Preview ${reference.name}`}
               onClick={() => setSelected(reference)}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Icon className="size-3.5 shrink-0" />
               <span className="max-w-56 truncate">{reference.name}</span>

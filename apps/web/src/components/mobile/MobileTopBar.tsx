@@ -1,5 +1,5 @@
 import { NotificationBell } from "../NotificationBell";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { memo } from "react";
 import { ArrowLeftIcon, ChevronLeftIcon, MenuIcon, XIcon } from "lucide-react";
 
@@ -48,7 +48,6 @@ export const MobileTopBar = memo(function MobileTopBar({
 }) {
   const location = useLocation();
   const closeSettings = useCloseSettings();
-  const navigate = useNavigate();
   const onSettings =
     location.pathname === "/settings" || location.pathname.startsWith("/settings/");
   const usesSettingsHome = useSettingsMobileTabs() && onSettings;
@@ -82,15 +81,15 @@ export const MobileTopBar = memo(function MobileTopBar({
             <span>Back</span>
           </button>
         ) : (
-          <button
+          <Link
             aria-label={`Back to ${backTarget.label}`}
-            className="inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-md px-2 text-sm font-medium text-gold-600 outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover dark:text-gold-400"
-            onClick={() => void navigate({ to: backTarget.to, replace: true })}
-            type="button"
+            className="inline-flex min-h-11 shrink-0 items-center gap-0.5 rounded-md px-2 text-sm font-medium text-gold-700 outline-hidden ring-ring transition-colors hover:bg-surface-hover focus-visible:ring-2 active:bg-surface-hover dark:text-gold-400"
+            replace
+            to={backTarget.to}
           >
             <ChevronLeftIcon className="size-4" aria-hidden />
             <span>{backTarget.label}</span>
-          </button>
+          </Link>
         )
       ) : (
         <SidebarTrigger
@@ -103,7 +102,7 @@ export const MobileTopBar = memo(function MobileTopBar({
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {!onSettingsHome && SettingsSectionIcon ? (
             <SettingsSectionIcon
-              className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400"
+              className="size-3.5 shrink-0 text-gold-700 dark:text-gold-400"
               aria-hidden
             />
           ) : null}

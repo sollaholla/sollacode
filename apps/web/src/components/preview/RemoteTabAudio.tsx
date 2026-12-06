@@ -199,7 +199,7 @@ export function RemoteTabAudioButton(props: {
       className={cn(
         "flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm disabled:opacity-50",
         state === "playing"
-          ? "border-gold-500/60 text-gold-600 dark:text-gold-400"
+          ? "border-gold-500/60 text-gold-700 dark:text-gold-400"
           : state === "tap-to-hear"
             ? "border-amber-500/50 text-amber-700 dark:text-amber-300"
             : "border-border text-muted-foreground",

@@ -753,7 +753,7 @@ function AgentSidebarRow(props: {
         ) : working ? (
           <span
             title="Working"
-            className="flex shrink-0 items-center animate-sidebar-working-text text-gold-600 motion-reduce:animate-none dark:text-gold-400"
+            className="flex shrink-0 items-center animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400"
           >
             <CircleDashedIcon className="size-4 shrink-0" aria-label="Working" />
           </span>

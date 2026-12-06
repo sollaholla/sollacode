@@ -355,7 +355,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                   props.iconOnly &&
                     "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   props.interactionMode !== "default" &&
-                    "bg-gold-500/10 text-gold-600 dark:text-gold-400 hover:bg-gold-500/15 hover:text-gold-300",
+                    "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300",
                 )}
                 aria-label="Interaction mode"
                 data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
@@ -506,7 +506,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                     "shrink-0 whitespace-nowrap",
                     props.iconOnly && "size-8 justify-center px-0",
                     props.planSidebarOpen
-                      ? "bg-gold-500/10 text-gold-600 dark:text-gold-400 hover:bg-gold-500/15 hover:text-gold-300"
+                      ? "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300"
                       : "text-muted-foreground hover:text-foreground/90",
                   )}
                   type="button"

@@ -1,5 +1,5 @@
 import { SettingsIcon } from "lucide-react";
-import { memo, startTransition, useCallback } from "react";
+import { memo, startTransition, useCallback, type MouseEvent } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -116,16 +116,31 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
     void router.preloadRoute({ to: "/settings/general" }).catch(() => {});
   }, [router]);
   const { isMobile, setOpenMobile } = useSidebar();
-  const handleSettingsClick = useCallback(() => {
-    navigateAfterMobileSidebarClose({
-      isMobile,
-      closeMobileSidebar: () => setOpenMobile(false),
-      startTransition,
-      navigate: () => {
-        void navigate({ to: "/settings/general" });
-      },
-    });
-  }, [isMobile, navigate, setOpenMobile]);
+  const handleSettingsClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (
+        !isMobile ||
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      navigateAfterMobileSidebarClose({
+        isMobile,
+        closeMobileSidebar: () => setOpenMobile(false),
+        startTransition,
+        navigate: () => {
+          void navigate({ to: "/settings/general" });
+        },
+      });
+    },
+    [isMobile, navigate, setOpenMobile],
+  );
 
   return (
     <SidebarFooter className="p-2">
@@ -134,10 +149,15 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton
-            onClick={handleSettingsClick}
-            onPointerEnter={preloadSettings}
-            onPointerDown={preloadSettings}
-            onFocus={preloadSettings}
+            render={
+              <Link
+                to="/settings/general"
+                onClick={handleSettingsClick}
+                onPointerEnter={preloadSettings}
+                onPointerDown={preloadSettings}
+                onFocus={preloadSettings}
+              />
+            }
           >
             <SettingsIcon />
             <span>Settings</span>

@@ -443,7 +443,7 @@ function SidebarV2ThreadTooltip({
             data-testid="sidebar-v2-tooltip-sidechats"
             className="flex min-w-0 flex-col gap-1.5 border-t border-border/50 pt-2"
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] font-semibold tracking-wider text-gold-600 uppercase dark:text-gold-400">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-semibold tracking-wider text-gold-700 uppercase dark:text-gold-400">
               <span className="inline-flex items-center gap-1">
                 <CircleDashedIcon aria-hidden className="size-3 shrink-0" />
                 Working side chats
@@ -751,7 +751,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
           label: autoResumeStartedAt !== null ? "Auto-resuming" : "Working",
           icon: "working" as const,
           className:
-            "animate-sidebar-working-text text-gold-600 motion-reduce:animate-none dark:text-gold-400",
+            "animate-sidebar-working-text text-gold-700 motion-reduce:animate-none dark:text-gold-400",
         }
       : status === "approval"
         ? {
@@ -1262,7 +1262,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
                 {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                   // Snoozed rows show when they come BACK, not when they were
                   // last touched — the return ticket is the row's whole story.
-                  <span className="text-xs text-gold-600 tabular-nums dark:text-gold-400">
+                  <span className="text-xs text-gold-700 tabular-nums dark:text-gold-400">
                     {props.snoozeWakeLabelText}
                   </span>
                 ) : isWoke ? (

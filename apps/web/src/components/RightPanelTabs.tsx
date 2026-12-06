@@ -1272,8 +1272,10 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         className={cn(
           "workspace-topbar pointer-events-auto relative isolate gap-1 bg-background pl-2",
           // Docked beside the chat, the strip shares the chat header's height
-          // so the two read as one bar. A sheet has no neighbour to match.
-          props.mode !== "inline" && "[--workspace-topbar-height:--spacing(11)]",
+          // so the two read as one bar. A sheet has no neighbour to match and
+          // adds breathing room above the tab strip.
+          props.mode !== "inline" &&
+            "h-auto min-h-12 py-1 [--workspace-topbar-height:--spacing(12)]",
           ownsDesktopTitleBar && "drag-region",
           // Inline, the maximize and panel toggles sit absolutely at the right
           // edge. Reserve exactly their width plus their own 4px gap, so the

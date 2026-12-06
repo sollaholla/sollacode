@@ -631,7 +631,7 @@ export default function GlbViewerSurface({
       {/* Top-left subtle GPU backend & geometry telemetry */}
       <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
         {activeBackend ? (
-          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-gold-600 backdrop-blur-xs dark:text-gold-400">
+          <span className="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[10px] font-medium text-gold-700 backdrop-blur-xs dark:text-gold-400">
             {backendDisplayLabel(activeBackend)}
           </span>
         ) : null}
@@ -673,7 +673,7 @@ export default function GlbViewerSurface({
                 aria-pressed={wireframe}
                 className={cn(
                   "rounded-full",
-                  wireframe && "bg-gold-500/15 text-gold-600 dark:text-gold-400",
+                  wireframe && "bg-gold-500/15 text-gold-700 dark:text-gold-400",
                 )}
                 onClick={() => setWireframe((v) => !v)}
               >
@@ -695,7 +695,7 @@ export default function GlbViewerSurface({
                 aria-pressed={showGrid}
                 className={cn(
                   "rounded-full",
-                  showGrid && "bg-gold-500/15 text-gold-600 dark:text-gold-400",
+                  showGrid && "bg-gold-500/15 text-gold-700 dark:text-gold-400",
                 )}
                 onClick={() => setShowGrid((v) => !v)}
               >

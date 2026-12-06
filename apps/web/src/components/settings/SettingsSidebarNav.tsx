@@ -505,7 +505,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           <Icon
                             className={cn(
                               "size-4 transition-colors",
-                              active && "!text-gold-600 dark:!text-gold-400 !opacity-100",
+                              active && "!text-gold-700 dark:!text-gold-400 !opacity-100",
                             )}
                           />
                           <span className="truncate">{item.label}</span>

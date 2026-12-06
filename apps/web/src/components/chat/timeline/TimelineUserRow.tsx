@@ -827,7 +827,7 @@ function MessageDeliveryIndicator({
               "flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground",
               // Delivered reads in the accent: it is the one state worth
               // noticing at a glance.
-              state === "read" && "text-gold-600 dark:text-gold-400",
+              state === "read" && "text-gold-700 dark:text-gold-400",
             )}
             aria-label={label}
             role="status"
