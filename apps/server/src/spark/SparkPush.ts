@@ -114,7 +114,7 @@ export function sparkWants(
       return (
         preferences.replies &&
         (attention.vmAgentId === undefined ||
-          !preferences.mutedAgents.includes(attention.vmAgentId as never))
+          !preferences.mutedAgents.some((agentId) => agentId === attention.vmAgentId))
       );
     case "call":
     case "call-ended":

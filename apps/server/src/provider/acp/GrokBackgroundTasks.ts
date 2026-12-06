@@ -13,6 +13,11 @@ export const GROK_TASK_BACKGROUNDED_METHODS = [
 
 export const GROK_TASK_COMPLETED_METHODS = ["x.ai/task_completed", "_x.ai/task_completed"] as const;
 
+const GROK_TASK_BACKGROUNDED_METHOD_SET: ReadonlySet<string> = new Set(
+  GROK_TASK_BACKGROUNDED_METHODS,
+);
+const GROK_TASK_COMPLETED_METHOD_SET: ReadonlySet<string> = new Set(GROK_TASK_COMPLETED_METHODS);
+
 export const GROK_TASK_KILL_METHODS = ["x.ai/task/kill", "_x.ai/task/kill"] as const;
 
 export const GROK_BACKGROUND_TASK_NOTIFICATION_METHODS = [
@@ -172,10 +177,10 @@ function unwrapUpdate(raw: unknown, method?: string): Record<string, unknown> | 
   if (nested) {
     return nested;
   }
-  if (method && GROK_TASK_BACKGROUNDED_METHODS.includes(method as never)) {
+  if (method && GROK_TASK_BACKGROUNDED_METHOD_SET.has(method)) {
     return { ...envelope, sessionUpdate: "task_backgrounded" };
   }
-  if (method && GROK_TASK_COMPLETED_METHODS.includes(method as never)) {
+  if (method && GROK_TASK_COMPLETED_METHOD_SET.has(method)) {
     return { ...envelope, sessionUpdate: "task_completed" };
   }
   return envelope;

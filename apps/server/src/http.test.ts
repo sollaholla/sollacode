@@ -598,7 +598,8 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
       "'unsafe-inline'",
     );
     expect(csp).toContain("frame-src 'self' blob: http: https:");
-    expect(csp).toContain("object-src 'self' blob: http: https:");
+    expect(csp).toContain("object-src 'self' blob:");
+    expect(csp).not.toContain("object-src 'self' blob: http:");
     expect(csp).toContain("form-action 'self'");
     expect(csp).toContain("frame-ancestors 'self'");
     expect(csp).toContain("base-uri 'none'");

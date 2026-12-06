@@ -18,10 +18,8 @@ import type {
   DesktopPreviewRemoteFrame,
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewAutomationStatus,
-  PreviewDownload,
   PreviewAccountEvent,
   PreviewAccountPrompt,
-  PreviewDownloadApproval,
   PreviewAutomationWaitForDownloadResult,
   PreviewAutomationClickInput,
   PreviewAutomationContextMenuInput,
@@ -41,11 +39,7 @@ import type {
   PreviewAutomationUploadResult,
   PreviewAutomationWaitForInput,
 } from "@t3tools/contracts";
-import {
-  PreviewCredentialKind,
-  DesktopPreviewVideoSourceSchema,
-  PREVIEW_EVALUATE_SAVE_MAX_BYTES,
-} from "@t3tools/contracts";
+import { PreviewCredentialKind, PREVIEW_EVALUATE_SAVE_MAX_BYTES } from "@t3tools/contracts";
 import { isPersonOnlySignInOrigin } from "@t3tools/shared/credentialRequest";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -3953,7 +3947,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       }
     };
     const failed = (
-      _event: Event,
+      _event: Electron.Event,
       code: number,
       description: string,
       validatedUrl: string,
@@ -4305,20 +4299,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       // for; only the reclaimed key-down is suppressed above.
     };
     const consoleMessage = (
-      first: unknown,
-      legacyLevel?: unknown,
-      legacyMessage?: unknown,
-      legacyLine?: unknown,
-      legacySourceId?: unknown,
+      event: Electron.Event<Electron.WebContentsConsoleMessageEventParams>,
     ): void => {
       if (!listenersActive) return;
-      const parsed = parseWebContentsConsoleMessage(
-        first,
-        legacyLevel,
-        legacyMessage,
-        legacyLine,
-        legacySourceId,
-      );
+      const parsed = parseWebContentsConsoleMessage(event);
       if (!parsed) return;
       runFork(appendLiveConsoleEntry(tabId, webContentsId, parsed).pipe(Effect.ignore));
     };
@@ -4370,12 +4354,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("did-start-loading", sync);
         wc.off("did-stop-loading", sync);
-        wc.off("did-fail-load", failed as never);
+        wc.off("did-fail-load", failed);
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
         wc.off("context-menu", contextMenu);
         wc.off("did-create-window", didCreateWindow);
-        wc.off("console-message", consoleMessage as never);
+        wc.off("console-message", consoleMessage);
         wc.off("devtools-opened", devToolsOpened);
         wc.off("devtools-closed", devToolsClosed);
         wc.off("destroyed", destroyed);
@@ -4395,9 +4379,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("audio-state-changed", audioStateChanged);
         wc.on("did-start-loading", sync);
         wc.on("did-stop-loading", sync);
-        wc.on("did-fail-load", failed as never);
+        wc.on("did-fail-load", failed);
         wc.on("destroyed", destroyed);
-        wc.on("console-message", consoleMessage as never);
+        wc.on("console-message", consoleMessage);
         wc.on("devtools-opened", devToolsOpened);
         wc.on("devtools-closed", devToolsClosed);
         wc.on("did-create-window", didCreateWindow);

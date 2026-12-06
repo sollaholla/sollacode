@@ -72,4 +72,20 @@ describe("RPC authorization scopes", () => {
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
   });
+
+  it("requires host-operator terminal scope for desktop credential, browser account, and passkey vault RPCs", () => {
+    for (const method of [
+      WS_METHODS.previewCredentialsList,
+      WS_METHODS.previewCredentialsSave,
+      WS_METHODS.previewCredentialsRemove,
+      WS_METHODS.previewAccountsSnapshot,
+      WS_METHODS.previewAccountsSignOut,
+      WS_METHODS.previewAccountsLink,
+      WS_METHODS.previewPasskeysSnapshot,
+      WS_METHODS.previewPasskeysSetSite,
+      WS_METHODS.previewPasskeysRemove,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
+    }
+  });
 });

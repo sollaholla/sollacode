@@ -131,9 +131,10 @@ export const REVISIONED_ASSET_CACHE_CONTROL = "private, max-age=3600, immutable"
 export const STATIC_HTML_CACHE_CONTROL = "no-store, max-age=0";
 // Defense-in-depth headers for the production SPA shell HTML: restrict script
 // execution to self-hosted bundles + ONNX Runtime WASM (no 'unsafe-inline' or
-// 'unsafe-eval'), block cross-origin framing and base-tag hijacking, and permit
-// connections, sandboxed artifact iframes, and inline PDF <object> previews
-// across both local and user-configured remote environments.
+// 'unsafe-eval'), restrict plugin <object> embeds to same-origin and revocable
+// blob: URLs (remote PDFs are fetched into blob: URLs), block cross-origin
+// framing and base-tag hijacking, and permit connections and sandboxed artifact
+// iframes across local and user-configured remote environments.
 export const STATIC_SPA_HTML_SECURITY_HEADERS = {
   "X-Frame-Options": "SAMEORIGIN",
   "Referrer-Policy": "no-referrer",
@@ -147,7 +148,7 @@ export const STATIC_SPA_HTML_SECURITY_HEADERS = {
     "worker-src 'self' blob:",
     "connect-src 'self' http: https: ws: wss:",
     "frame-src 'self' blob: http: https:",
-    "object-src 'self' blob: http: https:",
+    "object-src 'self' blob:",
     "form-action 'self'",
     "frame-ancestors 'self'",
     "base-uri 'none'",

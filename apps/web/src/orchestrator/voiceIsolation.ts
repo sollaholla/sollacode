@@ -26,11 +26,10 @@
  * browsers, so it is requested only where the browser admits to knowing it.
  */
 export function supportsVoiceIsolation(
-  mediaDevices?: { getSupportedConstraints?: () => Record<string, unknown> } | undefined,
+  mediaDevices?: { getSupportedConstraints?: () => object | null | undefined } | undefined,
 ): boolean {
   const devices =
-    mediaDevices ??
-    (typeof navigator === "undefined" ? undefined : (navigator.mediaDevices as never));
+    mediaDevices ?? (typeof navigator === "undefined" ? undefined : navigator.mediaDevices);
   if (devices === undefined) return false;
   const supported = devices.getSupportedConstraints?.();
   if (supported === undefined || supported === null) return false;

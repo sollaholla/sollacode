@@ -523,18 +523,21 @@ const make = Effect.gen(function* () {
       }
       // Migrate legacy unguarded `thread.jump.1..9` default bindings written by
       // older builds so they no longer conflict with `modelPicker.jump.1..9`.
+      const modelPickerJumpCommands: ReadonlySet<string> = new Set(
+        MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
+      );
+      const threadJumpIndexByCommand = new Map<string, number>(
+        THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => [command, index]),
+      );
       const modelPickerJumpByKey = new Set<string>();
       for (const entry of filteredCustomConfig) {
-        if (
-          MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.includes(entry.command as never) &&
-          entry.when === "modelPickerOpen"
-        ) {
+        if (modelPickerJumpCommands.has(entry.command) && entry.when === "modelPickerOpen") {
           modelPickerJumpByKey.add(entry.key);
         }
       }
       let migratedLegacyThreadJumpCount = 0;
       const customConfig: KeybindingRule[] = filteredCustomConfig.map((entry) => {
-        const jumpIndex = THREAD_JUMP_KEYBINDING_COMMANDS.indexOf(entry.command as never);
+        const jumpIndex = threadJumpIndexByCommand.get(entry.command) ?? -1;
         const expectedDefaultKey = jumpIndex >= 0 ? `mod+${jumpIndex + 1}` : null;
         if (
           expectedDefaultKey !== null &&

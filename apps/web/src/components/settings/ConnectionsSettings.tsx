@@ -183,8 +183,9 @@ const PAIRING_SCOPE_OPTIONS: ReadonlyArray<{
   },
   {
     scope: AuthTerminalOperateScope,
-    title: "Use terminals",
-    description: "Create terminals and send input to running shells.",
+    title: "Operate host & terminals",
+    description:
+      "Create terminals, run host tools, approve host prompts, and manage browser accounts.",
   },
   {
     scope: AuthReviewWriteScope,

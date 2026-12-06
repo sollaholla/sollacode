@@ -25,7 +25,9 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 import {
@@ -43,6 +45,7 @@ import { projectEvent } from "./projector.ts";
 import { trimActivityToolRawOutputForStorage } from "./toolRawOutputTrim.ts";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+const decodeUnknownCommandType = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }));
 
 // Session adoption takes seconds; a user message still unadopted after this
 // window is a failed/stale start, not pending work. Mirrors the client's
@@ -2046,10 +2049,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
 
     default: {
       command satisfies never;
-      const fallback = command as never as { type: string };
+      const commandType = Option.getOrElse(decodeUnknownCommandType(command), () => ({
+        type: "unknown",
+      })).type;
       return yield* new OrchestrationCommandInvariantError({
-        commandType: fallback.type,
-        detail: `Unknown command type: ${fallback.type}`,
+        commandType,
+        detail: `Unknown command type: ${commandType}`,
       });
     }
   }

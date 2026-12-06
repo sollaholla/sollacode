@@ -32,6 +32,7 @@ import {
   withAssetRevision,
 } from "../../assets/assetUrls";
 import ChatMarkdown from "../ChatMarkdown";
+import { InlinePdfObject } from "../files/InlinePdfObject";
 import { Dialog, DialogContent, DialogTitle, DialogClose } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ImageThumbnailLoading } from "./ImageThumbnailLoading";
@@ -606,11 +607,15 @@ function MediaContents({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black/5 p-3 dark:bg-black/30 sm:p-5">
         {isWorkspacePdfPreviewPath(reference.path) ? (
-          <object
-            data={url}
-            type="application/pdf"
-            aria-label={reference.name}
+          <InlinePdfObject
+            url={url}
+            ariaLabel={reference.name}
             className="size-full rounded-lg bg-white"
+            loadingFallback={
+              <div className="flex items-center justify-center text-muted-foreground">
+                <LoaderCircleIcon className="size-5 animate-spin" />
+              </div>
+            }
           >
             <MediaPreviewStatus
               role="alert"
@@ -620,7 +625,7 @@ function MediaContents({
               path={reference.path}
               originalUrl={url}
             />
-          </object>
+          </InlinePdfObject>
         ) : reference.kind === "image" ? (
           <img
             src={url}

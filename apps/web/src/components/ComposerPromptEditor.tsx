@@ -2257,10 +2257,11 @@ function ComposerPromptEditorInner({
     };
     // macOS delivers dictation's post-processing pass as a replacement that can
     // land just after compositionend, so it extends the window too.
+    const replacingInputTypes: ReadonlySet<string> = new Set(COMPOSER_REPLACING_INPUT_TYPES);
     const onBeforeInputReplacement = (event: Event) => {
       const inputEvent = event as InputEvent;
       const inputType = inputEvent.inputType;
-      if (!COMPOSER_REPLACING_INPUT_TYPES.includes(inputType as never)) return;
+      if (!replacingInputTypes.has(inputType)) return;
       if (inputType === "insertReplacementText" || inputType === "insertFromComposition") {
         dictationRef.current.settleUntil = performance.now() + COMPOSER_DICTATION_SETTLE_MS;
         endSettleWindow();

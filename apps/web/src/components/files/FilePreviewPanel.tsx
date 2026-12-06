@@ -43,6 +43,7 @@ import * as Schema from "effect/Schema";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
+import { InlinePdfObject } from "./InlinePdfObject";
 import { type AssetUrlState, useAssetUrlState } from "~/assets/assetUrls";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
@@ -672,11 +673,15 @@ function WorkspacePdfPreview(props: {
   // viewer, and its children are the documented fallback when no PDF plugin is
   // available, which is exactly where the open-in-app action belongs.
   return assetUrl._tag === "Success" ? (
-    <object
+    <InlinePdfObject
       className="min-h-0 flex-1"
-      data={assetUrl.url}
-      type="application/pdf"
-      aria-label={props.relativePath}
+      url={assetUrl.url}
+      ariaLabel={props.relativePath}
+      loadingFallback={
+        <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
+          <LoaderCircle className="size-5 animate-spin" />
+        </div>
+      }
     >
       <UnsupportedFilePreview
         environmentId={props.environmentId}
@@ -684,7 +689,7 @@ function WorkspacePdfPreview(props: {
         relativePath={props.relativePath}
         reason="This PDF cannot be displayed here."
       />
-    </object>
+    </InlinePdfObject>
   ) : (
     <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
       <LoaderCircle className="size-5 animate-spin" />

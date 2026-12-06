@@ -149,7 +149,6 @@ export function NativeStackScreenOptions(props: {
    * asynchronous data was loading.
    */
   readonly optionsVersion?: unknown;
-  readonly listeners?: Record<string, (event: never) => void>;
   readonly name?: string;
 }) {
   const navigation = useNativeStackNavigation();
@@ -179,20 +178,6 @@ export function NativeStackScreenOptions(props: {
     lastAppliedOptionsSignatureRef.current = signature;
     navigation.setOptions(stableOptions);
   }, [navigation, props.optionsVersion, stableOptions]);
-
-  useEffect(() => {
-    if (!navigation || !props.listeners) {
-      return;
-    }
-    const subscriptions = Object.entries(props.listeners).map(([eventName, listener]) =>
-      navigation.addListener(eventName as never, listener as never),
-    );
-    return () => {
-      for (const unsubscribe of subscriptions) {
-        unsubscribe();
-      }
-    };
-  }, [navigation, props.listeners]);
 
   return null;
 }

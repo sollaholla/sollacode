@@ -171,15 +171,22 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.previewAutomationConnect]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewAutomationRespond]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewAutomationFocusHost]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewCredentialsList]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewCredentialsSave]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewCredentialsRemove]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewAccountsSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewAccountsSignOut]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewAccountsLink]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewPasskeysSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.previewPasskeysSetSite]: AuthOrchestrationOperateScope,
-  [WS_METHODS.previewPasskeysRemove]: AuthOrchestrationOperateScope,
+  // Vault, browser account, and passkey RPCs carry host-operator trust
+  // (the same boundary as hostApprovalRespond and remoteControlSendInput) so
+  // read-only and chat-only pairings cannot inspect or mutate them, while
+  // standard paired owner devices (mobile QuickConnect / LAN) can seamlessly
+  // answer in-chat credential prompts and manage Settings -> Accounts without
+  // holding access:write (credential minting / self-update). Saved secrets
+  // remain strictly write-only and never leave the desktop host.
+  [WS_METHODS.previewCredentialsList]: AuthTerminalOperateScope,
+  [WS_METHODS.previewCredentialsSave]: AuthTerminalOperateScope,
+  [WS_METHODS.previewCredentialsRemove]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsSnapshot]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsSignOut]: AuthTerminalOperateScope,
+  [WS_METHODS.previewAccountsLink]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysSnapshot]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysSetSite]: AuthTerminalOperateScope,
+  [WS_METHODS.previewPasskeysRemove]: AuthTerminalOperateScope,
   [WS_METHODS.devicesList]: AuthOrchestrationReadScope,
   [WS_METHODS.devicesCatalog]: AuthOrchestrationReadScope,
   [WS_METHODS.devicesCreate]: AuthOrchestrationOperateScope,

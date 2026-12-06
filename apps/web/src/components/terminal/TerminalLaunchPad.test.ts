@@ -1,10 +1,15 @@
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { clampLaunchCount, resolveLaunchCommands } from "./TerminalLaunchPad";
+import {
+  clampLaunchCount,
+  resolveLaunchCommands,
+  type TerminalLaunchProvider,
+} from "./TerminalLaunchPad";
 
-const providers = [
-  { driverKind: "claudeAgent", label: "Claude", command: "claude" },
-  { driverKind: "codex", label: "Codex", command: "codex" },
+const providers: ReadonlyArray<TerminalLaunchProvider> = [
+  { driverKind: ProviderDriverKind.make("claudeAgent"), label: "Claude", command: "claude" },
+  { driverKind: ProviderDriverKind.make("codex"), label: "Codex", command: "codex" },
 ];
 
 describe("resolveLaunchCommands", () => {

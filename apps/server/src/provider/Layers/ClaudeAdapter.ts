@@ -83,6 +83,9 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+const decodeUnknownSubtype = Schema.decodeUnknownOption(Schema.Struct({ subtype: Schema.String }));
+const decodeUnknownMessageType = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }));
+
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { prepareModelCompatibleImage } from "../../modelImageCompatibility.ts";
@@ -3471,8 +3474,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // release adding a subtype fails this typecheck. Undeclared wire-only
         // subtypes still arrive at runtime and are only logged.
         message satisfies never;
-        const unknownMessage = message as never as { subtype: string };
-        yield* logUnknownSdkMessage(`Claude system message '${unknownMessage.subtype}'`, message);
+        const subtype = Option.getOrElse(decodeUnknownSubtype(message), () => ({
+          subtype: "unknown",
+        })).subtype;
+        yield* logUnknownSdkMessage(`Claude system message '${subtype}'`, message);
         return;
       }
     }
@@ -3724,8 +3729,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // Exhaustiveness guard (see handleSystemMessage): new SDK top-level
         // message types fail typecheck here instead of warning at runtime.
         message satisfies never;
-        const unknownMessage = message as never as { type: string };
-        yield* logUnknownSdkMessage(`Claude SDK message '${unknownMessage.type}'`, message);
+        const messageType = Option.getOrElse(decodeUnknownMessageType(message), () => ({
+          type: "unknown",
+        })).type;
+        yield* logUnknownSdkMessage(`Claude SDK message '${messageType}'`, message);
         return;
       }
     }
