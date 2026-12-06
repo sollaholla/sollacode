@@ -1,5 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
@@ -68,6 +77,18 @@ function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () =
   );
 }
 
+function captureActiveFocusOutsidePalette(ref: RefObject<HTMLElement | null>) {
+  const target = document.activeElement;
+  if (
+    target instanceof HTMLElement &&
+    target !== document.body &&
+    target !== document.documentElement &&
+    target.closest('[data-command-palette="true"]') === null
+  ) {
+    ref.current = target;
+  }
+}
+
 /**
  * Keeps shortcut and event handling in the startup bundle while deferring the
  * large palette implementation until the user first opens it.
@@ -80,6 +101,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   });
   const [hasLoadedPalette, markPaletteLoaded] = useReducer(() => true, false);
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
+  const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
   const setOpen = useCallback((open: boolean) => dispatch({ _tag: "SetOpen", open }), []);
   const toggleMode = useCallback(
     (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode }),
@@ -118,6 +140,24 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   }, [state.mode, state.open, toggleMode]);
 
   useEffect(() => {
+    if (state.open) return;
+    const recordFocus = (target: EventTarget | null) => {
+      if (
+        target instanceof HTMLElement &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        target.closest('[data-command-palette="true"]') === null
+      ) {
+        lastFocusedBeforeOpenRef.current = target;
+      }
+    };
+    recordFocus(document.activeElement);
+    const onFocusIn = (event: FocusEvent) => recordFocus(event.target);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => document.removeEventListener("focusin", onFocusIn, true);
+  }, [state.open]);
+
+  useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const command = resolveShortcutCommand(event, keybindings, {
@@ -132,16 +172,22 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
       if (mode === null) return;
       event.preventDefault();
       event.stopPropagation();
+      if (!state.open) {
+        captureActiveFocusOutsidePalette(lastFocusedBeforeOpenRef);
+      }
       markPaletteLoaded();
       toggleMode(mode);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keybindings, previewOpen, terminalOpen, toggleMode]);
+  }, [keybindings, previewOpen, state.open, terminalOpen, toggleMode]);
 
   useEffect(
     () =>
       onOpenCommandPalette((detail) => {
+        if (!state.open) {
+          captureActiveFocusOutsidePalette(lastFocusedBeforeOpenRef);
+        }
         markPaletteLoaded();
         if (detail.open === "new-thread-in") {
           openNewThreadIn();
@@ -151,7 +197,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
           setOpen(true);
         }
       }),
-    [openAddProject, openNewThreadIn, setOpen],
+    [openAddProject, openNewThreadIn, setOpen, state.open],
   );
 
   return (
@@ -168,6 +214,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
             mode={state.mode}
             open={state.open}
             openIntent={state.openIntent}
+            restoreFocusRef={lastFocusedBeforeOpenRef}
             setOpen={setOpen}
             toggleMode={toggleMode}
           />

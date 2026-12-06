@@ -505,6 +505,7 @@ export function CommandPaletteOverlay(props: {
   readonly open: boolean;
   readonly mode: SearchOverlayMode;
   readonly openIntent: CommandPaletteOpenIntent | null;
+  readonly restoreFocusRef?: React.RefObject<HTMLElement | null> | undefined;
   readonly setOpen: (open: boolean) => void;
   readonly toggleMode: (mode: SearchOverlayMode) => void;
   readonly clearOpenIntent: () => void;
@@ -528,6 +529,7 @@ export function CommandPaletteOverlay(props: {
           open={props.open}
           mode={props.mode}
           openIntent={props.openIntent}
+          restoreFocusRef={props.restoreFocusRef}
           setOpen={props.setOpen}
           openOverlayMode={props.toggleMode}
           clearOpenIntent={props.clearOpenIntent}
@@ -567,20 +569,21 @@ function CommandPaletteDialog(props: {
   readonly open: boolean;
   readonly mode: SearchOverlayMode;
   readonly openIntent: CommandPaletteOpenIntent | null;
+  readonly restoreFocusRef?: React.RefObject<HTMLElement | null> | undefined;
   readonly setOpen: (open: boolean) => void;
   readonly openOverlayMode: (mode: SearchOverlayMode) => void;
   readonly clearOpenIntent: () => void;
 }) {
   const composerHandleRef = useComposerHandleContext();
   const usesOnScreenKeyboard = useOnScreenKeyboard();
-  const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
+  const localFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
+  const lastFocusedBeforeOpenRef = props.restoreFocusRef ?? localFocusedBeforeOpenRef;
   const wasOpenRef = useRef(props.open);
 
-  // Track the last focused control outside the palette while closed so Escape
-  // always returns keyboard focus even when the composer is unavailable or on
-  // non-chat routes like Settings.
+  // Track the last focused control outside the palette while closed when not
+  // already tracked by `CommandPaletteLoader`.
   useEffect(() => {
-    if (props.open) return;
+    if (props.open || props.restoreFocusRef !== undefined) return;
     const recordFocus = (target: EventTarget | null) => {
       if (
         target instanceof HTMLElement &&
@@ -595,7 +598,7 @@ function CommandPaletteDialog(props: {
     const onFocusIn = (event: FocusEvent) => recordFocus(event.target);
     document.addEventListener("focusin", onFocusIn, true);
     return () => document.removeEventListener("focusin", onFocusIn, true);
-  }, [props.open]);
+  }, [lastFocusedBeforeOpenRef, props.open, props.restoreFocusRef]);
 
   // Runs after `<CommandDialogPopup>` unmounts and `useModalInertBackground`
   // removes `inert` from `#root`, so programmatic `.focus()` never gets
@@ -650,7 +653,7 @@ function CommandPaletteDialog(props: {
       }
     });
     return () => cancelAnimationFrame(rafId);
-  }, [composerHandleRef, props.open, usesOnScreenKeyboard]);
+  }, [composerHandleRef, lastFocusedBeforeOpenRef, props.open, usesOnScreenKeyboard]);
 
   if (!props.open) {
     return null;
