@@ -16,7 +16,9 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+
+import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
 
 import {
   addableCallRoster,
@@ -270,6 +272,9 @@ export function AgentCallScreen(props: {
   readonly embedded: boolean;
   readonly onOpenChat: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef);
   const { api, live, call, agent } = props;
   const open = isAgentCallPhaseOpen(call.phase);
   const elapsed = useCallElapsedSeconds(call.startedAt, call.phase === "live");
@@ -293,6 +298,7 @@ export function AgentCallScreen(props: {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={`Call with ${agent.name}`}

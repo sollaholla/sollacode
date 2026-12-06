@@ -19,6 +19,7 @@ import { type CSSProperties, type PointerEvent, useLayoutEffect, useRef, useStat
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
 import { resolveVisualViewportTopInRectSpace } from "./mobileComposerViewport";
 
 export type ImageMarkupAction = "attach" | "send";
@@ -134,6 +135,8 @@ export function ChatImageMarkup({
   onApply,
 }: ImageMarkupProps) {
   const root = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(root);
   const reviewForm = useRef<HTMLFormElement>(null);
   const applying = useRef(false);
   const stage = useRef<HTMLDivElement>(null);

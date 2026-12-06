@@ -1,14 +1,21 @@
-import { useEffect } from "react";
+import { type RefObject, useEffect } from "react";
 
 const FOCUSABLE_SELECTOR =
   'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [tabindex="-1"]';
 
+const TABBABLE_SELECTOR =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 const MODAL_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+const TOAST_PORTAL_SELECTOR =
+  '[data-slot="toast-portal"], [data-slot="toast-portal-anchored"], [data-slot="toast-viewport"], [data-slot="toast-viewport-anchored"]';
 
 let activeModalHooks = 0;
 let portalObserver: MutationObserver | null = null;
 let attrObserver: MutationObserver | null = null;
 let scheduledRafId: number | null = null;
+let modalOpenSequence = 0;
+const modalOpenOrder = new Map<HTMLElement, number>();
 const inertManagedElements = new Set<HTMLElement>();
 const ariaHiddenManagedElements = new Map<HTMLElement, string | null>();
 
@@ -32,6 +39,13 @@ function isExternallyAriaHidden(el: HTMLElement): boolean {
   return false;
 }
 
+function isIgnoredElement(el: HTMLElement): boolean {
+  if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "TEMPLATE") {
+    return true;
+  }
+  return el.matches(TOAST_PORTAL_SELECTOR) || el.querySelector(TOAST_PORTAL_SELECTOR) !== null;
+}
+
 function directBodyChildContaining(el: HTMLElement): HTMLElement | null {
   let current: HTMLElement | null = el;
   while (current && current.parentElement !== document.body) {
@@ -44,11 +58,23 @@ function hasFocusableDescendant(el: HTMLElement): boolean {
   return el.matches(FOCUSABLE_SELECTOR) || el.querySelector(FOCUSABLE_SELECTOR) !== null;
 }
 
+function isTabbableElement(el: HTMLElement): boolean {
+  if (el.hasAttribute("disabled") || el.getAttribute("aria-hidden") === "true") {
+    return false;
+  }
+  if (el.closest('[inert], [aria-hidden="true"]') !== null) {
+    return false;
+  }
+  const style = getComputedStyle(el);
+  return style.display !== "none" && style.visibility !== "hidden";
+}
+
 /**
- * Mirrors `inert` onto subtrees (and leaf interactive nodes) behind an open
- * modal dialog/sheet, and enforces `aria-hidden="true"` + `inert` on preceding
- * `document.body` siblings (such as `#root` or lower stacked portals) when a
- * modal mounts already open before Base UI applies `aria-hidden`.
+ * Mirrors `inert` and `aria-hidden="true"` onto background subtrees behind the
+ * most recently opened visible modal dialog/sheet — whether portaled under
+ * `document.body` (including out-of-order `keepMounted` portals) or rendered
+ * inline inside `#root` — while leaving toast viewports and non-modal popups
+ * opened from inside the active modal interactive.
  */
 export function syncAriaHiddenInert(): void {
   if (typeof document === "undefined" || !document.body) return;
@@ -56,40 +82,87 @@ export function syncAriaHiddenInert(): void {
     document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR),
   ).filter((dialog) => !isExternallyAriaHidden(dialog) && isVisibleElement(dialog));
   if (openDialogs.length === 0) {
+    modalOpenOrder.clear();
     clearManagedInert();
     return;
   }
 
-  // Exempt only the topmost active modal dialog so stacked background dialogs
-  // (e.g., a sheet behind a mobile drawer) can be made inert cleanly.
-  const activeDialog = openDialogs[openDialogs.length - 1]!;
+  const visibleModalSet = new Set<HTMLElement>();
+  const modalDialogs = openDialogs.filter((dialog) => dialog.getAttribute("aria-modal") === "true");
+  for (const modal of modalDialogs) {
+    visibleModalSet.add(modal);
+    if (!modalOpenOrder.has(modal)) {
+      modalOpenOrder.set(modal, ++modalOpenSequence);
+    }
+  }
+  for (const tracked of Array.from(modalOpenOrder.keys())) {
+    if (!visibleModalSet.has(tracked)) {
+      modalOpenOrder.delete(tracked);
+    }
+  }
+
+  // Pick the most recently activated modal dialog (breaking ties by DOM order)
+  // so `keepMounted` portals earlier in `document.body` still take precedence
+  // when opened on top of another dialog.
+  const orderedModals =
+    modalDialogs.length > 1
+      ? [...modalDialogs].toSorted(
+          (left, right) => (modalOpenOrder.get(left) ?? 0) - (modalOpenOrder.get(right) ?? 0),
+        )
+      : modalDialogs;
+
+  const activeModal = orderedModals[orderedModals.length - 1] ?? null;
+  const activeDialog = activeModal ?? openDialogs[openDialogs.length - 1]!;
   const nextTargets = new Set<HTMLElement>();
   const nextAriaHiddenTargets = new Set<HTMLElement>();
 
-  // When a true modal dialog (`aria-modal="true"`) mounts already open (e.g.,
-  // a persisted mobile sheet on initial render), Base UI can skip marking
-  // `#root` aria-hidden. Mark every preceding direct `document.body` sibling
-  // (leaving later portals such as selects/menus/toasts opened from inside the
-  // modal interactive).
-  const modalDialogs = openDialogs.filter((dialog) => dialog.getAttribute("aria-modal") === "true");
-  const activeModal = modalDialogs[modalDialogs.length - 1] ?? null;
+  const markBackgroundTarget = (target: HTMLElement) => {
+    if (isIgnoredElement(target) || !hasFocusableDescendant(target)) {
+      return;
+    }
+    nextTargets.add(target);
+    if (target.getAttribute("aria-hidden") !== "true" || ariaHiddenManagedElements.has(target)) {
+      nextAriaHiddenTargets.add(target);
+    }
+  };
+
   const activeBodyChild = activeModal ? directBodyChildContaining(activeModal) : null;
   if (activeModal && activeBodyChild) {
+    let seenActiveBodyChild = false;
     for (const child of Array.from(document.body.children)) {
       if (child === activeBodyChild) {
-        break;
+        seenActiveBodyChild = true;
+        continue;
       }
       if (!(child instanceof HTMLElement)) {
         continue;
       }
-      if (child.tagName === "SCRIPT" || child.tagName === "STYLE" || child.tagName === "TEMPLATE") {
-        continue;
+      const isAppRoot = child.id === "root";
+      const containsDialog =
+        child.matches(MODAL_DIALOG_SELECTOR) || child.querySelector(MODAL_DIALOG_SELECTOR) !== null;
+      // Isolate `#root`, any lower stacked dialog portal (before or after in DOM
+      // order), and any sibling preceding the active modal portal. Non-modal
+      // popups (Select/Menu/Popover/Tooltip) mounted after the active modal
+      // portal remain interactive.
+      if (isAppRoot || containsDialog || !seenActiveBodyChild) {
+        markBackgroundTarget(child);
       }
-      if (hasFocusableDescendant(child)) {
-        nextTargets.add(child);
-        if (child.getAttribute("aria-hidden") !== "true" || ariaHiddenManagedElements.has(child)) {
-          nextAriaHiddenTargets.add(child);
+    }
+
+    // When a custom modal renders inline inside `#root`, walk up from the modal
+    // to `#root` and isolate every sibling subtree along the ancestor chain.
+    if (activeBodyChild.id === "root" && activeModal !== activeBodyChild) {
+      let current: HTMLElement | null = activeModal;
+      while (current && current !== activeBodyChild) {
+        const parent: HTMLElement | null = current.parentElement;
+        if (!parent) break;
+        for (const sibling of Array.from(parent.children)) {
+          if (sibling === current || !(sibling instanceof HTMLElement)) {
+            continue;
+          }
+          markBackgroundTarget(sibling);
         }
+        current = parent;
       }
     }
   }
@@ -188,7 +261,7 @@ export function useModalInertBackground(): void {
     if (activeModalHooks === 1 && typeof MutationObserver !== "undefined") {
       // Split observation so inner DOM churn (typing into Command Palette or
       // streaming background messages) never triggers reflows: only direct
-      // `document.body` portal mounts/unmounts and `aria-hidden`/`role`
+      // `document.body` portal mounts/unmounts and modal visibility/role
       // attribute transitions schedule a sync pass.
       portalObserver = new MutationObserver((mutations) => {
         for (const mutation of mutations) {
@@ -219,7 +292,14 @@ export function useModalInertBackground(): void {
       attrObserver.observe(document.body, {
         subtree: true,
         attributes: true,
-        attributeFilter: ["aria-hidden", "role", "aria-modal"],
+        attributeFilter: [
+          "aria-hidden",
+          "role",
+          "aria-modal",
+          "hidden",
+          "data-open",
+          "data-closed",
+        ],
       });
     }
 
@@ -233,10 +313,83 @@ export function useModalInertBackground(): void {
         portalObserver = null;
         attrObserver?.disconnect();
         attrObserver = null;
+        modalOpenOrder.clear();
         clearManagedInert();
       } else {
         scheduleSyncAriaHiddenInert();
       }
     };
   }, []);
+}
+
+/**
+ * Keeps keyboard focus inside a custom fullscreen modal dialog while mounted,
+ * moves initial focus into the modal if it is still outside, and restores focus
+ * to the previously focused trigger element when the modal closes.
+ */
+export function useModalFocusTrap(
+  containerRef: RefObject<HTMLElement | null>,
+  enabled = true,
+): void {
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const getTabbables = (): HTMLElement[] =>
+      Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+        isTabbableElement,
+      );
+
+    if (!container.contains(document.activeElement)) {
+      const first = getTabbables()[0];
+      if (first) {
+        first.focus();
+      } else {
+        if (!container.hasAttribute("tabindex")) {
+          container.tabIndex = -1;
+        }
+        container.focus();
+      }
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const tabbables = getTabbables();
+      if (tabbables.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+      const first = tabbables[0]!;
+      const last = tabbables[tabbables.length - 1]!;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+      if (event.shiftKey) {
+        if (!active || active === first || !container.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        !previouslyFocused.inert &&
+        previouslyFocused.closest("[inert]") === null
+      ) {
+        previouslyFocused.focus();
+      }
+    };
+  }, [containerRef, enabled]);
 }

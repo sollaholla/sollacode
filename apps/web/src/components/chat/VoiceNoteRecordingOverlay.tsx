@@ -2,6 +2,8 @@ import { CheckIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
+
 const BAR_WIDTH_PX = 4;
 const BAR_GAP_PX = 3;
 const MAX_RECORDING_SECONDS = 120;
@@ -35,8 +37,11 @@ export function VoiceNoteRecordingOverlay(props: {
   readonly onDone: () => void;
   readonly onCancel: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef);
 
   useEffect(() => {
     const startedAt = Date.now();
@@ -108,6 +113,7 @@ export function VoiceNoteRecordingOverlay(props: {
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="Recording a voice note"

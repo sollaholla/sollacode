@@ -17,6 +17,7 @@ import {
 import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
 import { ChatImageMarkup, type ImageMarkupProps } from "./ChatImageMarkup";
 import {
   expandedImageItemKey,
@@ -380,6 +381,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [count, dismiss, editing, navigateImage]);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef, !editing);
+
   // Nothing left that can be shown.
   useEffect(() => {
     if (count === 0) dismiss();
@@ -445,6 +450,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   if (fullScreenMobile) {
     return (
       <div
+        ref={dialogRef}
         className="fixed inset-0 z-[9000] flex h-[100dvh] w-screen flex-col overflow-hidden bg-black text-white pt-safe pb-safe pl-safe pr-safe [-webkit-app-region:no-drag]"
         data-mobile-fullscreen-image-viewer
         role="dialog"
@@ -527,6 +533,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 px-4 py-6 [-webkit-app-region:no-drag]"
       role="dialog"
       aria-modal="true"

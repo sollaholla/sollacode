@@ -12,6 +12,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
+import { useModalFocusTrap, useModalInertBackground } from "./ui/modalInert";
 
 const LazyCommandPaletteOverlay = lazy(() =>
   import("./CommandPalette").then((module) => ({ default: module.CommandPaletteOverlay })),
@@ -31,6 +32,10 @@ function overlayModeForCommand(command: string | null): SearchOverlayMode | null
 }
 
 function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef);
+
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -44,6 +49,7 @@ function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () =
 
   return (
     <div
+      ref={dialogRef}
       aria-label="Command palette"
       aria-modal="true"
       className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[max(--spacing(4),10vh)]"

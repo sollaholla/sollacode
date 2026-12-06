@@ -1,7 +1,9 @@
 import type { AgentCall, AgentCallReason } from "@t3tools/contracts";
 import { MessageSquareIcon, MessageSquareTextIcon, PhoneIcon, PhoneOffIcon } from "lucide-react";
+import { useRef } from "react";
 
 import { AgentGlyph } from "../agents/AgentGlyph";
+import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
 import { CallBackdrop, CallRoundButton, type CallScreenAgent } from "./AgentCallScreen";
 import { CallReason, callReasonText } from "./CallQuickReply";
 
@@ -28,10 +30,14 @@ export function IncomingCallSheet(props: {
   readonly onReply?: () => void;
   readonly onOpenChat?: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(dialogRef);
   const { agent, call } = props;
   const reason = callReasonText(call);
   return (
     <div
+      ref={dialogRef}
       role="alertdialog"
       aria-modal="true"
       aria-label={`${agent.name} is calling`}

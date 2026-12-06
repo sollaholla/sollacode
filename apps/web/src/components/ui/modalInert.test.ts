@@ -161,4 +161,89 @@ describe("syncAriaHiddenInert", () => {
     expect(lowerPortal.inert).toBe(false);
     expect(lowerPortal.getAttribute("aria-hidden")).toBeNull();
   });
+
+  it("isolates sibling subtrees when a custom modal renders inline inside #root", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const sidebar = document.createElement("aside");
+    sidebar.append(document.createElement("button"));
+    const main = document.createElement("main");
+    const chatTimeline = document.createElement("section");
+    chatTimeline.append(document.createElement("button"));
+    const inlineModal = document.createElement("div");
+    inlineModal.setAttribute("role", "dialog");
+    inlineModal.setAttribute("aria-modal", "true");
+    const modalBtn = document.createElement("button");
+    inlineModal.append(modalBtn);
+    makeVisible(inlineModal);
+
+    main.append(chatTimeline, inlineModal);
+    appRoot.append(sidebar, main);
+    document.body.append(appRoot);
+
+    syncAriaHiddenInert();
+
+    expect(sidebar.inert).toBe(true);
+    expect(sidebar.getAttribute("aria-hidden")).toBe("true");
+    expect(chatTimeline.inert).toBe(true);
+    expect(chatTimeline.getAttribute("aria-hidden")).toBe("true");
+    expect(inlineModal.inert).toBe(false);
+    expect(modalBtn.inert).toBe(false);
+
+    inlineModal.remove();
+    syncAriaHiddenInert();
+
+    expect(sidebar.inert).toBe(false);
+    expect(sidebar.getAttribute("aria-hidden")).toBeNull();
+    expect(chatTimeline.inert).toBe(false);
+    expect(chatTimeline.getAttribute("aria-hidden")).toBeNull();
+  });
+
+  it("isolates a later-DOM portal when an earlier keepMounted portal opens on top of it", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    // Earlier keepMounted portal starts hidden (width 0 / display none).
+    const earlierPortal = document.createElement("div");
+    const earlierDialog = document.createElement("div");
+    earlierDialog.setAttribute("role", "dialog");
+    earlierDialog.setAttribute("aria-modal", "true");
+    earlierDialog.style.display = "none";
+    earlierDialog.append(document.createElement("button"));
+    earlierPortal.append(earlierDialog);
+
+    // Later portal opens first.
+    const laterPortal = document.createElement("div");
+    const laterDialog = document.createElement("div");
+    laterDialog.setAttribute("role", "dialog");
+    laterDialog.setAttribute("aria-modal", "true");
+    laterDialog.append(document.createElement("button"));
+    laterPortal.append(laterDialog);
+    makeVisible(laterDialog);
+
+    // Toast portal must never be made inert.
+    const toastPortal = document.createElement("div");
+    toastPortal.setAttribute("data-slot", "toast-portal");
+    toastPortal.append(document.createElement("button"));
+
+    document.body.append(appRoot, earlierPortal, laterPortal, toastPortal);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(laterPortal.inert).toBe(false);
+    expect(toastPortal.inert).toBe(false);
+
+    // Now the earlier keepMounted portal opens on top of the later portal.
+    earlierDialog.style.display = "flex";
+    makeVisible(earlierDialog);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(laterPortal.inert).toBe(true);
+    expect(laterPortal.getAttribute("aria-hidden")).toBe("true");
+    expect(earlierPortal.inert).toBe(false);
+    expect(earlierPortal.getAttribute("aria-hidden")).toBeNull();
+    expect(toastPortal.inert).toBe(false);
+  });
 });
