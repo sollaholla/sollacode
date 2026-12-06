@@ -25,6 +25,7 @@ import * as RelayedEnvironments from "./RelayedEnvironments.ts";
 import { attenuateRelayedSessionScopes } from "./relayHeaders.ts";
 import {
   allowRelayMediaDial,
+  authorizeRelayPath,
   parseRelayPath,
   RELAY_HOP_HEADER,
   RELAY_SCOPES_HEADER,
@@ -493,9 +494,16 @@ describe("relay route", () => {
     }
   });
 
-  it("blocks nested relay paths, detects hop loops, and rewrites artifact CSP using trusted forwarded origin", async () => {
+  it("blocks nested relay paths, double-slash normalization bypasses, detects hop loops, and rewrites artifact CSP using trusted forwarded origin", async () => {
     expect(parseRelayPath("/api/relay/env-a/api/relay/env-b/ws")).toBeNull();
     expect(parseRelayPath("/api/relay/env-a/api/relay")).toBeNull();
+    expect(parseRelayPath("/api/relay/env-a//api/auth/pairing-token")).toBeNull();
+    expect(parseRelayPath("/api/relay/env-a//api/relay/env-b/api/x")).toBeNull();
+    expect(parseRelayPath("/api/relay/env-a//oauth/token")).toBeNull();
+    expect(
+      authorizeRelayPath("//api/auth/pairing-token", "POST", AuthStandardClientScopes).ok,
+    ).toBe(false);
+    expect(authorizeRelayPath("//oauth/token", "POST", AuthStandardClientScopes).ok).toBe(false);
     expect(relayRequestHeaders({}, null)[RELAY_HOP_HEADER]).toBe("1");
 
     const { app, call, upstream } = relayFixture(() => {

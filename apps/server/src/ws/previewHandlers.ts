@@ -1,5 +1,11 @@
 import * as Effect from "effect/Effect";
-import { WS_METHODS } from "@t3tools/contracts";
+import * as Stream from "effect/Stream";
+import {
+  AuthAccessWriteScope,
+  type AuthEnvironmentScope,
+  EnvironmentAuthorizationError,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as RemoteControlBroker from "../remoteControl/RemoteControlBroker.ts";
 import * as HostApprovalBroker from "../hostApproval/HostApprovalBroker.ts";
@@ -57,6 +63,22 @@ export function clampPreviewAutomationHostPrivileges<
   };
 }
 
+/**
+ * Only the local desktop session (or an admin session actively registered as a
+ * preview media host on this connection) may publish tab audio or remote frames.
+ * Standard paired clients cannot inject audio or spoofed video frames.
+ */
+export function canPublishPreviewTabMedia(input: {
+  readonly isLocalDesktopSession: boolean;
+  readonly hasActiveMediaHostStream: boolean;
+  readonly sessionScopes: ReadonlyArray<AuthEnvironmentScope>;
+}): boolean {
+  if (input.isLocalDesktopSession) {
+    return true;
+  }
+  return input.hasActiveMediaHostStream && input.sessionScopes.includes(AuthAccessWriteScope);
+}
+
 export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: PreviewRpcBrokers) =>
   Effect.gen(function* () {
     const {
@@ -79,6 +101,8 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
     const previewManager = yield* PreviewManager.PreviewManager;
     const portDiscovery = yield* PortScanner.PortDiscovery;
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    let activeTabAudioHostCount = 0;
+    let activeRemoteFrameHostCount = 0;
 
     const handlers: PreviewWsHandlers = {
       [WS_METHODS.previewOpen]: (input) =>
@@ -172,9 +196,23 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
           "rpc.aggregate": "preview",
         }),
       [WS_METHODS.previewRemoteFramePublish]: (input) =>
-        observeRpcEffect(WS_METHODS.previewRemoteFramePublish, remoteFrameRelay.publish(input), {
-          "rpc.aggregate": "preview",
-        }),
+        observeRpcEffect(
+          WS_METHODS.previewRemoteFramePublish,
+          canPublishPreviewTabMedia({
+            isLocalDesktopSession,
+            hasActiveMediaHostStream: activeRemoteFrameHostCount > 0,
+            sessionScopes: currentSession.scopes,
+          })
+            ? remoteFrameRelay.publish(input)
+            : Effect.fail(
+                new EnvironmentAuthorizationError({
+                  message:
+                    "Publishing preview remote frames requires an authorized preview host session.",
+                  requiredScope: AuthAccessWriteScope,
+                }),
+              ),
+          { "rpc.aggregate": "preview" },
+        ),
       [WS_METHODS.previewTabAudioWatch]: (input) =>
         observeRpcStream(WS_METHODS.previewTabAudioWatch, tabAudioRelay.listen(input), {
           "rpc.aggregate": "preview",
@@ -199,9 +237,23 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
           { "rpc.aggregate": "preview" },
         ),
       [WS_METHODS.previewTabAudioPublish]: (input) =>
-        observeRpcEffect(WS_METHODS.previewTabAudioPublish, tabAudioRelay.publish(input), {
-          "rpc.aggregate": "preview",
-        }),
+        observeRpcEffect(
+          WS_METHODS.previewTabAudioPublish,
+          canPublishPreviewTabMedia({
+            isLocalDesktopSession,
+            hasActiveMediaHostStream: activeTabAudioHostCount > 0,
+            sessionScopes: currentSession.scopes,
+          })
+            ? tabAudioRelay.publish(input)
+            : Effect.fail(
+                new EnvironmentAuthorizationError({
+                  message:
+                    "Publishing preview tab audio requires an authorized preview host session.",
+                  requiredScope: AuthAccessWriteScope,
+                }),
+              ),
+          { "rpc.aggregate": "preview" },
+        ),
       [WS_METHODS.previewReportActivity]: (input) =>
         observeRpcEffect(WS_METHODS.previewReportActivity, previewManager.reportActivity(input), {
           "rpc.aggregate": "preview",
@@ -238,6 +290,21 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
                   ? PreviewMediaBroker.withPreviewMediaDemand(events, previewMediaBroker)
                   : events,
               ),
+              Effect.map((events) => {
+                if (input.streamsTabAudio) activeTabAudioHostCount += 1;
+                if (input.streamsRemoteFrames) activeRemoteFrameHostCount += 1;
+                return Stream.ensuring(
+                  events,
+                  Effect.sync(() => {
+                    if (input.streamsTabAudio) {
+                      activeTabAudioHostCount = Math.max(0, activeTabAudioHostCount - 1);
+                    }
+                    if (input.streamsRemoteFrames) {
+                      activeRemoteFrameHostCount = Math.max(0, activeRemoteFrameHostCount - 1);
+                    }
+                  }),
+                );
+              }),
             ),
           { "rpc.aggregate": "preview-automation" },
         ),

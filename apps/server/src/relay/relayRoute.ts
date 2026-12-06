@@ -91,7 +91,7 @@ export function parseRelayPath(pathname: string): RelayRequestPath | null {
   const environmentId = separator < 0 ? suffix : suffix.slice(0, separator);
   if (environmentId.length === 0) return null;
   const path = separator < 0 ? "/" : suffix.slice(separator);
-  if (hasTraversalOrEncodedSeparator(path)) return null;
+  if (path.includes("//") || hasTraversalOrEncodedSeparator(path)) return null;
   // Block multi-hop/cyclic relay chaining (`/api/relay/<A>/api/relay/<B>/...`).
   if (path === RELAY_ROUTE_PREFIX || path.startsWith(`${RELAY_ROUTE_PREFIX}/`)) return null;
   return { environmentId, path };
@@ -106,6 +106,7 @@ export function parseRelayPath(pathname: string): RelayRequestPath | null {
 export function relayPathIsPublic(path: string, method = "GET"): boolean {
   const upper = method.toUpperCase();
   if (upper !== "GET" && upper !== "HEAD") return false;
+  if (path.includes("//")) return false;
   return path === "/.well-known/t3/environment" || path.startsWith("/api/assets/");
 }
 
@@ -138,19 +139,20 @@ export function authorizeRelayPath(
   method: string,
   callerScopes: ReadonlyArray<AuthEnvironmentScope>,
 ): RelayPathAuthorization {
+  const normalizedPath = path.replace(/\/+/gu, "/");
   const upper = method.toUpperCase();
-  if (path === "/oauth" || path.startsWith("/oauth/")) {
+  if (normalizedPath === "/oauth" || normalizedPath.startsWith("/oauth/")) {
     return { ok: false, kind: "forbidden" };
   }
-  if (path === "/api/auth" || path.startsWith("/api/auth/")) {
-    if (path === "/api/auth/websocket-ticket" && upper === "POST") {
+  if (normalizedPath === "/api/auth" || normalizedPath.startsWith("/api/auth/")) {
+    if (normalizedPath === "/api/auth/websocket-ticket" && upper === "POST") {
       return { ok: true };
     }
-    if (path === "/api/auth/session" && (upper === "GET" || upper === "HEAD")) {
+    if (normalizedPath === "/api/auth/session" && (upper === "GET" || upper === "HEAD")) {
       return { ok: true };
     }
     if (
-      (path === "/api/auth/clients" || path === "/api/auth/pairing-links") &&
+      (normalizedPath === "/api/auth/clients" || normalizedPath === "/api/auth/pairing-links") &&
       (upper === "GET" || upper === "HEAD")
     ) {
       return callerScopes.includes(AuthAccessReadScope)
@@ -158,10 +160,10 @@ export function authorizeRelayPath(
         : { ok: false, kind: "scope_required", scope: AuthAccessReadScope };
     }
     if (
-      path === "/api/auth/pairing-token" ||
-      path === "/api/auth/pairing-credential" ||
-      path.startsWith("/api/auth/pairing-links/") ||
-      path.startsWith("/api/auth/clients/")
+      normalizedPath === "/api/auth/pairing-token" ||
+      normalizedPath === "/api/auth/pairing-credential" ||
+      normalizedPath.startsWith("/api/auth/pairing-links/") ||
+      normalizedPath.startsWith("/api/auth/clients/")
     ) {
       return callerScopes.includes(AuthAccessWriteScope)
         ? { ok: true }

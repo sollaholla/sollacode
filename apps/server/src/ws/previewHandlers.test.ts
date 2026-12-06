@@ -1,6 +1,10 @@
+import { AuthAccessWriteScope, AuthStandardClientScopes } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
-import { clampPreviewAutomationHostPrivileges } from "./previewHandlers.ts";
+import {
+  canPublishPreviewTabMedia,
+  clampPreviewAutomationHostPrivileges,
+} from "./previewHandlers.ts";
 
 describe("clampPreviewAutomationHostPrivileges", () => {
   it("strips environmentLocal and manageCredentials for non-local paired sessions", () => {
@@ -45,5 +49,45 @@ describe("clampPreviewAutomationHostPrivileges", () => {
     } as const;
 
     assert.strictEqual(clampPreviewAutomationHostPrivileges(input, true), input);
+  });
+});
+
+describe("canPublishPreviewTabMedia", () => {
+  it("allows local desktop sessions and admin sessions with an active media host stream", () => {
+    assert.equal(
+      canPublishPreviewTabMedia({
+        isLocalDesktopSession: true,
+        hasActiveMediaHostStream: false,
+        sessionScopes: AuthStandardClientScopes,
+      }),
+      true,
+    );
+    assert.equal(
+      canPublishPreviewTabMedia({
+        isLocalDesktopSession: false,
+        hasActiveMediaHostStream: true,
+        sessionScopes: [...AuthStandardClientScopes, AuthAccessWriteScope],
+      }),
+      true,
+    );
+  });
+
+  it("rejects standard remote clients and inactive non-local sessions", () => {
+    assert.equal(
+      canPublishPreviewTabMedia({
+        isLocalDesktopSession: false,
+        hasActiveMediaHostStream: true,
+        sessionScopes: AuthStandardClientScopes,
+      }),
+      false,
+    );
+    assert.equal(
+      canPublishPreviewTabMedia({
+        isLocalDesktopSession: false,
+        hasActiveMediaHostStream: false,
+        sessionScopes: [...AuthStandardClientScopes, AuthAccessWriteScope],
+      }),
+      false,
+    );
   });
 });
