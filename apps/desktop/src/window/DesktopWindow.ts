@@ -944,7 +944,16 @@ export const make = Effect.gen(function* () {
       if (window.isDestroyed()) {
         return;
       }
-      void window.loadURL(applicationUrl).catch(() => undefined);
+      void window.loadURL(applicationUrl).catch((error) => {
+        if (!window.isDestroyed()) {
+          runFork(
+            Effect.logWarning("failed to load application URL", {
+              applicationUrl,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      });
     };
     const scheduleDevelopmentLoadRetry = () => {
       if (developmentLoadRetryFiber !== undefined || window.isDestroyed()) {

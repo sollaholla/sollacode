@@ -2354,7 +2354,12 @@ it.layer(
         ),
       );
       first.emitExit({ exitCode: 0, signal: 0 });
-      yield* Effect.sleep(Duration.millis(5));
+      yield* waitFor(
+        Effect.map(
+          getEvents,
+          (events) => events.filter((event) => event.type === "exited").length === 1,
+        ),
+      );
       second.emitExit({ exitCode: 0, signal: 0 });
 
       yield* waitFor(

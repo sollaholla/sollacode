@@ -4,7 +4,6 @@
  * "Waiting on you" lists it. Bounded: only chats the projection flags as
  * waiting are scanned, and only their newest question activity.
  */
-import { STALE_USER_INPUT_FAILURE_DETAILS } from "@t3tools/shared/pendingRequests";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -41,21 +40,9 @@ export const loadOpenUserInputRequests = Effect.gen(function* () {
     const rows = yield* sql<{ kind: string; payload: string; createdAt: string }>`
       SELECT kind, payload_json AS payload, created_at AS "createdAt"
       FROM projection_thread_activities
+        INDEXED BY idx_projection_thread_activities_user_input_req
       WHERE thread_id = ${threadId}
-        AND kind IN (
-          'user-input.requested',
-          'user-input.resolved',
-          'provider.user-input.respond.failed'
-        )
-        AND (
-          kind <> 'provider.user-input.respond.failed'
-          OR ${sql.or(
-            STALE_USER_INPUT_FAILURE_DETAILS.map(
-              (phrase) =>
-                sql`lower(COALESCE(json_extract(payload_json, '$.detail'), '')) LIKE ${`%${phrase}%`}`,
-            ),
-          )}
-        )
+        AND user_input_request_id IS NOT NULL
       ORDER BY created_at DESC, activity_id DESC LIMIT ${ROWS_PER_THREAD}`;
     const settled = new Set<string>();
     for (const row of rows) {

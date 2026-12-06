@@ -669,7 +669,15 @@ class NodeCdpDebugSession implements ActiveDebugSession {
       stepInto: "Debugger.stepInto",
       stepOut: "Debugger.stepOut",
     } as const;
-    await this.sendCdp(methodMap[action]).catch(() => undefined);
+    await this.sendCdp(methodMap[action]).catch((error) => {
+      Effect.runSync(
+        Effect.logWarning("code-debug CDP control command failed", {
+          action,
+          method: methodMap[action],
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    });
     return this.snapshot();
   }
 

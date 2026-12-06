@@ -444,9 +444,12 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
   return { ...f, adapter };
 });
 
-const observe = Effect.fn("MuseTest.observe")(function* (adapter: {
-  readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;
-}) {
+const observe = Effect.fn("MuseTest.observe")(function* (
+  adapter: {
+    readonly streamEvents: Stream.Stream<ProviderRuntimeEvent>;
+  },
+  onEvent?: (event: ProviderRuntimeEvent) => Effect.Effect<void>,
+) {
   const events: ProviderRuntimeEvent[] = [];
   const completed = yield* Deferred.make<void>();
   const requestOpened = yield* Deferred.make<ProviderRuntimeEvent>();
@@ -454,6 +457,9 @@ const observe = Effect.fn("MuseTest.observe")(function* (adapter: {
     Stream.runForEach((event) =>
       Effect.gen(function* () {
         events.push(event);
+        if (onEvent) {
+          yield* onEvent(event);
+        }
         if (event.type === "request.opened") {
           yield* Deferred.succeed(requestOpened, event);
         }
@@ -1308,7 +1314,16 @@ describe("MuseAdapter", () => {
   it.live("fills a reopened session's context meter before any new turn runs", () =>
     Effect.gen(function* () {
       const f = yield* setup();
-      const { events } = yield* observe(f.adapter);
+      const spendReached = yield* Deferred.make<void>();
+      const { events } = yield* observe(f.adapter, (event) =>
+        event.type === "account.rate-limits.updated" &&
+        typeof event.payload.rateLimits === "object" &&
+        event.payload.rateLimits !== null &&
+        "sessionSpend" in event.payload.rateLimits &&
+        event.payload.rateLimits.sessionSpend === "3.000000"
+          ? Deferred.succeed(spendReached, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
       yield* f.adapter.startSession({
         threadId,
         runtimeMode: "auto",
@@ -1325,20 +1340,7 @@ describe("MuseAdapter", () => {
       );
       // The startup replay delivers the newly visible v:41 completion and
       // backfill adds the two dollars preceding the saved v:40 anchor.
-      yield* Effect.gen(function* () {
-        while (
-          !events.some(
-            (event) =>
-              event.type === "account.rate-limits.updated" &&
-              typeof event.payload.rateLimits === "object" &&
-              event.payload.rateLimits !== null &&
-              "sessionSpend" in event.payload.rateLimits &&
-              event.payload.rateLimits.sessionSpend === "3.000000",
-          )
-        ) {
-          yield* Effect.sleep("10 millis");
-        }
-      }).pipe(Effect.timeout("5 seconds"));
+      yield* Deferred.await(spendReached).pipe(Effect.timeout("5 seconds"));
       const spend = events.findLast((event) => event.type === "account.rate-limits.updated");
       expect(spend?.payload.rateLimits).toMatchObject({
         source: "muse-spend",

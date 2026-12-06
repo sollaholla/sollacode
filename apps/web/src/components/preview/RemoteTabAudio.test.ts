@@ -18,20 +18,34 @@ describe("listenToTabAudio", () => {
   it("opens the stream itself and hands over every event, batches included", async () => {
     let opened = 0;
     let events: Queue.Queue<PreviewTabAudioEvent, Cause.Done> | null = null;
+    let resolveOpened!: () => void;
+    const streamOpened = new Promise<void>((resolve) => {
+      resolveOpened = resolve;
+    });
     // Shaped like the real family: one element per arrival batch.
     const atom = Atom.make(
       Stream.callback<PreviewTabAudioEvent>((queue) =>
         Effect.sync(() => {
           opened += 1;
           events = queue;
+          resolveOpened();
         }),
       ).pipe(Stream.chunks),
     );
     const registry = AtomRegistry.make();
     const heard: PreviewTabAudioEvent[] = [];
+    let resolveBatch!: () => void;
+    const batchHeard = new Promise<void>((resolve) => {
+      resolveBatch = resolve;
+    });
 
-    const stop = listenToTabAudio(registry, atom, (event) => heard.push(event));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const stop = listenToTabAudio(registry, atom, (event) => {
+      heard.push(event);
+      if (heard.length === 3) {
+        resolveBatch();
+      }
+    });
+    await streamOpened;
     // Nobody else reads the atom; the listener alone must start the stream.
     expect(opened).toBe(1);
 
@@ -40,7 +54,7 @@ describe("listenToTabAudio", () => {
       packets(0),
       packets(20_000),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await batchHeard;
     expect(heard).toEqual([{ type: "audible", audible: true }, packets(0), packets(20_000)]);
 
     stop();

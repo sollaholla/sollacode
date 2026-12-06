@@ -366,13 +366,13 @@ export const makeSparkService = Effect.gen(function* () {
     WHERE (sender_thread_id IS NOT NULL OR message_id LIKE 'spark-team:%')
     ORDER BY created_at DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]?.createdAt ?? null));
 
-  // Repeats the team index's condition so SQLite walks that index backwards.
+  // Uses the covering partial index `idx_projection_thread_messages_team_chatter`
+  // so SQLite resolves the newest agent chatter timestamp with a single index probe.
   // Texts the Messages bridge records ("<name> · Messages") are from people.
   const latestTeamChatterAt = sql<{ createdAt: string }>`
     SELECT created_at AS "createdAt" FROM projection_thread_messages
-    WHERE (sender_thread_id IS NOT NULL OR message_id LIKE 'spark-team:%')
-      AND sender_thread_id IS NOT NULL
-      AND COALESCE(sender_thread_title, '') NOT LIKE '% · Messages'
+    WHERE sender_thread_id IS NOT NULL
+      AND (sender_thread_title IS NULL OR substr(sender_thread_title, -11) <> ' · Messages')
     ORDER BY created_at DESC LIMIT 1`.pipe(Effect.map((rows) => rows[0]?.createdAt ?? null));
 
   const home = hidden(

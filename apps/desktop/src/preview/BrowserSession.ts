@@ -523,7 +523,14 @@ export const make = Effect.gen(function* BrowserSessionMake() {
 
   const prepareDownloadDirectory = async (directory: string): Promise<void> => {
     const stagingDirectory = NodePath.join(directory, ".pending-approval");
-    await NodeFSP.mkdir(stagingDirectory, { recursive: true }).catch(() => undefined);
+    await NodeFSP.mkdir(stagingDirectory, { recursive: true }).catch((error) => {
+      Effect.runSync(
+        Effect.logWarning("failed to prepare download staging directory", {
+          stagingDirectory,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    });
     await sweepAbandonedHolds(directory);
     for (const dir of [directory, stagingDirectory]) {
       const entries = await NodeFSP.readdir(dir).catch(() => [] as Array<string>);
