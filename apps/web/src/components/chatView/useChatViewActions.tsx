@@ -202,7 +202,7 @@ export function useChatViewActions(
     activeThreadId,
     activeThreadRef,
     persistComposerModelDefaults,
-    rightPanelState,
+    rightPanelSurfaces,
     activeRightPanelSurface,
     visibleSecondaryRightPanelSurface,
     visibleRightPanelTerminalSurface,
@@ -454,9 +454,7 @@ export function useChatViewActions(
           } else if (rightPanelOpen && activeRightPanelSurface?.kind === "terminal") {
             closePreviewPanel();
           } else {
-            const terminal = rightPanelState.surfaces.find(
-              (surface) => surface.kind === "terminal",
-            );
+            const terminal = rightPanelSurfaces.find((surface) => surface.kind === "terminal");
             if (terminal) activateRightPanelSurface(terminal);
             else addTerminalSurface();
           }
@@ -566,7 +564,7 @@ export function useChatViewActions(
     activateRightPanelSurface,
     agentSurfaces,
     rightPanelOpen,
-    rightPanelState.surfaces,
+    rightPanelSurfaces,
     closePreviewPanel,
     addTerminalSurface,
     terminalUiState.activeTerminalId,

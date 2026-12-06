@@ -179,7 +179,7 @@ export function useChatViewRightPanel(
     sideChatChildShells,
     sideChatChildren,
     activeSideChatActivity,
-    rightPanelState,
+    rightPanelSurfaces,
     secondaryRightPanelSurface,
     diffOpen,
     rightPanelSplitDirection,
@@ -447,7 +447,7 @@ export function useChatViewRightPanel(
     gitCwd,
     liveThreadActivities:
       routeServerThreadStatus === "live" ? routeServerThreadDetail?.activities : undefined,
-    rightPanelSurfaces: rightPanelState.surfaces,
+    rightPanelSurfaces,
     activeKnownTerminalIds,
     panelTerminalIds,
     runningTerminalIds,
@@ -861,10 +861,10 @@ export function useChatViewRightPanel(
     (surfaceId: string) => {
       if (!activeThreadRef) return;
       useRightPanelStore.getState().activateSurfaceInPane(activeThreadRef, surfaceId, "secondary");
-      const target = rightPanelState.surfaces.find((surface) => surface.id === surfaceId);
+      const target = rightPanelSurfaces.find((surface) => surface.id === surfaceId);
       notifySecondarySurfaceActivated(target);
     },
-    [activeThreadRef, notifySecondarySurfaceActivated, rightPanelState.surfaces],
+    [activeThreadRef, notifySecondarySurfaceActivated, rightPanelSurfaces],
   );
   const openKindInRightPanelSplit = useCallback(
     (kind: "browser" | "simulator" | "code" | "diff" | "files" | "terminal" | "side-chat") => {
@@ -1007,7 +1007,7 @@ export function useChatViewRightPanel(
     if (agentSurfaces) {
       if (terminalId) {
         const panel = useRightPanelStore.getState();
-        const surface = rightPanelState.surfaces.find(
+        const surface = rightPanelSurfaces.find(
           (entry) => entry.kind === "terminal" && entry.terminalIds.includes(terminalId),
         );
         if (surface?.kind === "terminal") {
@@ -1026,7 +1026,7 @@ export function useChatViewRightPanel(
   }, [
     activeTerminalActivity?.terminalIds,
     agentSurfaces,
-    rightPanelState.surfaces,
+    rightPanelSurfaces,
     routeThreadRef,
     storeSetActiveTerminal,
     storeSetMainSurface,
@@ -1123,7 +1123,7 @@ export function useChatViewRightPanel(
       setTerminalFocusRequestId((value) => value + 1);
       if (openInRightPanel) {
         const panel = useRightPanelStore.getState();
-        const surface = rightPanelState.surfaces.find(
+        const surface = rightPanelSurfaces.find(
           (entry) => entry.kind === "terminal" && entry.terminalIds.includes(terminalId),
         );
         if (surface?.kind === "terminal") {
@@ -1140,7 +1140,7 @@ export function useChatViewRightPanel(
     [
       agentSurfaces,
       panelTerminalIds,
-      rightPanelState.surfaces,
+      rightPanelSurfaces,
       routeThreadRef,
       storeSetActiveTerminal,
       storeSetMainSurface,
@@ -1455,7 +1455,7 @@ export function useChatViewRightPanel(
     async (surface: RightPanelSurface) => {
       if (!activeThreadRef) return;
       const surfaces = await confirmUserClose(
-        rightPanelState.surfaces.filter((entry) => entry.id !== surface.id),
+        rightPanelSurfaces.filter((entry) => entry.id !== surface.id),
       );
       if (surfaces === null) return;
       cleanupRightPanelSurfaces(surfaces);
@@ -1470,7 +1470,7 @@ export function useChatViewRightPanel(
       activeThreadRef,
       cleanupRightPanelSurfaces,
       confirmUserClose,
-      rightPanelState.surfaces,
+      rightPanelSurfaces,
       syncArtifactRoute,
       syncActivePreviewSurface,
     ],
@@ -1478,9 +1478,9 @@ export function useChatViewRightPanel(
   const closeRightPanelSurfacesToRight = useCallback(
     async (surface: RightPanelSurface) => {
       if (!activeThreadRef) return;
-      const surfaceIndex = rightPanelState.surfaces.findIndex((entry) => entry.id === surface.id);
+      const surfaceIndex = rightPanelSurfaces.findIndex((entry) => entry.id === surface.id);
       if (surfaceIndex < 0) return;
-      const surfaces = await confirmUserClose(rightPanelState.surfaces.slice(surfaceIndex + 1));
+      const surfaces = await confirmUserClose(rightPanelSurfaces.slice(surfaceIndex + 1));
       if (surfaces === null) return;
       cleanupRightPanelSurfaces(surfaces);
       const nextActive = selectActiveRightPanelSurface(
@@ -1494,14 +1494,14 @@ export function useChatViewRightPanel(
       activeThreadRef,
       cleanupRightPanelSurfaces,
       confirmUserClose,
-      rightPanelState.surfaces,
+      rightPanelSurfaces,
       syncArtifactRoute,
       syncActivePreviewSurface,
     ],
   );
   const closeAllRightPanelSurfaces = useCallback(async () => {
     if (!activeThreadRef) return;
-    const surfaces = await confirmUserClose(rightPanelState.surfaces);
+    const surfaces = await confirmUserClose(rightPanelSurfaces);
     if (surfaces === null) return;
     cleanupRightPanelSurfaces(surfaces);
     syncActiveArtifactRoute();
@@ -1509,7 +1509,7 @@ export function useChatViewRightPanel(
     activeThreadRef,
     cleanupRightPanelSurfaces,
     confirmUserClose,
-    rightPanelState.surfaces,
+    rightPanelSurfaces,
     syncActiveArtifactRoute,
   ]);
   const reorderRightPanelSurface = useCallback(

@@ -194,7 +194,8 @@ export function ChatViewLayout({
     promotingSideChatThreadId,
     activeSideChatActivity,
     waitingOnYouAttachment,
-    rightPanelState,
+    rightPanelSurfaces,
+    rightPanelWidth,
     activeRightPanelSurface,
     visibleSecondaryRightPanelSurface,
     rightPanelSplitDirection,
@@ -641,7 +642,7 @@ export function ChatViewLayout({
     />
   );
   const primaryRightPanelContent = renderRightPanelSurface(activeRightPanelSurface, "primary");
-  const splitAvailableSurfaces = rightPanelState.surfaces.map((surface) => ({
+  const splitAvailableSurfaces = rightPanelSurfaces.map((surface) => ({
     id: surface.id,
     title: resolveRightPanelSurfaceTitle(
       surface,
@@ -1642,10 +1643,10 @@ export function ChatViewLayout({
           mode="inline"
           open={visibleRightPanelOpen}
           maximized={rightPanelMaximized}
-          panelWidth={rightPanelState.panelWidth}
+          panelWidth={rightPanelWidth}
           onPanelWidthChange={setRightPanelWidth}
           layoutControls={panelLayoutControls}
-          surfaces={rightPanelState.surfaces}
+          surfaces={rightPanelSurfaces}
           activeSurfaceId={activeRightPanelSurface?.id ?? null}
           secondarySurfaceId={visibleSecondaryRightPanelSurface?.id ?? null}
           pendingSurfaceIds={pendingFileSurfaceIds}
@@ -1696,7 +1697,7 @@ export function ChatViewLayout({
           <RightPanelTabs
             mode="sheet"
             layoutControls={panelToggleControls}
-            surfaces={rightPanelState.surfaces}
+            surfaces={rightPanelSurfaces}
             activeSurfaceId={activeRightPanelSurface?.id ?? null}
             pendingSurfaceIds={pendingFileSurfaceIds}
             previewSessions={activePreviewState.sessions}

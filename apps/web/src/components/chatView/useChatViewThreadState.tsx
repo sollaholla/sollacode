@@ -975,8 +975,27 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   const activeRightPanelKind = useRightPanelStore((state) =>
     selectActiveRightPanel(state.byThreadKey, activeThreadRef),
   );
-  const rightPanelState = useRightPanelStore((state) =>
-    selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
+  const rightPanelOpen = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).isOpen,
+  );
+  const rightPanelMaximizedSetting = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).maximized === true,
+  );
+  const rightPanelWidth = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).panelWidth,
+  );
+  const rightPanelSurfaces = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, activeThreadRef).surfaces,
+  );
+  const rightPanelSplitDirection = useRightPanelStore((state) =>
+    selectThreadRightPanelState(state.byThreadKey, activeThreadRef).splitDirection === "vertical"
+      ? ("vertical" as const)
+      : ("horizontal" as const),
+  );
+  const rightPanelSplitRatio = useRightPanelStore((state) =>
+    clampRightPanelSplitRatio(
+      selectThreadRightPanelState(state.byThreadKey, activeThreadRef).splitRatio,
+    ),
   );
   const activeRightPanelSurface = useRightPanelStore((state) =>
     selectActiveRightPanelSurface(state.byThreadKey, activeThreadRef),
@@ -991,9 +1010,6 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     : secondaryRightPanelSurface;
   const diffOpen =
     activeRightPanelKind === "diff" || visibleSecondaryRightPanelSurface?.kind === "diff";
-  const rightPanelSplitDirection =
-    rightPanelState.splitDirection === "vertical" ? ("vertical" as const) : ("horizontal" as const);
-  const rightPanelSplitRatio = clampRightPanelSplitRatio(rightPanelState.splitRatio);
   const visibleRightPanelPreviewSurface =
     activeRightPanelSurface?.kind === "preview"
       ? activeRightPanelSurface
@@ -1142,15 +1158,14 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   const panelTerminalIds = useMemo(
     () =>
       new Set(
-        rightPanelState.surfaces.flatMap((surface) =>
+        rightPanelSurfaces.flatMap((surface) =>
           surface.kind === "terminal" ? surface.terminalIds : [],
         ),
       ),
-    [rightPanelState.surfaces],
+    [rightPanelSurfaces],
   );
   const previewPanelOpen =
     visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
-  const rightPanelOpen = rightPanelState.isOpen;
   // When crossing from desktop inline panel into narrow sheet mode while the
   // panel is open, suppress mounting RightPanelSheet open on the transition
   // frame so Base UI never enters a 0->0 opacity close transition that strands
@@ -1185,7 +1200,7 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   const visibleRightPanelOpen =
     !embeddedSideChat && rightPanelOpen && !suppressSheetOpen && !terminalMainSurfaceActive;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
-  const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;
+  const rightPanelMaximized = canMaximizeRightPanel && rightPanelMaximizedSetting;
   const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const showWorkspaceHeader = !embeddedSideChat && !hideWorkspaceHeader;
   const focusedRightPanelThreadKeyRef = useRef<string | null>(null);
@@ -2210,7 +2225,8 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     activeSideChatActivity,
     waitingOnYouAttachment,
     activeRightPanelKind,
-    rightPanelState,
+    rightPanelSurfaces,
+    rightPanelWidth,
     activeRightPanelSurface,
     secondaryRightPanelSurface,
     visibleSecondaryRightPanelSurface,
