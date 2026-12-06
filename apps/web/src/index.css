@@ -642,18 +642,19 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       var(--app-scrollbar-width) 100%;
   }
 
-  /* Fade scrolled sidebar/list rows as they glide behind a pinned search bar
-     without painting an opaque box that would hard-clip stage backdrop art. */
+  /* Fade scrolled sidebar/list rows smoothly to transparent below a pinned
+     search bar so items never clip sharply against or bleed behind the input,
+     while keeping stage backdrop art unobscured. */
   .settings-search-scroll-fade {
-    --settings-search-fade-start: 1.5rem;
-    --settings-search-fade-end: 3.5rem;
+    --settings-search-fade-start: 2.75rem;
+    --settings-search-fade-end: 4.25rem;
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0,
       transparent var(--settings-search-fade-start),
-      rgb(0 0 0 / 18%) calc(var(--settings-search-fade-start) + 0.45rem),
-      rgb(0 0 0 / 56%) calc(var(--settings-search-fade-start) + 1rem),
-      rgb(0 0 0 / 88%) calc(var(--settings-search-fade-start) + 1.55rem),
+      rgb(0 0 0 / 16%) calc(var(--settings-search-fade-start) + 0.375rem),
+      rgb(0 0 0 / 50%) calc(var(--settings-search-fade-start) + 0.75rem),
+      rgb(0 0 0 / 84%) calc(var(--settings-search-fade-start) + 1.125rem),
       black var(--settings-search-fade-end),
       black 100%
     );
@@ -661,9 +662,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       to bottom,
       transparent 0,
       transparent var(--settings-search-fade-start),
-      rgb(0 0 0 / 18%) calc(var(--settings-search-fade-start) + 0.45rem),
-      rgb(0 0 0 / 56%) calc(var(--settings-search-fade-start) + 1rem),
-      rgb(0 0 0 / 88%) calc(var(--settings-search-fade-start) + 1.55rem),
+      rgb(0 0 0 / 16%) calc(var(--settings-search-fade-start) + 0.375rem),
+      rgb(0 0 0 / 50%) calc(var(--settings-search-fade-start) + 0.75rem),
+      rgb(0 0 0 / 84%) calc(var(--settings-search-fade-start) + 1.125rem),
       black var(--settings-search-fade-end),
       black 100%
     );

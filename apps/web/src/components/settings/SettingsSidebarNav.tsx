@@ -434,7 +434,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </label>
         </div>
         <div className="settings-search-scroll-fade flex min-h-0 flex-1 flex-col">
-          <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pt-[3.375rem] pb-6">
+          <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pt-[3.875rem] pb-6">
             {query.trim().length > 0 ? (
               <SidebarGroup
                 className="px-2.5 py-1.5"
@@ -491,7 +491,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           isActive={active}
                           aria-current={active ? "page" : undefined}
                           className={cn(
-                            "settings-nav-item h-8 scroll-mt-14 scroll-mb-4 text-[13px]",
+                            "settings-nav-item h-8 scroll-mt-[4.5rem] scroll-mb-4 text-[13px]",
                             active && "font-medium",
                           )}
                           render={
