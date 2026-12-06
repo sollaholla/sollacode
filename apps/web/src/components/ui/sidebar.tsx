@@ -349,6 +349,8 @@ function Sidebar({
     );
   }
 
+  const offcanvasCollapsed = state === "collapsed" && collapsible === "offcanvas";
+
   return (
     <SidebarInstanceContext value={instanceContextValue}>
       <div
@@ -372,6 +374,7 @@ function Sidebar({
           data-slot="sidebar-gap"
         />
         <div
+          aria-hidden={offcanvasCollapsed || undefined}
           className={cn(
             "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-out motion-reduce:transition-none md:flex",
             side === "left"
@@ -384,6 +387,7 @@ function Sidebar({
             className,
           )}
           data-slot="sidebar-container"
+          inert={offcanvasCollapsed}
           {...props}
         >
           <div

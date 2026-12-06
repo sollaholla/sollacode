@@ -714,7 +714,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                 type="button"
                 onClick={(event) => openPrLink(event, prStatus.url)}
                 title={prStatus.tooltip}
-                className="mt-1.5 flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="mt-1.5 flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <GitPullRequestIcon
                   className={cn("size-3 shrink-0", prStatus.colorClass)}
@@ -736,7 +736,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                     type="button"
                     disabled={!props.diffAvailable}
                     onClick={props.onOpenDiff}
-                    className="inline-flex min-w-0 items-center gap-1.5 rounded text-left text-xs transition-colors hover:text-foreground disabled:cursor-default"
+                    className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded text-left text-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
                   >
                     {changedFiles.length > 0 ? (
                       <>
@@ -758,7 +758,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                     <button
                       type="button"
                       onClick={props.onOpenDiff}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <FileDiffIcon className="size-3" aria-hidden />
                       <span>Diff</span>
@@ -794,7 +794,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                         type="button"
                         title={file.path}
                         onClick={() => props.onOpenFile(file.path)}
-                        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left text-[11px] transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <PierreEntryIcon
                           pathValue={file.path}
@@ -823,7 +823,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                       <button
                         type="button"
                         onClick={props.onOpenDiff}
-                        className="mt-0.5 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+                        className="mt-0.5 inline-flex min-h-6 items-center rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         +{remainingChangedFiles} more{" "}
                         {remainingChangedFiles === 1 ? "file" : "files"}
@@ -839,7 +839,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
                   <button
                     type="button"
                     onClick={props.onOpenDiff}
-                    className="rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="inline-flex min-h-6 items-center rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     Diff
                   </button>
@@ -870,7 +870,7 @@ export const ChatOverviewPanel = memo(function ChatOverviewPanel(props: ChatOver
               <button
                 type="button"
                 onClick={props.onOpenPlan}
-                className="flex w-full items-center justify-between gap-2 rounded-md text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-6 w-full items-center justify-between gap-2 rounded-md text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {planSummary}
               </button>

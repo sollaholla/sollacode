@@ -90,7 +90,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                   props.interactionMode !== "default" &&
                     "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300",
                 )}
-                aria-label="Interaction mode"
+                aria-label={`Interaction mode: ${interactionModeOption.label}`}
                 data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
               />
             }
@@ -155,7 +155,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                     "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   runtimeModeIsDangerous && runtimeModeDangerClasses.control,
                 )}
-                aria-label="Runtime mode"
+                aria-label={`Runtime mode: ${runtimeModeOption.label}`}
                 data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
               />
             }
