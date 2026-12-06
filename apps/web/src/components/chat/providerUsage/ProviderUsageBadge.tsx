@@ -1,0 +1,304 @@
+import type {
+  ProviderInstanceId,
+  ProviderUsageResetOutcome,
+  ServerProvider,
+} from "@t3tools/contracts";
+import { ChevronLeftIcon } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useLatestRef } from "~/hooks/useLatestRef";
+import { useMediaQuery } from "../../../hooks/useMediaQuery";
+import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import { ProviderInstanceIcon } from "../ProviderInstanceIcon";
+import { ProviderUsageDetails } from "./ProviderUsageDetails";
+import { UsageWindowElapsedOverlay, useMinuteTick } from "./UsageWindowMeters";
+import {
+  claudePopupWindows,
+  formatUsageWindowPaceDelta,
+  isSessionScopedUsageDriver,
+  providerUsageAccount,
+  providerUsageBadgeTriggerOpen,
+  providerUsageExternalLink,
+  providerUsageName,
+  resolveUsageWindowElapsedPercent,
+  resolveUsageWindowPaceDeltaMs,
+  usageProgressClass,
+  usageValueClass,
+  type CompactProviderUsageMetric,
+  type ProviderUsageResetCredit,
+  type ProviderUsageSummary,
+} from "./providerUsageModel";
+
+/** Renders a provider's account list; `close` shuts the popup it sits in. */
+export type RenderProviderAccounts = (provider: ServerProvider, close: () => void) => ReactNode;
+
+export function ProviderUsageBadgeDetails(props: {
+  readonly summary: ProviderUsageSummary;
+  readonly onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
+  readonly onSwitchUser?: (instanceId: ProviderInstanceId) => void;
+  readonly onUseReset?: (
+    provider: ServerProvider,
+    creditId: string | undefined,
+    idempotencyKey: string,
+  ) => Promise<ProviderUsageResetOutcome>;
+  readonly onDismissResetCredit?: (credit: ProviderUsageResetCredit) => void;
+  /**
+   * Claude's account list. Given, Switch account shows it in place of the
+   * usage, so a Claude login is picked the same way as from the composer.
+   */
+  readonly renderAccounts?: RenderProviderAccounts;
+  /** Closes the popup this card sits in. */
+  readonly onClose?: () => void;
+}) {
+  const { summary, onRefreshProvider, onSwitchUser, onUseReset, onDismissResetCredit } = props;
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const { provider } = summary;
+  const name = providerUsageName(provider);
+  const windows =
+    provider.driver === "claudeAgent" ? claudePopupWindows(summary.windows) : summary.windows;
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const refreshInFlightRef = useRef(false);
+  // Same gate the settings card applies. Offering Refresh on a provider that
+  // has nothing to refresh -- Muse reports usage from its own runtime and has
+  // no quota call to make -- put a red "Couldn't refresh right now" on a card
+  // whose own next line said usage arrives once a turn runs (seen on a phone,
+  // 2026-09-12). A control that can only fail is not a control.
+  const canRefresh =
+    onRefreshProvider !== undefined && isProviderUsageRefreshEligible(summary.provider);
+  useEffect(() => {
+    setRefreshError(null);
+  }, [summary.reportedAt]);
+  // Read at await-resolution time, not render time: the closure above captures
+  // the summary from the render that created it, which is by definition the
+  // pre-refresh one.
+  const summaryReportedAtRef = useLatestRef(summary.reportedAt);
+  const refreshUsage = async () => {
+    if (!onRefreshProvider || !canRefresh || refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshing(true);
+    setRefreshError(null);
+    // A refresh whose probe fails resolves successfully and re-publishes the
+    // SAME reading with its old timestamp, so the button spun, the card did
+    // not move, and nothing said why. Compare the timestamp we started from.
+    const reportedAtBefore = summary.reportedAt;
+    try {
+      await onRefreshProvider(provider);
+      if (summaryReportedAtRef.current === reportedAtBefore && reportedAtBefore !== null) {
+        setRefreshError(
+          "The provider returned the same reading, so its usage is still as old as the timestamp above. Its CLI may not be reporting usage right now.",
+        );
+      }
+    } catch {
+      setRefreshError(
+        "Couldn’t refresh right now. Showing the last confirmed usage while Solla Code retries.",
+      );
+    } finally {
+      refreshInFlightRef.current = false;
+      setIsRefreshing(false);
+    }
+  };
+
+  const renderAccounts = provider.driver === "claudeAgent" ? props.renderAccounts : undefined;
+  if (renderAccounts && accountsOpen) {
+    return (
+      <div
+        data-provider-usage-accounts
+        className="flex max-h-[min(36rem,calc(100vh-2rem))] w-[min(21rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto"
+      >
+        <button
+          type="button"
+          onClick={() => setAccountsOpen(false)}
+          className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <ChevronLeftIcon className="size-3.5" aria-hidden />
+          Usage
+        </button>
+        {renderAccounts(provider, props.onClose ?? (() => setAccountsOpen(false)))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-provider-usage-card-count="1"
+      className="max-h-[min(36rem,calc(100vh-2rem))] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto"
+    >
+      <section data-provider-usage-card={name} data-provider-instance-id={provider.instanceId}>
+        <ProviderUsageDetails
+          name={name}
+          scope={isSessionScopedUsageDriver(provider.driver) ? "session" : "account"}
+          state={summary.state}
+          windows={[...windows]}
+          reportedAt={summary.reportedAt}
+          {...(summary.message ? { message: summary.message } : {})}
+          resetCredits={summary.resetCredits ?? null}
+          account={providerUsageAccount(provider)}
+          switchAccountLabel={
+            provider.driver === "deepcode" || renderAccounts ? "Switch account" : "Switch user"
+          }
+          externalUsageLink={providerUsageExternalLink(provider.driver)}
+          isRefreshing={isRefreshing}
+          refreshError={refreshError}
+          {...(canRefresh ? { onRefresh: () => void refreshUsage() } : {})}
+          {...(renderAccounts
+            ? { onSwitchUser: () => setAccountsOpen(true) }
+            : onSwitchUser
+              ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
+              : {})}
+          {...(onUseReset
+            ? {
+                onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
+                  onUseReset(provider, creditId, idempotencyKey),
+              }
+            : {})}
+          {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
+        />
+      </section>
+    </div>
+  );
+}
+
+export function ProviderUsageBadge({
+  summary,
+  compactMetric,
+  detailsSide,
+  onRefreshProvider,
+  onSwitchUser,
+  onUseReset,
+  onDismissResetCredit,
+  renderAccounts,
+}: {
+  summary: ProviderUsageSummary;
+  compactMetric: CompactProviderUsageMetric;
+  renderAccounts?: RenderProviderAccounts;
+  detailsSide: "top" | "bottom";
+  onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
+  onSwitchUser?: (instanceId: ProviderInstanceId) => void;
+  onUseReset?: (
+    provider: ServerProvider,
+    creditId: string | undefined,
+    idempotencyKey: string,
+  ) => Promise<ProviderUsageResetOutcome>;
+  onDismissResetCredit?: (credit: ProviderUsageResetCredit) => void;
+}) {
+  const nowMs = useMinuteTick();
+  const [open, setOpen] = useState(false);
+  const hoverCapable = useMediaQuery("(hover: hover) and (pointer: fine)");
+  const triggerOpen = providerUsageBadgeTriggerOpen(hoverCapable);
+  const { provider } = summary;
+  const name = providerUsageName(provider);
+  const usageDetailsLabel =
+    provider.driver === "claudeAgent"
+      ? "Claude usage details"
+      : `${name} ${isSessionScopedUsageDriver(provider.driver) ? "session" : "account"} usage details`;
+  const compactUsedPercent = compactMetric.window?.usedPercent ?? null;
+  const compactRoundedUsedPercent =
+    compactUsedPercent === null ? null : Math.round(compactUsedPercent);
+  const compactElapsedPercent = resolveUsageWindowElapsedPercent({
+    resetAt: compactMetric.window?.resetAt ?? null,
+    windowDurationMs: compactMetric.window?.windowDurationMs ?? null,
+    nowMs,
+  });
+  const compactPaceDelta = formatUsageWindowPaceDelta(
+    resolveUsageWindowPaceDeltaMs({
+      usedPercent: compactUsedPercent,
+      resetAt: compactMetric.window?.resetAt ?? null,
+      windowDurationMs: compactMetric.window?.windowDurationMs ?? null,
+      nowMs,
+    }),
+  );
+  const compactUsageLabel = `${name} ${compactMetric.label}`;
+  const compactStatus =
+    compactRoundedUsedPercent === null
+      ? (compactMetric.window?.detail ?? "not reported")
+      : `${compactRoundedUsedPercent}% used`;
+  // The overlay encodes pace visually; state it in text too, so the comparison
+  // is available to screen readers and on hover rather than by color alone.
+  const compactStatusWithPace =
+    compactElapsedPercent === null
+      ? compactStatus
+      : `${compactStatus}, ${Math.round(compactElapsedPercent)}% of the window elapsed${
+          compactPaceDelta === null ? "" : `, ${compactPaceDelta}`
+        }`;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        openOnHover={triggerOpen.openOnHover}
+        delay={150}
+        closeDelay={150}
+        aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}
+        data-provider-usage-compact-driver={provider.driver}
+        className="flex min-h-6 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
+      >
+        <ProviderInstanceIcon
+          driverKind={provider.driver}
+          displayName={name}
+          accentColor={provider.accentColor}
+          className="size-4"
+          iconClassName="size-3.5"
+        />
+        <span
+          className={`font-medium tabular-nums ${
+            compactUsedPercent === null
+              ? "text-muted-foreground/70"
+              : usageValueClass(compactUsedPercent)
+          }`}
+        >
+          {compactRoundedUsedPercent === null
+            ? compactMetric.window?.detail === "Not reported"
+              ? "—"
+              : (compactMetric.window?.detail ?? "—")
+            : `${compactRoundedUsedPercent}%`}
+        </span>
+        {compactUsedPercent !== null && compactRoundedUsedPercent !== null ? (
+          <span
+            role="progressbar"
+            aria-label={`${compactUsageLabel} used`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(compactUsedPercent)}
+            // Narrowed rather than hidden below sm: the bar carries the pace
+            // overlay, which the percentage alone does not say.
+            className="relative h-1 w-5 overflow-hidden rounded-full bg-foreground/10 sm:w-8"
+          >
+            <span
+              className={`block h-full rounded-full ${usageProgressClass(compactUsedPercent)}`}
+              style={{ width: `${compactUsedPercent}%` }}
+            />
+            {compactElapsedPercent === null ? null : (
+              <UsageWindowElapsedOverlay elapsedPercent={compactElapsedPercent} />
+            )}
+          </span>
+        ) : null}
+      </PopoverTrigger>
+      <PopoverPopup
+        align="start"
+        side={detailsSide}
+        sideOffset={8}
+        aria-label={usageDetailsLabel}
+        className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
+      >
+        <ProviderUsageBadgeDetails
+          summary={summary}
+          {...(onRefreshProvider ? { onRefreshProvider } : {})}
+          {...(onSwitchUser
+            ? {
+                // Switching account opens the account screen behind this
+                // popup, so the popup has to get out of the way: left open it
+                // covers the very form it just sent the person to.
+                onSwitchUser: (instanceId: ProviderInstanceId) => {
+                  setOpen(false);
+                  onSwitchUser(instanceId);
+                },
+              }
+            : {})}
+          {...(onUseReset ? { onUseReset } : {})}
+          {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
+          {...(renderAccounts ? { renderAccounts } : {})}
+          onClose={() => setOpen(false)}
+        />
+      </PopoverPopup>
+    </Popover>
+  );
+}
