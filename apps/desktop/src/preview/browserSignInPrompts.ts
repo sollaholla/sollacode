@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - The "never for this site" list is a small local file.
 // @effect-diagnostics globalDate:off - Attempts are aged from synchronous guest message handlers.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import type {
   PreviewAccountPrompt,
@@ -160,11 +159,14 @@ export class BrowserSignInPrompts {
     { tabId: string; promptId: string; action: PromptAction }
   >();
   private neverSites: Set<string> | null = null;
+  private neverSitesLoad: Promise<Set<string>> | null = null;
+  private neverSitesWriteQueue: Promise<void> = Promise.resolve();
 
   private readonly dependencies: SignInPromptDependencies;
 
   constructor(dependencies: SignInPromptDependencies) {
     this.dependencies = dependencies;
+    void this.loadNeverSites();
   }
 
   noteUsername(webContentsId: number, origin: string, username: string): void {
@@ -180,7 +182,7 @@ export class BrowserSignInPrompts {
     readonly username: string;
     readonly password: string;
   }): void {
-    if (this.isNeverSite(input.origin)) return;
+    if (this.neverSites?.has(input.origin)) return;
     const remembered = this.usernames.get(input.webContentsId);
     const username =
       input.username ||
@@ -217,6 +219,7 @@ export class BrowserSignInPrompts {
         return;
       }
       this.attempts.delete(input.webContentsId);
+      if (await this.isNeverSite(attempt.origin)) return;
       await this.offerRemember(attempt);
       return;
     } else if (attempt && input.hasPasswordField && !sameSignInSite(attempt.origin, input.origin)) {
@@ -508,37 +511,47 @@ export class BrowserSignInPrompts {
     this.dependencies.setPrompts(tabId, next);
   }
 
-  private loadNeverSites(): Set<string> {
-    if (this.neverSites) return this.neverSites;
-    try {
-      const parsed = JSON.parse(
-        NodeFS.readFileSync(this.dependencies.neverListPath, "utf8"),
-      ) as unknown;
-      this.neverSites = new Set(
-        Array.isArray(parsed)
-          ? parsed.filter((entry): entry is string => typeof entry === "string")
-          : [],
-      );
-    } catch {
-      this.neverSites = new Set();
-    }
-    return this.neverSites;
+  private loadNeverSites(): Promise<Set<string>> {
+    if (this.neverSites !== null) return Promise.resolve(this.neverSites);
+    if (this.neverSitesLoad !== null) return this.neverSitesLoad;
+    this.neverSitesLoad = NodeFSP.readFile(this.dependencies.neverListPath, "utf8")
+      .then((raw) => {
+        const parsed = JSON.parse(raw) as unknown;
+        const loaded = new Set(
+          Array.isArray(parsed)
+            ? parsed.filter((entry): entry is string => typeof entry === "string")
+            : [],
+        );
+        this.neverSites = loaded;
+        return loaded;
+      })
+      .catch(() => {
+        const empty = new Set<string>();
+        this.neverSites = empty;
+        return empty;
+      });
+    return this.neverSitesLoad;
   }
 
-  private isNeverSite(origin: string): boolean {
-    return this.loadNeverSites().has(origin);
+  private async isNeverSite(origin: string): Promise<boolean> {
+    return (await this.loadNeverSites()).has(origin);
   }
 
   private async addNeverSite(origin: string): Promise<void> {
-    const sites = this.loadNeverSites();
+    const sites = await this.loadNeverSites();
     sites.add(origin);
-    try {
-      await NodeFSP.writeFile(this.dependencies.neverListPath, JSON.stringify([...sites]), {
-        mode: 0o600,
-      });
-    } catch (cause) {
-      this.dependencies.onFailure("save never-remember list", cause);
-    }
+    const serialized = JSON.stringify([...sites]);
+    const write = this.neverSitesWriteQueue.then(async () => {
+      try {
+        await NodeFSP.writeFile(this.dependencies.neverListPath, serialized, {
+          mode: 0o600,
+        });
+      } catch (cause) {
+        this.dependencies.onFailure("save never-remember list", cause);
+      }
+    });
+    this.neverSitesWriteQueue = write;
+    await write;
   }
 }
 

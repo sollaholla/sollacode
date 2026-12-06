@@ -314,10 +314,11 @@ const browserSessionLayer = Layer.succeed(
     onNetworkEvent: (listener) => {
       networkEventListener = listener;
     },
-    answerDownloadApproval: (id, decision) => {
-      answeredDownloadApprovals.push({ id, decision });
-    },
-    forgetDownloadDomains: () => undefined,
+    answerDownloadApproval: (id, decision) =>
+      Effect.sync(() => {
+        answeredDownloadApprovals.push({ id, decision });
+      }),
+    forgetDownloadDomains: () => Effect.void,
     getPartition: () => Effect.succeed("persist:t3code-preview-test"),
     isPartition: (partition) => partition.startsWith("persist:t3code-preview-"),
     reconcileProfiles: () => Effect.void,
@@ -334,7 +335,7 @@ const browserSessionLayer = Layer.succeed(
     },
     profileKind: () => null,
     maintainProfiles: () => Effect.void,
-    profileCounts: () => ({ profiles: 0, retired: 0, encrypted: 0 }),
+    profileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
     directoryForScope: () => Effect.succeed("t3code-preview-test"),
     onAccountEvent: () => undefined,
     noteGuestThread: () => undefined,

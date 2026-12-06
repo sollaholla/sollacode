@@ -410,7 +410,7 @@ export const accountsSnapshot = DesktopIpc.makeIpcMethod({
     if (refresh) {
       yield* Effect.tryPromise(() => manager.browserAccounts.refreshAll()).pipe(Effect.ignore);
     }
-    const counts = manager.browserProfileCounts();
+    const counts = yield* manager.browserProfileCounts();
     return {
       sessions: manager.browserAccounts.sessions(),
       recentEvents: manager.browserAccounts.recentEvents().slice(0, 20),

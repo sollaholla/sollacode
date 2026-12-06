@@ -4651,7 +4651,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     // would leave a question nobody can answer and staged bytes nothing will
     // ever move or remove. Closing the tab is a refusal.
     for (const held of initial.pendingDownloadApprovals) {
-      yield* Effect.sync(() => browserSession.answerDownloadApproval(held.id, "deny"));
+      yield* browserSession.answerDownloadApproval(held.id, "deny");
     }
     invalidatePlaywrightExecutionContext(tabId, initial.webContentsId ?? undefined);
     if (initial.webContentsId != null) {
@@ -9458,7 +9458,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     id: string,
     decision: "allow-domain" | "allow-once" | "deny",
   ) {
-    yield* Effect.sync(() => browserSession.answerDownloadApproval(id, decision));
+    yield* browserSession.answerDownloadApproval(id, decision);
   });
 
   const copyArtifactToClipboard = Effect.fn("PreviewManager.copyArtifactToClipboard")(function* (
@@ -9761,11 +9761,11 @@ export class PreviewManager extends Context.Service<
     readonly subscribeSignInSignals: (listener: (signal: SignInSignal) => void) => void;
     readonly browserAccounts: BrowserAccountTracker;
     readonly browserProfileKind: (directory: string) => "project" | "agent" | null;
-    readonly browserProfileCounts: () => {
+    readonly browserProfileCounts: () => Effect.Effect<{
       readonly profiles: number;
       readonly retired: number;
       readonly encrypted: number;
-    };
+    }>;
     readonly browserProfileDirectory: (scope: string) => Effect.Effect<string, PreviewManagerError>;
     readonly subscribeAccountEvents: (listener: (event: PreviewAccountEvent) => void) => void;
     /** Applies a change of passkey sites or passkeys to the guests open now. */
@@ -9889,7 +9889,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         );
     }),
     forgetDownloadDomains: Effect.fn("PreviewManager.forgetDownloadDomains")(function* () {
-      yield* Effect.sync(() => browserSession.forgetDownloadDomains());
+      yield* browserSession.forgetDownloadDomains();
     }),
     reconcileBrowserProfiles: browserSession.reconcileProfiles,
     getBrowserPartition: Effect.fn("PreviewManager.getBrowserPartition")(function* (scope) {

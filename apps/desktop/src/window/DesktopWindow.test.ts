@@ -396,7 +396,7 @@ const noBrowserAccounts = {
   subscribeSignInSignals: () => undefined,
   browserAccounts: {} as BrowserAccountTracker,
   browserProfileKind: () => null,
-  browserProfileCounts: () => ({ profiles: 0, retired: 0, encrypted: 0 }),
+  browserProfileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
   subscribeAccountEvents: () => undefined,
 };
 

@@ -460,16 +460,16 @@ describe("planProfileSweep", () => {
 });
 
 describe("cookie verification helpers", () => {
-  it("counts rows still stored in plain text", () => {
+  it("counts rows still stored in plain text", async () => {
     seedJar(threadDirectory("thread-1"), [
       { host: ".site.com", name: "a", value: "plain", seenMs: NOW },
       { host: ".site.com", name: "b", value: "", seenMs: NOW },
     ]);
-    expect(countPlaintextCookies(partitionsDir, threadDirectory("thread-1"))).toBe(1);
+    expect(await countPlaintextCookies(partitionsDir, threadDirectory("thread-1"))).toBe(1);
   });
 
-  it("treats an unreadable manifest as nothing migrated yet", () => {
+  it("treats an unreadable manifest as nothing migrated yet", async () => {
     NodeFS.writeFileSync(NodePath.join(partitionsDir, PROFILE_MANIFEST_FILE), "not json");
-    expect(readProfileManifest(partitionsDir)).toEqual(EMPTY_PROFILE_MANIFEST);
+    expect(await readProfileManifest(partitionsDir)).toEqual(EMPTY_PROFILE_MANIFEST);
   });
 });

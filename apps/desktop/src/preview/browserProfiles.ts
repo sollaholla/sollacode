@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Offline cookie-jar maintenance runs before Chromium opens a profile.
 // @effect-diagnostics globalDate:off - Retention stamps are written from synchronous filesystem paths.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -106,10 +105,10 @@ export function profileRecordForScope(scope: string): BrowserProfileRecord | nul
   return { environmentId, kind: kind === "project" ? "project" : "agent", ownerId };
 }
 
-export function readProfileManifest(partitionsDir: string): BrowserProfileManifest {
+export async function readProfileManifest(partitionsDir: string): Promise<BrowserProfileManifest> {
   try {
     const parsed = JSON.parse(
-      NodeFS.readFileSync(NodePath.join(partitionsDir, PROFILE_MANIFEST_FILE), "utf8"),
+      await NodeFSP.readFile(NodePath.join(partitionsDir, PROFILE_MANIFEST_FILE), "utf8"),
     ) as Partial<BrowserProfileManifest>;
     if (parsed.version !== 1) return EMPTY_PROFILE_MANIFEST;
     return {
@@ -127,21 +126,23 @@ export function readProfileManifest(partitionsDir: string): BrowserProfileManife
   }
 }
 
-export function writeProfileManifest(
+export async function writeProfileManifest(
   partitionsDir: string,
   manifest: BrowserProfileManifest,
-): void {
-  NodeFS.mkdirSync(partitionsDir, { recursive: true });
+): Promise<void> {
+  await NodeFSP.mkdir(partitionsDir, { recursive: true });
   const target = NodePath.join(partitionsDir, PROFILE_MANIFEST_FILE);
   const staging = `${target}.tmp`;
-  NodeFS.writeFileSync(staging, JSON.stringify(manifest, null, 2), { mode: 0o600 });
-  NodeFS.renameSync(staging, target);
+  await NodeFSP.writeFile(staging, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+  await NodeFSP.rename(staging, target);
 }
 
-export function cookieJarPath(profileDir: string): string | null {
+export async function cookieJarPath(profileDir: string): Promise<string | null> {
   for (const relative of [["Cookies"], ["Network", "Cookies"]]) {
     const candidate = NodePath.join(profileDir, ...relative);
-    const size = NodeFS.statSync(candidate, { throwIfNoEntry: false })?.size;
+    const size = await NodeFSP.stat(candidate)
+      .then((stat) => stat.size)
+      .catch(() => undefined);
     if (size !== undefined && size > 0) return candidate;
   }
   return null;
@@ -181,11 +182,11 @@ export interface CookieJarSummary {
   readonly googleSessionKey: string | null;
 }
 
-export function summarizeCookieJar(
+export async function summarizeCookieJar(
   partitionsDir: string,
   directory: string,
-): CookieJarSummary | null {
-  const jar = cookieJarPath(NodePath.join(partitionsDir, directory));
+): Promise<CookieJarSummary | null> {
+  const jar = await cookieJarPath(NodePath.join(partitionsDir, directory));
   if (jar === null) return null;
   const database = new NodeSqlite.DatabaseSync(jar, { readOnly: true });
   try {
@@ -274,8 +275,11 @@ export function copyCookieSites(input: {
 }
 
 /** Rows still readable in plain text, so a jar's encryption can be verified from outside. */
-export function countPlaintextCookies(partitionsDir: string, directory: string): number {
-  const jar = cookieJarPath(NodePath.join(partitionsDir, directory));
+export async function countPlaintextCookies(
+  partitionsDir: string,
+  directory: string,
+): Promise<number> {
+  const jar = await cookieJarPath(NodePath.join(partitionsDir, directory));
   if (jar === null) return 0;
   const database = new NodeSqlite.DatabaseSync(jar, { readOnly: true });
   try {
@@ -294,8 +298,11 @@ export function countPlaintextCookies(partitionsDir: string, directory: string):
  * after its cookies have been rewritten through the encrypted store; anything
  * still plain by then is a cookie Chromium refused to rewrite.
  */
-export function scrubPlaintextCookies(partitionsDir: string, directory: string): void {
-  const jar = cookieJarPath(NodePath.join(partitionsDir, directory));
+export async function scrubPlaintextCookies(
+  partitionsDir: string,
+  directory: string,
+): Promise<void> {
+  const jar = await cookieJarPath(NodePath.join(partitionsDir, directory));
   if (jar === null) return;
   const database = new NodeSqlite.DatabaseSync(jar);
   try {
@@ -345,10 +352,13 @@ export interface ProfileFoldResult {
   }>;
 }
 
-function retireDirectory(partitionsDir: string, directory: string, nowMs: number): void {
-  const source = NodePath.join(partitionsDir, directory);
-  if (!NodeFS.existsSync(source)) return;
-  NodeFS.renameSync(source, `${source}.retired-${Math.trunc(nowMs)}`);
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await NodeFSP.access(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function retireDirectoryAsync(
@@ -415,23 +425,28 @@ export async function foldThreadProfilesIntoProjects(input: {
     ),
   );
   const present = new Set(
-    NodeFS.existsSync(partitionsDir)
-      ? NodeFS.readdirSync(partitionsDir).filter((name) => PROFILE_DIRECTORY.test(name))
-      : [],
+    await NodeFSP.readdir(partitionsDir)
+      .then((entries) => entries.filter((name) => PROFILE_DIRECTORY.test(name)))
+      .catch(() => [] as Array<string>),
   );
   const manifestOwned = new Set(Object.keys(input.manifest.profiles));
   const claimed = new Set<string>([...agentDirectories, ...manifestOwned]);
 
-  const safeSummary = (directory: string): CookieJarSummary | null => {
+  const safeSummary = async (directory: string): Promise<CookieJarSummary | null> => {
     try {
-      return summarizeCookieJar(partitionsDir, directory);
+      return await summarizeCookieJar(partitionsDir, directory);
     } catch {
       // A jar that cannot be read is left where it is rather than guessed at.
       return null;
     }
   };
 
-  const projectJars = inventory.projects.map((project) => {
+  const projectJars: Array<{
+    readonly projectId: string;
+    readonly directories: ReadonlyArray<string>;
+    readonly summaries: ReadonlyArray<CookieJarSummary>;
+  }> = [];
+  for (const project of inventory.projects) {
     const directories = [
       ...new Set(
         project.threadIds.map((id) =>
@@ -440,12 +455,13 @@ export async function foldThreadProfilesIntoProjects(input: {
       ),
     ].filter((name) => present.has(name) && !claimed.has(name));
     for (const directory of directories) claimed.add(directory);
-    const summaries = directories.flatMap((directory) => {
-      const summary = safeSummary(directory);
-      return summary ? [summary] : [];
-    });
-    return { projectId: project.projectId, directories, summaries };
-  });
+    const summaries: Array<CookieJarSummary> = [];
+    for (const directory of directories) {
+      const summary = await safeSummary(directory);
+      if (summary !== null) summaries.push(summary);
+    }
+    projectJars.push({ projectId: project.projectId, directories, summaries });
+  }
 
   // Ask Google about each distinct session once, freshest first, because
   // copying has left the same session in dozens of folders.
@@ -472,7 +488,7 @@ export async function foldThreadProfilesIntoProjects(input: {
     const targetName = profileDirectoryForScope(projectProfileScope(environmentId, jar.projectId));
     const target = NodePath.join(partitionsDir, targetName);
     profiles[targetName] = { environmentId, kind: "project", ownerId: jar.projectId };
-    if (input.openDirectories.has(targetName) || NodeFS.existsSync(target)) {
+    if (input.openDirectories.has(targetName) || (await pathExistsAsync(target))) {
       folded.push({ projectId: jar.projectId, base: null, mergedSites: 0, retired: 0 });
       continue;
     }
@@ -493,8 +509,8 @@ export async function foldThreadProfilesIntoProjects(input: {
         }
       }
       if (googleSource !== null) chosen.set("google", googleSource);
-      NodeFS.renameSync(NodePath.join(partitionsDir, base.directory), target);
-      const targetJar = cookieJarPath(target);
+      await NodeFSP.rename(NodePath.join(partitionsDir, base.directory), target);
+      const targetJar = await cookieJarPath(target);
       if (targetJar !== null) {
         const bySource = new Map<string, Set<string>>();
         for (const [group, summary] of chosen) {
@@ -504,7 +520,7 @@ export async function foldThreadProfilesIntoProjects(input: {
           bySource.set(summary.directory, groups);
         }
         for (const [directory, groups] of bySource) {
-          const sourceJar = cookieJarPath(NodePath.join(partitionsDir, directory));
+          const sourceJar = await cookieJarPath(NodePath.join(partitionsDir, directory));
           if (sourceJar === null) continue;
           try {
             copyCookieSites({ targetJar, sourceJar, groups });
@@ -519,7 +535,7 @@ export async function foldThreadProfilesIntoProjects(input: {
     let retired = 0;
     for (const directory of jar.directories) {
       if (directory === base?.directory) continue;
-      retireDirectory(partitionsDir, directory, nowMs);
+      await retireDirectoryAsync(partitionsDir, directory, nowMs);
       retired += 1;
     }
     folded.push({ projectId: jar.projectId, base: base?.directory ?? null, mergedSites, retired });

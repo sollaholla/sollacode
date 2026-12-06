@@ -262,7 +262,7 @@ describe("BrowserSession", () => {
       assert.strictEqual(downloads.length, 0);
       assert.isTrue(NodeFS.existsSync(stagedTo));
 
-      browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+      yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
 
       assert.strictEqual(downloads.length, 1);
       const landedAt = downloads[0]?.path ?? "";
@@ -311,7 +311,7 @@ describe("BrowserSession", () => {
         held.finish("completed");
         const pending = approvalEvents[0];
         if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-        browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+        yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
       }).pipe(Effect.provide(layer));
 
       assert.strictEqual(
@@ -359,13 +359,13 @@ describe("BrowserSession", () => {
         held.finish("completed");
         const pending = approvalEvents[0];
         if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-        browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
+        yield* browserSessions.answerDownloadApproval(pending.approval.id, "allow-domain");
         assert.strictEqual(
           NodeFS.readFileSync(persistedAt, "utf8"),
           serializeDownloadAllowlist(["grok.com"]),
         );
 
-        browserSessions.forgetDownloadDomains();
+        yield* browserSessions.forgetDownloadDomains();
 
         // Forgotten for this run: the very next file from the site asks again.
         const again = makeDownloadItem("b.bin", "https://grok.com/b.bin");
@@ -491,7 +491,7 @@ describe("BrowserSession", () => {
 
       const pending = approvalEvents[0];
       if (pending?.kind !== "pending") throw new Error("Expected a pending approval");
-      browserSessions.answerDownloadApproval(pending.approval.id, "deny");
+      yield* browserSessions.answerDownloadApproval(pending.approval.id, "deny");
 
       assert.strictEqual(downloads.length, 0);
       assert.isFalse(NodeFS.existsSync(stagedTo));

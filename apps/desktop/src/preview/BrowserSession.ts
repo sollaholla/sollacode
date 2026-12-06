@@ -7,7 +7,6 @@
 // directory and collision checks there have to be synchronous.
 import type { Session } from "electron";
 import { app, Notification, session } from "electron";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
@@ -53,6 +52,7 @@ import {
   type BrowserAccountTracker,
 } from "./browserAccounts.ts";
 import {
+  EMPTY_PROFILE_MANIFEST,
   GOOGLE_ACCOUNT_LIST_URL,
   applyProfileSweep,
   countPlaintextCookies,
@@ -183,10 +183,19 @@ export const isBrowserSessionError = Schema.is(BrowserSessionError);
 /** Where the remembered "Allow for this domain" answers live, under the state dir. */
 export const DOWNLOAD_ALLOWLIST_FILE_NAME = "preview-download-allowlist.json";
 
-function readDownloadAllowlist(path: string): Set<string> {
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await NodeFSP.access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readDownloadAllowlistAsync(path: string): Promise<Set<string>> {
   let raw: string;
   try {
-    raw = NodeFS.readFileSync(path, "utf8");
+    raw = await NodeFSP.readFile(path, "utf8");
   } catch {
     return new Set();
   }
@@ -194,11 +203,14 @@ function readDownloadAllowlist(path: string): Set<string> {
 }
 
 /** Written whole into a sibling and renamed, so a crash mid-write cannot leave a half file. */
-function writeDownloadAllowlist(path: string, domains: ReadonlySet<string>): void {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+async function writeDownloadAllowlistAsync(
+  path: string,
+  domains: ReadonlySet<string>,
+): Promise<void> {
+  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
   const staging = `${path}.tmp`;
-  NodeFS.writeFileSync(staging, serializeDownloadAllowlist(domains), "utf8");
-  NodeFS.renameSync(staging, path);
+  await NodeFSP.writeFile(staging, serializeDownloadAllowlist(domains), "utf8");
+  await NodeFSP.rename(staging, path);
 }
 
 /**
@@ -235,11 +247,11 @@ export class BrowserSession extends Context.Service<
     readonly profileKind: (directory: string) => "project" | "agent" | null;
     /** The periodic pass: retire what has lost its owner and re-check who is signed in. */
     readonly maintainProfiles: () => Effect.Effect<void>;
-    readonly profileCounts: () => {
+    readonly profileCounts: () => Effect.Effect<{
       readonly profiles: number;
       readonly retired: number;
       readonly encrypted: number;
-    };
+    }>;
     /** The folder for a scope, so a tab or account action can name a profile. */
     readonly directoryForScope: (
       scope: string,
@@ -287,12 +299,12 @@ export class BrowserSession extends Context.Service<
     readonly answerDownloadApproval: (
       id: string,
       decision: "allow-domain" | "allow-once" | "deny",
-    ) => void;
+    ) => Effect.Effect<void>;
     /**
      * Forget every site remembered by "Allow for this domain", in memory and
      * on disk, so each asks again on its next download.
      */
-    readonly forgetDownloadDomains: () => void;
+    readonly forgetDownloadDomains: () => Effect.Effect<void>;
     readonly clearCookies: () => Effect.Effect<void, BrowserSessionStorageClearError>;
     readonly clearCache: () => Effect.Effect<void, BrowserSessionCacheClearError>;
   }
@@ -364,21 +376,35 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     environment.stateDir,
     DOWNLOAD_ALLOWLIST_FILE_NAME,
   );
-  const allowedDownloadDomains = readDownloadAllowlist(allowedDownloadDomainsPath);
-  const persistAllowedDownloadDomains = () => {
-    try {
-      writeDownloadAllowlist(allowedDownloadDomainsPath, allowedDownloadDomains);
-    } catch (cause) {
-      // The answer still holds for this run; only its memory across restarts
-      // is lost, which is worth a log line and not a failed download.
-      runFork(
-        Effect.logWarning("Could not persist the download allowlist.", {
-          path: allowedDownloadDomainsPath,
-          cause,
-        }),
-      );
-    }
+  const allowedDownloadDomains = yield* Effect.promise(() =>
+    readDownloadAllowlistAsync(allowedDownloadDomainsPath),
+  );
+  let allowlistWriteQueue: Promise<void> = Promise.resolve();
+  const persistAllowedDownloadDomains = (): Promise<void> => {
+    const snapshot = new Set(allowedDownloadDomains);
+    const write = allowlistWriteQueue.then(async () => {
+      try {
+        await writeDownloadAllowlistAsync(allowedDownloadDomainsPath, snapshot);
+      } catch (cause) {
+        // The answer still holds for this run; only its memory across restarts
+        // is lost, which is worth a log line and not a failed download.
+        runFork(
+          Effect.logWarning("Could not persist the download allowlist.", {
+            path: allowedDownloadDomainsPath,
+            cause,
+          }),
+        );
+      }
+    });
+    allowlistWriteQueue = write;
+    return write;
   };
+  /**
+   * Known paths under prepared download/staging directories so Electron's
+   * synchronous `will-download` callback never blocks the main thread on
+   * `mkdirSync` or `existsSync`.
+   */
+  const knownDownloadPaths = new Set<string>();
   const approvalListeners = new Set<
     (webContentsId: number, event: DownloadApprovalEvent) => void
   >();
@@ -474,11 +500,11 @@ export const make = Effect.gen(function* BrowserSessionMake() {
    * enough and never mid-question, because anything still being decided is
    * still in `heldDownloads`.
    */
-  const sweepAbandonedHolds = (directory: string) => {
+  const sweepAbandonedHolds = async (directory: string): Promise<void> => {
     const stagingDirectory = NodePath.join(directory, ".pending-approval");
     let staged: ReadonlyArray<string>;
     try {
-      staged = NodeFS.readdirSync(stagingDirectory);
+      staged = await NodeFSP.readdir(stagingDirectory);
     } catch {
       return;
     }
@@ -487,39 +513,70 @@ export const make = Effect.gen(function* BrowserSessionMake() {
       const stagedPath = NodePath.join(stagingDirectory, entry);
       if (awaited.has(stagedPath)) continue;
       try {
-        NodeFS.rmSync(stagedPath, { force: true, recursive: true });
+        await NodeFSP.rm(stagedPath, { force: true, recursive: true });
+        knownDownloadPaths.delete(stagedPath);
       } catch {
         // A file we cannot remove is not worth failing the workspace change.
       }
     }
   };
 
-  const settleHeldDownload = (id: string, held: HeldDownload) => {
+  const prepareDownloadDirectory = async (directory: string): Promise<void> => {
+    const stagingDirectory = NodePath.join(directory, ".pending-approval");
+    await NodeFSP.mkdir(stagingDirectory, { recursive: true }).catch(() => undefined);
+    await sweepAbandonedHolds(directory);
+    for (const dir of [directory, stagingDirectory]) {
+      const entries = await NodeFSP.readdir(dir).catch(() => [] as Array<string>);
+      for (const entry of entries) {
+        knownDownloadPaths.add(NodePath.join(dir, entry));
+      }
+    }
+  };
+
+  const resolveUniqueDownloadPathAsync = async (
+    directory: string,
+    fileName: string,
+  ): Promise<string> => {
+    const existing = new Set<string>();
+    const entries = await NodeFSP.readdir(directory).catch(() => [] as Array<string>);
+    for (const entry of entries) {
+      existing.add(NodePath.join(directory, entry));
+    }
+    return resolveUniqueDownloadPath({
+      directory,
+      fileName,
+      join: NodePath.join,
+      exists: (candidate) => existing.has(candidate) || knownDownloadPaths.has(candidate),
+    });
+  };
+
+  const settleHeldDownload = async (id: string, held: HeldDownload): Promise<void> => {
     const decision = held.decision;
     if (decision === null || !held.landed) return;
     heldDownloads.delete(id);
     const { keepFile, rememberDomain } = resolveDownloadApprovalEffects(decision);
+    let persistPromise: Promise<void> | null = null;
     if (rememberDomain && held.domain.length > 0 && !allowedDownloadDomains.has(held.domain)) {
       allowedDownloadDomains.add(held.domain);
-      persistAllowedDownloadDomains();
+      persistPromise = persistAllowedDownloadDomains();
     }
     notifyApproval(held.webContentsId, { kind: "settled", id });
     if (!keepFile) {
       try {
-        NodeFS.rmSync(held.stagingPath, { force: true });
+        await NodeFSP.rm(held.stagingPath, { force: true });
+        knownDownloadPaths.delete(held.stagingPath);
       } catch {
         // A staged file we cannot remove is not worth failing the answer over.
       }
+      if (persistPromise !== null) await persistPromise;
       return;
     }
     try {
-      const finalPath = resolveUniqueDownloadPath({
-        directory: held.directory,
-        fileName: held.fileName,
-        join: NodePath.join,
-        exists: NodeFS.existsSync,
-      });
-      NodeFS.renameSync(held.stagingPath, finalPath);
+      await NodeFSP.mkdir(held.directory, { recursive: true });
+      const finalPath = await resolveUniqueDownloadPathAsync(held.directory, held.fileName);
+      knownDownloadPaths.add(finalPath);
+      await NodeFSP.rename(held.stagingPath, finalPath);
+      knownDownloadPaths.delete(held.stagingPath);
       publishDownload(held.webContentsId, {
         fileName: NodePath.basename(finalPath),
         path: finalPath,
@@ -536,6 +593,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
         succeeded: false,
       });
     }
+    if (persistPromise !== null) await persistPromise;
   };
   const denyPermission = (permission: string): boolean => {
     if (!reportedDeniedPermissions.has(permission)) {
@@ -566,19 +624,31 @@ export const make = Effect.gen(function* BrowserSessionMake() {
 
   const partitionsDir = () => NodePath.join(app.getPath("userData"), "Partitions");
   const directoryOfPartition = (partition: string) => partition.slice("persist:".length);
-  // Lazy, because `app` paths are only meaningful once Electron is up.
-  let manifestCache: BrowserProfileManifest | null = null;
-  const manifest = (): BrowserProfileManifest => {
-    manifestCache ??= readProfileManifest(partitionsDir());
+  let manifestCache: BrowserProfileManifest | null = yield* Effect.promise(async () => {
+    try {
+      return await readProfileManifest(partitionsDir());
+    } catch {
+      return null;
+    }
+  });
+  let manifestWriteQueue: Promise<void> = Promise.resolve();
+  const ensureManifestLoaded = async (): Promise<BrowserProfileManifest> => {
+    if (manifestCache !== null) return manifestCache;
+    manifestCache = await readProfileManifest(partitionsDir()).catch(() => EMPTY_PROFILE_MANIFEST);
     return manifestCache;
   };
-  const saveManifest = (next: BrowserProfileManifest) => {
+  const manifest = (): BrowserProfileManifest => manifestCache ?? EMPTY_PROFILE_MANIFEST;
+  const saveManifest = (next: BrowserProfileManifest): Promise<void> => {
     manifestCache = next;
-    try {
-      writeProfileManifest(partitionsDir(), next);
-    } catch (cause) {
-      runFork(Effect.logWarning("Could not save the browser profile manifest.", { cause }));
-    }
+    const write = manifestWriteQueue.then(async () => {
+      try {
+        await writeProfileManifest(partitionsDir(), next);
+      } catch (cause) {
+        runFork(Effect.logWarning("Could not save the browser profile manifest.", { cause }));
+      }
+    });
+    manifestWriteQueue = write;
+    return write;
   };
   const inventories = new Map<string, BrowserProfileInventory>();
   let hostedEnvironmentIds: ReadonlyArray<string> = [];
@@ -652,10 +722,14 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     browserSession: Session,
   ) {
     if (!app.isPackaged || manifest().encryptedJars.includes(directory)) return;
-    const plainBefore = countPlaintextCookies(partitionsDir(), directory);
+    const plainBefore = yield* Effect.tryPromise(() =>
+      countPlaintextCookies(partitionsDir(), directory),
+    ).pipe(Effect.orElseSucceed(() => 0));
     if (plainBefore > 0) {
       const result = yield* Effect.tryPromise(() => rewriteStoredCookies(browserSession));
-      const plainAfter = countPlaintextCookies(partitionsDir(), directory);
+      const plainAfter = yield* Effect.tryPromise(() =>
+        countPlaintextCookies(partitionsDir(), directory),
+      ).pipe(Effect.orElseSucceed(() => plainBefore));
       yield* Effect.logInfo("Encrypted a browser profile's stored cookies.", {
         directory,
         ...result,
@@ -675,6 +749,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   });
 
   const getSession = Effect.fn("BrowserSession.getSession")(function* (scope: string) {
+    yield* Effect.promise(() => ensureManifestLoaded());
     const partition = yield* getPartition(scope);
     const directory = directoryOfPartition(partition);
     return yield* SynchronizedRef.modifyEffect(sessionsRef, (sessions) =>
@@ -690,7 +765,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
           });
         }
         if (manifest().pendingScrub.includes(directory)) {
-          yield* Effect.sync(() => scrubPlaintextCookies(partitionsDir(), directory)).pipe(
+          yield* Effect.tryPromise(() => scrubPlaintextCookies(partitionsDir(), directory)).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not scrub a browser profile's old cookies.", {
                 directory,
@@ -709,11 +784,11 @@ export const make = Effect.gen(function* BrowserSessionMake() {
             const browserSession = session.fromPartition(partition);
             browserSession.on("will-download", (_downloadEvent, item, guest) => {
               // Must be synchronous: Electron raises the save panel as soon as
-              // this handler returns without a path set.
+              // this handler returns without a path set. Download directories
+              // and existing-path indexes are prepared asynchronously ahead of time.
               try {
                 const webContentsId = guest?.id ?? -1;
                 const directory = downloadDirectoryFor(partition, webContentsId);
-                NodeFS.mkdirSync(directory, { recursive: true });
                 const fileName = resolveDownloadFileName(item.getFilename());
                 // The guest's own URL is the fallback for downloads with no host
                 // of their own — `data:`, and the `blob:null` a sandboxed frame
@@ -735,8 +810,9 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                     directory,
                     fileName,
                     join: NodePath.join,
-                    exists: NodeFS.existsSync,
+                    exists: (candidate) => knownDownloadPaths.has(candidate),
                   });
+                  knownDownloadPaths.add(savePath);
                   item.setSavePath(savePath);
                   item.once("done", (_doneEvent, state) => {
                     publishDownload(webContentsId, {
@@ -765,13 +841,13 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                 heldDownloadSeq += 1;
                 const id = `download-approval-${heldDownloadSeq}`;
                 const stagingDirectory = NodePath.join(directory, ".pending-approval");
-                NodeFS.mkdirSync(stagingDirectory, { recursive: true });
                 const stagingPath = resolveUniqueDownloadPath({
                   directory: stagingDirectory,
                   fileName,
                   join: NodePath.join,
-                  exists: NodeFS.existsSync,
+                  exists: (candidate) => knownDownloadPaths.has(candidate),
                 });
+                knownDownloadPaths.add(stagingPath);
                 item.setSavePath(stagingPath);
                 const held: HeldDownload = {
                   webContentsId,
@@ -805,7 +881,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
                     return;
                   }
                   held.landed = true;
-                  settleHeldDownload(id, held);
+                  void settleHeldDownload(id, held);
                 });
               } catch {
                 // Falling through to the save panel is the graceful failure here:
@@ -968,6 +1044,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   const reconcileProfiles = Effect.fn("BrowserSession.reconcileProfiles")(function* (
     inventory: BrowserProfileInventory,
   ) {
+    yield* Effect.promise(() => ensureManifestLoaded());
     inventories.set(inventory.environmentId, inventory);
     hostedEnvironmentIds = inventory.hostedEnvironmentIds;
     yield* SynchronizedRef.updateEffect(sessionsRef, (sessions) =>
@@ -1002,7 +1079,11 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     for (const directory of Object.keys(manifest().profiles)) {
       const record = manifest().profiles[directory];
       if (record?.environmentId !== inventory.environmentId) continue;
-      if (!NodeFS.existsSync(NodePath.join(partitionsDir(), directory))) continue;
+      if (
+        !(yield* Effect.promise(() => pathExistsAsync(NodePath.join(partitionsDir(), directory))))
+      ) {
+        continue;
+      }
       const scope = scopeOfDirectory(directory);
       if (scope !== null) yield* getSession(scope).pipe(Effect.ignore);
     }
@@ -1024,14 +1105,14 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     if (threadId !== undefined) {
       threadDownloadDirectories.set(`${partition}\u0000${threadId}`, directory);
     }
-    yield* Effect.sync(() => sweepAbandonedHolds(directory));
+    yield* Effect.promise(() => prepareDownloadDirectory(directory));
   });
 
   // Nothing ever nominates the fallback directory, so a hold staged there —
   // a download in a tab with no workspace of its own — would outlive the run
   // that created it with no later sweep to catch it. Startup is that sweep:
   // no hold can be live yet, so anything still staged is abandoned.
-  yield* Effect.sync(() => sweepAbandonedHolds(fallbackDownloadsDir));
+  yield* Effect.promise(() => prepareDownloadDirectory(fallbackDownloadsDir));
 
   return BrowserSession.of({
     getPartition,
@@ -1046,31 +1127,36 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     onNetworkEvent: (listener) => {
       networkEventListeners.add(listener);
     },
-    forgetDownloadDomains: () => {
+    forgetDownloadDomains: Effect.fn("BrowserSession.forgetDownloadDomains")(function* () {
       if (allowedDownloadDomains.size === 0) return;
       allowedDownloadDomains.clear();
-      persistAllowedDownloadDomains();
-    },
-    answerDownloadApproval: (id, decision) => {
-      const held = heldDownloads.get(id);
-      if (!held) return;
-      held.decision = decision;
-      // Denying while bytes are still arriving stops the transfer too; the
-      // `done` handler then finds the hold already gone and leaves it alone.
-      if (decision === "deny" && !held.landed) {
-        heldDownloads.delete(id);
-        notifyApproval(held.webContentsId, { kind: "settled", id });
-        try {
-          held.item.cancel();
-        } catch {
-          // An item that already finished cannot be cancelled; the staged
-          // file below is removed either way.
+      yield* Effect.promise(() => persistAllowedDownloadDomains());
+    }),
+    answerDownloadApproval: Effect.fn("BrowserSession.answerDownloadApproval")(
+      function* (id, decision) {
+        const held = heldDownloads.get(id);
+        if (!held) return;
+        held.decision = decision;
+        // Denying while bytes are still arriving stops the transfer too; the
+        // `done` handler then finds the hold already gone and leaves it alone.
+        if (decision === "deny" && !held.landed) {
+          heldDownloads.delete(id);
+          notifyApproval(held.webContentsId, { kind: "settled", id });
+          try {
+            held.item.cancel();
+          } catch {
+            // An item that already finished cannot be cancelled; the staged
+            // file below is removed either way.
+          }
+          yield* Effect.promise(() =>
+            NodeFSP.rm(held.stagingPath, { force: true }).catch(() => undefined),
+          );
+          knownDownloadPaths.delete(held.stagingPath);
+          return;
         }
-        void NodeFSP.rm(held.stagingPath, { force: true }).catch(() => undefined);
-        return;
-      }
-      settleHeldDownload(id, held);
-    },
+        yield* Effect.promise(() => settleHeldDownload(id, held));
+      },
+    ),
     isPartition: (partition) => partition.startsWith(PREVIEW_PARTITION_PREFIX),
     reconcileProfiles,
     accounts,
@@ -1082,8 +1168,11 @@ export const make = Effect.gen(function* BrowserSessionMake() {
         ),
         Effect.andThen(checkAccounts()),
       ),
-    profileCounts: () => {
-      const entries = NodeFS.existsSync(partitionsDir()) ? NodeFS.readdirSync(partitionsDir()) : [];
+    profileCounts: Effect.fn("BrowserSession.profileCounts")(function* () {
+      yield* Effect.promise(() => ensureManifestLoaded());
+      const entries = yield* Effect.promise(() =>
+        NodeFSP.readdir(partitionsDir()).catch(() => [] as Array<string>),
+      );
       const onDisk = new Set(entries);
       return {
         // A project with no browser yet has a record but nothing stored.
@@ -1091,7 +1180,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
         retired: entries.filter((name) => name.includes(".retired-")).length,
         encrypted: manifest().encryptedJars.filter((name) => onDisk.has(name)).length,
       };
-    },
+    }),
     directoryForScope: (scope) => getPartition(scope).pipe(Effect.map(directoryOfPartition)),
     onAccountEvent: (listener) => {
       accountEventListeners.add(listener);

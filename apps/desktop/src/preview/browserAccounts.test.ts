@@ -313,6 +313,7 @@ describe("sign-out log", () => {
     await tracker.refresh("profile-a");
 
     fake.emit(SID, "expired", true);
+    await tracker.flushLog?.();
 
     expect(events).toMatchObject([
       {
@@ -344,12 +345,15 @@ describe("sign-out log", () => {
     expect(events).toEqual([]);
   });
 
-  it("reloads recent events after a restart", () => {
+  it("reloads recent events after a restart", async () => {
     const fake = fakeSession([SID]);
     const tracker = makeTracker();
     tracker.attach("profile-a", fake.session);
     fake.emit(SID, "explicit", true);
-    expect(makeTracker().recentEvents()).toMatchObject([{ reason: "signed-out" }]);
+    await tracker.flushLog?.();
+    const restarted = makeTracker();
+    await restarted.flushLog?.();
+    expect(restarted.recentEvents()).toMatchObject([{ reason: "signed-out" }]);
   });
 });
 
