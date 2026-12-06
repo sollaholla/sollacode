@@ -35,6 +35,10 @@ import {
   parseCredentialRequest,
 } from "@t3tools/shared/credentialRequest";
 import {
+  isUnknownPendingApprovalDetail,
+  isUnknownPendingUserInputDetail,
+} from "@t3tools/shared/pendingRequests";
+import {
   isResponseApprovalRequestId,
   parseResponseApprovalPrompt,
   responseApprovalAnswerFromUnknown,
@@ -431,34 +435,15 @@ export function isUnknownPendingApprovalRequestError(
   cause: Cause.Cause<ProviderServiceError>,
 ): boolean {
   if (isProviderSessionGone(cause)) return true;
-  const detail = (
-    findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause)
-  ).toLowerCase();
-  return (
-    detail.includes("unknown pending approval request") ||
-    detail.includes("unknown pending codex approval request") ||
-    detail.includes("unknown pending permission request")
-  );
+  const detail = findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause);
+  return isUnknownPendingApprovalDetail(detail);
 }
 
 export function isUnknownPendingUserInputRequestError(
   cause: Cause.Cause<ProviderServiceError>,
 ): boolean {
-  const error = findProviderAdapterRequestError(cause);
-  if (error) {
-    const detail = error.detail.toLowerCase();
-    return (
-      detail.includes("unknown pending user-input request") ||
-      detail.includes("unknown pending user input request") ||
-      detail.includes("unknown pending codex user input request")
-    );
-  }
-  const message = Cause.pretty(cause).toLowerCase();
-  return (
-    message.includes("unknown pending user-input request") ||
-    message.includes("unknown pending user input request") ||
-    message.includes("unknown pending codex user input request")
-  );
+  const detail = findProviderAdapterRequestError(cause)?.detail ?? Cause.pretty(cause);
+  return isUnknownPendingUserInputDetail(detail);
 }
 
 export function stalePendingRequestDetail(

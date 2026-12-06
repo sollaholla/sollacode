@@ -30,7 +30,10 @@ import {
   isUsageLockedPauseReason,
   type ThreadPauseReason,
 } from "@t3tools/shared/threadPause";
-import { isStaleUserInputFailureDetail } from "@t3tools/shared/userQuestionPrompt";
+import {
+  isStalePendingRequestFailureDetail,
+  isStaleUserInputFailureDetail,
+} from "@t3tools/shared/pendingRequests";
 
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -736,21 +739,6 @@ export function requestKindFromRequestType(
   }
 }
 
-function isStalePendingRequestFailureDetail(detail: string | undefined): boolean {
-  const normalized = detail?.toLowerCase();
-  if (!normalized) return false;
-  return (
-    normalized.includes("stale pending approval request") ||
-    normalized.includes("stale pending user-input request") ||
-    normalized.includes("unknown pending approval request") ||
-    normalized.includes("unknown pending codex approval request") ||
-    normalized.includes("unknown pending permission request") ||
-    normalized.includes("unknown pending user-input request") ||
-    normalized.includes("unknown pending user input request") ||
-    normalized.includes("unknown pending codex user input request")
-  );
-}
-
 function parseUserInputQuestions(
   payload: Record<string, unknown> | null,
 ): ReadonlyArray<UserInputQuestion> | null {
@@ -841,7 +829,7 @@ export function derivePendingApprovals(
     if (
       activity.kind === "provider.approval.respond.failed" &&
       requestId &&
-      isStalePendingRequestFailureDetail(detail)
+      isStalePendingRequestFailureDetail(detail, { includeUnboundSession: false })
     ) {
       openByRequestId.delete(requestId);
     }

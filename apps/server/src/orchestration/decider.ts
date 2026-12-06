@@ -10,6 +10,7 @@ import {
 } from "@t3tools/shared/messageErase";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import { isStalePendingRequestFailureDetail } from "@t3tools/shared/pendingRequests";
 import { waitingProposedPlan } from "@t3tools/shared/proposedPlans";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
 import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
@@ -60,25 +61,7 @@ const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
  * same rule to tell which question a spoken answer can still fill.
  */
 export function isStaleRequestFailureDetail(payload: Record<string, unknown> | null): boolean {
-  const detail = typeof payload?.detail === "string" ? payload.detail.toLowerCase() : null;
-  if (detail === null) return false;
-  return (
-    detail.includes("stale pending approval request") ||
-    detail.includes("unknown pending approval request") ||
-    detail.includes("unknown pending codex approval request") ||
-    detail.includes("unknown pending permission request") ||
-    detail.includes("stale pending user-input request") ||
-    detail.includes("unknown pending user-input request") ||
-    detail.includes("unknown pending user input request") ||
-    detail.includes("unknown pending codex user input request") ||
-    // The session died before the answer arrived. The reactor now delivers
-    // that answer as a plain user message and resolves the request, but the
-    // failure activity alone must also read as settled or an old row keeps a
-    // thread flagged "waiting for your input" forever (observed 2026-08-29:
-    // an agent's sidebar badge stuck on a request whose re-ask had long been
-    // answered).
-    detail.includes("no active provider session is bound")
-  );
+  return isStalePendingRequestFailureDetail(payload?.detail);
 }
 
 // Scans the read model's activities, which the projector caps at the most

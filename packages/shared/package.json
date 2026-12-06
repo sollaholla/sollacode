@@ -107,6 +107,10 @@
       "types": "./src/responseApprovalPrompt.ts",
       "import": "./src/responseApprovalPrompt.ts"
     },
+    "./pendingRequests": {
+      "types": "./src/pendingRequests.ts",
+      "import": "./src/pendingRequests.ts"
+    },
     "./userQuestionPrompt": {
       "types": "./src/userQuestionPrompt.ts",
       "import": "./src/userQuestionPrompt.ts"

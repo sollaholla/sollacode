@@ -35,6 +35,7 @@ import {
   isBrowserTabCleanupMessageId,
 } from "@t3tools/shared/browserTabCleanup";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
+import { isStaleApprovalFailureDetail } from "@t3tools/shared/pendingRequests";
 import {
   extractResponseApprovalPrompt,
   hasResponseWaitingOnPerson,
@@ -211,18 +212,6 @@ function extractActivityRequestId(payload: unknown): ApprovalRequestId | null {
   }
   const requestId = (payload as Record<string, unknown>).requestId;
   return typeof requestId === "string" ? ApprovalRequestId.make(requestId) : null;
-}
-
-function isStalePendingApprovalFailureDetail(detail: string | null): boolean {
-  if (detail === null) {
-    return false;
-  }
-  return (
-    detail.includes("stale pending approval request") ||
-    detail.includes("unknown pending approval request") ||
-    detail.includes("unknown pending codex approval request") ||
-    detail.includes("unknown pending permission request")
-  );
 }
 
 function retainProjectionMessagesAfterRevert(
@@ -2548,9 +2537,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               event.payload.activity.payload !== null
                 ? (event.payload.activity.payload as Record<string, unknown>)
                 : null;
-            const detail =
-              typeof payload?.detail === "string" ? payload.detail.toLowerCase() : null;
-            if (isStalePendingApprovalFailureDetail(detail)) {
+            if (isStaleApprovalFailureDetail(payload?.detail)) {
               if (Option.isNone(existingRow)) {
                 return;
               }

@@ -4,6 +4,7 @@
  * "Waiting on you" lists it. Bounded: only chats the projection flags as
  * waiting are scanned, and only their newest question activity.
  */
+import { STALE_USER_INPUT_FAILURE_DETAILS } from "@t3tools/shared/pendingRequests";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -48,16 +49,12 @@ export const loadOpenUserInputRequests = Effect.gen(function* () {
         )
         AND (
           kind <> 'provider.user-input.respond.failed'
-          OR lower(COALESCE(json_extract(payload_json, '$.detail'), ''))
-            LIKE '%stale pending user-input request%'
-          OR lower(COALESCE(json_extract(payload_json, '$.detail'), ''))
-            LIKE '%unknown pending user-input request%'
-          OR lower(COALESCE(json_extract(payload_json, '$.detail'), ''))
-            LIKE '%unknown pending user input request%'
-          OR lower(COALESCE(json_extract(payload_json, '$.detail'), ''))
-            LIKE '%unknown pending codex user input request%'
-          OR lower(COALESCE(json_extract(payload_json, '$.detail'), ''))
-            LIKE '%no active provider session is bound%'
+          OR ${sql.or(
+            STALE_USER_INPUT_FAILURE_DETAILS.map(
+              (phrase) =>
+                sql`lower(COALESCE(json_extract(payload_json, '$.detail'), '')) LIKE ${`%${phrase}%`}`,
+            ),
+          )}
         )
       ORDER BY created_at DESC, activity_id DESC LIMIT ${ROWS_PER_THREAD}`;
     const settled = new Set<string>();
