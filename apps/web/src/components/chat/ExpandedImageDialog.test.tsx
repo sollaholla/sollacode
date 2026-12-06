@@ -39,6 +39,10 @@ describe("ExpandedImageDialog", () => {
     // The page is pinned at its initial scale, so the viewer owns pinch zoom.
     expect(html).toContain('data-zoomable-image="fit"');
     expect(html).toContain("touch-none");
+    // Full-screen mobile caps the screen copy at 1024px (~4 MB vs 16 MB for 2048px)
+    // to prevent iOS WebKit Jetsam across repeated lightbox opens.
+    expect(html).toContain("thumbnail=1024");
+    expect(html).not.toContain("thumbnail=2048");
   });
 
   it("retains the bounded desktop dialog presentation and centers small images above long captions", () => {

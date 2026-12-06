@@ -1,5 +1,5 @@
 import { resolveReadImagePreview } from "@t3tools/client-runtime/state/read-image-preview";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
   ChevronLeftIcon,
@@ -50,18 +50,25 @@ interface ImageViewProps {
 /**
  * What the viewer loads for an image: a screen-sized copy rather than the
  * original, which on a phone's data link took many seconds for a large
- * render. The original comes only when someone zooms past the copy or asks.
- * The smaller copies a tile may have loaded already are shown first.
+ * render. On compact mobile viewports, cap the screen copy at `wide` (1024px,
+ * ~4 MB uncompressed vs ~16 MB for 2048px) so repeated lightbox opens don't
+ * exhaust iOS WebKit's GPU image budget. The original still loads seamlessly
+ * when someone pinches past the copy or taps "View original".
  */
-export function viewerImageSources(src: string) {
+export function viewerImageSources(src: string, options?: { readonly compactScreen?: boolean }) {
+  const compact = options?.compactScreen === true;
   return {
-    src: displayAssetThumbnailUrl(src, "screen"),
+    src: displayAssetThumbnailUrl(src, compact ? "wide" : "screen"),
+    screenCopyLongestSide: compact ? 1024 : 2048,
     originalSrc: src,
-    placeholderSrcs: [
-      displayAssetThumbnailUrl(src, "wide"),
-      displayAssetThumbnailUrl(src, "bubble"),
-      displayAssetThumbnailUrl(src, "tile"),
-    ].filter((candidate) => candidate !== src),
+    placeholderSrcs: (compact
+      ? [displayAssetThumbnailUrl(src, "bubble"), displayAssetThumbnailUrl(src, "tile")]
+      : [
+          displayAssetThumbnailUrl(src, "wide"),
+          displayAssetThumbnailUrl(src, "bubble"),
+          displayAssetThumbnailUrl(src, "tile"),
+        ]
+    ).filter((candidate) => candidate !== src),
   };
 }
 
@@ -111,14 +118,18 @@ function useAssetImageSource(asset: ExpandedImageAsset) {
 
 function AssetImageMarkup({
   asset,
+  compactScreen = false,
   ...props
-}: Omit<ImageMarkupProps, "src"> & { asset: ExpandedImageAsset }) {
+}: Omit<ImageMarkupProps, "src"> & {
+  asset: ExpandedImageAsset;
+  compactScreen?: boolean;
+}) {
   const { preview, fail } = useAssetImageSource(asset);
   const src = preview._tag === "Image" ? preview.src : null;
   return (
     <ChatImageMarkup
       {...props}
-      src={src ? viewerImageSources(src).src : null}
+      src={src ? viewerImageSources(src, { compactScreen }).src : null}
       loadFailed={preview._tag === "Unavailable"}
       onImageError={() => {
         if (src) fail(src);
@@ -130,6 +141,7 @@ function AssetImageMarkup({
 interface ItemProps {
   readonly item: ExpandedImageItem;
   readonly itemKey: string;
+  readonly compactScreen?: boolean;
   readonly onUnavailable: ReportUnavailable;
 }
 
@@ -137,13 +149,14 @@ interface ItemProps {
 function ExpandedImageContent({
   item,
   itemKey,
+  compactScreen = false,
   onUnavailable,
   ...view
 }: ImageViewProps & ItemProps) {
   if ("src" in item) {
     return (
       <ZoomableImage
-        {...viewerImageSources(item.src)}
+        {...viewerImageSources(item.src, { compactScreen })}
         alt={item.name}
         className={view.className}
         surfaceClassName={view.surfaceClassName}
@@ -156,6 +169,7 @@ function ExpandedImageContent({
       asset={item.asset}
       name={item.name}
       itemKey={itemKey}
+      compactScreen={compactScreen}
       onUnavailable={onUnavailable}
       {...view}
     />
@@ -166,6 +180,7 @@ function ExpandedAssetImage({
   asset,
   name,
   itemKey,
+  compactScreen = false,
   onUnavailable,
   className,
   surfaceClassName,
@@ -177,7 +192,7 @@ function ExpandedAssetImage({
     return (
       <ZoomableImage
         key={src}
-        {...viewerImageSources(src)}
+        {...viewerImageSources(src, { compactScreen })}
         alt={name}
         className={className}
         surfaceClassName={surfaceClassName}
@@ -197,30 +212,56 @@ function ExpandedAssetImage({
   );
 }
 
+function HiddenPreloadImg(props: { readonly src: string; readonly onError: () => void }) {
+  const imgRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const image = imgRef.current;
+    return () => {
+      if (!image) return;
+      image.removeAttribute("src");
+    };
+  }, []);
+  return (
+    <img
+      ref={imgRef}
+      src={props.src}
+      alt=""
+      aria-hidden
+      decoding="async"
+      className="hidden"
+      onError={props.onError}
+    />
+  );
+}
+
 /**
  * Starts fetching a neighbouring image's screen copy (never its original), so
  * swiping to it shows it at once, and
  * finds out ahead of the swipe when it can't be shown.
  */
-function PreloadImage({ item, itemKey, onUnavailable }: ItemProps) {
+function PreloadImage({ item, itemKey, compactScreen = false, onUnavailable }: ItemProps) {
   if ("src" in item) {
     return (
-      <img
-        src={viewerImageSources(item.src).src}
-        alt=""
-        aria-hidden
-        decoding="async"
-        className="hidden"
+      <HiddenPreloadImg
+        src={viewerImageSources(item.src, { compactScreen }).src}
         onError={() => onUnavailable(itemKey)}
       />
     );
   }
-  return <PreloadAssetImage asset={item.asset} itemKey={itemKey} onUnavailable={onUnavailable} />;
+  return (
+    <PreloadAssetImage
+      asset={item.asset}
+      itemKey={itemKey}
+      compactScreen={compactScreen}
+      onUnavailable={onUnavailable}
+    />
+  );
 }
 
 function PreloadAssetImage({
   asset,
   itemKey,
+  compactScreen = false,
   onUnavailable,
 }: Omit<ItemProps, "item"> & { asset: ExpandedImageAsset }) {
   const { preview, fail } = useAssetImageSource(asset);
@@ -228,12 +269,8 @@ function PreloadAssetImage({
   if (preview._tag !== "Image") return null;
   const src = preview.src;
   return (
-    <img
-      src={viewerImageSources(src).src}
-      alt=""
-      aria-hidden
-      decoding="async"
-      className="hidden"
+    <HiddenPreloadImg
+      src={viewerImageSources(src, { compactScreen }).src}
       onError={() => fail(src)}
     />
   );
@@ -359,9 +396,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       onDone: dismiss,
     };
     return "src" in item ? (
-      <ChatImageMarkup {...markupProps} src={viewerImageSources(item.src).src} />
+      <ChatImageMarkup
+        {...markupProps}
+        src={viewerImageSources(item.src, { compactScreen: fullScreenMobile }).src}
+      />
     ) : (
-      <AssetImageMarkup {...markupProps} asset={item.asset} />
+      <AssetImageMarkup {...markupProps} asset={item.asset} compactScreen={fullScreenMobile} />
     );
   }
   const markupButton = onApplyMarkup ? (
@@ -394,6 +434,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             key={neighbour.key}
             item={neighbour.item}
             itemKey={neighbour.key}
+            compactScreen={fullScreenMobile}
             onUnavailable={markUnavailable}
           />
         ) : null,
@@ -452,6 +493,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               key={itemKey}
               item={item}
               itemKey={itemKey}
+              compactScreen
               onUnavailable={markUnavailable}
               // Fitted to the area from the picture's shape: a small image
               // scales up and a huge one down, both to the same fit.

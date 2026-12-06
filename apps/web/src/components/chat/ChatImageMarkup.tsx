@@ -177,6 +177,10 @@ export function ChatImageMarkup({
   useLayoutEffect(
     () => () => {
       if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      if (ink.current) {
+        ink.current.width = 0;
+        ink.current.height = 0;
+      }
     },
     [],
   );
@@ -254,9 +258,10 @@ export function ChatImageMarkup({
     if (exporting || !image.current || !ink.current || !size) return;
     setExporting(true);
     setError("");
+    let output: HTMLCanvasElement | null = null;
     try {
       drawInk(ink.current, strokes.current);
-      const output = cropImage(image.current, ink.current, size, crop);
+      output = cropImage(image.current, ink.current, size, crop);
       let extension: "png" | "jpg" = "png";
       let blob = await encodeImage(output, "image/png");
       if (blob.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
@@ -277,6 +282,10 @@ export function ChatImageMarkup({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not export this image.");
     } finally {
+      if (output) {
+        output.width = 0;
+        output.height = 0;
+      }
       setExporting(false);
     }
   };

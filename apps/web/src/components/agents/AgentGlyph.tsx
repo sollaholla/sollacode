@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/agent-avatar-motion";
 import { memo, useEffect, useRef } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { cn } from "../../lib/utils";
 import { orbClipUrl, orbLayerUrl } from "./agentOrbAssets";
 
@@ -36,20 +37,6 @@ function observeVisibility(element: Element, listener: (visible: boolean) => voi
 
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
-
-/**
- * iOS WebKit allocates a heavyweight CoreMedia/AVPlayer hardware H.264 decoder
- * surface for every mounted `<video>` element and can jetsam-terminate the tab
- * when multiple 28px agent avatars toggle working/idle. On iOS, `AgentGlyph`
- * falls back seamlessly to its compositor-only WebP glass layers + turn motion.
- */
-function isIosWebKit(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return (
-    /\b(?:iPhone|iPad|iPod)\b/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  );
-}
 
 /**
  * Releases a detached `<video>` element's media pipeline so Safari/WebKit

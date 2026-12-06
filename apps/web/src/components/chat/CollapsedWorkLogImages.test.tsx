@@ -402,21 +402,26 @@ describe("collapsed image index", () => {
   it.each([false, true])(
     "hands gallery selection to the actual image viewer (mobile=%s)",
     async (mobile) => {
+      const expectedThumb = mobile ? "1024" : "2048";
+      const expectedWidth = mobile ? 1024 : 2048;
       await act(async () => root.render(<ViewerHarness mobile={mobile} />));
       await click("View all 50 images");
       await drawImages();
       await click("Open image: image-10.png");
-      expect(shownImage()).toBe("https://host.example/image-10.png?thumbnail=2048");
+      expect(shownImage()).toBe(`https://host.example/image-10.png?thumbnail=${expectedThumb}`);
       expect(viewer()?.textContent).toContain("image-10.png (11/50)");
       // The viewer loads a screen-sized copy; the original waits to be asked for.
       expect(viewer()!.querySelector('img[src="https://host.example/image-10.png"]')).toBeNull();
       // "View original" appears only once the screen copy proves it was cut down.
       expect(viewer()?.textContent).not.toContain("View original");
       const screenCopy = viewer()!.querySelector<HTMLImageElement>(
-        'img[src="https://host.example/image-10.png?thumbnail=2048"]',
+        `img[src="https://host.example/image-10.png?thumbnail=${expectedThumb}"]`,
       )!;
-      Object.defineProperty(screenCopy, "naturalWidth", { configurable: true, value: 2048 });
-      Object.defineProperty(screenCopy, "naturalHeight", { configurable: true, value: 1152 });
+      Object.defineProperty(screenCopy, "naturalWidth", {
+        configurable: true,
+        value: expectedWidth,
+      });
+      Object.defineProperty(screenCopy, "naturalHeight", { configurable: true, value: 576 });
       await act(async () => screenCopy.dispatchEvent(new Event("load")));
       expect(viewer()?.textContent).toContain("View original");
       expect(document.querySelector('[data-slot="dialog-popup"] img')).toBeNull();
@@ -434,23 +439,24 @@ describe("collapsed image index", () => {
   it.each([false, true])(
     "swipes a finger sideways to the next and previous image (mobile=%s)",
     async (mobile) => {
+      const expectedThumb = mobile ? "1024" : "2048";
       await act(async () => root.render(<ViewerHarness mobile={mobile} />));
       await drawImages();
       await click("Open image: image-1.png");
       // Images the row never drew are fetched as they come up.
       expect(assets.paths.has("image-2.png")).toBe(true);
       await drag([200, 160, 80]);
-      expect(shownImage()).toBe("https://host.example/image-2.png?thumbnail=2048");
+      expect(shownImage()).toBe(`https://host.example/image-2.png?thumbnail=${expectedThumb}`);
       expect(viewer()?.textContent).toContain("(3/50)");
       await drag([80, 120, 200]);
       await drag([80, 120, 200]);
-      expect(shownImage()).toBe("https://host.example/image-0.png?thumbnail=2048");
+      expect(shownImage()).toBe(`https://host.example/image-0.png?thumbnail=${expectedThumb}`);
       // A drag that falls short settles back on the same image.
       await drag([200, 195, 190]);
-      expect(shownImage()).toBe("https://host.example/image-0.png?thumbnail=2048");
+      expect(shownImage()).toBe(`https://host.example/image-0.png?thumbnail=${expectedThumb}`);
       // A mouse drag never changes the image.
       await drag([200, 100, 20], { pointerType: "mouse" });
-      expect(shownImage()).toBe("https://host.example/image-0.png?thumbnail=2048");
+      expect(shownImage()).toBe(`https://host.example/image-0.png?thumbnail=${expectedThumb}`);
     },
   );
 
@@ -461,17 +467,17 @@ describe("collapsed image index", () => {
     expect(viewer()?.textContent).toContain("(2/50)");
     // The next image fails while it preloads: the swipe skips it.
     const preload = viewer()!.querySelector<HTMLImageElement>(
-      'img[aria-hidden="true"][src="https://host.example/image-2.png?thumbnail=2048"]',
+      'img[aria-hidden="true"][src="https://host.example/image-2.png?thumbnail=1024"]',
     );
     expect(preload).not.toBeNull();
     await act(async () => preload!.dispatchEvent(new Event("error")));
     expect(viewer()?.textContent).toContain("(2/49)");
     await drag([200, 160, 80]);
-    expect(shownImage()).toBe("https://host.example/image-3.png?thumbnail=2048");
+    expect(shownImage()).toBe("https://host.example/image-3.png?thumbnail=1024");
     // The shown image fails: the next one takes its place.
     const shown = viewer()!.querySelector("[data-zoomable-image] img")!;
     await act(async () => shown.dispatchEvent(new Event("error")));
-    expect(shownImage()).toBe("https://host.example/image-4.png?thumbnail=2048");
+    expect(shownImage()).toBe("https://host.example/image-4.png?thumbnail=1024");
     expect(viewer()?.textContent).toContain("(3/48)");
   });
 
@@ -481,7 +487,7 @@ describe("collapsed image index", () => {
     await click("Open image: image-3.png");
     viewer()!.querySelector("[data-zoomable-image]")!.setAttribute("data-zoomable-image", "zoomed");
     await drag([200, 160, 80]);
-    expect(shownImage()).toBe("https://host.example/image-3.png?thumbnail=2048");
+    expect(shownImage()).toBe("https://host.example/image-3.png?thumbnail=1024");
   });
 
   it("renders nothing without images and disconnects measurement when unmounted", async () => {

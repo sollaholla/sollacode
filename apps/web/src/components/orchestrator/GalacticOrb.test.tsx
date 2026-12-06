@@ -58,3 +58,22 @@ it("keeps the same clip and speed through every change of voice state", async ()
     await act(async () => root.unmount());
   }
 });
+
+it("skips mounting the video element on iOS WebKit to avoid CoreMedia decoder allocation", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.3 Mobile/15E148 Safari/604.1",
+  );
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<GalacticOrb size={56} tint="assistant" animated />);
+    });
+    expect(container.querySelector("video")).toBeNull();
+    expect(container.querySelectorAll("img").length).toBeGreaterThanOrEqual(4);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

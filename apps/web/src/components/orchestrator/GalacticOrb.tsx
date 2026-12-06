@@ -1,5 +1,6 @@
 import { type CSSProperties, type ReactNode, type Ref, useEffect, useRef } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { cn } from "../../lib/utils";
 import { ORCHESTRATOR_ORB } from "@t3tools/client-runtime/state/agent-appearance";
 import type { VoiceSessionState } from "~/orchestrator/realtimeSession";
@@ -47,6 +48,7 @@ export function GalacticOrb({
   readonly children?: ReactNode;
 }) {
   const clipRef = useRef<HTMLVideoElement>(null);
+  const mountClip = !isIosWebKit();
   const vars = {
     "--orb-size": `${size}px`,
     "--orb-edge": HALOS[tint],
@@ -119,15 +121,18 @@ export function GalacticOrb({
           draggable={false}
           fetchPriority="low"
         />
-        {/* Always here, so pausing keeps its place. Nothing loads until it first plays. */}
-        <video
-          ref={clipRef}
-          src={orbClipUrl(ORCHESTRATOR_ORB)}
-          muted
-          loop
-          playsInline
-          preload="none"
-        />
+        {/* Always here on non-iOS so pausing keeps its place; skipped on iOS WebKit
+            where CoreMedia/AVPlayer hardware decoders contribute to Jetsam kills. */}
+        {mountClip ? (
+          <video
+            ref={clipRef}
+            src={orbClipUrl(ORCHESTRATOR_ORB)}
+            muted
+            loop
+            playsInline
+            preload="none"
+          />
+        ) : null}
         <img
           src={orbLayerUrl(ORCHESTRATOR_ORB, "glass")}
           alt=""

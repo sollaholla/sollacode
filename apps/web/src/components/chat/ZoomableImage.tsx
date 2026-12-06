@@ -126,6 +126,12 @@ export function ZoomableImage(props: {
   /** What the viewer shows: a screen-sized copy, or the image itself. */
   readonly src: string;
   /**
+   * Longest side of the screen-sized copy passed in `src`, used to detect
+   * whether the image was downscaled and should offer / auto-fetch `originalSrc`.
+   * Defaults to 2048px (`screen` thumbnail); mobile viewers pass 1024px (`wide`).
+   */
+  readonly screenCopyLongestSide?: number;
+  /**
    * The full image, fetched only when someone zooms past what `src` covers or
    * asks for it. Omitted when `src` is the full image.
    */
@@ -148,6 +154,7 @@ export function ZoomableImage(props: {
   const lastTapRef = useRef<{ readonly at: number; readonly point: ImageZoomPoint } | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const originalSrc = props.originalSrc ?? props.src;
+  const screenCopyLongestSide = props.screenCopyLongestSide ?? SCREEN_COPY_LONGEST_SIDE;
   const [originalWanted, setOriginalWanted] = useState(false);
   const { shown, originalFailed } = useProgressiveSrc({
     src: props.src,
@@ -187,9 +194,22 @@ export function ZoomableImage(props: {
   }, []);
 
   const hasOriginalRef = useRef(hasOriginal);
+  const screenCopyLongestSideRef = useRef(screenCopyLongestSide);
   useEffect(() => {
     hasOriginalRef.current = hasOriginal;
-  }, [hasOriginal]);
+    screenCopyLongestSideRef.current = screenCopyLongestSide;
+  }, [hasOriginal, screenCopyLongestSide]);
+
+  // Release the decoded backing bitmap immediately on unmount so consecutive
+  // lightbox opens on iOS WebKit do not accumulate multi-megabyte GPU surfaces.
+  useEffect(() => {
+    const image = imageRef.current;
+    return () => {
+      if (!image) return;
+      image.removeAttribute("src");
+      image.removeAttribute("srcset");
+    };
+  }, []);
 
   const apply = useCallback((next: ImageZoom, animate = false) => {
     zoomRef.current = next;
@@ -206,7 +226,7 @@ export function ZoomableImage(props: {
         image.offsetWidth *
         (typeof window === "undefined" ? 1 : window.devicePixelRatio);
       const copyWasReduced =
-        Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE;
+        Math.max(image.naturalWidth, image.naturalHeight) >= screenCopyLongestSideRef.current;
       if (
         hasOriginalRef.current &&
         image.naturalWidth > 0 &&
@@ -398,7 +418,7 @@ export function ZoomableImage(props: {
           if (shown !== props.src) return;
           const image = event.currentTarget;
           setCopyReduced(
-            Math.max(image.naturalWidth, image.naturalHeight) >= SCREEN_COPY_LONGEST_SIDE,
+            Math.max(image.naturalWidth, image.naturalHeight) >= screenCopyLongestSide,
           );
         }}
         onError={() => {
