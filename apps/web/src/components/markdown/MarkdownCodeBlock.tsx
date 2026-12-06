@@ -235,7 +235,9 @@ export function MarkdownCodeBlock({
                 />
               }
             >
-              <WrapTextIcon className="size-3" />
+              <span className="chat-markdown-chrome-action-pill">
+                <WrapTextIcon className="size-3" />
+              </span>
             </TooltipTrigger>
             <TooltipPopup side="top">{wrapLabel}</TooltipPopup>
           </Tooltip>

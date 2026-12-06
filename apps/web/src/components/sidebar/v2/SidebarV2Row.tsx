@@ -869,13 +869,18 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
         <Tooltip open={branchTooltipOpen} onOpenChange={setBranchTooltipOpen}>
           <TooltipTrigger
             render={
-              <span
+              <button
+                type="button"
                 data-testid="sidebar-v2-branch-indicator"
                 aria-label={
                   configuredBranchName ? `Branch ${configuredBranchName}` : "Git branch status"
                 }
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setBranchTooltipOpen((open) => !open);
+                }}
                 className={cn(
-                  "pointer-events-auto relative z-10 inline-flex shrink-0 items-center transition-colors hover:text-foreground",
+                  "pointer-events-auto relative z-10 inline-flex shrink-0 cursor-pointer items-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                   branchMismatch ? "text-warning" : "text-sidebar-muted-foreground",
                 )}
               />

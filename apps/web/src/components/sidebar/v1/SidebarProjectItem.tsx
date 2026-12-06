@@ -471,7 +471,7 @@ export const SidebarProjectItem = memo(function SidebarProjectItem(props: Sideba
               {project.displayName}
             </span>
             {project.groupedProjectCount > 1 ? (
-              <span className="shrink-0 text-[10px] text-muted-foreground/60">
+              <span className="shrink-0 text-[10px] text-muted-foreground">
                 {project.groupedProjectCount} projects
               </span>
             ) : null}

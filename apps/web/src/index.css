@@ -88,6 +88,15 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html[data-mobile-composer-route-transition="true"]::view-transition-group(t3-mobile-composer),
+  html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobile-composer),
+  html[data-mobile-composer-route-transition="true"]::view-transition-new(t3-mobile-composer),
+  html[data-mobile-composer-route-transition="true"]::view-transition-group(t3-mobile-draft-headline),
+  html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobile-draft-headline) {
+    animation: none;
+    animation-duration: 0ms;
+  }
+
   .preview-agent-aura {
     transition: none;
   }
@@ -1890,6 +1899,27 @@ label:has(> select#reasoning-effort) select {
   .chat-markdown .chat-markdown-chrome-action {
     min-width: 2.75rem;
     min-height: 2.75rem;
+    background: transparent;
+  }
+
+  .chat-markdown .chat-markdown-chrome-action[aria-pressed="true"] {
+    background: transparent;
+  }
+
+  .chat-markdown .chat-markdown-chrome-action .chat-markdown-chrome-action-pill {
+    display: inline-flex;
+    width: 1.75rem;
+    height: 1.75rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.45rem;
+    transition: background-color 150ms ease;
+  }
+
+  .chat-markdown
+    .chat-markdown-chrome-action[aria-pressed="true"]
+    .chat-markdown-chrome-action-pill {
+    background: color-mix(in srgb, var(--foreground) 10%, transparent);
   }
 }
 

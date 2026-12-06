@@ -47,6 +47,8 @@ type MobileGlbPhase =
 function buildMobileGlbViewerHtml(isDark: boolean): string {
   const bg = isDark ? "#0e0e10" : "#f4f3f1";
   const fg = isDark ? "#e6e3dc" : "#1f1d1a";
+  const accent = isDark ? "#d9a93a" : "#8a5a00";
+  const accentBg = isDark ? "rgba(217,169,58,0.18)" : "rgba(138,90,0,0.12)";
   const pillBg = isDark ? "rgba(20,20,22,0.82)" : "rgba(255,255,255,0.86)";
   const pillBorder = isDark ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.1)";
   return `<!doctype html>
@@ -62,10 +64,10 @@ function buildMobileGlbViewerHtml(isDark: boolean): string {
   html,body,#c{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:${bg};color:${fg};font-family:-apple-system,system-ui,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
   .hud{position:fixed;left:10px;top:10px;display:flex;gap:6px;pointer-events:none}
   .pill{font-size:11px;padding:3px 8px;border-radius:8px;background:${pillBg};border:1px solid ${pillBorder};backdrop-filter:blur(6px)}
-  .gold{color:#d9a93a;font-weight:600}
+  .gold{color:${accent};font-weight:600}
   .bar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;padding:4px;border-radius:999px;background:${pillBg};border:1px solid ${pillBorder};backdrop-filter:blur(8px)}
   button{background:transparent;color:${fg};border:0;font-size:13px;font-weight:500;min-height:44px;min-width:44px;padding:10px 14px;border-radius:999px}
-  button.on{background:rgba(217,169,58,0.18);color:#d9a93a}
+  button.on{background:${accentBg};color:${accent}}
 </style>
 </head>
 <body>

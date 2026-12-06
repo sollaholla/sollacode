@@ -207,13 +207,13 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
               >
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground/50 tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
                 >
                   {line.oldLine ?? ""}
                 </span>
                 <span
                   aria-hidden
-                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground/50 tabular-nums"
+                  className="w-9 shrink-0 select-none pr-1.5 text-right text-[10px] text-muted-foreground tabular-nums"
                 >
                   {line.newLine ?? ""}
                 </span>
@@ -223,7 +223,7 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
                     "w-4 shrink-0 select-none text-center font-semibold",
                     isAdd && "text-success",
                     isDel && "text-destructive",
-                    !isAdd && !isDel && "text-muted-foreground/40",
+                    !isAdd && !isDel && "text-muted-foreground",
                   )}
                 >
                   {isAdd ? "+" : isDel ? "-" : " "}

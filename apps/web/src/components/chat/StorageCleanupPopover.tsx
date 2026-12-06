@@ -21,7 +21,7 @@ import type {
 import { useNavigate } from "@tanstack/react-router";
 import { HardDriveIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { newCommandId, newMessageId, newThreadId } from "~/lib/utils";
+import { cn, newCommandId, newMessageId, newThreadId } from "~/lib/utils";
 import { useProject, useProjects, useThreadShell, useThreadShells } from "~/state/entities";
 import { useEnvironment } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
@@ -199,23 +199,34 @@ export function StorageCleanupPopover({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         aria-label={`Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`}
-        // Outlined like the header controls beside it, in every header.
-        render={<ToolbarControl className={className} />}
-      >
-        {askingChats ? (
-          <LoaderCircleIcon
-            className="size-3.5 animate-spin motion-reduce:animate-none"
-            aria-hidden
+        // Outlined like the header controls beside it. On narrow mobile bars,
+        // keep a 44px transparent outer hit box around a 28px bordered pill so
+        // it aligns with the 28px HostVitalsChip battery reading beside it.
+        render={
+          <ToolbarControl
+            className={cn(
+              "group/storage-trigger max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+              className,
+            )}
           />
-        ) : (
-          <HardDriveIcon className="size-3.5" aria-hidden />
-        )}
-        {formatStorageBytes(storage.freeBytes)}
-        {bulkStatus ? (
-          <span role="status" className="rounded-full bg-surface-hover px-1.5 text-foreground">
-            {bulkStatus}
-          </span>
-        ) : null}
+        }
+      >
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-[10px] border border-[var(--line-strong)] px-2.5 transition-colors group-hover/storage-trigger:border-foreground/40 sm:contents">
+          {askingChats ? (
+            <LoaderCircleIcon
+              className="size-3.5 animate-spin motion-reduce:animate-none"
+              aria-hidden
+            />
+          ) : (
+            <HardDriveIcon className="size-3.5" aria-hidden />
+          )}
+          {formatStorageBytes(storage.freeBytes)}
+          {bulkStatus ? (
+            <span role="status" className="rounded-full bg-surface-hover px-1.5 text-foreground">
+              {bulkStatus}
+            </span>
+          ) : null}
+        </span>
       </PopoverTrigger>
       <PopoverPopup side="bottom" align="end" className="w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="text-sm">Free up storage space</PopoverTitle>

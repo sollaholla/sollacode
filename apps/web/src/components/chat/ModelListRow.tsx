@@ -97,7 +97,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
       <div className="flex shrink-0 items-center gap-1">
         {props.jumpLabel ? (
           <span
-            className="hidden font-sans text-[11px] text-muted-foreground/50 tabular-nums pointer-fine:inline"
+            className="hidden font-sans text-[11px] text-muted-foreground tabular-nums pointer-fine:inline"
             aria-hidden
           >
             {props.jumpLabel}

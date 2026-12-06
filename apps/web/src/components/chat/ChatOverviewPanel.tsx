@@ -219,7 +219,7 @@ const SideChatOverviewItem = memo(function SideChatOverviewItem(props: {
         className={cn(
           "line-clamp-2 pl-3.5 text-[11px] leading-snug break-words",
           preview.kind === "empty" || preview.kind === "loading"
-            ? "text-muted-foreground/60 italic"
+            ? "text-muted-foreground italic"
             : preview.kind === "user"
               ? "text-muted-foreground/80"
               : "text-muted-foreground",

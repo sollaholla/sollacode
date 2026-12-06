@@ -426,7 +426,7 @@ export function CodeDebugSidebar({
                       "flex w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px]",
                       frame.relativePath
                         ? "text-foreground hover:bg-accent/60"
-                        : "cursor-default text-muted-foreground/60",
+                        : "cursor-default text-muted-foreground",
                       frameOrder === 0 && "bg-amber-500/12",
                     )}
                   >

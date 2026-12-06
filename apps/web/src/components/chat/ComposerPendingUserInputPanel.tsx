@@ -248,7 +248,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               : activeQuestion.header}
         </span>
         {prompt.questions.length > 1 ? (
-          <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground/60">
+          <span className="flex h-5 items-center rounded-md bg-muted/60 px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground">
             {questionIndex + 1}/{prompt.questions.length}
           </span>
         ) : null}
@@ -358,7 +358,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         </p>
       ) : null}
       {activeQuestion.multiSelect ? (
-        <p className="mt-1 text-xs text-muted-foreground/65">Select one or more options.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Select one or more options.</p>
       ) : null}
       {activeQuestion.options.length > 0 ? (
         <div className="mt-3 space-y-1.5">

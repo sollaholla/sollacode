@@ -236,7 +236,7 @@ const PlanSidebar = memo(function PlanSidebar({
             <Button
               size="icon-xs"
               variant="ghost"
-              className="text-muted-foreground/50 hover:text-foreground/70"
+              className="text-muted-foreground hover:text-foreground"
               onClick={handleRefreshPlan}
               disabled={isRefreshingPlan}
               aria-label="Refresh tasks from the conversation"
@@ -252,7 +252,7 @@ const PlanSidebar = memo(function PlanSidebar({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="text-muted-foreground/50 hover:text-foreground/70"
+                    className="text-muted-foreground hover:text-foreground"
                     aria-label="Plan actions"
                   />
                 }
