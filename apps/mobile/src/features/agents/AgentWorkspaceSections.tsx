@@ -187,9 +187,11 @@ export function AgentDashboardSection(props: { readonly artifact: VmAgentArtifac
             accessibilityLabel={`${artifact.title} dashboard`}
             originWhitelist={["about:*"]}
             incognito
+            domStorageEnabled={false}
             sharedCookiesEnabled={false}
             thirdPartyCookiesEnabled={false}
             allowFileAccess={false}
+            mixedContentMode="never"
             javaScriptCanOpenWindowsAutomatically={false}
             setSupportMultipleWindows={false}
             allowsBackForwardNavigationGestures={false}

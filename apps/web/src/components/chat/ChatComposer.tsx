@@ -1313,6 +1313,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : sendDisabledReason);
   const isSendDisabled = effectiveSendDisabledReason !== null;
   const validationMessageId = useId();
+  const noProviderMessageId = useId();
 
   const settingsUpdateLabel = useMemo(() => {
     if (!activeThread || !isServerThread) return null;
@@ -1813,6 +1814,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
 
   const isComposerApprovalState = activePendingApproval !== null;
+  const showNoProviderInlineNotice =
+    noProviderAvailable &&
+    !isComposerApprovalState &&
+    !activePendingProgress &&
+    !projectSelectionRequired &&
+    !isConnecting &&
+    environmentUnavailable === null;
+  const composerAriaDescribedBy =
+    [
+      isSendDisabled ? validationMessageId : null,
+      showNoProviderInlineNotice ? noProviderMessageId : null,
+    ]
+      .filter((value): value is string => value !== null)
+      .join(" ") || undefined;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const hasComposerHeader =
     isComposerApprovalState ||
@@ -4255,11 +4270,51 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               />
             )}
 
+            {showNoProviderInlineNotice ? (
+              <div
+                id={noProviderMessageId}
+                role="status"
+                data-chat-composer-no-provider-notice="true"
+                className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <CircleAlertIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="text-foreground/90">
+                    {canOpenProviderModelPicker
+                      ? "The selected provider is unavailable on this environment."
+                      : "No provider is available on this environment."}
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {canOpenProviderModelPicker ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setIsComposerModelPickerOpen(true)}
+                    >
+                      Choose provider
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={props.onManageProviderAccounts}
+                  >
+                    Provider settings
+                  </Button>
+                </span>
+              </div>
+            ) : null}
+
             <div className="relative">
               <ComposerPromptEditor
                 editorRef={composerEditorRef}
                 environmentId={environmentId}
-                ariaDescribedBy={isSendDisabled ? validationMessageId : undefined}
+                ariaDescribedBy={composerAriaDescribedBy}
                 ariaInvalid={currentEditorPromptTooLong}
                 value={
                   isComposerApprovalState
@@ -4306,9 +4361,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         : projectSelectionRequired
                           ? "Choose a project above to start a thread"
                           : noProviderAvailable
-                            ? canOpenProviderModelPicker
-                              ? "The selected provider is unavailable on this environment — choose another provider"
-                              : "The selected provider is unavailable on this environment"
+                            ? "Draft a message while you configure a provider…"
                             : "Ask anything, @tag files/folders, $use skills, or / for commands"
                 }
                 disabled={isConnecting || isComposerApprovalState || projectSelectionRequired}
@@ -4420,15 +4473,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     type="button"
                     size="sm"
                     variant="ghost"
-                    disabled
                     data-chat-provider-unavailable="true"
                     aria-label={
                       activeThreadProviderDisplayName
-                        ? `${activeThreadProviderDisplayName} unavailable on this environment`
-                        : "No provider available on this environment"
+                        ? `${activeThreadProviderDisplayName} unavailable — open provider settings`
+                        : "No provider available — open provider settings"
                     }
+                    onClick={props.onManageProviderAccounts}
                     className={cn(
-                      "shrink-0 gap-1.5 text-muted-foreground disabled:opacity-100",
+                      "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
                       composerFooterLayoutMode === "full" ? "px-2 sm:px-3" : "px-2",
                     )}
                   >
@@ -4436,11 +4489,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <span className="truncate text-xs">
                       {composerFooterLayoutMode === "full"
                         ? activeThreadProviderDisplayName
-                          ? `${activeThreadProviderDisplayName} unavailable on this environment`
-                          : "No provider available on this environment"
+                          ? `${activeThreadProviderDisplayName} unavailable`
+                          : "Configure providers"
                         : activeThreadProviderDisplayName
                           ? `${activeThreadProviderDisplayName} · Off`
-                          : "No provider"}
+                          : "Providers"}
                     </span>
                   </Button>
                 ) : (

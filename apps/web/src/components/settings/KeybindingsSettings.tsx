@@ -267,6 +267,7 @@ function UnknownWhenVariableWarning({
             </button>
           ) : (
             <span
+              role="img"
               aria-label={label}
               className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-warning-foreground"
             >
@@ -842,20 +843,13 @@ function KeybindingTableRow({
   return (
     <div className="flex flex-col gap-2 px-3 py-2.5 text-sm even:bg-muted/15 hover:bg-accent/40 md:grid md:grid-cols-[minmax(190px,1.1fr)_minmax(220px,0.85fr)_minmax(210px,1fr)_60px] md:items-center md:gap-0 md:px-4 md:py-1.5">
       <div className="min-w-0 md:pr-4">
-        <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <div
-                  aria-label={row.command}
-                  className="truncate text-[13px] font-medium text-foreground"
-                />
-              }
-            >
-              {commandLabel(row.command)}
-            </TooltipTrigger>
-            <TooltipPopup side="top">{row.command}</TooltipPopup>
-          </Tooltip>
+        <div className="flex min-w-0 flex-col">
+          <span className="truncate text-[13px] font-medium text-foreground">
+            {commandLabel(row.command)}
+          </span>
+          <span className="truncate font-mono text-[11px] text-muted-foreground">
+            {row.command}
+          </span>
         </div>
       </div>
       <div className="flex min-w-0 items-center gap-2 md:pr-4">
@@ -867,7 +861,7 @@ function KeybindingTableRow({
             className="group relative inline-flex h-8 items-center gap-1.5 rounded-md border border-transparent px-1.5 outline-none transition-colors hover:border-border/70 hover:bg-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 md:h-7"
           >
             <KeybindingPill value={row.key} />
-            <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground/0 transition-opacity group-hover:text-muted-foreground group-focus-visible:text-muted-foreground">
+            <span className="text-[10px] uppercase tracking-[0.08em] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
               Edit
             </span>
           </button>

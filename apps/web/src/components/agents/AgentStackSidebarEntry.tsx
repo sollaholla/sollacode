@@ -906,7 +906,7 @@ function MeetAgentsButton(props: { readonly onClick: () => void }) {
       type="button"
       data-testid="agents-meet"
       onClick={props.onClick}
-      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="isolate flex shrink-0 -space-x-2" aria-hidden>
         {[0, 4, 3].map((avatarColor, index) => (

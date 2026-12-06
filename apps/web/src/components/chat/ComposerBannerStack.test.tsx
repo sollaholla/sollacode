@@ -27,6 +27,7 @@ describe("ComposerBannerStack", () => {
     expect(markup.indexOf("front warning")).toBeLessThan(markup.indexOf("stacked warning"));
     expect(markup).toContain("invisible pointer-events-none");
     expect(markup).toContain("group-focus-within/banner-stack:visible");
+    expect(markup).not.toContain("will-change-");
   });
 
   it("does not render an expandable region for a single banner", () => {

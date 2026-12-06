@@ -1437,7 +1437,8 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
         <textarea
           ref={textareaRef}
           disabled={disabled}
-          aria-label={placeholder}
+          aria-label="Message composer"
+          aria-placeholder={placeholder || undefined}
           aria-describedby={props.ariaDescribedBy}
           aria-invalid={props.ariaInvalid || undefined}
           data-testid="composer-editor"
@@ -2574,7 +2575,7 @@ function ComposerPromptEditorInner({
                 )}
                 data-testid="composer-editor"
                 {...NO_INLINE_PREDICTIONS}
-                aria-label={placeholder || "Message composer"}
+                aria-label="Message composer"
                 aria-placeholder={placeholder}
                 aria-describedby={ariaDescribedBy}
                 aria-invalid={ariaInvalid || undefined}

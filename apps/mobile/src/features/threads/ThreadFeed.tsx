@@ -100,7 +100,6 @@ import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
   type LayoutChangeEvent,
@@ -1302,6 +1301,7 @@ function EditMessageModal(props: {
 }) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const mutedColor = String(useThemeColor("--color-foreground-muted"));
 
   useEffect(() => {
     setDraft(props.target?.originalText ?? "");
@@ -1350,7 +1350,7 @@ function EditMessageModal(props: {
               accessibilityRole="button"
               disabled={sending}
               onPress={props.onClose}
-              className="px-2 py-1 active:opacity-60"
+              className="min-h-11 min-w-11 items-center justify-center px-2 active:opacity-60"
             >
               <Text className="font-t3-medium text-sm text-foreground-muted">Cancel</Text>
             </Pressable>
@@ -1365,7 +1365,7 @@ function EditMessageModal(props: {
             autoFocus
             editable={!sending}
             placeholder="Update your message…"
-            placeholderTextColor="#8a847a"
+            placeholderTextColor={mutedColor}
             className="max-h-48 min-h-24 rounded-2xl border border-border bg-screen px-3.5 py-2.5 font-sans text-sm text-foreground"
             textAlignVertical="top"
           />
@@ -1373,10 +1373,10 @@ function EditMessageModal(props: {
             accessibilityRole="button"
             disabled={!canSend}
             onPress={() => void handleSend()}
-            className="min-h-11 items-center justify-center rounded-2xl bg-amber-500 px-4 py-2.5 active:opacity-80"
+            className="min-h-11 items-center justify-center rounded-2xl bg-primary px-4 py-2.5 active:opacity-80"
             style={{ opacity: canSend ? 1 : 0.45 }}
           >
-            <Text className="font-t3-semibold text-sm text-neutral-950">
+            <Text className="font-t3-semibold text-sm text-primary-foreground">
               {sending ? "Sending…" : "Send"}
             </Text>
           </Pressable>
@@ -2293,17 +2293,17 @@ function MessageRepliesSheet(props: {
       animationType="fade"
       onRequestClose={props.onClose}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Close replies"
-        className="flex-1 justify-end bg-black/40"
-        onPress={props.onClose}
-      >
+      <View className="flex-1 justify-end">
         <Pressable
-          accessible={false}
+          accessibilityRole="button"
+          accessibilityLabel="Close replies"
+          className="absolute inset-0 bg-black/40"
+          onPress={props.onClose}
+        />
+        <View
+          accessibilityViewIsModal
           className="max-h-[75%] rounded-t-3xl bg-sheet px-4 pt-3"
           style={{ paddingBottom: insets.bottom + 12 }}
-          onPress={() => {}}
         >
           <View className="mb-2 flex-row items-center justify-between">
             <Text className="font-t3-bold text-base text-foreground">
@@ -2312,7 +2312,7 @@ function MessageRepliesSheet(props: {
             <Pressable
               accessibilityRole="button"
               onPress={props.onClose}
-              className="min-h-9 justify-center px-2"
+              className="min-h-11 min-w-11 items-center justify-center px-2"
             >
               <Text className="font-t3-bold text-foreground">Done</Text>
             </Pressable>
@@ -2343,8 +2343,8 @@ function MessageRepliesSheet(props: {
               </View>
             ))}
           </ScrollView>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

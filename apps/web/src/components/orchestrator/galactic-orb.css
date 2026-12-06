@@ -82,5 +82,6 @@
 @media (prefers-reduced-motion: reduce) {
   .galactic-orb[data-orb-animated] .galactic-orb__corona {
     animation: none;
+    will-change: auto;
   }
 }

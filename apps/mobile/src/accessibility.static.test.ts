@@ -1,11 +1,11 @@
-import fs from "node:fs";
-import path from "node:path";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 function collectTsxFiles(dir: string, out: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = path.join(dir, entry.name);
+  if (!NodeFS.existsSync(dir)) return out;
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = NodePath.join(dir, entry.name);
     if (entry.isDirectory()) {
       collectTsxFiles(fullPath, out);
     } else if (fullPath.endsWith(".tsx") && !fullPath.endsWith(".test.tsx")) {
@@ -43,18 +43,18 @@ function findOpeningTagEnd(source: string, startIndex: number): number {
 
 describe("mobile interactive accessibility contract", () => {
   it("gives every Pressable and TouchableOpacity an explicit accessibilityRole and accessible name", () => {
-    const mobileRoot = path.resolve(import.meta.dirname, "..");
+    const mobileRoot = NodePath.resolve(import.meta.dirname, "..");
     const files = [
-      ...collectTsxFiles(path.join(mobileRoot, "src")),
-      ...collectTsxFiles(path.join(mobileRoot, "app")),
+      ...collectTsxFiles(NodePath.join(mobileRoot, "src")),
+      ...collectTsxFiles(NodePath.join(mobileRoot, "app")),
     ];
 
     const violations: string[] = [];
     const tagPattern = /<(Pressable|TouchableOpacity)\b/g;
 
     for (const file of files) {
-      const source = fs.readFileSync(file, "utf8");
-      const relative = path.relative(mobileRoot, file);
+      const source = NodeFS.readFileSync(file, "utf8");
+      const relative = NodePath.relative(mobileRoot, file);
       let match: RegExpExecArray | null;
       tagPattern.lastIndex = 0;
 
@@ -84,6 +84,58 @@ describe("mobile interactive accessibility contract", () => {
         }
         if (!hasLabel && !hasTextChild) {
           violations.push(`${relative}:${line} icon-only control missing accessibilityLabel`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("never nests Pressable/TouchableOpacity/ScrollView/FlatList inside another Pressable or TouchableOpacity", () => {
+    const mobileRoot = NodePath.resolve(import.meta.dirname, "..");
+    const files = [
+      ...collectTsxFiles(NodePath.join(mobileRoot, "src")),
+      ...collectTsxFiles(NodePath.join(mobileRoot, "app")),
+    ];
+
+    const violations: string[] = [];
+    const tokenPattern = /<(\/?)(Pressable|TouchableOpacity|ScrollView|FlatList)\b/g;
+
+    for (const file of files) {
+      const source = NodeFS.readFileSync(file, "utf8");
+      const relative = NodePath.relative(mobileRoot, file);
+      const pressableStack: Array<{ tag: string; line: number }> = [];
+      let match: RegExpExecArray | null;
+      tokenPattern.lastIndex = 0;
+
+      while ((match = tokenPattern.exec(source)) !== null) {
+        const isClosing = match[1] === "/";
+        const tag = match[2]!;
+        if (isClosing) {
+          if (tag === "Pressable" || tag === "TouchableOpacity") {
+            const top = pressableStack.at(-1);
+            if (top?.tag === tag) {
+              pressableStack.pop();
+            }
+          }
+          continue;
+        }
+
+        const end = findOpeningTagEnd(source, match.index + 1);
+        if (end < 0) continue;
+        const openingTag = source.slice(match.index, end + 1);
+        const selfClosing = openingTag.endsWith("/>");
+        const line = source.slice(0, match.index).split("\n").length;
+
+        if (pressableStack.length > 0) {
+          const parent = pressableStack.at(-1)!;
+          violations.push(
+            `${relative}:${line} nests <${tag}> inside <${parent.tag}> opened at line ${parent.line}`,
+          );
+        }
+
+        if (!selfClosing && (tag === "Pressable" || tag === "TouchableOpacity")) {
+          pressableStack.push({ tag, line });
         }
       }
     }

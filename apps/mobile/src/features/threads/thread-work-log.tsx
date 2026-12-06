@@ -272,29 +272,29 @@ export function ThreadWorkLog(props: {
               key={row.id}
               {...(isFreshRow(row.createdAt) ? { entering: FadeIn.duration(200) } : {})}
             >
-              <Pressable
-                accessibilityRole={canExpand ? "button" : undefined}
-                accessibilityLabel={displayText}
-                accessibilityHint={
-                  canExpand
-                    ? "Double tap to show full details. Long press to copy."
-                    : "Long press to copy."
-                }
-                accessibilityState={canExpand ? { expanded } : undefined}
-                hitSlop={4}
-                onPress={() => {
-                  if (canExpand) {
-                    triggerDisclosureFeedback();
-                    props.onToggleRow(row.id);
+              <View className="min-h-8 flex-row items-center gap-1.5 rounded-md px-0.5 py-0">
+                <Pressable
+                  accessibilityRole={canExpand ? "button" : undefined}
+                  accessibilityLabel={displayText}
+                  accessibilityHint={
+                    canExpand
+                      ? "Double tap to show full details. Long press to copy."
+                      : "Long press to copy."
                   }
-                }}
-                onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
-                style={({ pressed }) => ({
-                  backgroundColor: pressed ? pressedBackground : "transparent",
-                })}
-                className="rounded-md px-0.5 py-0"
-              >
-                <View className="min-h-8 flex-row items-center gap-1.5">
+                  accessibilityState={canExpand ? { expanded } : undefined}
+                  hitSlop={4}
+                  onPress={() => {
+                    if (canExpand) {
+                      triggerDisclosureFeedback();
+                      props.onToggleRow(row.id);
+                    }
+                  }}
+                  onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
+                  style={({ pressed }) => ({
+                    backgroundColor: pressed ? pressedBackground : "transparent",
+                  })}
+                  className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md"
+                >
                   <View className="h-[18px] w-5 shrink-0 items-center justify-center">
                     <SymbolView
                       name={
@@ -355,28 +355,6 @@ export function ThreadWorkLog(props: {
                   </Text>
 
                   <View className="shrink-0 flex-row items-center gap-1">
-                    {canOpenSollaChat && sollaTargetRef ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Open chat"
-                        hitSlop={6}
-                        onPress={(event) => {
-                          event.stopPropagation();
-                          triggerDisclosureFeedback();
-                          props.onOpenChat?.(sollaTargetRef);
-                        }}
-                        className="flex-row items-center gap-0.5 rounded-md border border-border bg-subtle px-1.5 py-0.5 active:opacity-75"
-                      >
-                        <Text className="font-t3-medium text-3xs text-foreground">Open</Text>
-                        <SymbolView
-                          name={{ ios: "arrow.up.right", android: "open_in_new" }}
-                          size={10}
-                          weight="medium"
-                          tintColor={props.iconSubtleColor}
-                          type="monochrome"
-                        />
-                      </Pressable>
-                    ) : null}
                     {row.fileChangeDiff &&
                     (row.fileChangeDiff.additions > 0 || row.fileChangeDiff.deletions > 0) ? (
                       <View className="flex-row items-center gap-1 pr-0.5">
@@ -428,8 +406,29 @@ export function ThreadWorkLog(props: {
                       ) : null}
                     </View>
                   </View>
-                </View>
-              </Pressable>
+                </Pressable>
+                {canOpenSollaChat && sollaTargetRef ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Open chat"
+                    hitSlop={6}
+                    onPress={() => {
+                      triggerDisclosureFeedback();
+                      props.onOpenChat?.(sollaTargetRef);
+                    }}
+                    className="shrink-0 flex-row items-center gap-0.5 rounded-md border border-border bg-subtle px-1.5 py-0.5 active:opacity-75"
+                  >
+                    <Text className="font-t3-medium text-3xs text-foreground">Open</Text>
+                    <SymbolView
+                      name={{ ios: "arrow.up.right", android: "open_in_new" }}
+                      size={10}
+                      weight="medium"
+                      tintColor={props.iconSubtleColor}
+                      type="monochrome"
+                    />
+                  </Pressable>
+                ) : null}
+              </View>
 
               {!expanded && sollaMessage !== null ? (
                 <Pressable
