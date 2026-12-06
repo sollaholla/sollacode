@@ -470,7 +470,7 @@ function MobileBoundedCollaborationText(props: {
         accessibilityLabel={expanded ? "Collapse collaboration text" : props.collapsedLabel}
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        className="min-h-8 self-start justify-center rounded-lg px-1 active:opacity-70"
+        className="min-h-11 self-start justify-center rounded-lg px-1 active:opacity-70"
         onPress={() => setExpanded((current) => !current)}
       >
         <Text className="text-xs font-t3-bold text-primary">

@@ -29,6 +29,8 @@ import {
 import { CommandId, type EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { SymbolView } from "../../components/AppSymbol";
+import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
+import { isSensitiveRemoteUrl } from "../../components/redactedSensitiveText.logic";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -888,9 +890,19 @@ export function AddProjectDestinationScreen(props: {
       {repositoryTitle ? (
         <View className="rounded-[24px] bg-card px-4 py-3">
           <Text className="text-base font-t3-bold">{repositoryTitle}</Text>
-          <Text className="mt-0.5 text-xs text-foreground-muted" numberOfLines={2}>
-            {remoteUrl}
-          </Text>
+          {isSensitiveRemoteUrl(remoteUrl) ? (
+            <RedactedSensitiveText
+              value={remoteUrl}
+              accessibilityLabel="Remote repository URL"
+              confirmationMessage="Reveal this remote repository URL? Make sure nobody else can see your screen."
+              className="mt-0.5 text-xs text-foreground-muted"
+              numberOfLines={2}
+            />
+          ) : (
+            <Text className="mt-0.5 text-xs text-foreground-muted" numberOfLines={2}>
+              {remoteUrl}
+            </Text>
+          )}
         </View>
       ) : null}
       {environment ? (

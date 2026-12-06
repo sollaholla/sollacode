@@ -767,7 +767,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   <Pressable
                     accessibilityLabel="Give the tab back to the agent"
                     accessibilityRole="button"
-                    className="ml-1 min-h-8 items-center justify-center rounded-full px-3"
+                    className="ml-1 min-h-11 items-center justify-center rounded-full px-3"
                     onPress={() => requestTabControl("agent")}
                   >
                     <Text className="text-xs font-t3-bold text-foreground">

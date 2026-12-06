@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { formatRedactedSensitivePlaceholder } from "./redactedSensitiveText.logic";
+import {
+  formatRedactedSensitivePlaceholder,
+  isSensitiveRemoteUrl,
+} from "./redactedSensitiveText.logic";
 
 describe("formatRedactedSensitivePlaceholder", () => {
   it("masks IP addresses and hostnames deterministically without leaking raw values", () => {
@@ -24,5 +27,20 @@ describe("formatRedactedSensitivePlaceholder", () => {
 
   it("returns empty string for blank inputs", () => {
     expect(formatRedactedSensitivePlaceholder("   ")).toBe("");
+  });
+});
+
+describe("isSensitiveRemoteUrl", () => {
+  it("flags SSH, IP, Tailnet, local, and userinfo repository URLs", () => {
+    expect(isSensitiveRemoteUrl("git@github.com:acme/repo.git")).toBe(true);
+    expect(isSensitiveRemoteUrl("ssh://me@studio-mac.ts.net/acme/repo.git")).toBe(true);
+    expect(isSensitiveRemoteUrl("https://192.168.1.42/acme/repo.git")).toBe(true);
+    expect(isSensitiveRemoteUrl("https://studio-mac.ts.net/acme/repo.git")).toBe(true);
+    expect(isSensitiveRemoteUrl("https://work@example.com/acme/repo.git")).toBe(true);
+  });
+
+  it("leaves plain public HTTPS repository URLs unredacted", () => {
+    expect(isSensitiveRemoteUrl("https://github.com/acme/repo.git")).toBe(false);
+    expect(isSensitiveRemoteUrl("https://gitlab.com/acme/repo.git")).toBe(false);
   });
 });

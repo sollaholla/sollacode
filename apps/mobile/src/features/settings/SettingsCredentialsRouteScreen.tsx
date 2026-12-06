@@ -256,7 +256,7 @@ function EnvironmentAccounts(props: {
       <Pressable
         accessibilityRole="button"
         disabled={busy}
-        className="min-h-8 justify-center px-2"
+        className="min-h-11 justify-center px-2"
         onPress={() => {
           // A second tap confirms: no native dialogs here.
           if (!armed) {
@@ -335,7 +335,7 @@ function EnvironmentAccounts(props: {
                       <Pressable
                         accessibilityRole="button"
                         disabled={busy}
-                        className="min-h-8 justify-center px-2"
+                        className="min-h-11 justify-center px-2"
                         onPress={() => {
                           // A second tap confirms: no native dialogs here.
                           if (confirming !== key) {
