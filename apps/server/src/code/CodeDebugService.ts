@@ -7,6 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -482,7 +483,17 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     if (msg.method === "Debugger.scriptParsed" && msg.params) {
       const scriptId = typeof msg.params.scriptId === "string" ? msg.params.scriptId : "";
       const url = typeof msg.params.url === "string" ? msg.params.url : "";
-      if (scriptId && url) this.scriptUrls.set(scriptId, url);
+      if (scriptId && url) {
+        if (this.scriptUrls.has(scriptId)) {
+          this.scriptUrls.delete(scriptId);
+        }
+        while (this.scriptUrls.size >= 4_096) {
+          const oldestId = this.scriptUrls.keys().next().value;
+          if (oldestId === undefined) break;
+          this.scriptUrls.delete(oldestId);
+        }
+        this.scriptUrls.set(scriptId, url);
+      }
       return;
     }
 
@@ -704,6 +715,7 @@ class NodeCdpDebugSession implements ActiveDebugSession {
     this.status = "stopped";
     this.callFrames = [];
     this.scopes = [];
+    this.scriptUrls.clear();
     this.closeWs();
     terminateDebugChildProcess(this.proc);
     this.proc = null;
@@ -1180,9 +1192,21 @@ export async function discoverDebugLaunchConfigs(
     }
   }
 
+  const MAX_LAUNCH_JSON_BYTES = 256 * 1024;
   const launchJsonPath = NodePath.join(root, ".vscode", "launch.json");
   try {
-    const fileText = await NodeFSP.readFile(launchJsonPath, "utf8");
+    const [canonicalRoot, canonicalLaunch] = await Promise.all([
+      NodeFSP.realpath(root),
+      NodeFSP.realpath(launchJsonPath),
+    ]);
+    if (!isPathWithinCanonicalRoot(canonicalLaunch, canonicalRoot)) {
+      return configs;
+    }
+    const stat = await NodeFSP.stat(canonicalLaunch);
+    if (!stat.isFile() || stat.size > MAX_LAUNCH_JSON_BYTES) {
+      return configs;
+    }
+    const fileText = await NodeFSP.readFile(canonicalLaunch, "utf8");
     const raw = stripJsonComments(fileText);
     const parsed = JSON.parse(raw) as {
       configurations?: Array<{

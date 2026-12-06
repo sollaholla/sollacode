@@ -71,6 +71,37 @@ describe("CodeDebugService launch discovery", () => {
     expect(configs[1]?.args).toEqual(["--url", "https://example.com/api"]);
   });
 
+  it("ignores symlinked or oversized .vscode/launch.json files", async () => {
+    tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-launch-"));
+    const outsideDir = NodePath.join(tempDir, "outside");
+    const workspaceDir = NodePath.join(tempDir, "workspace");
+    NodeFS.mkdirSync(outsideDir, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(workspaceDir, ".vscode"), { recursive: true });
+
+    const outsideLaunch = NodePath.join(outsideDir, "launch.json");
+    NodeFS.writeFileSync(
+      outsideLaunch,
+      JSON.stringify({
+        configurations: [{ name: "Escaped", type: "node", program: "index.js" }],
+      }),
+    );
+    NodeFS.symlinkSync(outsideLaunch, NodePath.join(workspaceDir, ".vscode", "launch.json"));
+
+    const symlinkedConfigs = await discoverDebugLaunchConfigs(workspaceDir);
+    expect(symlinkedConfigs).toEqual([]);
+
+    NodeFS.unlinkSync(NodePath.join(workspaceDir, ".vscode", "launch.json"));
+    NodeFS.writeFileSync(
+      NodePath.join(workspaceDir, ".vscode", "launch.json"),
+      JSON.stringify({
+        configurations: [{ name: "Huge", type: "node", program: "index.js" }],
+        padding: "x".repeat(300 * 1024),
+      }),
+    );
+    const oversizedConfigs = await discoverDebugLaunchConfigs(workspaceDir);
+    expect(oversizedConfigs).toEqual([]);
+  });
+
   it("sets ELECTRON_RUN_AS_NODE=1 for Node debuggee spawns", () => {
     const env = buildNodeDebugSpawnEnv({ PATH: "/usr/bin" });
     expect(env["ELECTRON_RUN_AS_NODE"]).toBe("1");

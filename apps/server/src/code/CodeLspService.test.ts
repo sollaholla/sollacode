@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
+  coalesceClientStartup,
   CodeLspService,
   extractLspFrames,
   layer as CodeLspServiceLayer,
@@ -43,6 +44,49 @@ describe("CodeLspService framing", () => {
     expect(messages[0]?.id).toBe(1);
     expect(messages[1]?.method).toBe("window/logMessage");
     expect(remainder.toString("utf8")).toBe(partial);
+  });
+
+  it("coalesces concurrent LSP client startups so parallel requests spawn exactly one process", async () => {
+    interface FakeClient {
+      readonly id: number;
+      alive: boolean;
+      disposed: boolean;
+    }
+    const cache = new Map<string, FakeClient>();
+    const inFlight = new Map<string, Promise<FakeClient | null>>();
+    let spawnCount = 0;
+    let releaseCreate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    const createClient = () =>
+      coalesceClientStartup(cache, inFlight, "/repo::pyright", {
+        isAlive: (c) => c.alive,
+        dispose: (c) => {
+          c.alive = false;
+          c.disposed = true;
+        },
+        maxEntries: 4,
+        create: async () => {
+          spawnCount += 1;
+          await gate;
+          return { id: spawnCount, alive: true, disposed: false };
+        },
+      });
+
+    const p1 = createClient();
+    const p2 = createClient();
+    const p3 = createClient();
+    releaseCreate();
+
+    const [c1, c2, c3] = await Promise.all([p1, p2, p3]);
+    expect(spawnCount).toBe(1);
+    expect(c1).toBe(c2);
+    expect(c2).toBe(c3);
+    expect(c1?.disposed).toBe(false);
+    expect(inFlight.size).toBe(0);
+    expect(cache.size).toBe(1);
   });
 });
 

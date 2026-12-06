@@ -290,8 +290,21 @@ const { root, tsModulePath, homeDir, maxDiagnostics, maxCompletions } = workerDa
 const ts = require(tsModulePath);
 const canonicalRoot = safeRealpath(root);
 const canonicalHomeDir = homeDir ? safeRealpath(homeDir) : "";
+const MAX_OPEN_BUFFERS = 128;
+const MAX_PROJECT_FILES = 4000;
+const MAX_WORKER_READ_BYTES = 2 * 1024 * 1024;
 const openBuffers = new Map();
 const projectFileNames = new Set();
+
+function readBoundedFileText(absPath) {
+  try {
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile() || stat.size > MAX_WORKER_READ_BYTES) return undefined;
+    return fs.readFileSync(absPath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
 
 function toRelativeWithinRoot(targetPath) {
   const realTarget = safeRealpath(targetPath);
@@ -369,12 +382,9 @@ const host = {
     const abs = path.resolve(fileName);
     const buf = openBuffers.get(abs);
     if (buf) return ts.ScriptSnapshot.fromString(buf.contents);
-    if (!isAllowedTsPath(abs) || !fs.existsSync(abs)) return undefined;
-    try {
-      return ts.ScriptSnapshot.fromString(fs.readFileSync(abs, "utf8"));
-    } catch {
-      return undefined;
-    }
+    if (!isAllowedTsPath(abs)) return undefined;
+    const text = readBoundedFileText(abs);
+    return text !== undefined ? ts.ScriptSnapshot.fromString(text) : undefined;
   },
   getCurrentDirectory: () => root,
   getCompilationSettings: () => compilerOptions,
@@ -392,7 +402,21 @@ function updateBuffer(absPath, contents, version) {
   const resolved = path.resolve(absPath);
   const existing = openBuffers.get(resolved);
   const nextVersion = version !== undefined ? version : existing ? existing.version + 1 : 1;
+  if (openBuffers.has(resolved)) {
+    openBuffers.delete(resolved);
+  }
+  while (openBuffers.size >= MAX_OPEN_BUFFERS) {
+    const oldestKey = openBuffers.keys().next().value;
+    if (oldestKey === undefined) break;
+    openBuffers.delete(oldestKey);
+  }
   openBuffers.set(resolved, { contents, version: nextVersion });
+  if (projectFileNames.has(resolved)) {
+    projectFileNames.delete(resolved);
+  } else if (projectFileNames.size >= MAX_PROJECT_FILES) {
+    const oldestProjectFile = projectFileNames.values().next().value;
+    if (oldestProjectFile !== undefined) projectFileNames.delete(oldestProjectFile);
+  }
   projectFileNames.add(resolved);
   return resolved;
 }
@@ -477,11 +501,8 @@ parentPort.on("message", (msg) => {
           let targetText = openBuffers.get(targetAbs)?.contents;
           if (targetText === undefined) {
             if (!isAllowedTsPath(targetAbs)) continue;
-            try {
-              targetText = fs.readFileSync(targetAbs, "utf8");
-            } catch {
-              continue;
-            }
+            targetText = readBoundedFileText(targetAbs);
+            if (targetText === undefined) continue;
           }
           const pos = offsetToLineColumn(targetText, def.textSpan.start);
           results.push({
@@ -742,6 +763,9 @@ class StdioLspClient {
   readonly serverName: string;
   private readonly root: string;
   private readonly proc: NodeChildProcess.ChildProcessWithoutNullStreams;
+  private static readonly MAX_OPEN_DOCS = 128;
+  private static readonly MAX_DIAGNOSTICS_URIS = 256;
+
   private readonly pending = new Map<
     number,
     {
@@ -845,6 +869,8 @@ class StdioLspClient {
       entry.reject(new Error(`${this.serverName} disposed`));
     }
     this.pending.clear();
+    this.openDocVersions.clear();
+    this.diagnosticsByUri.clear();
     this.resolveAllDiagnosticsWaiters();
     try {
       this.proc.kill();
@@ -899,6 +925,14 @@ class StdioLspClient {
         });
       }
       if (uri) {
+        if (this.diagnosticsByUri.has(uri)) {
+          this.diagnosticsByUri.delete(uri);
+        }
+        while (this.diagnosticsByUri.size >= StdioLspClient.MAX_DIAGNOSTICS_URIS) {
+          const oldestUri = this.diagnosticsByUri.keys().next().value;
+          if (oldestUri === undefined) break;
+          this.diagnosticsByUri.delete(oldestUri);
+        }
         this.diagnosticsByUri.set(uri, mapped);
         const waiters = this.diagnosticsWaiters.get(uri);
         if (waiters) {
@@ -973,12 +1007,20 @@ class StdioLspClient {
       : null;
     const prevVersion = this.openDocVersions.get(uri);
     if (prevVersion === undefined) {
+      while (this.openDocVersions.size >= StdioLspClient.MAX_OPEN_DOCS) {
+        const oldestUri = this.openDocVersions.keys().next().value;
+        if (oldestUri === undefined) break;
+        this.openDocVersions.delete(oldestUri);
+        this.diagnosticsByUri.delete(oldestUri);
+        this.notify("textDocument/didClose", { textDocument: { uri: oldestUri } });
+      }
       this.openDocVersions.set(uri, 1);
       this.notify("textDocument/didOpen", {
         textDocument: { uri, languageId, version: 1, text: contents },
       });
     } else {
       const nextVersion = prevVersion + 1;
+      this.openDocVersions.delete(uri);
       this.openDocVersions.set(uri, nextVersion);
       this.notify("textDocument/didChange", {
         textDocument: { uri, version: nextVersion },
@@ -1131,11 +1173,77 @@ class StdioLspClient {
 
 const TS_LANGUAGE_IDS = new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
 
+/**
+ * Coalesces concurrent async client startups per key so parallel LSP calls
+ * (e.g. `syncDocument` + `hover` + `complete`) never spawn orphaned duplicate
+ * language-server subprocesses.
+ */
+export function coalesceClientStartup<T>(
+  cache: Map<string, T>,
+  inFlight: Map<string, Promise<T | null>>,
+  key: string,
+  options: {
+    readonly isAlive: (client: T) => boolean;
+    readonly dispose: (client: T) => void;
+    readonly create: () => Promise<T | null>;
+    readonly maxEntries: number;
+    readonly isDisposed?: () => boolean;
+  },
+): Promise<T | null> {
+  const existing = cache.get(key);
+  if (existing && options.isAlive(existing)) {
+    return Promise.resolve(existing);
+  }
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+
+  const startup = (async (): Promise<T | null> => {
+    const stale = cache.get(key);
+    if (stale && !options.isAlive(stale)) {
+      options.dispose(stale);
+      cache.delete(key);
+    }
+    const created = await options.create();
+    if (!created) return null;
+    if (options.isDisposed?.()) {
+      options.dispose(created);
+      return null;
+    }
+    const raced = cache.get(key);
+    if (raced && options.isAlive(raced)) {
+      options.dispose(created);
+      return raced;
+    }
+    if (raced) {
+      options.dispose(raced);
+      cache.delete(key);
+    }
+    while (cache.size >= options.maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      if (oldest) options.dispose(oldest);
+      cache.delete(oldestKey);
+    }
+    cache.set(key, created);
+    return created;
+  })().finally(() => {
+    if (inFlight.get(key) === startup) {
+      inFlight.delete(key);
+    }
+  });
+
+  inFlight.set(key, startup);
+  return startup;
+}
+
 export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const platform = yield* HostProcessPlatform;
   const tsHosts = new Map<string, WorkerTsHost>();
   const lspClients = new Map<string, StdioLspClient>();
+  const inFlightLspClients = new Map<string, Promise<StdioLspClient | null>>();
+  let disposed = false;
 
   const reapIdle = () => {
     const now = Date.now();
@@ -1158,11 +1266,13 @@ export const make = Effect.gen(function* () {
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
+      disposed = true;
       clearInterval(reapTimer);
       for (const host of tsHosts.values()) host.dispose();
       tsHosts.clear();
       for (const client of lspClients.values()) client.dispose();
       lspClients.clear();
+      inFlightLspClients.clear();
     }),
   );
 
@@ -1170,6 +1280,7 @@ export const make = Effect.gen(function* () {
   const MAX_LSP_CLIENTS = 6;
 
   const getOrCreateTsHost = (root: string): WorkerTsHost | null => {
+    if (disposed) return null;
     const existing = tsHosts.get(root);
     if (existing && existing.isAlive()) {
       existing.touch();
@@ -1193,35 +1304,28 @@ export const make = Effect.gen(function* () {
     return host;
   };
 
-  const getOrCreateStdioClient = async (
+  const getOrCreateStdioClient = (
     root: string,
     languageId: string,
   ): Promise<StdioLspClient | null> => {
     const spec = HOST_LSP_SPECS.find((item) => item.languageIds.includes(languageId));
-    if (!spec) return null;
+    if (!spec) return Promise.resolve(null);
     const key = `${root}::${spec.serverName}`;
-    const existing = lspClients.get(key);
-    if (existing && existing.isAlive()) return existing;
-    if (existing) {
-      existing.dispose();
-      lspClients.delete(key);
-    }
-    for (const candidate of spec.commands) {
-      const binPath = await resolveTrustedLspExecutable(candidate.bin, platform);
-      if (binPath) {
-        if (lspClients.size >= MAX_LSP_CLIENTS) {
-          const oldestKey = lspClients.keys().next().value;
-          if (oldestKey) {
-            lspClients.get(oldestKey)?.dispose();
-            lspClients.delete(oldestKey);
+    return coalesceClientStartup(lspClients, inFlightLspClients, key, {
+      isAlive: (client) => client.isAlive(),
+      dispose: (client) => client.dispose(),
+      maxEntries: MAX_LSP_CLIENTS,
+      isDisposed: () => disposed,
+      create: async () => {
+        for (const candidate of spec.commands) {
+          const binPath = await resolveTrustedLspExecutable(candidate.bin, platform);
+          if (binPath) {
+            return new StdioLspClient(spec.serverName, binPath, candidate.args, root);
           }
         }
-        const client = new StdioLspClient(spec.serverName, binPath, candidate.args, root);
-        lspClients.set(key, client);
-        return client;
-      }
-    }
-    return null;
+        return null;
+      },
+    });
   };
 
   const resolveFile = Effect.fn("CodeLspService.resolveFile")(
