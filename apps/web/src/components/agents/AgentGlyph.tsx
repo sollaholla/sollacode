@@ -2,6 +2,7 @@ import { agentOrb, type AgentAvatarMood } from "@t3tools/client-runtime/state/ag
 import {
   AGENT_AVATAR_TURN_EASING,
   agentAvatarMoodGesture,
+  hasAgentAvatarRestingMotion,
   isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
@@ -121,9 +122,11 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
     if (gesture) play(gesture);
   }, [mood, online, play]);
 
+  const hasRestingMotion = hasAgentAvatarRestingMotion(mood);
+
   useEffect(() => {
     const root = rootRef.current;
-    if (!online || !root) {
+    if (!online || !root || (!playClip && !hasRestingMotion)) {
       for (const animation of playing.current) animation.cancel();
       playing.current = [];
       return;
@@ -140,7 +143,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         else clip.pause();
         return;
       }
-      if (!shown || typeof root.animate !== "function") {
+      if (!shown || !hasRestingMotion || typeof root.animate !== "function") {
         cancel?.();
         cancel = undefined;
         return;
@@ -169,7 +172,7 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       document.removeEventListener("visibilitychange", update);
       cancel?.();
     };
-  }, [agentId, avatarColor, playClip, online, play]);
+  }, [agentId, avatarColor, hasRestingMotion, playClip, online, play]);
 
   useEffect(() => {
     if (!playClip) return;

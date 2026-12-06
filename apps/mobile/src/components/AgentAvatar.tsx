@@ -1,6 +1,7 @@
 import { agentOrb, type AgentAvatarMood } from "@t3tools/client-runtime/state/agent-appearance";
 import {
   agentAvatarMoodGesture,
+  hasAgentAvatarRestingMotion,
   isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
@@ -242,6 +243,11 @@ export const AgentAvatar = memo(function AgentAvatar(props: {
       }
       stopFlow?.();
       stopFlow = undefined;
+      if (!hasAgentAvatarRestingMotion(moodRef.current)) {
+        cancelDirector?.();
+        cancelDirector = undefined;
+        return;
+      }
       cancelDirector ??= scheduleAgentAvatarMotion(
         props.agentId,
         { rest, play },
@@ -279,6 +285,7 @@ export const AgentAvatar = memo(function AgentAvatar(props: {
     props.agentId,
     props.avatarColor,
     props.online,
+    props.mood,
     moving,
     play,
     deep,

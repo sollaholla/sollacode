@@ -43,7 +43,7 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
   const container = document.createElement("div");
   const root = createRoot(container);
   document.body.append(container);
-  const render = async (online: boolean, mood?: "idle" | "happy") => {
+  const render = async (online: boolean, mood?: "idle" | "waiting" | "happy") => {
     await act(async () => {
       root.render(<AgentGlyph agentId="agent-0" online={online} mood={mood} />);
     });
@@ -63,10 +63,19 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
     });
     expect(animate).not.toHaveBeenCalled();
 
+    // Even with reduced motion off, an idle orb stays still with zero timers.
     reduced = false;
     await act(async () => {
       preference.dispatchEvent(new Event("change"));
     });
+    await act(async () => {
+      vi.advanceTimersByTime(20_000);
+    });
+    expect(animate).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // An active mood (waiting) schedules periodic gestures while visible.
+    await render(true, "waiting");
     await act(async () => {
       vi.advanceTimersByTime(20_000);
     });
@@ -93,7 +102,7 @@ it("moves only by transform: no reduced motion, offline or hidden gestures, no i
     expect(animate.mock.calls.length).toBeGreaterThan(beforeMood);
 
     const beforeOffline = animate.mock.calls.length;
-    await render(false);
+    await render(false, "waiting");
     await act(async () => {
       vi.advanceTimersByTime(20_000);
     });

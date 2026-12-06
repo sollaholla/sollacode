@@ -8,6 +8,7 @@ import {
   AGENT_AVATAR_SURGE,
   AGENT_AVATAR_SWIRL,
   agentAvatarMoodGesture,
+  hasAgentAvatarRestingMotion,
   isAgentAvatarMovingMood,
   scheduleAgentAvatarMotion,
   type AgentAvatarGesture,
@@ -69,21 +70,28 @@ describe("the avatar director", () => {
     rest: vi.fn(),
   });
 
-  it("runs one timer however many avatars are showing, and none once they leave", () => {
+  it("runs one timer however many active avatars are showing, and none once they leave or rest", () => {
+    const idleCancels = Array.from({ length: 10 }, (_, index) =>
+      scheduleAgentAvatarMotion(`idle-${index}`, stage()),
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    for (const cancel of idleCancels) cancel();
+
     const cancels = Array.from({ length: 40 }, (_, index) =>
-      scheduleAgentAvatarMotion(`agent-${index}`, stage()),
+      scheduleAgentAvatarMotion(`agent-${index}`, stage(), { mood: () => "waiting" }),
     );
     expect(vi.getTimerCount()).toBe(1);
     for (const cancel of cancels) cancel();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("spends the same motion budget for two hundred avatars as for two", () => {
+  it("spends the same motion budget for two hundred active avatars as for two", () => {
     const played: Array<AgentAvatarGesture> = [];
     const cancels = Array.from({ length: 200 }, (_, index) =>
-      scheduleAgentAvatarMotion(`agent-${index}`, stage(played)),
+      scheduleAgentAvatarMotion(`agent-${index}`, stage(played), { mood: () => "waiting" }),
     );
     vi.advanceTimersByTime(60_000);
+    expect(played.length).toBeGreaterThan(0);
     expect(played.length).toBeLessThanOrEqual(25);
     for (const cancel of cancels) cancel();
   });
@@ -102,7 +110,7 @@ describe("the avatar director", () => {
     for (const cancel of cancels) cancel();
   });
 
-  it("drifts at rest, swirls while busy and asks for attention when waiting", () => {
+  it("keeps idle and happy orbs completely still, swirls while busy, and asks for attention when waiting", () => {
     const seen = (mood: AgentAvatarMood) => {
       const played: Array<AgentAvatarGesture> = [];
       const cancel = scheduleAgentAvatarMotion("agent", stage(played), { mood: () => mood });
@@ -110,7 +118,13 @@ describe("the avatar director", () => {
       cancel();
       return new Set(played.map((gesture) => gesture.name));
     };
-    expect(seen("idle")).toEqual(new Set([AGENT_AVATAR_DRIFT.name]));
+    expect(hasAgentAvatarRestingMotion("idle")).toBe(false);
+    expect(hasAgentAvatarRestingMotion("happy")).toBe(false);
+    expect(hasAgentAvatarRestingMotion("sleeping")).toBe(false);
+    expect(hasAgentAvatarRestingMotion("working")).toBe(true);
+    expect(hasAgentAvatarRestingMotion("waiting")).toBe(true);
+    expect(seen("idle")).toEqual(new Set());
+    expect(seen("happy")).toEqual(new Set());
     expect(seen("working")).toEqual(new Set([AGENT_AVATAR_SWIRL.name]));
     expect(seen("waiting")).toEqual(new Set([AGENT_AVATAR_PULSE.name]));
   });
