@@ -348,6 +348,9 @@ const browserSessionLayer = Layer.succeed(
 const environmentLayer = Layer.succeed(
   DesktopEnvironment.DesktopEnvironment,
   DesktopEnvironment.DesktopEnvironment.of({
+    homeDirectory: "/Users/me",
+    baseDir: "/tmp/t3",
+    stateDir: "/tmp/t3/dev",
     browserArtifactsDir: "/tmp/t3/dev/browser-artifacts",
     dirname: "/tmp/t3/desktop",
     path: {
@@ -365,6 +368,7 @@ const fileSystemLayer = FileSystem.layerNoop({
     Effect.sync(() => {
       writeFile(path, data);
     }),
+  realPath: (path) => Effect.succeed(path),
   stat: () => Effect.succeed({ type: "File", size: 1n } as never),
 });
 
