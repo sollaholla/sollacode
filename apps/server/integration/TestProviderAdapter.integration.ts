@@ -10,8 +10,11 @@ import {
   TurnId,
   ProviderDriverKind,
 } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
@@ -221,6 +224,12 @@ export interface TestProviderAdapterHarness {
     readonly requestId: ApprovalRequestId;
     readonly decision: ProviderApprovalDecision;
   }>;
+  readonly waitForState: <A>(
+    read: () => A,
+    predicate: (value: A) => boolean,
+    description: string,
+    timeoutMs?: number,
+  ) => Effect.Effect<A, never>;
 }
 
 interface MakeTestProviderAdapterHarnessOptions {
@@ -255,6 +264,8 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     const provider = options?.provider ?? ProviderDriverKind.make("codex");
     const crypto = yield* Crypto.Crypto;
     const runtimeEvents = yield* Queue.unbounded<ProviderRuntimeEvent>();
+    const stateChanges = yield* PubSub.unbounded<void>();
+    const notifyStateChange = PubSub.publish(stateChanges, undefined).pipe(Effect.asVoid);
     let sessionCount = 0;
     const sessions = new Map<ThreadId, SessionState>();
     const queuedResponsesForNextSession: TestTurnResponse[] = [];
@@ -323,6 +334,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
           openTurnId: null,
         });
 
+        yield* notifyStateChange;
         return session;
       });
 
@@ -445,6 +457,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         const existing = interruptCallsBySession.get(threadId) ?? [];
         existing.push(turnId);
         interruptCallsBySession.set(threadId, existing);
+        yield* notifyStateChange;
         // A real provider ends the interrupted turn with a terminal event;
         // without this a `leaveTurnOpen` turn survived its own interrupt and
         // the projected session stayed running forever.
@@ -479,7 +492,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
               decision,
             });
             approvalResponsesBySession.set(threadId, existing);
-          })
+          }).pipe(Effect.andThen(notifyStateChange))
         : missingSessionEffect(provider, threadId);
 
     const respondToUserInput: ProviderAdapterShape<ProviderAdapterError>["respondToUserInput"] = (
@@ -491,7 +504,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     const stopSession: ProviderAdapterShape<ProviderAdapterError>["stopSession"] = (threadId) =>
       Effect.sync(() => {
         sessions.delete(threadId);
-      });
+      }).pipe(Effect.andThen(notifyStateChange));
 
     const listSessions: ProviderAdapterShape<ProviderAdapterError>["listSessions"] = () =>
       Effect.sync(() => Array.from(sessions.values(), (state) => state.session));
@@ -539,7 +552,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
     const stopAll: ProviderAdapterShape<ProviderAdapterError>["stopAll"] = () =>
       Effect.sync(() => {
         sessions.clear();
-      });
+      }).pipe(Effect.andThen(notifyStateChange));
 
     const adapter: ProviderAdapterShape<ProviderAdapterError> = {
       provider,
@@ -628,6 +641,31 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
       return [...responses];
     };
 
+    const waitForState = <A>(
+      read: () => A,
+      predicate: (value: A) => boolean,
+      description: string,
+      timeoutMs = 10_000,
+    ): Effect.Effect<A, never> =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(stateChanges);
+          for (;;) {
+            const value = read();
+            if (predicate(value)) {
+              return value;
+            }
+            yield* PubSub.take(subscription);
+          }
+        }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(timeoutMs),
+          orElse: () => Effect.die(new Error(`Timed out waiting for ${description}`)),
+        }),
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+      );
+
     return {
       adapter,
       provider,
@@ -639,5 +677,6 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
       getInterruptCalls,
       listActiveSessionIds,
       getApprovalResponses,
+      waitForState,
     } satisfies TestProviderAdapterHarness;
   });

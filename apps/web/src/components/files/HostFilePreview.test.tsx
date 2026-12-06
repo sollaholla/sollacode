@@ -95,9 +95,11 @@ describe("HostFilePreview", () => {
         />,
       );
     });
-    // Let the fetch and its state update settle.
+    // Flush the mocked fetch promise and React state commit without a timer sleep.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (let step = 0; step < 6; step += 1) {
+        await Promise.resolve();
+      }
     });
   }
 
