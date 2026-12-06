@@ -1,0 +1,201 @@
+import { WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import {
+  Headers,
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/unstable/http";
+
+import * as ServerConfig from "../config.ts";
+import * as HttpResponseCompression from "../httpCompression/HttpResponseCompression.ts";
+import {
+  browserApiCorsAllowedHeaders,
+  browserApiCorsAllowedMethods,
+  browserApiCorsExposedHeaders,
+} from "../httpCors.ts";
+import { DESKTOP_RENDERER_ORIGINS } from "../httpSecurity.ts";
+
+const GZIP_MIN_BYTES = 1024;
+
+function acceptsGzip(value: string | undefined): boolean {
+  return acceptsEncoding(value, "gzip");
+}
+
+export function acceptsEncoding(value: string | undefined, coding: "gzip" | "br"): boolean {
+  if (!value) return false;
+
+  const accepted = new Map(
+    value.split(",").map((entry) => {
+      const [entryCoding = "", ...parameters] = entry.trim().toLowerCase().split(";");
+      const quality = parameters
+        .map((parameter) => parameter.trim().match(/^q=(.+)$/)?.[1])
+        .find((parameter) => parameter !== undefined);
+      return [entryCoding, quality === undefined ? 1 : Number(quality)] as const;
+    }),
+  );
+  return (accepted.get(coding) ?? accepted.get("*") ?? 0) > 0;
+}
+
+function varyByAcceptEncoding(value: string | undefined): string {
+  if (!value) return "Accept-Encoding";
+  const values = new Set(value.split(",").map((entry) => entry.trim().toLowerCase()));
+  return values.has("*") || values.has("accept-encoding") ? value : `${value}, Accept-Encoding`;
+}
+
+/**
+ * JSON and the web app's own text files. The app's JavaScript went out
+ * uncompressed — 1.6 MB for the chat view alone — so after each release a
+ * phone on a weak connection could not finish downloading it, and every failed
+ * download reloaded the page and started over.
+ */
+function isCompressibleContentType(contentType: string): boolean {
+  return (
+    contentType.startsWith("application/json") ||
+    contentType.startsWith("text/") ||
+    contentType.startsWith("application/javascript") ||
+    contentType.startsWith("image/svg+xml") ||
+    contentType.startsWith("application/manifest+json")
+  );
+}
+
+const compressHttpResponse = Effect.fnUntraced(function* (
+  response: HttpServerResponse.HttpServerResponse,
+  acceptEncoding: string | undefined,
+) {
+  const body = response.body;
+  if (
+    body._tag !== "Uint8Array" ||
+    body.contentLength < GZIP_MIN_BYTES ||
+    !isCompressibleContentType(body.contentType) ||
+    response.headers["content-encoding"]
+  ) {
+    return response;
+  }
+
+  const variedResponse = HttpServerResponse.setHeader(
+    response,
+    "vary",
+    varyByAcceptEncoding(response.headers.vary),
+  );
+  if (!acceptsGzip(acceptEncoding)) return variedResponse;
+
+  const compression = yield* HttpResponseCompression.HttpResponseCompression;
+  const headers = Headers.set(
+    Headers.remove(variedResponse.headers, "content-length"),
+    "content-encoding",
+    "gzip",
+  );
+  return compression.gzip(body.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+    cookies: response.cookies,
+    contentType: body.contentType,
+  });
+});
+
+export const httpCompressionLayer = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.flatMap(
+      Effect.all([httpEffect, HttpServerRequest.HttpServerRequest]),
+      ([response, request]) => compressHttpResponse(response, request.headers["accept-encoding"]),
+    ),
+  { global: true },
+);
+
+const CROSS_ORIGIN_REMOTE_API_EXACT_PATHS = new Set<string>([
+  "/.well-known/t3/environment",
+  "/oauth/token",
+  "/api/auth/session",
+  "/api/auth/renew",
+  "/api/auth/websocket-ticket",
+  "/api/auth/pairing-token",
+  "/api/auth/pairing-links",
+  "/api/auth/pairing-links/revoke",
+  "/api/auth/clients",
+  "/api/auth/clients/revoke",
+  "/api/auth/clients/revoke-others",
+  WEB_PAGE_LIFECYCLE_PATH,
+]);
+
+const CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES: ReadonlyArray<string> = [
+  "/api/orchestration/",
+  "/api/orchestrator/",
+  "/api/agent-call/",
+  "/api/assets/",
+  "/api/observability/",
+  "/api/connect/",
+  "/api/link-preview",
+  "/api/push/",
+  "/api/spark/",
+  "/api/vm/",
+];
+
+/**
+ * Production CORS allowlist for cross-origin Bearer/public-discovery API routes
+ * reached by multi-environment remote browsers (`credentials: "omit"`).
+ * Cookie-only browser routes (`/api/view/*`, `/api/relay/*`, `/api/auth/browser-session`,
+ * `/api/auth/logout`) and SPA HTML never emit `Access-Control-Allow-Origin: *`.
+ */
+export function isCrossOriginRemoteApiPath(pathname: string): boolean {
+  if (CROSS_ORIGIN_REMOTE_API_EXACT_PATHS.has(pathname)) {
+    return true;
+  }
+  return CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+export const browserApiCorsLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const devOrigin = config.devUrl?.origin;
+    if (devOrigin) {
+      // Dev uses credentialed requests from Vite or the Electron custom origin, so all dev
+      // origins must be explicit. T3CODE_DEV_ALLOWED_ORIGINS covers secondary dev origins
+      // (a tailnet name, LAN IP, or phone).
+      return HttpRouter.cors({
+        allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
+        credentials: true,
+        allowedMethods: browserApiCorsAllowedMethods,
+        allowedHeaders: browserApiCorsAllowedHeaders,
+        exposedHeaders: browserApiCorsExposedHeaders,
+        maxAge: 600,
+      });
+    }
+
+    // Production omits credentials on cross-origin requests so session cookies are never shared.
+    // Remote multi-environment browsers use Bearer tokens on the explicit remote API surface;
+    // SPA HTML, `/api/view/*`, `/api/relay/*`, and cookie-session routes only allow desktop
+    // renderer origins cross-origin.
+    const remoteApiCors = HttpMiddleware.cors({
+      allowedMethods: browserApiCorsAllowedMethods,
+      allowedHeaders: browserApiCorsAllowedHeaders,
+      exposedHeaders: browserApiCorsExposedHeaders,
+      maxAge: 600,
+    });
+    const desktopOnlyCors = HttpMiddleware.cors({
+      allowedOrigins: [...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
+      allowedMethods: browserApiCorsAllowedMethods,
+      allowedHeaders: browserApiCorsAllowedHeaders,
+      exposedHeaders: browserApiCorsExposedHeaders,
+      maxAge: 600,
+    });
+
+    return HttpRouter.middleware(
+      (httpEffect) =>
+        Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+          const pathname = Option.match(HttpServerRequest.toURL(request), {
+            onNone: () => request.url.split("?", 1)[0] ?? "/",
+            onSome: (url) => url.pathname,
+          });
+          return isCrossOriginRemoteApiPath(pathname)
+            ? remoteApiCors(httpEffect)
+            : desktopOnlyCors(httpEffect);
+        }),
+      { global: true },
+    );
+  }),
+);

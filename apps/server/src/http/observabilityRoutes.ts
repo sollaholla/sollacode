@@ -1,0 +1,165 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentHttpApi,
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+  WEB_PAGE_LIFECYCLE_PATH,
+  WebPageLifecycleReport,
+} from "@t3tools/contracts";
+import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { cast } from "effect/Function";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientResponse,
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerRespondable,
+  HttpServerResponse,
+} from "effect/unstable/http";
+import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import { OtlpTracer } from "effect/unstable/observability";
+
+import { annotateEnvironmentRequest } from "../auth/http.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
+import { authenticateRawRouteWithScope } from "./auth.ts";
+
+const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
+const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+export const serverEnvironmentHttpApiLayer = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "metadata",
+  Effect.fnUntraced(function* (handlers) {
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    return handlers.handle(
+      "descriptor",
+      Effect.fn("environment.metadata.descriptor")(function* (args) {
+        yield* annotateEnvironmentRequest(args.endpoint.name);
+        return yield* serverEnvironment.getDescriptor;
+      }),
+    );
+  }),
+);
+
+class DecodeOtlpTraceRecordsError extends Data.TaggedError("DecodeOtlpTraceRecordsError")<{
+  readonly cause: unknown;
+}> {}
+
+export const otlpTracesProxyRouteLayer = HttpRouter.add(
+  "POST",
+  OTLP_TRACES_PROXY_PATH,
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      requireJsonContentType: true,
+    });
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const config = yield* ServerConfig.ServerConfig;
+    const otlpTracesUrl = config.otlpTracesUrl;
+    const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
+    const httpClient = yield* HttpClient.HttpClient;
+    const bodyJson = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(OTLP_TRACES_MAX_BODY_BYTES),
+      ),
+      Effect.map((raw) => cast<unknown, OtlpTracer.TraceData>(raw)),
+      Effect.option,
+    );
+    if (Option.isNone(bodyJson)) {
+      return HttpServerResponse.text("Invalid or oversized trace payload.", { status: 413 });
+    }
+    const tracePayload = bodyJson.value;
+
+    yield* Effect.try({
+      try: () => decodeOtlpTraceRecords(tracePayload),
+      catch: (cause) => new DecodeOtlpTraceRecordsError({ cause }),
+    }).pipe(
+      Effect.flatMap((records) => browserTraceCollector.record(records)),
+      Effect.catch((cause) =>
+        Effect.logWarning("Failed to decode browser OTLP traces", {
+          cause,
+          contentLength: request.headers["content-length"] ?? null,
+          topLevelKeys:
+            tracePayload !== null && typeof tracePayload === "object"
+              ? Object.keys(tracePayload).slice(0, 16)
+              : [],
+        }),
+      ),
+    );
+
+    if (otlpTracesUrl === undefined) {
+      return HttpServerResponse.empty({ status: 204 });
+    }
+
+    return yield* httpClient
+      .post(otlpTracesUrl, {
+        body: HttpBody.jsonUnsafe(tracePayload),
+      })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.as(HttpServerResponse.empty({ status: 204 })),
+        Effect.tapError((cause) =>
+          Effect.logWarning("Failed to export browser OTLP traces", {
+            cause,
+            otlpTracesUrl,
+          }),
+        ),
+        Effect.orElseSucceed(() =>
+          HttpServerResponse.text("Trace export failed.", { status: 502 }),
+        ),
+      );
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
+    }),
+  ),
+);
+
+const decodeWebPageLifecycleReport = Schema.decodeUnknownEffect(WebPageLifecycleReport);
+const encodeWebPageLifecycleReport = Schema.encodeSync(
+  Schema.fromJsonString(WebPageLifecycleReport),
+);
+
+export const webPageLifecycleRouteLayer = HttpRouter.add(
+  "POST",
+  WEB_PAGE_LIFECYCLE_PATH,
+  Effect.gen(function* () {
+    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+      requireJsonContentType: true,
+    });
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const report = yield* request.json.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        FileSystem.Size(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES),
+      ),
+      Effect.flatMap(decodeWebPageLifecycleReport),
+      Effect.option,
+    );
+    if (Option.isNone(report)) return HttpServerResponse.empty({ status: 400 });
+
+    yield* Effect.annotateCurrentSpan({
+      "web.page_lifecycle": encodeWebPageLifecycleReport(report.value),
+    });
+    return HttpServerResponse.empty({ status: 204 });
+  }).pipe(
+    Effect.catchTags({
+      EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+      EnvironmentInternalError: HttpServerRespondable.toResponse,
+      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+      HttpRequestSecurityError: HttpServerRespondable.toResponse,
+    }),
+  ),
+);
