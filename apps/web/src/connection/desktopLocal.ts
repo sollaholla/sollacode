@@ -63,6 +63,7 @@ export type DesktopSecondaryBootstrapsRead =
 export interface DesktopSecondaryBootstrapsReader {
   readonly readResult: () => DesktopSecondaryBootstrapsRead;
   readonly readSnapshot: () => ReadonlyArray<DesktopEnvironmentBootstrap>;
+  readonly readSnapshotAsync: () => Promise<ReadonlyArray<DesktopEnvironmentBootstrap>>;
 }
 
 /**
@@ -72,7 +73,9 @@ export interface DesktopSecondaryBootstrapsReader {
  * platform's retained registrations.
  */
 export function createDesktopSecondaryBootstrapsReader(
-  resolveBridge: () => Pick<DesktopBridge, "getLocalEnvironmentBootstraps"> | undefined,
+  resolveBridge: () =>
+    | Pick<DesktopBridge, "getLocalEnvironmentBootstraps" | "getLocalEnvironmentBootstrapsAsync">
+    | undefined,
 ): DesktopSecondaryBootstrapsReader {
   let snapshot: ReadonlyArray<DesktopEnvironmentBootstrap> = [];
 
@@ -92,18 +95,54 @@ export function createDesktopSecondaryBootstrapsReader(
     }
   };
 
+  const readSnapshotAsync = async (): Promise<ReadonlyArray<DesktopEnvironmentBootstrap>> => {
+    const bridge = resolveBridge();
+    if (bridge === undefined) {
+      snapshot = [];
+      return snapshot;
+    }
+    if (typeof bridge.getLocalEnvironmentBootstrapsAsync === "function") {
+      try {
+        const entries = await bridge.getLocalEnvironmentBootstrapsAsync();
+        snapshot = entries.filter((entry) => entry.id !== PRIMARY_LOCAL_ENVIRONMENT_ID);
+        return snapshot;
+      } catch {
+        return snapshot;
+      }
+    }
+    const result = readResult();
+    return result._tag === "Success" ? result.bootstraps : snapshot;
+  };
+
   return {
     readResult,
     readSnapshot: () => {
       const result = readResult();
       return result._tag === "Success" ? result.bootstraps : snapshot;
     },
+    readSnapshotAsync,
   };
 }
 
 const desktopSecondaryBootstrapsReader = createDesktopSecondaryBootstrapsReader(
   () => window.desktopBridge,
 );
+
+const bootstrapChangeListeners = new Set<() => void>();
+
+/** Notify renderer subscribers that local desktop backend topology may have changed. */
+export function notifyDesktopLocalBootstrapsChanged(): void {
+  for (const listener of bootstrapChangeListeners) {
+    listener();
+  }
+}
+
+export function onDesktopLocalBootstrapsChanged(listener: () => void): () => void {
+  bootstrapChangeListeners.add(listener);
+  return () => {
+    bootstrapChangeListeners.delete(listener);
+  };
+}
 
 /** Read the topology while preserving failures for platform cache policy. */
 export function readDesktopSecondaryBootstrapsResult(): DesktopSecondaryBootstrapsRead {
@@ -113,4 +152,11 @@ export function readDesktopSecondaryBootstrapsResult(): DesktopSecondaryBootstra
 /** Read the latest successful topology snapshot for renderer consumers. */
 export function readDesktopSecondaryBootstraps(): ReadonlyArray<DesktopEnvironmentBootstrap> {
   return desktopSecondaryBootstrapsReader.readSnapshot();
+}
+
+/** Non-blocking async topology read for steady-state Electron renderer consumers. */
+export function readDesktopSecondaryBootstrapsAsync(): Promise<
+  ReadonlyArray<DesktopEnvironmentBootstrap>
+> {
+  return desktopSecondaryBootstrapsReader.readSnapshotAsync();
 }

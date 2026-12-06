@@ -106,7 +106,10 @@ import {
   type ServerClientSessionRecord,
   type ServerPairingLinkRecord,
 } from "~/environments/primary";
-import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
+import {
+  isDesktopLocalConnectionTarget,
+  notifyDesktopLocalBootstrapsChanged,
+} from "~/connection/desktopLocal";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   resolveServerConfigVersionMismatch,
@@ -2831,6 +2834,7 @@ export function ConnectionsSettings() {
       try {
         await apply();
         refreshDesktopWslState();
+        notifyDesktopLocalBootstrapsChanged();
         // The connection platform source polls the desktop bootstrap list and
         // reconciles the environment catalog automatically, so toggling the WSL
         // backend on/off or switching distros is picked up here without an
