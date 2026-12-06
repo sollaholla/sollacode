@@ -244,13 +244,13 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
       [WS_METHODS.previewAutomationRespond]: (input) =>
         observeRpcEffect(
           WS_METHODS.previewAutomationRespond,
-          previewAutomationBroker.respond(input),
+          previewAutomationBroker.respond(input, currentSessionId),
           { "rpc.aggregate": "preview-automation" },
         ),
       [WS_METHODS.previewAutomationFocusHost]: (input) =>
         observeRpcEffect(
           WS_METHODS.previewAutomationFocusHost,
-          previewAutomationBroker.focusHost(input),
+          previewAutomationBroker.focusHost(input, currentSessionId),
           { "rpc.aggregate": "preview-automation" },
         ),
       [WS_METHODS.previewAccountsSnapshot]: (input) =>

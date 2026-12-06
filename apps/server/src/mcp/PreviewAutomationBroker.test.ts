@@ -2,6 +2,7 @@ import { PreviewManager } from "../preview/Manager.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  AuthSessionId,
   EnvironmentId,
   PREVIEW_AUTOMATION_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
@@ -2459,6 +2460,79 @@ it.effect(
         } finally {
           listedSessions = [];
           heldByUser.clear();
+        }
+      }),
+    ),
+);
+
+it.effect(
+  "binds host eviction and responses to the owning auth session while permitting same-session reconnects",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const ownerSession = AuthSessionId.make("session-owner");
+        const otherSession = AuthSessionId.make("session-other");
+        const host = makeHost({ clientId: "shared-client" });
+
+        const ownerStream = yield* broker.connect(host, ownerSession);
+        const ownerConnected = yield* Deferred.make<string>();
+        const ownerRequest =
+          yield* Deferred.make<
+            Extract<PreviewAutomationStreamEvent, { readonly type: "request" }>
+          >();
+        yield* Stream.runForEach(ownerStream, (event) => {
+          if (event.type === "connected") {
+            return Deferred.succeed(ownerConnected, event.connectionId).pipe(Effect.asVoid);
+          }
+          if (event.type === "request") {
+            return Deferred.succeed(ownerRequest, event).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        }).pipe(Effect.forkScoped);
+        const ownerConnectionId = yield* Deferred.await(ownerConnected);
+
+        // A different session trying to claim the same clientId must NOT evict the owner.
+        const intruderStream = yield* broker.connect(host, otherSession);
+        const intruderEvents = yield* Stream.runCollect(intruderStream);
+        expect(intruderEvents).toEqual([]);
+
+        // Start an invoke against the owner and verify a forged respond from otherSession is ignored.
+        const invocation = yield* broker
+          .invoke<string>({ scope, operation: "status", input: {} })
+          .pipe(Effect.forkScoped);
+        const requestEvent = yield* Deferred.await(ownerRequest);
+        expect(requestEvent.connectionId).toBe(ownerConnectionId);
+
+        yield* broker.respond(
+          {
+            clientId: host.clientId,
+            connectionId: requestEvent.connectionId,
+            requestId: requestEvent.request.requestId,
+            ok: true,
+            result: "forged",
+          },
+          otherSession,
+        );
+        yield* broker.respond(
+          {
+            clientId: host.clientId,
+            connectionId: requestEvent.connectionId,
+            requestId: requestEvent.request.requestId,
+            ok: true,
+            result: "authentic",
+          },
+          ownerSession,
+        );
+        expect(yield* Fiber.join(invocation)).toBe("authentic");
+
+        // The owning session itself CAN still seamlessly reconnect and replace its own connection.
+        const replacementStream = yield* broker.connect(host, ownerSession);
+        const replacementHead = yield* Stream.runHead(replacementStream);
+        expect(Option.isSome(replacementHead)).toBe(true);
+        if (Option.isSome(replacementHead)) {
+          expect(replacementHead.value.type).toBe("connected");
+          expect(replacementHead.value.connectionId).not.toBe(ownerConnectionId);
         }
       }),
     ),

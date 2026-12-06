@@ -88,9 +88,13 @@ export class PreviewAutomationBroker extends Context.Service<
     /** Read-only routing for human viewers; it never creates an agent assignment. */
     readonly mediaHostFor: (target: PreviewMediaRoute) => PreviewMediaHost | undefined;
     readonly mediaRoutingChanges: Stream.Stream<number>;
-    readonly focusHost: (host: PreviewAutomationHostFocus) => Effect.Effect<void>;
+    readonly focusHost: (
+      host: PreviewAutomationHostFocus,
+      sessionId?: AuthSessionId,
+    ) => Effect.Effect<void>;
     readonly respond: (
       response: PreviewAutomationResponse,
+      sessionId?: AuthSessionId,
     ) => Effect.Effect<void, PreviewAutomationError>;
     readonly invoke: <A = unknown>(
       request: PreviewAutomationInvokeInput,
@@ -122,6 +126,7 @@ interface ClientConnection {
 
 interface PendingRequest {
   readonly queue: ClientConnection["queue"];
+  readonly sessionId: AuthSessionId | undefined;
   readonly deferred: Deferred.Deferred<unknown, PreviewAutomationError>;
   readonly context: PreviewAutomationRequestErrorContext;
 }
@@ -131,6 +136,7 @@ interface PendingCredentialVaultRequest {
   readonly queue: ClientConnection["queue"];
   readonly clientId: ClientConnection["clientId"];
   readonly connectionId: ClientConnection["connectionId"];
+  readonly sessionId: AuthSessionId | undefined;
   readonly deferred: Deferred.Deferred<unknown, PreviewCredentialVaultError>;
 }
 
@@ -710,7 +716,6 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       PREVIEW_AUTOMATION_HOST_QUEUE_CAPACITY,
     );
     const connectionId = yield* crypto.randomUUIDv4.pipe(Effect.orDie);
-    yield* Queue.offer(queue, { type: "connected", connectionId });
     const connection: ClientConnection = {
       clientId,
       connectionId,
@@ -724,24 +729,59 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       focusOrder: 0,
       queue,
     };
-    const registration = yield* SynchronizedRef.modify(state, (current) => {
-      const previousConnection = current.clients.get(clientId);
-      const removed: RemovedConnection = previousConnection
-        ? removeConnectionFromState(current, clientId, previousConnection.queue)
-        : { state: current, disconnected: [], disconnectedVault: [] };
-      const clients = new Map(removed.state.clients);
-      const focusSequence = removed.state.focusSequence + 1;
-      const registeredConnection = { ...connection, focusOrder: focusSequence };
-      clients.set(clientId, registeredConnection);
-      return [
+    const registration = yield* SynchronizedRef.modify(
+      state,
+      (
+        current,
+      ): readonly [
         {
-          previousConnection,
-          removed,
-          registeredConnection,
+          readonly rejected: boolean;
+          readonly previousConnection: ClientConnection | undefined;
+          readonly removed: RemovedConnection;
+          readonly registeredConnection: ClientConnection;
         },
-        { ...removed.state, clients, focusSequence },
-      ] as const;
-    });
+        BrokerState,
+      ] => {
+        const previousConnection = current.clients.get(clientId);
+        if (
+          previousConnection &&
+          previousConnection.sessionId !== undefined &&
+          sessionId !== undefined &&
+          previousConnection.sessionId !== sessionId
+        ) {
+          return [
+            {
+              rejected: true,
+              previousConnection: undefined,
+              removed: { state: current, disconnected: [], disconnectedVault: [] },
+              registeredConnection: connection,
+            },
+            current,
+          ];
+        }
+        const removed: RemovedConnection = previousConnection
+          ? removeConnectionFromState(current, clientId, previousConnection.queue)
+          : { state: current, disconnected: [], disconnectedVault: [] };
+        const clients = new Map(removed.state.clients);
+        const focusSequence = removed.state.focusSequence + 1;
+        const registeredConnection = { ...connection, focusOrder: focusSequence };
+        clients.set(clientId, registeredConnection);
+        return [
+          {
+            rejected: false,
+            previousConnection,
+            removed,
+            registeredConnection,
+          },
+          { ...removed.state, clients, focusSequence },
+        ];
+      },
+    );
+    if (registration.rejected) {
+      yield* Queue.shutdown(queue);
+      return null;
+    }
+    yield* Queue.offer(queue, { type: "connected", connectionId });
     yield* routingChanged;
     if (registration.previousConnection) {
       yield* closeConnection(registration.previousConnection.queue, registration.removed);
@@ -755,21 +795,28 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     Effect.succeed(
       Stream.unwrap(
         Effect.acquireRelease(acquireConnection(host, sessionId), (connection) =>
-          disconnect(connection.clientId, connection.queue),
-        ).pipe(Effect.map((connection) => Stream.fromQueue(connection.queue))),
+          connection === null ? Effect.void : disconnect(connection.clientId, connection.queue),
+        ).pipe(
+          Effect.map((connection) =>
+            connection === null ? Stream.empty : Stream.fromQueue(connection.queue),
+          ),
+        ),
       ),
     ),
   );
 
   const focusHost: PreviewAutomationBroker["Service"]["focusHost"] = Effect.fn(
     "PreviewAutomationBroker.focusHost",
-  )(function* (host) {
+  )(function* (host, sessionId) {
     yield* SynchronizedRef.update(state, (current) => {
       const currentHost = current.clients.get(host.clientId);
       if (
         !currentHost ||
         currentHost.environmentId !== host.environmentId ||
-        currentHost.connectionId !== host.connectionId
+        currentHost.connectionId !== host.connectionId ||
+        (currentHost.sessionId !== undefined &&
+          sessionId !== undefined &&
+          currentHost.sessionId !== sessionId)
       ) {
         return current;
       }
@@ -787,13 +834,14 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
 
   const respond: PreviewAutomationBroker["Service"]["respond"] = Effect.fn(
     "PreviewAutomationBroker.respond",
-  )(function* (response) {
+  )(function* (response, sessionId) {
     const vaultPending = yield* SynchronizedRef.modify(state, (current) => {
       const entry = current.vaultPending.get(response.requestId);
       if (
         !entry ||
         entry.clientId !== response.clientId ||
-        entry.connectionId !== response.connectionId
+        entry.connectionId !== response.connectionId ||
+        (entry.sessionId !== undefined && sessionId !== undefined && entry.sessionId !== sessionId)
       ) {
         return [undefined, current] as const;
       }
@@ -815,7 +863,8 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       if (
         !entry ||
         entry.context.clientId !== response.clientId ||
-        entry.context.connectionId !== response.connectionId
+        entry.context.connectionId !== response.connectionId ||
+        (entry.sessionId !== undefined && sessionId !== undefined && entry.sessionId !== sessionId)
       ) {
         return [undefined, current] as const;
       }
@@ -966,7 +1015,12 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         ...selectorDiagnostics,
       };
       const pending = new Map(current.pending);
-      pending.set(requestId, { queue: connection.queue, deferred, context });
+      pending.set(requestId, {
+        queue: connection.queue,
+        sessionId: connection.sessionId,
+        deferred,
+        context,
+      });
       return [
         { connection, requestId, requestContext: context, requestSequence },
         { ...current, assignments, pending, requestSequence: current.requestSequence + 1 },
@@ -1323,6 +1377,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         queue: connection.queue,
         clientId: connection.clientId,
         connectionId: connection.connectionId,
+        sessionId: connection.sessionId,
         deferred,
       });
       return [
