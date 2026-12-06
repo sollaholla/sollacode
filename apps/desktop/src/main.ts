@@ -230,6 +230,7 @@ const desktopIpcLayer = Layer.effect(
   DesktopIpc.DesktopIpc,
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
     const allowedAppUrls = [ElectronProtocol.getDesktopUrl(environment.isDevelopment)];
     return DesktopIpc.make(Electron.ipcMain, {
       authorizeSender: ({ channel, event }) =>
@@ -242,6 +243,12 @@ const desktopIpcLayer = Layer.effect(
               sender as unknown as Electron.WebContents,
             );
             return ownerWindow !== null && !ownerWindow.isDestroyed();
+          },
+          isAuxiliarySender: (sender) => {
+            const ownerWindow = Electron.BrowserWindow.fromWebContents(
+              sender as unknown as Electron.WebContents,
+            );
+            return ownerWindow !== null && electronWindow.isAuxiliaryWindowId(ownerWindow.id);
           },
         }),
     });

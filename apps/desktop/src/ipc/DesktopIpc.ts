@@ -106,8 +106,9 @@ export function isAuthorizedDesktopIpcSender(input: {
   readonly event: DesktopIpcInvokeEvent | DesktopIpcSyncEvent;
   readonly allowedAppUrls: ReadonlyArray<string>;
   readonly isKnownAppSender?: (sender: DesktopIpcSender) => boolean;
+  readonly isAuxiliarySender?: (sender: DesktopIpcSender) => boolean;
 }): boolean {
-  const { channel, event, allowedAppUrls, isKnownAppSender } = input;
+  const { channel, event, allowedAppUrls, isKnownAppSender, isAuxiliarySender } = input;
   const sender = event.sender;
   if (!sender) return false;
 
@@ -129,7 +130,8 @@ export function isAuthorizedDesktopIpcSender(input: {
     return false;
   }
 
-  if (isOrchestratorBubbleUrl(candidateUrl) && !ORCHESTRATOR_BUBBLE_ALLOWED_CHANNELS.has(channel)) {
+  const isAuxiliary = isAuxiliarySender?.(sender) === true || isOrchestratorBubbleUrl(candidateUrl);
+  if (isAuxiliary && !ORCHESTRATOR_BUBBLE_ALLOWED_CHANNELS.has(channel)) {
     return false;
   }
 

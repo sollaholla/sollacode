@@ -206,6 +206,36 @@ describe("DesktopIpc", () => {
           allowedAppUrls: ["t3code://app/"],
         }),
       );
+
+      // Even if an auxiliary window mutates its URL hash away from #/orchestrator-bubble,
+      // window-identity binding still restricts it to the auxiliary allowlist.
+      const mutatedFrame = { url: "t3code://app/chat", top: undefined as unknown };
+      mutatedFrame.top = mutatedFrame;
+      const mutatedEvent: DesktopIpc.DesktopIpcInvokeEvent = {
+        sender: {
+          id: 77,
+          mainFrame: mutatedFrame,
+          getType: () => "window",
+          getURL: () => "t3code://app/chat",
+        },
+        senderFrame: mutatedFrame,
+      };
+      assert.isTrue(
+        DesktopIpc.isAuthorizedDesktopIpcSender({
+          channel: "desktop:orchestrator-bubble-move",
+          event: mutatedEvent,
+          allowedAppUrls: ["t3code://app/"],
+          isAuxiliarySender: (sender) => sender.id === 77,
+        }),
+      );
+      assert.isFalse(
+        DesktopIpc.isAuthorizedDesktopIpcSender({
+          channel: "desktop:open-path",
+          event: mutatedEvent,
+          allowedAppUrls: ["t3code://app/"],
+          isAuxiliarySender: (sender) => sender.id === 77,
+        }),
+      );
     }),
   );
 

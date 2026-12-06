@@ -208,9 +208,51 @@ function Get-VerifiedArtifact {
   }
 }
 
-$verified = Get-VerifiedArtifact -Path $Artifact -TargetPath $Target
+function Assert-ProcessMatchesTarget {
+  param(
+    [Parameter(Mandatory = $true)]
+    [int]$ProcessId,
+
+    [Parameter(Mandatory = $true)]
+    [string]$TargetPath,
+
+    [Parameter(Mandatory = $true)]
+    [string]$Role
+  )
+
+  $exePath = $null
+  $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
+  if ($null -ne $procInfo -and -not [string]::IsNullOrWhiteSpace($procInfo.ExecutablePath)) {
+    $exePath = [string]$procInfo.ExecutablePath
+  }
+  else {
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($null -ne $proc) {
+      try {
+        $exePath = [string]$proc.Path
+      }
+      catch {
+        $exePath = $null
+      }
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($exePath)) {
+    throw "Could not verify executable path for the running Solla Code $Role process ($ProcessId)."
+  }
+
+  $normalizedExe = [System.IO.Path]::GetFullPath($exePath)
+  $normalizedTarget = [System.IO.Path]::GetFullPath($TargetPath)
+  $expectedDir = [System.IO.Path]::GetFullPath((Split-Path -Parent $TargetPath)).TrimEnd('\') + '\'
+  if (
+    -not $normalizedExe.Equals($normalizedTarget, [System.StringComparison]::OrdinalIgnoreCase) -and
+    -not $normalizedExe.StartsWith($expectedDir, [System.StringComparison]::OrdinalIgnoreCase)
+  ) {
+    throw "Refusing to wait on $Role process $ProcessId ($normalizedExe) because it does not belong to $TargetPath."
+  }
+}
 
 if ($Mode -eq "Preflight") {
+  $verified = Get-VerifiedArtifact -Path $Artifact -TargetPath $Target
   [pscustomobject]@{
     platform = "win32"
     artifactKind = "nsis"
@@ -228,14 +270,22 @@ if (-not [System.IO.Path]::IsPathRooted($Target) -or [System.IO.Path]::GetExtens
   throw "The running Solla Code executable target is invalid."
 }
 
+$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) "solla-code-update-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+$stagedArtifact = Join-Path $stageDir ([System.IO.Path]::GetFileName($Artifact))
+
 Start-Transcript -Path $LogPath -Append | Out-Null
 try {
   Write-Output "Windows updater process $PID started."
-  Write-Output "Installing Solla Code $($verified.Version) from $($verified.Path)"
+  Copy-Item -LiteralPath $Artifact -Destination $stagedArtifact -Force
+  $verified = Get-VerifiedArtifact -Path $stagedArtifact -TargetPath $Target
+  $verifiedHash = (Get-FileHash -LiteralPath $verified.Path -Algorithm SHA256).Hash
+  Write-Output "Installing Solla Code $($verified.Version) from staged artifact $($verified.Path)"
 
   # Give the MCP response time to flush before closing the process that served it.
   Start-Sleep -Seconds 3
   $desktop = Get-Process -Id $WaitPid -ErrorAction Stop
+  Assert-ProcessMatchesTarget -ProcessId $WaitPid -TargetPath $Target -Role "desktop"
   # The desktop backend intentionally runs Electron as Node. Never leak that
   # flag into the GUI processes started below.
   Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
@@ -251,10 +301,17 @@ try {
   # The backend that served the MCP request must be gone before installation,
   # otherwise its stale listener could be mistaken for the replacement app.
   $backend = Get-Process -Id $WaitBackendPid -ErrorAction SilentlyContinue
-  if ($null -ne $backend -and -not $backend.WaitForExit(120000)) {
-    throw "The Solla Code backend did not close within 120 seconds; the installer was not started."
+  if ($null -ne $backend) {
+    Assert-ProcessMatchesTarget -ProcessId $WaitBackendPid -TargetPath $Target -Role "backend"
+    if (-not $backend.WaitForExit(120000)) {
+      throw "The Solla Code backend did not close within 120 seconds; the installer was not started."
+    }
   }
 
+  $currentHash = (Get-FileHash -LiteralPath $verified.Path -Algorithm SHA256).Hash
+  if ($currentHash -ne $verifiedHash) {
+    throw "The staged Solla Code installer changed before execution; aborting update."
+  }
   $installer = Start-Process -FilePath $verified.Path -ArgumentList "/S" -Wait -PassThru
   if ($installer.ExitCode -ne 0) {
     throw "The Solla Code installer exited with code $($installer.ExitCode)."
@@ -323,6 +380,9 @@ try {
 }
 finally {
   Stop-Transcript | Out-Null
+  if (Test-Path -LiteralPath $stageDir) {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 exit 0
