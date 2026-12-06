@@ -58,14 +58,14 @@ export function SettingsMobileSearch(): React.JSX.Element {
           placeholder="Search settings"
           aria-label="Search settings"
           data-testid="settings-mobile-search-input"
-          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+          className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
         />
         {query.length > 0 ? (
           <button
             type="button"
             aria-label="Clear search"
             onClick={() => setQuery("")}
-            className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <XIcon className="size-3" />
           </button>

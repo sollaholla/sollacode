@@ -295,7 +295,7 @@ function SaveStatusBadge({
       <button
         type="button"
         onClick={onSaveNow}
-        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/12 dark:text-amber-300"
+        className="relative inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-700 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
         title="Save now (⌘S)"
       >
         <span className="size-1.5 rounded-full bg-amber-500" />

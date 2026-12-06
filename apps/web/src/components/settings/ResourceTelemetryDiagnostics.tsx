@@ -296,7 +296,7 @@ function AggregateCard({
         <div className="text-[10px] font-semibold uppercase tracking-[0.11em] text-muted-foreground">
           {label}
         </div>
-        <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-muted-foreground">
+        <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
           {aggregate.processCount} {aggregate.processCount === 1 ? "process" : "processes"}
         </div>
       </div>
@@ -313,7 +313,7 @@ function AggregateCard({
 function MetricPair({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-[9px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
         {label}
       </div>
       <div className="truncate font-mono text-xs font-medium tabular-nums text-foreground/90">
@@ -544,12 +544,14 @@ function ProcessActions({
     return <span className="text-[10px] text-muted-foreground">—</span>;
   }
   const isSignaling = signalingKeys.has(processIdentityKey(process));
+  const processTargetLabel = `${process.name} (PID ${process.identity.pid})`;
   return (
-    <div className="flex items-center justify-end gap-1.5">
+    <div className="flex items-center justify-end gap-2">
       <button
         type="button"
         disabled={isSignaling}
-        className="text-[10px] font-semibold text-muted-foreground hover:text-foreground disabled:opacity-50"
+        aria-label={`Send SIGINT to ${processTargetLabel}`}
+        className="relative inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-2 text-xs font-semibold text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         onClick={() => onSignal(process, "SIGINT")}
       >
         INT
@@ -557,7 +559,8 @@ function ProcessActions({
       <button
         type="button"
         disabled={isSignaling}
-        className="text-[10px] font-semibold text-destructive hover:underline disabled:opacity-50"
+        aria-label={`Force kill (SIGKILL) ${processTargetLabel}`}
+        className="relative inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-2 text-xs font-semibold text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         onClick={() => onSignal(process, "SIGKILL")}
       >
         KILL

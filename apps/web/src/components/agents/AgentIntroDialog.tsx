@@ -452,7 +452,7 @@ export function AgentIntroDialog(props: {
               <span
                 key={entry}
                 className={cn(
-                  "h-1.5 rounded-full transition-all",
+                  "h-1.5 rounded-full transition-[width,background-color]",
                   entry === step ? "w-5 bg-primary" : "w-1.5 bg-muted-foreground/30",
                 )}
               />

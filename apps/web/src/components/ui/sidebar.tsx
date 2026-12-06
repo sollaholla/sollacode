@@ -782,7 +782,7 @@ function SidebarRail({
               // Position the 24px rail in the outer corridor (left: 100% - 4px on
               // left sidebars) so it stays >=24px wide without overlapping
               // right-aligned sidebar buttons or left-aligned main controls.
-              "absolute inset-y-0 z-20 hidden w-6 transition-all ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
+              "absolute inset-y-0 z-20 hidden w-6 transition-[left,right] ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
               "group-data-[side=left]:left-[calc(100%-4px)] group-data-[side=left]:after:left-[3px]",
               "group-data-[side=right]:right-[calc(100%-4px)] group-data-[side=right]:after:right-[3px]",
               "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
