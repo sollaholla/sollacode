@@ -539,6 +539,28 @@ export function CommandPaletteOverlay(props: {
   );
 }
 
+function isActiveFocusInDocumentContent(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+  );
+}
+
+function focusElementIfAvailable(element: HTMLElement | null): boolean {
+  if (
+    element === null ||
+    !element.isConnected ||
+    element === document.body ||
+    element === document.documentElement ||
+    element.hasAttribute("disabled") ||
+    element.closest("[inert], [aria-hidden='true']") !== null
+  ) {
+    return false;
+  }
+  element.focus({ preventScroll: true });
+  return isActiveFocusInDocumentContent();
+}
+
 function CommandPaletteDialog(props: {
   readonly onRenameAgent: (target: AgentRenameTarget) => void;
   readonly open: boolean;
@@ -550,6 +572,52 @@ function CommandPaletteDialog(props: {
 }) {
   const composerHandleRef = useComposerHandleContext();
   const usesOnScreenKeyboard = useOnScreenKeyboard();
+  const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(props.open);
+
+  // Track the last focused control outside the palette while closed so Escape
+  // always returns keyboard focus even when the composer is unavailable or on
+  // non-chat routes like Settings.
+  useEffect(() => {
+    if (props.open) return;
+    const recordFocus = (target: EventTarget | null) => {
+      if (
+        target instanceof HTMLElement &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        target.closest('[data-command-palette="true"]') === null
+      ) {
+        lastFocusedBeforeOpenRef.current = target;
+      }
+    };
+    recordFocus(document.activeElement);
+    const onFocusIn = (event: FocusEvent) => recordFocus(event.target);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => document.removeEventListener("focusin", onFocusIn, true);
+  }, [props.open]);
+
+  // Runs after `<CommandDialogPopup>` unmounts and `useModalInertBackground`
+  // removes `inert` from `#root`, so programmatic `.focus()` never gets
+  // swallowed by an inert ancestor.
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = props.open;
+    if (!wasOpen || props.open) return;
+    // If executing a command already focused a new dialog or control, keep it.
+    if (isActiveFocusInDocumentContent()) return;
+
+    if (shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })) {
+      composerHandleRef?.current?.focusAtEnd();
+      if (isActiveFocusInDocumentContent()) return;
+    }
+
+    if (focusElementIfAvailable(lastFocusedBeforeOpenRef.current)) return;
+
+    const fallback = document.querySelector<HTMLElement>(
+      'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"]), [data-slot="sidebar"] button:not([disabled]), button:not([disabled])',
+    );
+    focusElementIfAvailable(fallback);
+  }, [composerHandleRef, props.open, usesOnScreenKeyboard]);
 
   if (!props.open) {
     return null;
@@ -568,18 +636,9 @@ function CommandPaletteDialog(props: {
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
-      finalFocus={() => {
-        // Returning the caret to the composer is a courtesy with a hardware
-        // keyboard. With a soft one it means dismissing the palette pops a
-        // keyboard over the thread, which is not what closing a dialog asks
-        // for.
-        if (
-          shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
-        ) {
-          composerHandleRef?.current?.focusAtEnd();
-        }
-        return false;
-      }}
+      // Handled deterministically in the post-unmount effect above once
+      // `useModalInertBackground` has un-inerted `#root`.
+      finalFocus={() => false}
       onBackdropPointerDown={() => {
         props.setOpen(false);
       }}

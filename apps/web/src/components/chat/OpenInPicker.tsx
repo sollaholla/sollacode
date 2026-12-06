@@ -256,49 +256,83 @@ export const OpenInPicker = memo(function OpenInPicker({
     preferredEditor,
   ]);
 
+  const editorMenuItems = (
+    <>
+      {options.length === 0 && <MenuItem disabled>No installed editors found</MenuItem>}
+      {options.map(({ label, Icon, value, kind }) => (
+        <MenuItem key={value} onClick={() => openInEditor(value)}>
+          <Icon aria-hidden="true" className={getOpenInIconClass(kind)} />
+          {label}
+          {value === preferredEditor && openFavoriteEditorShortcutLabel && (
+            <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
+          )}
+        </MenuItem>
+      ))}
+    </>
+  );
+
   return (
-    <Group aria-label="Open in editor">
-      <ToolbarControl
-        aria-label={compact ? "Open file in preferred editor" : undefined}
-        disabled={!preferredEditor || !openInCwd}
-        onClick={() => openInEditor(preferredEditor)}
-      >
-        {primaryOption?.Icon && (
-          <primaryOption.Icon
-            aria-hidden="true"
-            className={cn("size-3.5", getOpenInIconClass(primaryOption.kind))}
-          />
-        )}
-        <span
-          className={
-            compact
-              ? "sr-only"
-              : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-          }
-        >
-          Open
-        </span>
-      </ToolbarControl>
-      <ToolbarControlSeparator
-        {...(!compact ? { className: "hidden @3xl/header-actions:block" } : {})}
-      />
-      <Menu>
-        <MenuTrigger render={<ToolbarControl aria-label="Choose editor" size="icon-xs" />}>
-          <ChevronDownIcon aria-hidden="true" className="size-4" />
-        </MenuTrigger>
-        <MenuPopup align="end">
-          {options.length === 0 && <MenuItem disabled>No installed editors found</MenuItem>}
-          {options.map(({ label, Icon, value, kind }) => (
-            <MenuItem key={value} onClick={() => openInEditor(value)}>
-              <Icon aria-hidden="true" className={getOpenInIconClass(kind)} />
-              {label}
-              {value === preferredEditor && openFavoriteEditorShortcutLabel && (
-                <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
+    <>
+      {compact ? (
+        <div className="contents md:hidden">
+          <Menu>
+            <MenuTrigger
+              render={
+                <ToolbarControl
+                  aria-label="Open file in editor"
+                  disabled={!openInCwd || options.length === 0}
+                  size="icon-sm"
+                />
+              }
+            >
+              {primaryOption?.Icon ? (
+                <primaryOption.Icon
+                  aria-hidden="true"
+                  className={cn("size-3.5", getOpenInIconClass(primaryOption.kind))}
+                />
+              ) : (
+                <ChevronDownIcon aria-hidden="true" className="size-4" />
               )}
-            </MenuItem>
-          ))}
-        </MenuPopup>
-      </Menu>
-    </Group>
+            </MenuTrigger>
+            <MenuPopup align="end">{editorMenuItems}</MenuPopup>
+          </Menu>
+        </div>
+      ) : null}
+      <Group
+        aria-label="Open in editor"
+        {...(compact ? { className: "hidden md:inline-flex" } : {})}
+      >
+        <ToolbarControl
+          aria-label={compact ? "Open file in preferred editor" : undefined}
+          disabled={!preferredEditor || !openInCwd}
+          onClick={() => openInEditor(preferredEditor)}
+        >
+          {primaryOption?.Icon && (
+            <primaryOption.Icon
+              aria-hidden="true"
+              className={cn("size-3.5", getOpenInIconClass(primaryOption.kind))}
+            />
+          )}
+          <span
+            className={
+              compact
+                ? "sr-only"
+                : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+            }
+          >
+            Open
+          </span>
+        </ToolbarControl>
+        <ToolbarControlSeparator
+          {...(!compact ? { className: "hidden @3xl/header-actions:block" } : {})}
+        />
+        <Menu>
+          <MenuTrigger render={<ToolbarControl aria-label="Choose editor" size="icon-xs" />}>
+            <ChevronDownIcon aria-hidden="true" className="size-4" />
+          </MenuTrigger>
+          <MenuPopup align="end">{editorMenuItems}</MenuPopup>
+        </Menu>
+      </Group>
+    </>
   );
 });

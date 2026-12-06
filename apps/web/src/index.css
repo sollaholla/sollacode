@@ -2391,11 +2391,6 @@ label:has(> select#reasoning-effort) select {
   max-height: clamp(2.5rem, calc(var(--phone-pending-composer-max-height, 60dvh) * 0.3), 6rem);
 }
 
-/* App surfaces own pinch gestures; keep native single-finger panning. */
-html {
-  touch-action: pan-x pan-y;
-}
-
 /* A compositor-only pulse exists only while a remote click awaits the host. */
 @keyframes remote-click-waiting {
   0%,

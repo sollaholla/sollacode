@@ -99,12 +99,17 @@ export function ComposerEmojiPicker(props: {
             : "invisible grid-cols-[0fr] opacity-0",
         )}
       >
-        <div className="flex min-w-0 items-center overflow-hidden">
+        <div
+          className={cn(
+            "flex min-w-0 items-center",
+            quickDrawerOpen ? "overflow-visible pointer-coarse:gap-0.5" : "overflow-hidden",
+          )}
+        >
           {recentEmojis.map((emoji) => (
             <button
               key={emoji}
               type="button"
-              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none pointer-coarse:size-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label={`Insert ${emoji}`}
               title={`Insert ${emoji}`}
@@ -123,13 +128,13 @@ export function ComposerEmojiPicker(props: {
             }}
           >
             <PopoverTrigger
-              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:size-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label="Open searchable emoji picker"
               title="More emoji"
               onPointerDown={(event) => event.preventDefault()}
             >
-              <EllipsisIcon className="size-4" />
+              <EllipsisIcon className="size-4" aria-hidden />
             </PopoverTrigger>
             <PopoverPopup
               side="top"
@@ -140,7 +145,10 @@ export function ComposerEmojiPicker(props: {
               aria-label="Emoji picker"
             >
               <div className="relative mb-2">
-                <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <SearchIcon
+                  className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
                 <input
                   autoFocus
                   type="search"
@@ -161,6 +169,7 @@ export function ComposerEmojiPicker(props: {
                     key={item.emoji}
                     type="button"
                     role="option"
+                    aria-selected={false}
                     aria-label={item.label}
                     title={item.label}
                     className="flex aspect-square items-center justify-center rounded-md text-xl hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -187,7 +196,12 @@ export function ComposerEmojiPicker(props: {
           the ellipsis sits just inside it. */}
       <button
         type="button"
-        className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+        className={cn(
+          "relative flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40",
+          quickDrawerOpen
+            ? "pointer-coarse:size-11"
+            : "pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",
+        )}
         disabled={props.disabled}
         aria-label={quickDrawerOpen ? "Close emoji shortcuts" : "Open emoji shortcuts"}
         aria-expanded={quickDrawerOpen}

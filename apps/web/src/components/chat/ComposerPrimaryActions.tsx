@@ -478,7 +478,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
 
   if (isRunning && !sendWhileRunning) {
     return (
-      <div className="flex items-center justify-end gap-1.5">
+      <div className="flex items-center justify-end gap-1.5 max-md:gap-3 pointer-coarse:gap-3">
         {settingsUpdateAction}
         {microphoneAction}
         <button
@@ -505,7 +505,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     // Anything to send (text, an image, a context) is a message, not "implement".
     if (promptHasText || hasSendableContent) {
       return (
-        <div className="flex items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
           {microphoneAction}
           <Button
             type="submit"
@@ -527,7 +527,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     }
 
     return (
-      <div className="flex items-center justify-end gap-1.5">
+      <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
         {microphoneAction}
         <div data-chat-composer-implement-actions="true" className="flex items-center justify-end">
           <Button
@@ -591,7 +591,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       : undefined;
 
   return (
-    <div className="flex items-center justify-end gap-1.5">
+    <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
       {settingsUpdateAction}
       {microphoneAction}
 

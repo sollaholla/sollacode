@@ -2077,7 +2077,7 @@ export default function FilePreviewPanel({
     >
       {relativePath ? (
         <div
-          className="surface-subheader @container/file-toolbar gap-2 px-3"
+          className="surface-subheader @container/file-toolbar gap-2 max-md:gap-3 pointer-coarse:gap-3 px-3"
           data-surface-subheader
         >
           <Tooltip>
@@ -2200,7 +2200,7 @@ export default function FilePreviewPanel({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-xs"
+                    size="icon-sm"
                     aria-label="Open file in Code IDE"
                     onClick={() => onOpenInCode(relativePath, revealLine ?? undefined)}
                   />
