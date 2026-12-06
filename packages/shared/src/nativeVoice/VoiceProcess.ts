@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - Speech runs in a terminable child process.
 import * as NodeChildProcess from "node:child_process";
 
+import { scrubServerProcessEnv } from "../processEnv.ts";
+
 /** Resolves only after the owned process closes, including cancellation and timeout. */
 export function runVoiceProcess(
   command: string,
@@ -30,7 +32,7 @@ export function runVoiceProcess(
         encoding: "utf8",
         windowsHide: true,
         killSignal: "SIGKILL",
-        ...(options.env ? { env: options.env } : {}),
+        env: options.env ?? scrubServerProcessEnv(process.env),
       },
       (error, output, diagnostic) => {
         stdout = output;

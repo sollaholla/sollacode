@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Inference runs in an owned local process.
 import { runVoiceProcess } from "@t3tools/shared/nativeVoice/VoiceProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import type { VoiceMlxRuntime } from "./voiceNoteMlxRuntime.ts";
 
 const INFERENCE_SOURCE = String.raw`
@@ -30,7 +31,11 @@ export async function transcribeVoiceMlx(
   const result = await runVoiceProcess(runtime.pythonPath, ["-I", "-c", INFERENCE_SOURCE], {
     timeoutMs: 180_000,
     signal,
-    env: { ...hostEnvironment, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" },
+    env: {
+      ...scrubServerProcessEnv(hostEnvironment),
+      HF_HUB_OFFLINE: "1",
+      TRANSFORMERS_OFFLINE: "1",
+    },
     input: JSON.stringify({
       pcm16: Buffer.from(pcm16).toString("base64"),
       modelPath: runtime.modelPath,

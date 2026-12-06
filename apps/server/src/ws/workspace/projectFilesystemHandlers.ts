@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   AuthOrchestrationReadScope,
+  AuthTerminalOperateScope,
   EnvironmentAuthorizationError,
   ExternalLauncherEditorSpawnError,
   FilesystemBrowseError,
@@ -498,7 +499,15 @@ export const makeProjectFilesystemWorkspaceHandlers = (
       [WS_METHODS.filesystemPathsExist]: (input) =>
         observeRpcEffect(
           WS_METHODS.filesystemPathsExist,
-          classifyHostPaths(input.paths).pipe(Effect.map((entries) => ({ entries }))),
+          Effect.gen(function* () {
+            const canProbeHost = ctx.currentSession.scopes.includes(AuthTerminalOperateScope);
+            const allowedRoots = canProbeHost ? undefined : yield* loadAuthorizedWorkspaceRoots();
+            const entries = yield* classifyHostPaths(
+              input.paths,
+              allowedRoots !== undefined ? { allowedRoots } : undefined,
+            );
+            return { entries };
+          }),
           { "rpc.aggregate": "workspace" },
         ),
     };

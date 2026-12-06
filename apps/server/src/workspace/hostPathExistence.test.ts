@@ -31,4 +31,27 @@ describe("classifyHostPaths", () => {
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("treats existing files outside allowedRoots as missing for read-only callers", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceDir = yield* fileSystem.makeTempDirectoryScoped();
+      const outsideDir = yield* fileSystem.makeTempDirectoryScoped();
+      const insideFile = path.join(workspaceDir, "inside.ts");
+      const outsideFile = path.join(outsideDir, "private.txt");
+      yield* fileSystem.writeFileString(insideFile, "export {};\n");
+      yield* fileSystem.writeFileString(outsideFile, "secret");
+
+      const canonicalWorkspace = yield* fileSystem.realPath(workspaceDir);
+      const entries = yield* classifyHostPaths([insideFile, outsideFile, outsideDir], {
+        allowedRoots: [canonicalWorkspace],
+      });
+      expect(entries).toEqual([
+        { path: insideFile, kind: "file" },
+        { path: outsideFile, kind: "missing" },
+        { path: outsideDir, kind: "missing" },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

@@ -2,6 +2,7 @@
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { runVoiceProcess } from "@t3tools/shared/nativeVoice/VoiceProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 
 const FALLBACK_SOURCE = String.raw`
 let input = "";
@@ -36,7 +37,7 @@ export async function transcribeVoiceFallback(
     {
       timeoutMs: 180_000,
       signal,
-      env: { ...hostEnvironment, ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...scrubServerProcessEnv(hostEnvironment), ELECTRON_RUN_AS_NODE: "1" },
       input: JSON.stringify({ moduleUrl, cacheDir, pcm16: Buffer.from(pcm16).toString("base64") }),
     },
   );

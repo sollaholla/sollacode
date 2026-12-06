@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import type { HostBattery, HostStorage, HostVitals } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -112,10 +113,17 @@ export const layer = Layer.effect(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
     const run = (command: string, args: ReadonlyArray<string>) =>
-      spawner.string(ChildProcess.make(command, args)).pipe(
-        Effect.timeout(PROBE_TIMEOUT),
-        Effect.orElseSucceed(() => ""),
-      );
+      spawner
+        .string(
+          ChildProcess.make(command, args, {
+            env: scrubServerProcessEnv(process.env),
+            extendEnv: false,
+          }),
+        )
+        .pipe(
+          Effect.timeout(PROBE_TIMEOUT),
+          Effect.orElseSucceed(() => ""),
+        );
 
     const readBattery: Effect.Effect<HostBattery | null> = (() => {
       switch (platform) {

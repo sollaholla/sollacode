@@ -66,8 +66,11 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.shellRunExecutable)).toBe(AuthTerminalOperateScope);
   });
 
-  it("requires terminal or admin scopes for host process, input, elevation, folder removal, and self-update RPCs", () => {
+  it("requires terminal or admin scopes for host process, input, elevation, clone, folder removal, and self-update RPCs", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverSignalProcess)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.sourceControlCloneRepository)).toBe(
       AuthTerminalOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.projectsRemoveWithFolder)).toBe(
@@ -142,6 +145,17 @@ describe("RPC authorization scopes", () => {
         createdAt: "2026-12-06T00:00:00.000Z",
       }),
     ).toBe(false);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.create",
+        commandId: CommandId.make("cmd-1b"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+        createWorkspaceRootIfMissing: true,
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(true);
     expect(
       orchestrationCommandRequiresTerminalScope({
         type: "project.meta.update",

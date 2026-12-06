@@ -7,6 +7,7 @@ import {
 import type { KimiAccountUsage } from "@t3tools/shared/kimiUsage";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -131,11 +132,16 @@ const runKimiCommand = (
 ) =>
   Effect.gen(function* () {
     const command = kimiBinaryPath(settings);
-    const spawnCommand = yield* resolveSpawnCommand(command, args, { env: environment });
+    const effectiveEnv = scrubServerProcessEnv(environment);
+    const spawnCommand = yield* resolveSpawnCommand(command, args, {
+      env: effectiveEnv,
+      extendEnv: false,
+    });
     return yield* spawnAndCollect(
       command,
       ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: environment,
+        env: effectiveEnv,
+        extendEnv: false,
         shell: spawnCommand.shell,
       }),
     );
@@ -174,12 +180,13 @@ const checkKimiSignedIn = (settings: KimiSettings, environment: NodeJS.ProcessEn
 
 export const checkKimiProviderStatus = Effect.fn("checkKimiProviderStatus")(function* (
   settings: KimiSettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  rawEnvironment?: NodeJS.ProcessEnv,
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
   ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto
 > {
+  const environment = scrubServerProcessEnv(rawEnvironment ?? process.env);
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const build = (input: {
     readonly models: ReadonlyArray<ServerProviderModel>;

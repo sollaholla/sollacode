@@ -22,6 +22,7 @@ import {
 import { sanitizeBranchFragment, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
@@ -123,8 +124,9 @@ export function resolveAntigravityTextGenerationModelAndEffort(
 
 export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGeneration")(function* (
   antigravitySettings: AntigravitySettings,
-  environment: NodeJS.ProcessEnv = process.env,
+  rawEnvironment?: NodeJS.ProcessEnv,
 ) {
+  const environment = scrubServerProcessEnv(rawEnvironment ?? process.env);
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = yield* HostProcessPlatform;
   const binaryPath = antigravitySettings.binaryPath || "agy";

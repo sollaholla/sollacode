@@ -79,7 +79,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverReportHostPowerState]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetBackgroundPolicy]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlLookupRepository]: AuthOrchestrationReadScope,
-  [WS_METHODS.sourceControlCloneRepository]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sourceControlCloneRepository]: AuthTerminalOperateScope,
   [WS_METHODS.sourceControlPublishRepository]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCheckWorkspaceRoot]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsCheckFolderRemoval]: AuthOrchestrationReadScope,
@@ -346,6 +346,9 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
 export function orchestrationCommandRequiresTerminalScope(
   command: ClientOrchestrationCommand | OrchestrationCommand,
 ): boolean {
+  if (command.type === "project.create") {
+    return command.createWorkspaceRootIfMissing === true;
+  }
   if (command.type === "project.meta.update") {
     return command.scripts !== undefined;
   }

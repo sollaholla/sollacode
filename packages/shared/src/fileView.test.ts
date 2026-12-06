@@ -137,6 +137,12 @@ describe("shell executable and sensitive path guards", () => {
       "/users/me",
       "/USERS/ME",
       "/Users/me/.SSH",
+      "/Users/me/.config/git",
+      "/Users/me/.config/git/config",
+      "/Users/me/.config/fish/conf.d",
+      "/Users/me/.config/systemd/user",
+      "/Users/me/.local/bin",
+      "/Users/me/.bashrc.d",
       "/Users/me/.solla-code/userdata/mcp-tools",
       "C:\\Windows\\System32",
     ]) {

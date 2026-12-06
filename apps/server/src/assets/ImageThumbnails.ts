@@ -4,6 +4,7 @@ import * as NodeModule from "node:module";
 import * as NodeWorkerThreads from "node:worker_threads";
 
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -381,19 +382,23 @@ export const layer = Layer.effect(
           const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
           const exitCode = yield* spawner
             .exitCode(
-              ChildProcess.make("/usr/bin/sips", [
-                "-s",
-                "format",
-                "jpeg",
-                "-s",
-                "formatOptions",
-                String(THUMBNAIL_JPEG_QUALITY),
-                "-Z",
-                String(fitPx),
-                source,
-                "--out",
-                temp,
-              ]),
+              ChildProcess.make(
+                "/usr/bin/sips",
+                [
+                  "-s",
+                  "format",
+                  "jpeg",
+                  "-s",
+                  "formatOptions",
+                  String(THUMBNAIL_JPEG_QUALITY),
+                  "-Z",
+                  String(fitPx),
+                  source,
+                  "--out",
+                  temp,
+                ],
+                { env: scrubServerProcessEnv(process.env), extendEnv: false },
+              ),
             )
             .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
           if (Number(exitCode) !== 0) {
@@ -461,16 +466,11 @@ export const layer = Layer.effect(
             const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.png`);
             const exitCode = yield* spawner
               .exitCode(
-                ChildProcess.make("/usr/bin/sips", [
-                  "-s",
-                  "format",
-                  "png",
-                  "-Z",
-                  String(FAVICON_MAX_PX),
-                  source,
-                  "--out",
-                  temp,
-                ]),
+                ChildProcess.make(
+                  "/usr/bin/sips",
+                  ["-s", "format", "png", "-Z", String(FAVICON_MAX_PX), source, "--out", temp],
+                  { env: scrubServerProcessEnv(process.env), extendEnv: false },
+                ),
               )
               .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
             if (Number(exitCode) !== 0) {
