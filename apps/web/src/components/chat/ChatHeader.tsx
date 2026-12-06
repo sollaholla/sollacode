@@ -186,7 +186,7 @@ export const ChatHeader = memo(function ChatHeader({
                     type="button"
                     aria-label={`New thread in ${activeProjectName}`}
                     onClick={onNewThreadInProject}
-                    className="relative inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-0.5 text-foreground transition-colors max-md:size-9 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    className="relative inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md px-0.5 text-foreground transition-colors max-md:size-10 max-sm:size-11 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   />
                 }
               >
@@ -322,7 +322,7 @@ export const ChatHeader = memo(function ChatHeader({
           <span className="inline-flex sm:hidden">
             <Menu>
               <MenuTrigger
-                render={<ToolbarControl className="w-9 px-0" aria-label="More chat actions" />}
+                render={<ToolbarControl className="w-11 px-0" aria-label="More chat actions" />}
               >
                 <EllipsisIcon className="size-4" aria-hidden />
               </MenuTrigger>

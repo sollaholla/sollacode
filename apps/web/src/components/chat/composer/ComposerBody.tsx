@@ -775,7 +775,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-8 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+                className="h-11 px-3 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
                 onClick={props.onOpenModelPicker}
               >
                 Choose provider
@@ -785,7 +785,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
               type="button"
               size="xs"
               variant="outline"
-              className="h-8 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+              className="h-11 px-3 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
               onClick={props.onManageProviderAccounts}
             >
               Provider settings

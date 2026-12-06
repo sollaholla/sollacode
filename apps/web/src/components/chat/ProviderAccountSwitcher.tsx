@@ -383,7 +383,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             type="button"
             data-chat-provider-account-switcher="true"
             className={cn(
-              "relative flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:h-8 sm:min-w-8",
+              "relative flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:h-8 sm:min-w-8",
               open && "bg-muted/70 text-foreground",
             )}
             aria-label={triggerLabel}

@@ -313,7 +313,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 
 @media (max-width: 39.999rem) {
   :root {
-    --workspace-titlebar-control-size: 2.25rem;
+    --workspace-titlebar-control-size: 2.75rem;
+    --workspace-titlebar-control-gap: 0.5rem;
   }
 }
 
@@ -1965,6 +1966,12 @@ label:has(> select#reasoning-effort) select {
 
 .provider-update-pill-progress {
   animation: provider-update-pill-countdown var(--provider-update-pill-dismiss-ms) linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .provider-update-pill-progress {
+    animation: none;
+  }
 }
 
 /* Diffs theme bridge (match diff surfaces to app palette) */

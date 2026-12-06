@@ -72,7 +72,7 @@ export const MessageCopyButton = memo(function MessageCopyButton({
             size={size}
             variant={variant}
             className={cn(
-              "max-md:min-h-9 max-md:min-w-9 text-muted-foreground hover:text-foreground",
+              "max-md:min-h-11 max-md:min-w-11 text-muted-foreground hover:text-foreground",
               className,
             )}
           />

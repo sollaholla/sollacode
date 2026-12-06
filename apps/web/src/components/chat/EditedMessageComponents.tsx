@@ -27,7 +27,7 @@ export function EditUserMessageButton(props: {
             disabled={props.disabled}
             onClick={props.onClick}
             aria-label="Edit message"
-            className="max-md:min-h-9 max-md:min-w-9"
+            className="max-md:min-h-11 max-md:min-w-11"
           />
         }
       >

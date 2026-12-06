@@ -86,7 +86,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 className={cn(
                   "font-medium",
                   props.iconOnly &&
-                    "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
+                    "size-11 sm:size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   props.interactionMode !== "default" &&
                     "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300",
                 )}
@@ -152,7 +152,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 className={cn(
                   "font-medium",
                   props.iconOnly &&
-                    "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
+                    "size-11 sm:size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   runtimeModeIsDangerous && runtimeModeDangerClasses.control,
                 )}
                 aria-label={`Runtime mode: ${runtimeModeOption.label}`}
@@ -237,7 +237,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 <ComposerControl
                   className={cn(
                     "shrink-0 whitespace-nowrap",
-                    props.iconOnly && "size-8 justify-center px-0",
+                    props.iconOnly && "size-11 sm:size-8 justify-center px-0",
                     props.planSidebarOpen
                       ? "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300"
                       : "text-muted-foreground hover:text-foreground/90",
