@@ -46,6 +46,43 @@ export function useSidebarStageBackdropVariant(enabled = true): SidebarStageBack
   return resolveSidebarStageBackdropVariant(useEnvironmentStageLabel(), enabled);
 }
 
+/**
+ * Icon button contrast classes for controls layered over the stage backdrop.
+ * Nightly is always dark sky (white ink in both color schemes); Dev uses warm
+ * ivory vellum in Light Mode (dark ink) and gold-on-obsidian in Dark Mode.
+ */
+export function stageBackdropTriggerClassName(
+  variant: SidebarStageBackdropVariant | null,
+): string | undefined {
+  if (variant === "nightly") {
+    return "[:hover,[data-pressed]]:bg-white/15 focus-visible:ring-white/90 focus-visible:ring-offset-gold-700 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!";
+  }
+  if (variant === "dev") {
+    return "[:hover,[data-pressed]]:bg-black/8 [&_svg]:stroke-sidebar-foreground/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-sidebar-foreground! dark:[:hover,[data-pressed]]:bg-white/15 dark:focus-visible:ring-white/90 dark:focus-visible:ring-offset-gold-700 dark:[&_svg]:stroke-white/90! dark:[&_svg]:hover:stroke-white!";
+  }
+  return undefined;
+}
+
+export function stageBackdropBellClassName(
+  variant: SidebarStageBackdropVariant | null,
+): string | undefined {
+  if (variant === "nightly") {
+    return "text-white/90 hover:bg-white/15 hover:text-white data-popup-open:bg-white/15 data-popup-open:text-white focus-visible:outline-white/90 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!";
+  }
+  if (variant === "dev") {
+    return "text-sidebar-foreground/90 hover:bg-black/8 hover:text-sidebar-foreground data-popup-open:bg-black/8 data-popup-open:text-sidebar-foreground [&_svg]:stroke-sidebar-foreground/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-sidebar-foreground! dark:text-white/90 dark:hover:bg-white/15 dark:hover:text-white dark:data-popup-open:bg-white/15 dark:data-popup-open:text-white dark:focus-visible:outline-white/90 dark:[&_svg]:stroke-white/90! dark:[&_svg]:hover:stroke-white!";
+  }
+  return undefined;
+}
+
+export function stageBackdropBrandTextClassName(
+  variant: SidebarStageBackdropVariant | null,
+): string {
+  if (variant === "nightly") return "text-white";
+  if (variant === "dev") return "text-sidebar-foreground dark:text-white";
+  return "text-sidebar-foreground";
+}
+
 /** Stage-channel header art; palettes mirror the per-channel app icons in `assets/`. */
 export function SidebarStageBackdrop({ variant }: { variant: SidebarStageBackdropVariant }) {
   return (

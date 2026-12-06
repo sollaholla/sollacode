@@ -37,7 +37,10 @@ import ThreadSidebarV2 from "./SidebarV2";
 // Legacy grouped v1 sidebar and settings navigation are loaded lazily so the
 // main startup bundle only evaluates SidebarV2 on normal thread routes.
 const ThreadSidebar = lazy(() => import("./Sidebar"));
-import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
+import {
+  stageBackdropTriggerClassName,
+  useSidebarStageBackdropVariant,
+} from "./SidebarStageBackdrop";
 import {
   resolveInitialThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
@@ -243,9 +246,7 @@ function SidebarControl() {
             <SidebarTrigger
               className={cn(
                 "pointer-events-auto",
-                isSidebarVisible &&
-                  stageBackdropVariant &&
-                  "[:hover,[data-pressed]]:bg-white/15 focus-visible:ring-white/90 focus-visible:ring-offset-gold-700 [&_svg]:stroke-white/90! [&_svg]:opacity-100! [&_svg]:hover:stroke-white!",
+                isSidebarVisible && stageBackdropTriggerClassName(stageBackdropVariant),
               )}
               aria-label="Toggle main sidebar"
             />

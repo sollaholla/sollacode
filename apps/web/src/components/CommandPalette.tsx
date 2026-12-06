@@ -610,14 +610,27 @@ function CommandPaletteDialog(props: {
       // If executing a command already focused a new dialog or control, keep it.
       if (isActiveFocusInDocumentContent()) return;
 
+      const previousFocus = lastFocusedBeforeOpenRef.current;
+      // Restore the exact invoking control (WAI-ARIA APG Dialog pattern) when
+      // closing the palette. Only route through Lexical's `focusAtEnd` first if
+      // the palette was opened from inside the composer itself.
+      if (previousFocus?.isContentEditable) {
+        if (
+          shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
+        ) {
+          composerHandleRef?.current?.focusAtEnd();
+          if (isActiveFocusInDocumentContent()) return;
+        }
+      } else if (focusElementIfAvailable(previousFocus)) {
+        return;
+      }
+
       if (
         shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
       ) {
         composerHandleRef?.current?.focusAtEnd();
         if (isActiveFocusInDocumentContent()) return;
       }
-
-      if (focusElementIfAvailable(lastFocusedBeforeOpenRef.current)) return;
 
       const candidates = document.querySelectorAll<HTMLElement>(
         'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"]), [data-slot="sidebar"] button:not([disabled]), button:not([disabled])',

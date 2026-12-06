@@ -3070,7 +3070,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
       >
         <button
           type="button"
-          className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1 rounded-sm py-0.5 text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="relative flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-sm px-0.5 py-0.5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
           aria-expanded
           aria-controls={bodyId}
           aria-label="Hide thought"
@@ -3101,7 +3101,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
     <div className="min-w-0 px-1 py-0.5" data-timeline-thought data-folded>
       <button
         type="button"
-        className="group flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="group flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={false}
         aria-controls={bodyId}
         // The brain says what the row is; the name is for screen readers.

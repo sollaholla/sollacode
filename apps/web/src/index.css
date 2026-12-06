@@ -552,15 +552,16 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 
   .stage-blueprint {
-    /* Warm bronze-gold blueprint matching the Obsidian & Gold brand while
-       keeping >= 4.5:1 contrast behind the white sidebar header controls. */
-    --stage-bp-top: #9e751c;
-    --stage-bp-mid: #7d5b13;
-    --stage-bp-bottom: #583f0b;
-    --stage-bp-glow-1: #f5d77a;
-    --stage-bp-glow-2: #d9a93a;
-    --stage-bp-glow-3: #8c6718;
-    --stage-bp-ink: #fdf6dc;
+    /* Warm ivory drafting-vellum blueprint for Light Mode so the Dev stage art
+       harmonizes with the light sidebar while keeping >= 10:1 contrast behind
+       the dark sidebar header controls. */
+    --stage-bp-top: #f3e9cb;
+    --stage-bp-mid: #f7f0db;
+    --stage-bp-bottom: #fafafa;
+    --stage-bp-glow-1: #e6c66a;
+    --stage-bp-glow-2: #d6ad46;
+    --stage-bp-glow-3: #f7f0db;
+    --stage-bp-ink: #8a6412;
   }
 
   .dark .stage-blueprint {

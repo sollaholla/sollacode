@@ -4428,7 +4428,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         : "No provider available on this environment"
                     }
                     className={cn(
-                      "shrink-0 gap-1.5 text-muted-foreground",
+                      "shrink-0 gap-1.5 text-muted-foreground disabled:opacity-100",
                       composerFooterLayoutMode === "full" ? "px-2 sm:px-3" : "px-2",
                     )}
                   >

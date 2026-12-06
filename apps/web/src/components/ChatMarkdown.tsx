@@ -1123,7 +1123,7 @@ interface MarkdownFileLinkProps {
 
 const MARKDOWN_LINK_HREF_PATTERN = /\[[^\]]*]\((<[^>\n]+>|[^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
 const MARKDOWN_FILE_LINK_CLASS_NAME =
-  "chat-markdown-file-link cursor-pointer transition-colors hover:bg-accent/70";
+  "chat-markdown-file-link relative cursor-pointer transition-colors hover:bg-accent/70 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11";
 
 function pathParentSegments(path: string): string[] {
   const normalized = path.replaceAll("\\", "/");

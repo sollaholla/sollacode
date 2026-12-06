@@ -6,6 +6,9 @@ import {
   resolveSidebarStageBackdropVariant,
   StageBackdropArt,
   StageBackdropButtonArt,
+  stageBackdropBellClassName,
+  stageBackdropBrandTextClassName,
+  stageBackdropTriggerClassName,
 } from "./SidebarStageBackdrop";
 
 describe("SidebarStageBackdrop", () => {
@@ -38,4 +41,20 @@ describe("SidebarStageBackdrop", () => {
       expect(new Set(ids).size).toBe(ids.length);
     },
   );
+
+  it("uses dark-ink controls on Light Mode dev backdrops and white-ink controls on Nightly or Dark Mode", () => {
+    expect(stageBackdropTriggerClassName("dev")).toContain("stroke-sidebar-foreground");
+    expect(stageBackdropTriggerClassName("dev")).toContain("dark:[&_svg]:stroke-white/90!");
+    expect(stageBackdropBellClassName("dev")).toContain("text-sidebar-foreground/90");
+    expect(stageBackdropBellClassName("dev")).toContain("dark:text-white/90");
+    expect(stageBackdropBrandTextClassName("dev")).toBe("text-sidebar-foreground dark:text-white");
+
+    expect(stageBackdropTriggerClassName("nightly")).toContain("[&_svg]:stroke-white/90!");
+    expect(stageBackdropBellClassName("nightly")).toContain("text-white/90");
+    expect(stageBackdropBrandTextClassName("nightly")).toBe("text-white");
+
+    expect(stageBackdropTriggerClassName(null)).toBeUndefined();
+    expect(stageBackdropBellClassName(null)).toBeUndefined();
+    expect(stageBackdropBrandTextClassName(null)).toBe("text-sidebar-foreground");
+  });
 });
