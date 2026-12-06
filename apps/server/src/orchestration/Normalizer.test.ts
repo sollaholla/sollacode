@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -188,4 +189,36 @@ describe("normalizeDispatchCommand running-turn guard", () => {
       });
     }).pipe(Effect.provide(testLayer));
   });
+});
+
+describe("normalizeDispatchCommand project workspace root guard", () => {
+  it.effect(
+    "rejects bare $HOME, filesystem root, and sensitive host paths for project.create",
+    () => {
+      const testLayer = Layer.mergeAll(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-normalizer-root-guard-" }),
+        WorkspacePaths.layer,
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      return Effect.gen(function* () {
+        const forbiddenRoots = ["~", NodeOS.homedir(), "/", "~/.ssh", "~/Library/LaunchAgents"];
+        for (const workspaceRoot of forbiddenRoots) {
+          const command: ClientOrchestrationCommand = {
+            type: "project.create",
+            commandId: CommandId.make(`cmd-forbidden-${workspaceRoot}`),
+            projectId: ProjectId.make("project-forbidden"),
+            title: "Forbidden",
+            workspaceRoot,
+            createWorkspaceRootIfMissing: true,
+            createdAt: clientCreatedAt,
+          };
+          const error = yield* normalizeDispatchCommand(
+            canonicalizeClientCommandTimestamps(command, serverReceivedAt),
+          ).pipe(Effect.flip);
+          expect(error._tag).toBe("OrchestrationDispatchCommandError");
+          expect(error.message).toContain("Cannot use the home directory");
+        }
+      }).pipe(Effect.provide(testLayer));
+    },
+  );
 });

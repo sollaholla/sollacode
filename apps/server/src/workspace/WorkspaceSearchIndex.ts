@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import {
   type DirItem,
   type DirSearchResult,
@@ -23,6 +27,8 @@ import type {
   ProjectSearchContentsResult,
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
+
+import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
 const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
@@ -300,8 +306,8 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
         // composer path search, file picker) keep the lightweight index.
         disableContentIndexing: variant !== "content",
         aiMode: false,
-        enableFsRootScanning: true,
-        enableHomeDirScanning: true,
+        enableFsRootScanning: false,
+        enableHomeDirScanning: false,
       }),
     catch: (cause) =>
       new WorkspaceSearchIndexCreateFailed({
@@ -420,15 +426,28 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
   });
 
+  const homeDir = NodeOS.homedir();
+  const isSensitiveRelativeEntry = (relativePath: string): boolean =>
+    isHardDeniedSensitiveHostPath(NodePath.resolve(cwd, relativePath), { homeDir });
+
+  const filterSensitiveEntries = (
+    result: ProjectSearchEntriesResult,
+  ): ProjectSearchEntriesResult => ({
+    entries: result.entries.filter((entry) => !isSensitiveRelativeEntry(entry.path)),
+    truncated: result.truncated,
+  });
+
   const list: WorkspaceSearchIndex["Service"]["list"] = Effect.fn("WorkspaceSearchIndex.list")(
     function* () {
       const result = yield* runSearch("", WORKSPACE_INDEX_PAGE_SIZE, "mixedSearch", () =>
         finder.mixedSearch("", { pageSize: WORKSPACE_INDEX_PAGE_SIZE }),
       );
-      const mapped = mapMixedSearchResult(result, WORKSPACE_INDEX_MAX_ENTRIES);
-      const sortedEntries = withDirectoryAncestors(mapped.entries).toSorted((left, right) =>
-        left.path.localeCompare(right.path),
+      const mapped = filterSensitiveEntries(
+        mapMixedSearchResult(result, WORKSPACE_INDEX_MAX_ENTRIES),
       );
+      const sortedEntries = withDirectoryAncestors(mapped.entries)
+        .filter((entry) => !isSensitiveRelativeEntry(entry.path))
+        .toSorted((left, right) => left.path.localeCompare(right.path));
       const entries = sortedEntries.slice(0, WORKSPACE_INDEX_MAX_ENTRIES);
       return {
         entries,
@@ -445,18 +464,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       const result = yield* runSearch(query, pageSize, "fileSearch", () =>
         finder.fileSearch(query, { pageSize }),
       );
-      return mapFileSearchResult(result, limit);
+      return filterSensitiveEntries(mapFileSearchResult(result, limit));
     }
     if (kind === "directory") {
       const result = yield* runSearch(query, pageSize, "directorySearch", () =>
         finder.directorySearch(query, { pageSize }),
       );
-      return mapDirectorySearchResult(result, limit);
+      return filterSensitiveEntries(mapDirectorySearchResult(result, limit));
     }
     const result = yield* runSearch(query, pageSize, "mixedSearch", () =>
       finder.mixedSearch(query, { pageSize }),
     );
-    return mapMixedSearchResult(result, limit);
+    return filterSensitiveEntries(mapMixedSearchResult(result, limit));
   });
 
   const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
@@ -488,12 +507,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       );
 
       for (const match of result.items) {
+        const relativePath = toPosixPath(match.relativePath);
+        if (isSensitiveRelativeEntry(relativePath)) continue;
         const matchRanges = mapContentMatchRanges(match.lineContent, match.matchRanges).filter(
           (range) => !input.wholeWord || isWholeWordRange(match.lineContent, range),
         );
         if (matchRanges.length === 0) continue;
         matches.push({
-          path: toPosixPath(match.relativePath),
+          path: relativePath,
           lineNumber: match.lineNumber,
           lineContent: match.lineContent,
           matchRanges,

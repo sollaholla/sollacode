@@ -122,6 +122,28 @@ const optionOnNotFound = <A, R>(
     }),
   );
 
+export const MAX_PROJECT_FAVICON_BYTES = 5 * 1024 * 1024;
+
+const ALLOWED_PROJECT_FAVICON_EXTENSIONS = new Set([
+  ".ico",
+  ".png",
+  ".svg",
+  ".webp",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".avif",
+]);
+
+/** Only raster/vector icon and image extensions may be served as a project favicon. */
+export function isAllowedProjectFaviconPath(filePath: string): boolean {
+  const dotIndex = filePath.lastIndexOf(".");
+  if (dotIndex < 0) return false;
+  const slashIndex = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (dotIndex < slashIndex) return false;
+  return ALLOWED_PROJECT_FAVICON_EXTENSIONS.has(filePath.slice(dotIndex).toLowerCase());
+}
+
 export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -155,6 +177,9 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(candidate)) {
         continue;
       }
+      if (!isAllowedProjectFaviconPath(candidate.value.absolutePath)) {
+        continue;
+      }
       const stats = yield* optionOnNotFound(fileSystem.stat(candidate.value.absolutePath)).pipe(
         Effect.mapError(
           (cause) =>
@@ -167,7 +192,11 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-      if (Option.isSome(stats) && stats.value.type === "File") {
+      if (
+        Option.isSome(stats) &&
+        stats.value.type === "File" &&
+        Number(stats.value.size) <= MAX_PROJECT_FAVICON_BYTES
+      ) {
         return candidate.value.absolutePath;
       }
     }

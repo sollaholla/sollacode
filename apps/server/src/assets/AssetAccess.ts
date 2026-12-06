@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import * as NodeOs from "node:os";
+import * as NodeOS from "node:os";
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -602,7 +602,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           isHardDeniedSensitiveHostPath(canonicalFile.value, {
             stateDir: config.stateDir,
             baseDir: config.baseDir,
-            homeDir: NodeOs.homedir(),
+            homeDir: NodeOS.homedir(),
           })
         ) {
           return yield* new AssetThreadFileRefusedError({
@@ -745,7 +745,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         isHardDeniedSensitiveHostPath(canonicalFile.value, {
           stateDir: config.stateDir,
           baseDir: config.baseDir,
-          homeDir: NodeOs.homedir(),
+          homeDir: NodeOS.homedir(),
         })
       ) {
         return yield* new AssetThreadFileRefusedError({
@@ -823,6 +823,26 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             }),
         ),
       );
+      const canonicalWorkspaceRoot = yield* fileSystem.realPath(workspaceRoot).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AssetWorkspaceResolutionError({
+              resource: input.resource,
+              cause,
+            }),
+        ),
+      );
+      const config = yield* ServerConfig.ServerConfig;
+      const sensitiveOptions = {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir: NodeOS.homedir(),
+      };
+      if (isHardDeniedSensitiveHostPath(canonicalWorkspaceRoot, sensitiveOptions)) {
+        return yield* new AssetProjectFaviconNotFoundError({
+          resource: input.resource,
+        });
+      }
       const faviconResolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
       const faviconPath = yield* faviconResolver.resolvePath(workspaceRoot).pipe(
         Effect.mapError(
@@ -845,7 +865,12 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             ),
           )
         : null;
-      if (relativePath && !canonicalFaviconPath) {
+      if (
+        relativePath &&
+        (!canonicalFaviconPath ||
+          !ProjectFaviconResolver.isAllowedProjectFaviconPath(canonicalFaviconPath) ||
+          isHardDeniedSensitiveHostPath(canonicalFaviconPath, sensitiveOptions))
+      ) {
         return yield* new AssetProjectFaviconNotFoundError({
           resource: input.resource,
         });
@@ -853,19 +878,28 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       claims = {
         version: 1,
         kind: "project-favicon",
-        workspaceRoot: yield* fileSystem.realPath(workspaceRoot).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AssetWorkspaceResolutionError({
-                resource: input.resource,
-                cause,
-              }),
-          ),
-        ),
+        workspaceRoot: canonicalWorkspaceRoot,
         relativePath,
         expiresAt,
       };
       if (relativePath && canonicalFaviconPath) {
+        const faviconStat = yield* fileSystem.stat(canonicalFaviconPath).pipe(
+          Effect.mapError(
+            (cause) =>
+              new AssetProjectFaviconInspectionError({
+                resource: input.resource,
+                cause,
+              }),
+          ),
+        );
+        if (
+          faviconStat.type !== "File" ||
+          Number(faviconStat.size) > ProjectFaviconResolver.MAX_PROJECT_FAVICON_BYTES
+        ) {
+          return yield* new AssetProjectFaviconNotFoundError({
+            resource: input.resource,
+          });
+        }
         const crypto = yield* Crypto.Crypto;
         const faviconBytes = yield* fileSystem.readFile(canonicalFaviconPath).pipe(
           Effect.mapError(
@@ -1064,9 +1098,28 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       workspaceRoot: claims.workspaceRoot,
       relativePath: claims.relativePath,
     });
-    return faviconPath
-      ? ({ kind: "file", path: faviconPath, revisioned: true } satisfies ResolvedAsset)
-      : null;
+    if (!faviconPath || !ProjectFaviconResolver.isAllowedProjectFaviconPath(faviconPath)) {
+      return null;
+    }
+    const config = yield* ServerConfig.ServerConfig;
+    if (
+      isHardDeniedSensitiveHostPath(faviconPath, {
+        stateDir: config.stateDir,
+        baseDir: config.baseDir,
+        homeDir: NodeOS.homedir(),
+      })
+    ) {
+      return null;
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const info = yield* fileSystem.stat(faviconPath).pipe(Effect.orElseSucceed(() => null));
+    if (
+      info?.type !== "File" ||
+      Number(info.size) > ProjectFaviconResolver.MAX_PROJECT_FAVICON_BYTES
+    ) {
+      return null;
+    }
+    return { kind: "file", path: faviconPath, revisioned: true } satisfies ResolvedAsset;
   }
 
   const decodedPath = decodeRelativePath(relativePath);
@@ -1079,7 +1132,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       isHardDeniedSensitiveHostPath(claims.canonicalFile, {
         stateDir: config.stateDir,
         baseDir: config.baseDir,
-        homeDir: NodeOs.homedir(),
+        homeDir: NodeOS.homedir(),
       })
     ) {
       return null;
@@ -1124,7 +1177,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       isHardDeniedSensitiveHostPath(canonicalTarget, {
         stateDir: config.stateDir,
         baseDir: config.baseDir,
-        homeDir: NodeOs.homedir(),
+        homeDir: NodeOS.homedir(),
       })
     ) {
       return null;
@@ -1151,7 +1204,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       isHardDeniedSensitiveHostPath(claims.canonicalFile, {
         stateDir: config.stateDir,
         baseDir: config.baseDir,
-        homeDir: NodeOs.homedir(),
+        homeDir: NodeOS.homedir(),
       })
     ) {
       return null;

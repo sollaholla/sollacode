@@ -21,7 +21,7 @@ import {
 } from "@t3tools/contracts";
 
 import { ServerConfig } from "../config.ts";
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
@@ -205,7 +205,7 @@ export const make = Effect.gen(function* () {
 
       const canonicalDestination = yield* canonicalizeBestEffort(resolved);
       if (
-        isHardDeniedSensitiveHostPath(canonicalDestination, {
+        isForbiddenWorkspaceRootPath(canonicalDestination, {
           homeDir: canonicalHomeDir,
           stateDir: canonicalStateDir,
           baseDir: canonicalBaseDir,
@@ -214,7 +214,8 @@ export const make = Effect.gen(function* () {
         return yield* new SourceControlRepositoryError({
           operation: "cloneRepository",
           provider: "unknown",
-          detail: "Cannot clone into a protected host or Solla state directory.",
+          detail:
+            "Cannot clone into the home directory, a filesystem root, or a protected host directory.",
         });
       }
 

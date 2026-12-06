@@ -6219,8 +6219,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const small = new Uint8Array([137, 80, 78, 71, 9]);
       yield* fileSystem.writeFile(path.join(workspace, "favicon.png"), original);
       let smallCopy: Uint8Array | null = small;
+      const unregisteredWorkspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-favicon-unregistered-",
+      });
+      yield* fileSystem.writeFile(path.join(unregisteredWorkspace, "favicon.png"), original);
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer(workspace),
           imageThumbnails: {
             thumbnail: () => Effect.succeed(null),
             favicon: () => Effect.sync(() => smallCopy),
@@ -6229,6 +6234,15 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       });
 
       const wsUrl = yield* getWsServerUrl("/ws");
+      const unauthorizedFaviconError = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.assetsCreateUrl]({
+            resource: { _tag: "project-favicon", cwd: unregisteredWorkspace },
+          }).pipe(Effect.flip),
+        ),
+      );
+      assert.equal(unauthorizedFaviconError._tag, "AssetProjectFaviconNotFoundError");
+
       const { relativeUrl } = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
           client[WS_METHODS.assetsCreateUrl]({

@@ -32,6 +32,7 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   FilesystemBrowseError,
+  AssetProjectFaviconNotFoundError,
   AssetWorkspaceContextNotFoundError,
   AssetWorkspaceContextResolutionError,
   ThreadArtifactNotFoundError,
@@ -817,6 +818,15 @@ export const makeWorkspaceRpcHandlers = (
                 ),
               });
             }
+            if (input.resource._tag === "project-favicon") {
+              const check = yield* verifyAuthorizedWorkspaceCwd(input.resource.cwd);
+              if (!check.authorized) {
+                return yield* new AssetProjectFaviconNotFoundError({
+                  resource: input.resource,
+                });
+              }
+              return yield* issueAssetUrl({ resource: input.resource });
+            }
             if (input.resource._tag !== "workspace-file") {
               return yield* issueAssetUrl({ resource: input.resource });
             }
@@ -1392,9 +1402,21 @@ export const makeWorkspaceRpcHandlers = (
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.reviewGetDiffPreview]: (input) =>
-        observeRpcEffect(WS_METHODS.reviewGetDiffPreview, review.getDiffPreview(input), {
-          "rpc.aggregate": "review",
-        }),
+        observeRpcEffect(
+          WS_METHODS.reviewGetDiffPreview,
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new VcsRepositoryDetectionError({
+                operation: "ReviewService.getDiffPreview",
+                cwd: input.cwd,
+                detail: "Workspace directory is not authorized.",
+              });
+            }
+            return yield* review.getDiffPreview(input);
+          }),
+          { "rpc.aggregate": "review" },
+        ),
       [WS_METHODS.terminalOpen]: (input) =>
         observeRpcEffect(WS_METHODS.terminalOpen, terminalManager.open(input), {
           "rpc.aggregate": "terminal",

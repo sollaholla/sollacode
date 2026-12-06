@@ -397,12 +397,22 @@ const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
   ".pypirc",
   ".docker/config.json",
   ".git-credentials",
+  ".gitconfig",
+  ".zshrc",
+  ".zprofile",
+  ".zshenv",
+  ".bashrc",
+  ".bash_profile",
+  ".profile",
   ".config/gh",
   ".config/opencode",
+  ".config/autostart",
   ".claude",
   ".codex",
   ".cursor",
   "Library/Keychains",
+  "Library/LaunchAgents",
+  "Library/LaunchDaemons",
 ] as const;
 
 const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)(?:\/|$)/iu;
@@ -488,6 +498,73 @@ export function isHardDeniedSensitiveHostPath(
       if (isPathWithinCanonicalRoot(normalizedTarget, `${home}/${rel}`)) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+const FORBIDDEN_WORKSPACE_SYSTEM_ROOTS = [
+  "/etc",
+  "/private/etc",
+  "/System",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/boot",
+  "/root",
+  "c:/windows",
+  "c:/program files",
+  "c:/program files (x86)",
+  "c:/programdata",
+] as const;
+
+const FORBIDDEN_WORKSPACE_EXACT_DIRS = [
+  "/var",
+  "/private/var",
+  "/Users",
+  "/home",
+  "/Volumes",
+] as const;
+
+/**
+ * Paths that must never be registered as a Solla project workspace root or
+ * git clone destination: filesystem roots, bare `$HOME`, OS system directories,
+ * and any hard-denied sensitive host/Solla path. Ordinary subdirectories under
+ * `$HOME` (such as `~/Documents/my-repo`) remain allowed.
+ */
+export function isForbiddenWorkspaceRootPath(
+  canonicalPath: string,
+  options: {
+    readonly stateDir?: string | undefined;
+    readonly baseDir?: string | undefined;
+    readonly homeDir?: string | undefined;
+  },
+): boolean {
+  if (isHardDeniedSensitiveHostPath(canonicalPath, options)) {
+    return true;
+  }
+  const normalizedTarget = normalizeContainmentPath(canonicalPath);
+  if (normalizedTarget === "/" || /^[a-z]:\/$/u.test(normalizedTarget)) {
+    return true;
+  }
+  if (options.homeDir !== undefined && options.homeDir.length > 0) {
+    const normalizedHome = normalizeContainmentPath(options.homeDir);
+    if (normalizedTarget === normalizedHome) {
+      return true;
+    }
+  }
+  for (const exactDir of FORBIDDEN_WORKSPACE_EXACT_DIRS) {
+    if (normalizedTarget === normalizeContainmentPath(exactDir)) {
+      return true;
+    }
+  }
+  for (const systemRoot of FORBIDDEN_WORKSPACE_SYSTEM_ROOTS) {
+    if (isPathWithinCanonicalRoot(normalizedTarget, systemRoot)) {
+      return true;
     }
   }
   return false;
