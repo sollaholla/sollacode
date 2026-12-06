@@ -401,7 +401,8 @@ describe("ssh tunnel scripts", () => {
               tunnelKillCount += 1;
             });
           }
-          if (args.includes("sh") && args.includes("--")) {
+          const shIndex = args.indexOf("sh");
+          if (shIndex !== -1 && args.slice(shIndex + 1).includes("--")) {
             return makeSuccessfulProcess('{"remotePort":3773}\n');
           }
           if (args.includes("sh")) {
@@ -445,6 +446,9 @@ describe("ssh tunnel scripts", () => {
         assert.include(firstTunnelArgs, "ControlMaster=no");
         assert.include(firstTunnelArgs, "ControlPath=none");
         assert.include(firstTunnelArgs, "ControlPersist=no");
+        const tunnelHostIdx = firstTunnelArgs.indexOf("julius@devbox");
+        assert.isAbove(tunnelHostIdx, 0);
+        assert.equal(firstTunnelArgs[tunnelHostIdx - 1], "--");
 
         const disconnected = yield* Effect.result(manager.disconnectEnvironment(target));
         if (mode === "failed stop") {
@@ -522,7 +526,8 @@ describe("ssh tunnel scripts", () => {
               }
               return tunnel;
             }
-            if (args.includes("--")) {
+            const shIndex = args.indexOf("sh");
+            if (shIndex !== -1 && args.slice(shIndex + 1).includes("--")) {
               if (isTarget) {
                 launches += 1;
                 remoteRunning = true;

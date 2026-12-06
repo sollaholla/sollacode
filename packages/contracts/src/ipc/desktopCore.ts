@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId } from "../baseSchemas.ts";
+import { EnvironmentId, PortSchema } from "../baseSchemas.ts";
 
 export interface ContextMenuItem<T extends string = string> {
   id: T;
@@ -104,11 +104,18 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
   bootstrapToken: Schema.optionalKey(Schema.String),
 });
 
+const SshTargetHostFieldSchema = Schema.String.check(
+  Schema.isPattern(/^(?:$|(?!-)[^\s\u0000-\u001f\u007f]+)$/u),
+);
+const SshTargetUsernameSchema = Schema.String.check(
+  Schema.isPattern(/^(?!-)[^\s\u0000-\u001f\u007f@]+$/u),
+);
+
 export const DesktopSshEnvironmentTargetSchema = Schema.Struct({
-  alias: Schema.String,
-  hostname: Schema.String,
-  username: Schema.NullOr(Schema.String),
-  port: Schema.NullOr(Schema.Number),
+  alias: SshTargetHostFieldSchema,
+  hostname: SshTargetHostFieldSchema,
+  username: Schema.NullOr(SshTargetUsernameSchema),
+  port: Schema.NullOr(PortSchema),
 });
 export type DesktopSshEnvironmentTarget = typeof DesktopSshEnvironmentTargetSchema.Type;
 
@@ -120,10 +127,10 @@ export interface DesktopDiscoveredSshHost extends DesktopSshEnvironmentTarget {
 }
 
 export const DesktopDiscoveredSshHostSchema = Schema.Struct({
-  alias: Schema.String,
-  hostname: Schema.String,
-  username: Schema.NullOr(Schema.String),
-  port: Schema.NullOr(Schema.Number),
+  alias: SshTargetHostFieldSchema,
+  hostname: SshTargetHostFieldSchema,
+  username: Schema.NullOr(SshTargetUsernameSchema),
+  port: Schema.NullOr(PortSchema),
   source: DesktopSshHostSourceSchema,
 });
 

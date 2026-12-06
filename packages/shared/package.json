@@ -7,6 +7,10 @@
       "types": "./src/toolFileReferences.ts",
       "import": "./src/toolFileReferences.ts"
     },
+    "./processEnv": {
+      "types": "./src/processEnv.ts",
+      "import": "./src/processEnv.ts"
+    },
     "./modelAccessPolicy": {
       "types": "./src/modelAccessPolicy.ts",
       "import": "./src/modelAccessPolicy.ts"

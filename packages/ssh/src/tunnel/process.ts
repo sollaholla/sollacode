@@ -91,6 +91,7 @@ export const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (
     "-N",
     "-L",
     `${input.localPort}:127.0.0.1:${input.remotePort}`,
+    "--",
     hostSpec,
   ];
   const sshCommand = yield* resolveSshCommand;
@@ -109,7 +110,7 @@ export const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (
     .spawn(
       ChildProcess.make(sshCommand, args, {
         env: childEnvironment,
-        extendEnv: true,
+        extendEnv: false,
         stdin: {
           stream: Stream.empty,
           endOnDone: true,
