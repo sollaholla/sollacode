@@ -4,82 +4,51 @@ import type {
   ResolvedKeybindingsConfig,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { inferProjectTitleFromPath } from "@t3tools/client-runtime/state/projects";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
-import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { nextFileCommentId } from "~/components/files/fileCommentAnnotations";
 import {
   useProjectEntriesQuery,
   useProjectFileQuery,
 } from "~/components/files/projectFilesQueryState";
 import { confirmInApp } from "~/components/ui/appConfirm";
-import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { useComposerHandleContext } from "~/composerHandleContext";
-import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { toastManager } from "~/components/ui/toast";
+import type { DraftId } from "~/composerDraftStore";
 import { useTheme } from "~/hooks/useTheme";
-import { isMacPlatform } from "~/lib/utils";
-import { buildFileReviewComment } from "~/reviewCommentContext";
-import { codeIdeRpc } from "~/state/code";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { vcsEnvironment } from "~/state/vcs";
-import { resolvePathLinkTarget } from "~/terminal-links";
 
 import { CodeDebugConsole, CodeDebugSidebar } from "./CodeDebugPanel";
-import {
-  CodeEditorViewport,
-  type CodeBlameLineInfo,
-  type CodeCursorInfo,
-  type CodeEditorApi,
-  type CodeSelectionReference,
-} from "./CodeEditorViewport";
-import { CodeExternalFolderDialog } from "./CodeExternalFolderDialog";
-import {
-  CodeGitHistorySidebar,
-  CodeRevisionDiffViewer,
-  formatRelativeGitTime,
-} from "./CodeGitHistoryPanel";
+import type { CodeCursorInfo, CodeEditorApi } from "./CodeEditorViewport";
+import { CodeGitHistorySidebar } from "./CodeGitHistoryPanel";
 import { CodeIdeSidebar } from "./CodeIdeSidebar";
-import {
-  resolveCodeSurfaceLayoutMode,
-  resolveEffectiveBlameEnabled,
-  resolveEffectiveCodeWordWrap,
-} from "./codeLayoutMode";
-import {
-  CodeMobileAccessoryBar,
-  CodeMobileDrawerSheet,
-  type CodeMobileDrawerTab,
-  CodeMobileEmptyState,
-  CodeMobileHeader,
-  CodeMobileStatusBar,
-  useMobileCodeViewportState,
-} from "./CodeMobileChrome";
+import { resolveEffectiveBlameEnabled, resolveEffectiveCodeWordWrap } from "./codeLayoutMode";
+import { CodeMobileAccessoryBar } from "./CodeMobileChrome";
 import { CodeQuickOpenDialog, type CodeQuickOpenMode } from "./CodeQuickOpenDialog";
-import { isSameWorkspaceRoot, selectThreadCodeIdeState, useCodeIdeStore } from "./codeIdeStore";
+import { isSameWorkspaceRoot } from "./codeIdeStore";
 import { extractDocumentSymbols, findEnclosingSymbol } from "./codeSymbols";
 import { detectCodeLanguage, getCodeLanguageSpec } from "./languageRegistry";
 import {
   type BreakpointConditionDialogState,
-  CodeBreakpointConditionDialog,
   CodeSurfaceBottomPanel,
   CodeSurfaceConflictBanner,
-  CodeSurfaceDesktopEmptyState,
-  CodeSurfaceDesktopStatusBar,
-  CodeSurfaceTabBar,
 } from "./surface/CodeSurfaceChrome";
+import { CodeSurfaceEditorStage } from "./surface/CodeSurfaceEditorStage";
+import { CodeSurfaceOverlays } from "./surface/CodeSurfaceOverlays";
+import { CodeSurfaceHeaderBar, CodeSurfaceStatusBar } from "./surface/CodeSurfaceResponsiveChrome";
 import {
   type CodeDiagnosticItem,
   type CodeSurfaceSaveControlHandle,
-  EMPTY_BREAKPOINTS,
-  EMPTY_RECENT_FOLDERS,
-  basename,
   isBinaryPreviewPath,
 } from "./surface/codeSurfaceUtils";
+import { useCodeSurfaceChatActions } from "./surface/useCodeSurfaceChatActions";
 import { useCodeSurfaceDebugger } from "./surface/useCodeSurfaceDebugger";
+import { useCodeSurfaceGitContext } from "./surface/useCodeSurfaceGitContext";
+import { useCodeSurfaceIdeStore } from "./surface/useCodeSurfaceIdeStore";
+import {
+  useCodeSurfaceKeyboardAndResize,
+  useCodeSurfaceViewportLayout,
+} from "./surface/useCodeSurfaceLayout";
 import { useCodeSurfaceLsp } from "./surface/useCodeSurfaceLsp";
 import { useCodeSurfaceSave } from "./surface/useCodeSurfaceSave";
 
@@ -111,100 +80,55 @@ export default function CodeSurface({
   saveControlRef,
 }: CodeSurfaceProps) {
   const { resolvedTheme } = useTheme();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const isNarrowViewport = useMediaQuery("(max-width: 639px)");
-  const [containerWidth, setContainerWidth] = useState<number | null>(null);
-  const layoutMode = resolveCodeSurfaceLayoutMode({
-    isNarrowViewport,
-    containerWidth,
-  });
-  const isMobilePortrait = layoutMode === "mobile-portrait";
-  const { keyboardInset, hasTouchKeyboardFocus } = useMobileCodeViewportState(
-    isMobilePortrait,
+  const {
     containerRef,
-  );
+    layoutMode,
+    isMobilePortrait,
+    keyboardInset,
+    hasTouchKeyboardFocus,
+    mobileDrawerTab,
+    setMobileDrawerTab,
+  } = useCodeSurfaceViewportLayout();
   const editorApiRef = useRef<CodeEditorApi | null>(null);
-  const [mobileDrawerTab, setMobileDrawerTab] = useState<CodeMobileDrawerTab | null>(null);
   const [selectionNoteMode, setSelectionNoteMode] = useState(false);
 
-  // Close mobile-only overlay drawer if the user widens back into desktop IDE mode.
-  useEffect(() => {
-    if (!isMobilePortrait) {
-      setMobileDrawerTab(null);
-    }
-  }, [isMobilePortrait]);
-
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const composerRef = useComposerHandleContext();
 
-  const returnToChatAndFocusComposer = useCallback(() => {
-    if (onReturnToChat) {
-      onReturnToChat();
-      // Wait for Base UI Sheet close lifecycle to release focus before focusing composer.
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          composerRef?.current?.focusAtEnd();
-        });
-      });
-      return;
-    }
-    composerRef?.current?.focusAtEnd();
-  }, [composerRef, onReturnToChat]);
-  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
-  const threadKey = scopedThreadKey(threadRef);
-
-  const ideState = useCodeIdeStore((state) =>
-    selectThreadCodeIdeState(state.byThreadKey, threadRef),
-  );
-  const recentExternalFolders = useCodeIdeStore(
-    (state) => state.recentExternalFoldersByEnvId[environmentId] ?? EMPTY_RECENT_FOLDERS,
-  );
-  const customRootPath = ideState.customRootPath ?? null;
-  const isExternalRoot = customRootPath !== null && !isSameWorkspaceRoot(customRootPath, cwd);
-  const effectiveCwd = isExternalRoot ? customRootPath : cwd;
-  const effectiveWorkspaceName = isExternalRoot
-    ? inferProjectTitleFromPath(effectiveCwd)
-    : projectName;
-  const workspaceKey = `${environmentId}:${effectiveCwd}`;
-
-  const pendingReveal = useCodeIdeStore(
-    (state) => state.pendingRevealByThreadKey[threadKey] ?? null,
-  );
-  const workspaceBreakpoints = useCodeIdeStore(
-    (state) => state.breakpointsByWorkspaceKey[workspaceKey] ?? EMPTY_BREAKPOINTS,
-  );
-
-  const openFileAction = useCodeIdeStore((state) => state.openFile);
-  const setCustomRootPathAction = useCodeIdeStore((state) => state.setCustomRootPath);
-  const clearPendingRevealAction = useCodeIdeStore((state) => state.clearPendingReveal);
-  const setActiveTabAction = useCodeIdeStore((state) => state.setActiveTab);
-  const closeTabAction = useCodeIdeStore((state) => state.closeTab);
-  const closeOtherTabsAction = useCodeIdeStore((state) => state.closeOtherTabs);
-  const closeAllTabsAction = useCodeIdeStore((state) => state.closeAllTabs);
-  const retargetPathAction = useCodeIdeStore((state) => state.retargetPath);
-  const removePathAction = useCodeIdeStore((state) => state.removePath);
-  const setSidebarOpenAction = useCodeIdeStore((state) => state.setSidebarOpen);
-  const toggleSidebarViewAction = useCodeIdeStore((state) => state.toggleSidebarView);
-  const setSidebarWidthAction = useCodeIdeStore((state) => state.setSidebarWidth);
-  const setBottomPanelOpenAction = useCodeIdeStore((state) => state.setBottomPanelOpen);
-  const setBottomPanelTabAction = useCodeIdeStore((state) => state.setBottomPanelTab);
-  const setBottomPanelHeightAction = useCodeIdeStore((state) => state.setBottomPanelHeight);
-  const toggleBlameAction = useCodeIdeStore((state) => state.toggleBlame);
-  const setBlameDisplayModeAction = useCodeIdeStore((state) => state.setBlameDisplayMode);
-  const setLanguageOverrideAction = useCodeIdeStore((state) => state.setLanguageOverride);
-  const toggleBreakpointAction = useCodeIdeStore((state) => state.toggleBreakpoint);
-  const setBreakpointConditionAction = useCodeIdeStore((state) => state.setBreakpointCondition);
-  const toggleBreakpointEnabledAction = useCodeIdeStore((state) => state.toggleBreakpointEnabled);
-  const removeBreakpointAction = useCodeIdeStore((state) => state.removeBreakpoint);
-  const retargetWorkspaceBreakpointsAction = useCodeIdeStore(
-    (state) => state.retargetWorkspaceBreakpoints,
-  );
-  const removeWorkspaceBreakpointsAction = useCodeIdeStore(
-    (state) => state.removeWorkspaceBreakpoints,
-  );
-  const clearWorkspaceBreakpointsAction = useCodeIdeStore(
-    (state) => state.clearWorkspaceBreakpoints,
-  );
+  const {
+    ideState,
+    recentExternalFolders,
+    isExternalRoot,
+    effectiveCwd,
+    effectiveWorkspaceName,
+    workspaceKey,
+    pendingReveal,
+    workspaceBreakpoints,
+    openFileAction,
+    setCustomRootPathAction,
+    clearPendingRevealAction,
+    setActiveTabAction,
+    closeTabAction,
+    closeOtherTabsAction,
+    closeAllTabsAction,
+    retargetPathAction,
+    removePathAction,
+    setSidebarOpenAction,
+    toggleSidebarViewAction,
+    setSidebarWidthAction,
+    setBottomPanelOpenAction,
+    setBottomPanelTabAction,
+    setBottomPanelHeightAction,
+    toggleBlameAction,
+    setBlameDisplayModeAction,
+    setLanguageOverrideAction,
+    toggleBreakpointAction,
+    setBreakpointConditionAction,
+    toggleBreakpointEnabledAction,
+    removeBreakpointAction,
+    retargetWorkspaceBreakpointsAction,
+    removeWorkspaceBreakpointsAction,
+    clearWorkspaceBreakpointsAction,
+  } = useCodeSurfaceIdeStore(environmentId, cwd, projectName, threadRef);
 
   const activeTabPath = ideState.activeTabPath;
   const isBinary = activeTabPath !== null && isBinaryPreviewPath(activeTabPath);
@@ -220,12 +144,6 @@ export default function CodeSurface({
   );
   const vcsStatus = vcsStatusQuery.data ?? null;
   const [externalFolderDialogOpen, setExternalFolderDialogOpen] = useState(false);
-
-  const formatChatReferencePath = useCallback(
-    (relativePath: string) =>
-      isExternalRoot ? resolvePathLinkTarget(relativePath, effectiveCwd) : relativePath,
-    [effectiveCwd, isExternalRoot],
-  );
 
   const workspaceFilePaths = useMemo(
     () =>
@@ -262,57 +180,21 @@ export default function CodeSurface({
   );
 
   // Git Author Blame, Working Diff Gutter Markers & Revision History (M3)
-  const [selectedRevisionHash, setSelectedRevisionHash] = useState<string | null>(null);
-  const clearSelectedRevision = useCallback(() => {
-    setSelectedRevisionHash(null);
-  }, []);
-  useEffect(() => {
-    setSelectedRevisionHash(null);
-  }, [activeTabPath]);
-
-  const blameQuery = useEnvironmentQuery(
-    activeTabPath && !isBinary && effectiveBlameEnabled
-      ? codeIdeRpc.gitBlame({
-          environmentId,
-          input: { cwd: effectiveCwd, relativePath: activeTabPath },
-        })
-      : null,
-  );
-  const diffMarkersQuery = useEnvironmentQuery(
-    activeTabPath && !isBinary
-      ? codeIdeRpc.gitWorkingDiffMarkers({
-          environmentId,
-          input: { cwd: effectiveCwd, relativePath: activeTabPath },
-        })
-      : null,
-  );
-
-  const blameLines = useMemo<ReadonlyMap<number, CodeBlameLineInfo> | undefined>(() => {
-    const rawLines = blameQuery.data?.lines;
-    if (!rawLines || rawLines.length === 0) return undefined;
-    const map = new Map<number, CodeBlameLineInfo>();
-    for (const entry of rawLines) {
-      map.set(entry.line, {
-        hash: entry.hash,
-        shortHash: entry.shortHash,
-        authorName: entry.authorName,
-        relativeTime: entry.isUncommitted
-          ? "Uncommitted"
-          : formatRelativeGitTime(entry.authoredAtIso),
-        summary: entry.summary,
-        isUncommitted: entry.isUncommitted,
-      });
-    }
-    return map;
-  }, [blameQuery.data?.lines]);
-
-  const gitDiffMarkers = useMemo<
-    ReadonlyMap<number, "added" | "modified" | "deleted"> | undefined
-  >(() => {
-    const rawMarkers = diffMarkersQuery.data?.markers;
-    if (!rawMarkers || rawMarkers.length === 0) return undefined;
-    return new Map(rawMarkers.map((m) => [m.line, m.kind] as const));
-  }, [diffMarkersQuery.data?.markers]);
+  const {
+    selectedRevisionHash,
+    setSelectedRevisionHash,
+    clearSelectedRevision,
+    blameLines,
+    gitDiffMarkers,
+    refreshBlame,
+    refreshDiffMarkers,
+  } = useCodeSurfaceGitContext({
+    environmentId,
+    effectiveCwd,
+    activeTabPath,
+    isBinary,
+    effectiveBlameEnabled,
+  });
 
   const activeLanguageSpec = useMemo(() => {
     if (!activeTabPath) return getCodeLanguageSpec("plaintext");
@@ -321,6 +203,24 @@ export default function CodeSurface({
   }, [activeTabPath, ideState.languageOverrides]);
 
   const activeContents = fileQuery.data?.contents ?? "";
+
+  const {
+    composerRef,
+    returnToChatAndFocusComposer,
+    formatChatReferencePath,
+    handleAskChatToFixDiagnostic,
+    handleReferenceRevisionInChat,
+    handleReferenceInChat,
+    handleInsertMentionInChat,
+    handleReferenceWholeFile,
+  } = useCodeSurfaceChatActions({
+    activeTabPath,
+    activeContents,
+    effectiveCwd,
+    isExternalRoot,
+    composerDraftTarget,
+    onReturnToChat,
+  });
 
   // Language Intelligence: Built-in TypeScript Service + Host LSP Bridge (M4)
   const {
@@ -397,8 +297,8 @@ export default function CodeSurface({
     activeTabPath,
     isBinary,
     fileQuery,
-    diffMarkersRefresh: diffMarkersQuery.refresh,
-    blameRefresh: blameQuery.refresh,
+    diffMarkersRefresh: refreshDiffMarkers,
+    blameRefresh: refreshBlame,
     onPendingChange,
     saveControlRef,
   });
@@ -414,53 +314,14 @@ export default function CodeSurface({
     setConditionDialog(null);
     setMobileDrawerTab(null);
     resetDebugState();
-  }, [effectiveCwd, resetDebugState, resetLspDiagnostics, resetSaveStateForCwdChange]);
-
-  const handleAskChatToFixDiagnostic = useCallback(
-    (diag: CodeDiagnosticItem) => {
-      const composer = composerRef?.current;
-      if (!composer) return;
-      const mention = serializeComposerFileLink(
-        `${formatChatReferencePath(diag.filePath)}:L${diag.line}`,
-      );
-      composer.insertTextAtEnd(
-        `Please fix this ${diag.severity} at ${mention} (${diag.source ?? "LSP"}): ${diag.message}\n`,
-        { ensureLeadingBoundary: true },
-      );
-      returnToChatAndFocusComposer();
-    },
-    [composerRef, formatChatReferencePath, returnToChatAndFocusComposer],
-  );
-
-  const handleReferenceRevisionInChat = useCallback(
-    (info: {
-      readonly shortHash: string;
-      readonly authorName: string;
-      readonly subject: string;
-      readonly diff: string;
-    }) => {
-      const composer = composerRef?.current;
-      if (!composer || !activeTabPath) return;
-      const snippet =
-        info.diff.length > 2_000 ? `${info.diff.slice(0, 2_000)}\n...(truncated)` : info.diff;
-      const text = [
-        `Regarding commit \`${info.shortHash}\` on \`${formatChatReferencePath(activeTabPath)}\` by ${info.authorName}: "${info.subject}"`,
-        snippet ? `\`\`\`diff\n${snippet}\n\`\`\`` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-      composer.insertTextAtEnd(`${text}\n`, { ensureLeadingBoundary: true });
-      returnToChatAndFocusComposer();
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: "Revision referenced in chat",
-          description: `${info.shortHash} · ${info.subject}`,
-        }),
-      );
-    },
-    [activeTabPath, composerRef, formatChatReferencePath, returnToChatAndFocusComposer],
-  );
+  }, [
+    effectiveCwd,
+    resetDebugState,
+    resetLspDiagnostics,
+    resetSaveStateForCwdChange,
+    setMobileDrawerTab,
+    setSelectedRevisionHash,
+  ]);
 
   const gitHistorySlot = (
     <CodeGitHistorySidebar
@@ -590,6 +451,8 @@ export default function CodeSurface({
       resetLspDiagnostics,
       resumeAutoSave,
       setCustomRootPathAction,
+      setMobileDrawerTab,
+      setSelectedRevisionHash,
       stopAndResetDebugSession,
       threadRef,
     ],
@@ -601,73 +464,8 @@ export default function CodeSurface({
       setMobileDrawerTab(null);
       openFileAction(threadRef, relativePath, reveal);
     },
-    [openFileAction, threadRef],
+    [openFileAction, setMobileDrawerTab, setSelectedRevisionHash, threadRef],
   );
-
-  const handleReferenceInChat = useCallback(
-    (selection: CodeSelectionReference) => {
-      if (!activeTabPath) return;
-      const comment = buildFileReviewComment({
-        id: nextFileCommentId(),
-        filePath: formatChatReferencePath(activeTabPath),
-        startLine: selection.startLine,
-        endLine: selection.endLine,
-        text: selection.note ?? "",
-        contents: activeContents,
-      });
-      addReviewComment(composerDraftTarget, comment);
-      returnToChatAndFocusComposer();
-      toastManager.add(
-        stackedThreadToast({
-          type: "success",
-          title: "Referenced in chat",
-          description: `${basename(activeTabPath)} (${comment.rangeLabel})`,
-        }),
-      );
-    },
-    [
-      activeContents,
-      activeTabPath,
-      addReviewComment,
-      composerDraftTarget,
-      formatChatReferencePath,
-      returnToChatAndFocusComposer,
-    ],
-  );
-
-  const handleInsertMentionInChat = useCallback(
-    (selection: { readonly startLine: number; readonly endLine: number }) => {
-      if (!activeTabPath) return;
-      const composer = composerRef?.current;
-      if (!composer) {
-        toastManager.add({
-          type: "error",
-          title: "Unable to insert mention",
-          description: "Open a chat composer and try again.",
-        });
-        return;
-      }
-      const lineSuffix =
-        selection.startLine === selection.endLine
-          ? `:L${selection.startLine}`
-          : `:L${selection.startLine}-L${selection.endLine}`;
-      const mention = serializeComposerFileLink(
-        `${formatChatReferencePath(activeTabPath)}${lineSuffix}`,
-      );
-      composer.insertTextAtEnd(`${mention} `, { ensureLeadingBoundary: true });
-      returnToChatAndFocusComposer();
-    },
-    [activeTabPath, composerRef, formatChatReferencePath, returnToChatAndFocusComposer],
-  );
-
-  const handleReferenceWholeFile = useCallback(() => {
-    if (!activeTabPath) return;
-    const composer = composerRef?.current;
-    if (!composer) return;
-    const mention = serializeComposerFileLink(formatChatReferencePath(activeTabPath));
-    composer.insertTextAtEnd(`${mention} `, { ensureLeadingBoundary: true });
-    returnToChatAndFocusComposer();
-  }, [activeTabPath, composerRef, formatChatReferencePath, returnToChatAndFocusComposer]);
 
   const handleToggleBreakpoint = useCallback(
     (line: number) => {
@@ -734,115 +532,20 @@ export default function CodeSurface({
     ],
   );
 
-  const bottomResizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => bottomResizeCleanupRef.current?.(), []);
-
-  const startBottomPanelResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    bottomResizeCleanupRef.current?.();
-    const startY = event.clientY;
-    const startHeight = ideState.bottomPanelHeight;
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
-
-    const onMove = (moveEvent: PointerEvent) => {
-      setBottomPanelHeightAction(threadRef, startHeight + (startY - moveEvent.clientY));
-    };
-    const cleanup = () => {
-      document.body.style.removeProperty("cursor");
-      document.body.style.removeProperty("user-select");
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", cleanup);
-      window.removeEventListener("pointercancel", cleanup);
-      if (bottomResizeCleanupRef.current === cleanup) {
-        bottomResizeCleanupRef.current = null;
-      }
-    };
-    bottomResizeCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", cleanup);
-    window.addEventListener("pointercancel", cleanup);
-  };
-
-  // Global keyboard shortcuts scoped to when focus is inside the Code IDE surface
-  useEffect(() => {
-    const root = containerRef.current;
-    if (!root || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const nextWidth = Math.round(entry.contentRect.width);
-      if (nextWidth > 0) {
-        setContainerWidth((prev) => (prev === nextWidth ? prev : nextWidth));
-      }
-    });
-    observer.observe(root);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const root = containerRef.current;
-    if (!root) return;
-    const isMac = isMacPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      const key = event.key.toLowerCase();
-      if (mod && key === "s" && !event.shiftKey && !event.altKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        handleSaveNow();
-        return;
-      }
-      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "g") {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuickOpenMode("line");
-        return;
-      }
-      if (mod && key === "p" && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuickOpenMode("files");
-        return;
-      }
-      if (mod && event.shiftKey && key === "o") {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuickOpenMode("symbols");
-        return;
-      }
-      if (mod && key === "b" && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (isMobilePortrait) {
-          setMobileDrawerTab((curr) => (curr === "files" ? null : "files"));
-        } else {
-          setSidebarOpenAction(threadRef, !ideState.sidebarOpen);
-        }
-        return;
-      }
-      if (mod && key === "j" && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (isMobilePortrait) {
-          setMobileDrawerTab((curr) => (curr === "problems" ? null : "problems"));
-        } else {
-          setBottomPanelOpenAction(threadRef, !ideState.bottomPanelOpen);
-        }
-      }
-    };
-    root.addEventListener("keydown", handleKeyDown);
-    return () => root.removeEventListener("keydown", handleKeyDown);
-  }, [
-    handleSaveNow,
-    ideState.bottomPanelOpen,
-    ideState.sidebarOpen,
-    isMobilePortrait,
-    setBottomPanelOpenAction,
-    setSidebarOpenAction,
+  const { startBottomPanelResize } = useCodeSurfaceKeyboardAndResize({
+    containerRef,
     threadRef,
-  ]);
+    isMobilePortrait,
+    sidebarOpen: ideState.sidebarOpen,
+    bottomPanelOpen: ideState.bottomPanelOpen,
+    bottomPanelHeight: ideState.bottomPanelHeight,
+    handleSaveNow,
+    setQuickOpenMode,
+    setMobileDrawerTab,
+    setSidebarOpenAction,
+    setBottomPanelOpenAction,
+    setBottomPanelHeightAction,
+  });
 
   const errorCount = diagnosticsItems.filter((item) => item.severity === "error").length;
   const warningCount = diagnosticsItems.filter((item) => item.severity === "warning").length;
@@ -925,80 +628,56 @@ export default function CodeSurface({
 
         {/* Center workspace column (stable across layout transitions) */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {isMobilePortrait ? (
-            <CodeMobileHeader
-              activeTabPath={activeTabPath}
-              openTabsCount={ideState.openTabs.length}
-              hasAnyDirtyTab={dirtyPaths.size > 0}
-              isExternalRoot={isExternalRoot}
-              activeSaveStatus={activeSaveStatus}
-              theme={resolvedTheme}
-              wordWrap={effectiveWordWrap}
-              blameEnabled={effectiveBlameEnabled}
-              errorCount={errorCount}
-              warningCount={warningCount}
-              activeLanguageSpec={activeLanguageSpec}
-              languageOverride={
-                activeTabPath ? ideState.languageOverrides[activeTabPath] : undefined
+          <CodeSurfaceHeaderBar
+            isMobilePortrait={isMobilePortrait}
+            environmentId={environmentId}
+            primaryEnvironmentId={primaryEnvironmentId}
+            effectiveCwd={effectiveCwd}
+            resolvedTheme={resolvedTheme}
+            openTabs={ideState.openTabs}
+            activeTabPath={activeTabPath}
+            dirtyPaths={dirtyPaths}
+            isExternalRoot={isExternalRoot}
+            sidebarOpen={ideState.sidebarOpen}
+            bottomPanelOpen={ideState.bottomPanelOpen}
+            desktopBlameEnabled={ideState.blameEnabled}
+            effectiveBlameEnabled={effectiveBlameEnabled}
+            effectiveWordWrap={effectiveWordWrap}
+            activeSaveStatus={activeSaveStatus}
+            errorCount={errorCount}
+            warningCount={warningCount}
+            activeLanguageSpec={activeLanguageSpec}
+            languageOverride={activeTabPath ? ideState.languageOverrides[activeTabPath] : undefined}
+            enclosingSymbol={enclosingSymbol}
+            keybindings={keybindings}
+            availableEditors={availableEditors}
+            onOpenMobileDrawer={(tab) => setMobileDrawerTab(tab)}
+            onOpenQuickOpen={() => setQuickOpenMode("files")}
+            onOpenGoToLine={() => setQuickOpenMode("line")}
+            onOpenGoToSymbol={() => setQuickOpenMode("symbols")}
+            onOpenFind={() => editorApiRef.current?.openFind()}
+            onToggleSidebar={() => setSidebarOpenAction(threadRef, !ideState.sidebarOpen)}
+            onSelectTab={(tabPath) => setActiveTabAction(threadRef, tabPath)}
+            onCloseTab={(tabPath) => closeTabAction(threadRef, tabPath)}
+            onCloseOtherTabs={(tabPath) => closeOtherTabsAction(threadRef, tabPath)}
+            onCloseAllTabs={() => closeAllTabsAction(threadRef)}
+            onToggleBottomPanel={() =>
+              setBottomPanelOpenAction(threadRef, !ideState.bottomPanelOpen)
+            }
+            onSaveNow={handleSaveNow}
+            onRetrySave={handleRetrySave}
+            onReferenceWholeFile={handleReferenceWholeFile}
+            onToggleMobileBlame={() => setMobileBlameOverride(!effectiveBlameEnabled)}
+            onToggleDesktopBlame={() => toggleBlameAction(threadRef)}
+            onToggleWordWrap={() => setWordWrapOverride(!effectiveWordWrap)}
+            onSelectLanguage={(langId) => {
+              if (activeTabPath) {
+                setLanguageOverrideAction(threadRef, activeTabPath, langId);
               }
-              onOpenDrawer={(tab) => setMobileDrawerTab(tab)}
-              onOpenQuickOpen={() => setQuickOpenMode("files")}
-              onOpenGoToLine={() => setQuickOpenMode("line")}
-              onOpenGoToSymbol={() => setQuickOpenMode("symbols")}
-              onOpenFind={() => editorApiRef.current?.openFind()}
-              onSaveNow={handleSaveNow}
-              onRetrySave={handleRetrySave}
-              onReferenceInChat={handleReferenceWholeFile}
-              onToggleWordWrap={() => setWordWrapOverride(!effectiveWordWrap)}
-              onToggleBlame={() => setMobileBlameOverride(!effectiveBlameEnabled)}
-              onSelectLanguage={(langId) => {
-                if (activeTabPath) {
-                  setLanguageOverrideAction(threadRef, activeTabPath, langId);
-                }
-              }}
-              onCloseCurrentTab={() => {
-                if (activeTabPath) closeTabAction(threadRef, activeTabPath);
-              }}
-              onCloseOtherTabs={() => {
-                if (activeTabPath) closeOtherTabsAction(threadRef, activeTabPath);
-              }}
-              onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-              onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
-            />
-          ) : (
-            <CodeSurfaceTabBar
-              environmentId={environmentId}
-              primaryEnvironmentId={primaryEnvironmentId}
-              effectiveCwd={effectiveCwd}
-              resolvedTheme={resolvedTheme}
-              openTabs={ideState.openTabs}
-              activeTabPath={activeTabPath}
-              dirtyPaths={dirtyPaths}
-              sidebarOpen={ideState.sidebarOpen}
-              bottomPanelOpen={ideState.bottomPanelOpen}
-              blameEnabled={ideState.blameEnabled}
-              effectiveWordWrap={effectiveWordWrap}
-              activeSaveStatus={activeSaveStatus}
-              enclosingSymbol={enclosingSymbol}
-              keybindings={keybindings}
-              availableEditors={availableEditors}
-              onToggleSidebar={() => setSidebarOpenAction(threadRef, !ideState.sidebarOpen)}
-              onSelectTab={(tabPath) => setActiveTabAction(threadRef, tabPath)}
-              onCloseTab={(tabPath) => closeTabAction(threadRef, tabPath)}
-              onCloseOtherTabs={(tabPath) => closeOtherTabsAction(threadRef, tabPath)}
-              onCloseAllTabs={() => closeAllTabsAction(threadRef)}
-              onOpenQuickOpen={() => setQuickOpenMode("files")}
-              onOpenSymbols={() => setQuickOpenMode("symbols")}
-              onToggleBottomPanel={() =>
-                setBottomPanelOpenAction(threadRef, !ideState.bottomPanelOpen)
-              }
-              onSaveNow={handleSaveNow}
-              onRetrySave={handleRetrySave}
-              onReferenceWholeFile={handleReferenceWholeFile}
-              onToggleBlame={() => toggleBlameAction(threadRef)}
-              onToggleWordWrap={() => setWordWrapOverride(!effectiveWordWrap)}
-            />
-          )}
+            }}
+            onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
+            onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
+          />
 
           {/* Disk conflict banner */}
           <CodeSurfaceConflictBanner
@@ -1008,116 +687,57 @@ export default function CodeSurface({
           />
 
           {/* Unified editor viewport / empty state (never unmounts on desktop <-> mobile transition) */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {!activeTabPath ? (
-              isMobilePortrait ? (
-                <CodeMobileEmptyState
-                  cwd={effectiveCwd}
-                  projectName={effectiveWorkspaceName}
-                  isExternalRoot={isExternalRoot}
-                  theme={resolvedTheme}
-                  vcsStatus={vcsStatus}
-                  onOpenQuickOpen={() => setQuickOpenMode("files")}
-                  onOpenExplorer={() => setMobileDrawerTab("files")}
-                  onOpenSearch={() => setMobileDrawerTab("search")}
-                  onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-                  onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
-                  onOpenFile={(path) => handleOpenFile(path)}
-                />
-              ) : (
-                <CodeSurfaceDesktopEmptyState
-                  isExternalRoot={isExternalRoot}
-                  effectiveCwd={effectiveCwd}
-                  resolvedTheme={resolvedTheme}
-                  vcsStatus={vcsStatus}
-                  onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
-                  onOpenQuickOpen={() => setQuickOpenMode("files")}
-                  onOpenSearchSidebar={() => toggleSidebarViewAction(threadRef, "search")}
-                  onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-                  onOpenFile={(path) => handleOpenFile(path)}
-                />
-              )
-            ) : isBinary ? (
-              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                <p>
-                  <span className="font-mono text-foreground">{activeTabPath}</span> is a binary or
-                  media asset and cannot be edited as source code.
-                </p>
-              </div>
-            ) : fileQuery.data === null && fileQuery.isPending ? (
-              <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
-                <LoaderCircle className="size-5 animate-spin" />
-              </div>
-            ) : fileQuery.data === null ? (
-              <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-destructive">
-                {fileQuery.error ?? "Unable to open this file."}
-              </div>
-            ) : selectedRevisionHash ? (
-              <CodeRevisionDiffViewer
-                environmentId={environmentId}
-                cwd={effectiveCwd}
-                relativePath={activeTabPath}
-                commitHash={selectedRevisionHash}
-                canRestore={!fileQuery.data.truncated}
-                compactMobile={isMobilePortrait}
-                onClose={() => setSelectedRevisionHash(null)}
-                onRestoreRevision={(contents, shortHash) => {
-                  handleContentsChange(contents);
-                  setSelectedRevisionHash(null);
-                  bumpEditorReloadNonce();
-                  toastManager.add(
-                    stackedThreadToast({
-                      type: "success",
-                      title: "Restored file from revision",
-                      description: `${basename(activeTabPath)} restored to ${shortHash}`,
-                    }),
-                  );
-                }}
-                onReferenceRevisionInChat={handleReferenceRevisionInChat}
-              />
-            ) : (
-              <CodeEditorViewport
-                key={effectiveCwd}
-                relativePath={activeTabPath}
-                referencePath={formatChatReferencePath(activeTabPath)}
-                contents={fileQuery.data.contents}
-                reloadNonce={editorReloadNonce}
-                languageId={activeLanguageSpec.id}
-                theme={resolvedTheme}
-                wordWrap={effectiveWordWrap}
-                compactMobile={isMobilePortrait}
-                editorApiRef={editorApiRef}
-                onSelectionNoteModeChange={setSelectionNoteMode}
-                readOnly={fileQuery.data.truncated}
-                revealLine={activeReveal?.line ?? null}
-                revealColumn={activeReveal?.column ?? null}
-                revealRequestId={activeReveal?.requestId ?? 0}
-                breakpoints={activeFileBreakpoints}
-                activeDebugLine={activeDebugLine}
-                gitDiffMarkers={gitDiffMarkers}
-                blameLines={blameLines}
-                blameEnabled={effectiveBlameEnabled}
-                blameDisplayMode={isMobilePortrait ? "inline" : ideState.blameDisplayMode}
-                diagnostics={editorDiagnostics}
-                extraCompletionSource={lspCompletionSource}
-                hoverProvider={lspHoverProvider}
-                onGoToDefinition={handleGoToDefinition}
-                getWorkspaceFiles={() => workspaceFilePathsRef.current}
-                onChange={handleContentsChange}
-                onSaveNow={handleSaveNow}
-                onCursorChange={setCursorInfo}
-                onToggleBreakpoint={handleToggleBreakpoint}
-                onEditBreakpointCondition={handleEditBreakpointCondition}
-                onReferenceInChat={handleReferenceInChat}
-                onInsertMentionInChat={handleInsertMentionInChat}
-                onBlameCommitClick={(hash) => setSelectedRevisionHash(hash)}
-                onOpenQuickOpen={() => setQuickOpenMode("files")}
-                onOpenGoToSymbol={() => setQuickOpenMode("symbols")}
-                onOpenGoToLine={() => setQuickOpenMode("line")}
-                onRevealHandled={(requestId) => clearPendingRevealAction(threadRef, requestId)}
-              />
-            )}
-          </div>
+          <CodeSurfaceEditorStage
+            environmentId={environmentId}
+            effectiveCwd={effectiveCwd}
+            effectiveWorkspaceName={effectiveWorkspaceName}
+            isExternalRoot={isExternalRoot}
+            isMobilePortrait={isMobilePortrait}
+            resolvedTheme={resolvedTheme}
+            vcsStatus={vcsStatus}
+            activeTabPath={activeTabPath}
+            isBinary={isBinary}
+            fileQuery={fileQuery}
+            selectedRevisionHash={selectedRevisionHash}
+            editorReloadNonce={editorReloadNonce}
+            activeLanguageId={activeLanguageSpec.id}
+            effectiveWordWrap={effectiveWordWrap}
+            editorApiRef={editorApiRef}
+            activeReveal={activeReveal}
+            activeFileBreakpoints={activeFileBreakpoints}
+            activeDebugLine={activeDebugLine}
+            gitDiffMarkers={gitDiffMarkers}
+            blameLines={blameLines}
+            effectiveBlameEnabled={effectiveBlameEnabled}
+            blameDisplayMode={isMobilePortrait ? "inline" : ideState.blameDisplayMode}
+            editorDiagnostics={editorDiagnostics}
+            lspCompletionSource={lspCompletionSource}
+            lspHoverProvider={lspHoverProvider}
+            formatChatReferencePath={formatChatReferencePath}
+            getWorkspaceFiles={() => workspaceFilePathsRef.current}
+            onSelectionNoteModeChange={setSelectionNoteMode}
+            onGoToDefinition={handleGoToDefinition}
+            onContentsChange={handleContentsChange}
+            onSaveNow={handleSaveNow}
+            onCursorChange={setCursorInfo}
+            onToggleBreakpoint={handleToggleBreakpoint}
+            onEditBreakpointCondition={handleEditBreakpointCondition}
+            onReferenceInChat={handleReferenceInChat}
+            onInsertMentionInChat={handleInsertMentionInChat}
+            onSelectRevisionHash={setSelectedRevisionHash}
+            onBumpEditorReloadNonce={bumpEditorReloadNonce}
+            onReferenceRevisionInChat={handleReferenceRevisionInChat}
+            onOpenQuickOpen={() => setQuickOpenMode("files")}
+            onOpenGoToSymbol={() => setQuickOpenMode("symbols")}
+            onOpenGoToLine={() => setQuickOpenMode("line")}
+            onOpenMobileExplorer={() => setMobileDrawerTab("files")}
+            onOpenMobileSearch={() => setMobileDrawerTab("search")}
+            onOpenDesktopSearchSidebar={() => toggleSidebarViewAction(threadRef, "search")}
+            onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
+            onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
+            onOpenFile={(path) => handleOpenFile(path)}
+            onRevealHandled={(requestId) => clearPendingRevealAction(threadRef, requestId)}
+          />
 
           {isMobilePortrait ? (
             canEditActiveFile && !selectionNoteMode ? (
@@ -1150,109 +770,84 @@ export default function CodeSurface({
       </div>
 
       {/* Status bar: compact mobile strip (hidden while touch keyboard is active) or full desktop status bar */}
-      {isMobilePortrait ? (
-        keyboardInset === 0 && !hasTouchKeyboardFocus ? (
-          <CodeMobileStatusBar
-            workspaceName={effectiveWorkspaceName}
-            isExternalRoot={isExternalRoot}
-            vcsBranch={vcsStatus?.refName ?? null}
-            errorCount={errorCount}
-            warningCount={warningCount}
-            cursorInfo={cursorInfo}
-            activeTabPath={activeTabPath}
-            activeLanguageLabel={activeLanguageSpec.label}
-            onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-            onOpenGit={() => setMobileDrawerTab("git")}
-            onOpenProblems={() => setMobileDrawerTab("problems")}
-            onOpenGoToLine={() => setQuickOpenMode("line")}
-          />
-        ) : null
-      ) : (
-        <CodeSurfaceDesktopStatusBar
-          isExternalRoot={isExternalRoot}
-          effectiveCwd={effectiveCwd}
-          effectiveWorkspaceName={effectiveWorkspaceName}
-          vcsRefName={vcsStatus?.refName ?? null}
-          errorCount={errorCount}
-          warningCount={warningCount}
-          breakpointCount={workspaceBreakpoints.length}
-          activeBlameLine={activeBlameLine}
-          activeTabPath={activeTabPath}
-          cursorInfo={cursorInfo}
-          activeLanguageSpec={activeLanguageSpec}
-          activeLanguageOverride={
-            activeTabPath ? ideState.languageOverrides[activeTabPath] : undefined
+      <CodeSurfaceStatusBar
+        isMobilePortrait={isMobilePortrait}
+        keyboardInset={keyboardInset}
+        hasTouchKeyboardFocus={hasTouchKeyboardFocus}
+        isExternalRoot={isExternalRoot}
+        effectiveCwd={effectiveCwd}
+        effectiveWorkspaceName={effectiveWorkspaceName}
+        vcsRefName={vcsStatus?.refName ?? null}
+        errorCount={errorCount}
+        warningCount={warningCount}
+        breakpointCount={workspaceBreakpoints.length}
+        activeBlameLine={activeBlameLine}
+        activeTabPath={activeTabPath}
+        cursorInfo={cursorInfo}
+        activeLanguageSpec={activeLanguageSpec}
+        activeLanguageOverride={
+          activeTabPath ? ideState.languageOverrides[activeTabPath] : undefined
+        }
+        lspEngineLabel={lspEngineLabel}
+        lspStatusData={lspStatusData}
+        onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
+        onOpenMobileGit={() => setMobileDrawerTab("git")}
+        onOpenMobileProblems={() => setMobileDrawerTab("problems")}
+        onOpenGitSidebar={() => toggleSidebarViewAction(threadRef, "git")}
+        onToggleProblemsPanel={() => {
+          if (ideState.bottomPanelOpen && ideState.bottomPanelTab === "problems") {
+            setBottomPanelOpenAction(threadRef, false);
+          } else {
+            setBottomPanelTabAction(threadRef, "problems");
           }
-          lspEngineLabel={lspEngineLabel}
-          lspStatusData={lspStatusData}
-          onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-          onOpenGitSidebar={() => toggleSidebarViewAction(threadRef, "git")}
-          onToggleProblemsPanel={() => {
-            if (ideState.bottomPanelOpen && ideState.bottomPanelTab === "problems") {
-              setBottomPanelOpenAction(threadRef, false);
-            } else {
-              setBottomPanelTabAction(threadRef, "problems");
-            }
-          }}
-          onOpenDebugSidebar={() => toggleSidebarViewAction(threadRef, "debug")}
-          onOpenGoToLine={() => setQuickOpenMode("line")}
-          onSelectLanguageOverride={(path, langId) =>
-            setLanguageOverrideAction(threadRef, path, langId)
-          }
-        />
-      )}
+        }}
+        onOpenDebugSidebar={() => toggleSidebarViewAction(threadRef, "debug")}
+        onOpenGoToLine={() => setQuickOpenMode("line")}
+        onSelectLanguageOverride={(path, langId) =>
+          setLanguageOverrideAction(threadRef, path, langId)
+        }
+      />
 
-      {isMobilePortrait && mobileDrawerTab !== null ? (
-        <CodeMobileDrawerSheet
-          openTab={mobileDrawerTab}
-          keyboardInset={keyboardInset}
-          environmentId={environmentId}
-          cwd={effectiveCwd}
-          projectName={effectiveWorkspaceName}
-          isExternalRoot={isExternalRoot}
-          threadRef={threadRef}
-          theme={resolvedTheme}
-          openTabs={ideState.openTabs}
-          activeTabPath={activeTabPath}
-          dirtyPaths={dirtyPaths}
-          symbols={documentSymbols}
-          vcsStatus={vcsStatus}
-          diagnosticsItems={diagnosticsItems}
-          gitHistorySlot={gitHistorySlot}
-          debugSlot={debugSlot}
-          debugConsoleSlot={debugConsoleSlot}
-          onSelectDrawerTab={(tab) => setMobileDrawerTab(tab)}
-          onClose={() => setMobileDrawerTab(null)}
-          onOpenFile={handleOpenFile}
-          onCloseTab={(path) => closeTabAction(threadRef, path)}
-          onOpenExternalFolder={() => setExternalFolderDialogOpen(true)}
-          onResetExternalFolder={() => void handleSwitchWorkspaceFolder(null)}
-          onAskChatToFixDiagnostic={handleAskChatToFixDiagnostic}
-          onBeforeRenamePath={handleBeforeRenamePath}
-          onAfterCreatePath={handleAfterCreatePath}
-          onAfterRenamePaths={handleAfterRenamePaths}
-          onAfterDeletePath={handleAfterDeletePath}
-        />
-      ) : null}
-
-      <CodeExternalFolderDialog
-        open={externalFolderDialogOpen}
+      <CodeSurfaceOverlays
+        isMobilePortrait={isMobilePortrait}
+        mobileDrawerTab={mobileDrawerTab}
+        keyboardInset={keyboardInset}
         environmentId={environmentId}
         projectCwd={cwd}
         projectName={projectName}
-        activeCwd={effectiveCwd}
+        effectiveCwd={effectiveCwd}
+        effectiveWorkspaceName={effectiveWorkspaceName}
         isExternalRoot={isExternalRoot}
-        recentFolders={recentExternalFolders}
-        onOpenChange={setExternalFolderDialogOpen}
+        recentExternalFolders={recentExternalFolders}
+        threadRef={threadRef}
+        resolvedTheme={resolvedTheme}
+        openTabs={ideState.openTabs}
+        activeTabPath={activeTabPath}
+        dirtyPaths={dirtyPaths}
+        documentSymbols={documentSymbols}
+        vcsStatus={vcsStatus}
+        diagnosticsItems={diagnosticsItems}
+        gitHistorySlot={gitHistorySlot}
+        debugSlot={debugSlot}
+        debugConsoleSlot={debugConsoleSlot}
+        externalFolderDialogOpen={externalFolderDialogOpen}
+        conditionDialog={conditionDialog}
+        onSelectDrawerTab={(tab) => setMobileDrawerTab(tab)}
+        onCloseMobileDrawer={() => setMobileDrawerTab(null)}
+        onOpenFile={handleOpenFile}
+        onCloseTab={(path) => closeTabAction(threadRef, path)}
+        onExternalFolderDialogOpenChange={setExternalFolderDialogOpen}
         onSelectFolder={(nextFolder) => void handleSwitchWorkspaceFolder(nextFolder)}
-      />
-
-      {/* Conditional Breakpoint Dialog */}
-      <CodeBreakpointConditionDialog
-        dialog={conditionDialog}
-        onClose={() => setConditionDialog(null)}
-        onChangeValue={(value) => setConditionDialog((curr) => (curr ? { ...curr, value } : null))}
-        onSubmit={(dialog) => {
+        onAskChatToFixDiagnostic={handleAskChatToFixDiagnostic}
+        onBeforeRenamePath={handleBeforeRenamePath}
+        onAfterCreatePath={handleAfterCreatePath}
+        onAfterRenamePaths={handleAfterRenamePaths}
+        onAfterDeletePath={handleAfterDeletePath}
+        onCloseConditionDialog={() => setConditionDialog(null)}
+        onChangeConditionValue={(value) =>
+          setConditionDialog((curr) => (curr ? { ...curr, value } : null))
+        }
+        onSubmitConditionDialog={(dialog) => {
           setBreakpointConditionAction(
             workspaceKey,
             dialog.relativePath,

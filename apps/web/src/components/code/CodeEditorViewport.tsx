@@ -24,15 +24,12 @@ import {
   searchKeymap,
   selectNextOccurrence,
 } from "@codemirror/search";
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import {
   crosshairCursor,
-  Decoration,
   drawSelection,
   dropCursor,
   EditorView,
-  gutter,
-  GutterMarker,
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
@@ -40,54 +37,28 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
-  WidgetType,
-  type DecorationSet,
 } from "@codemirror/view";
-import { AtSign, Copy, MessageCircle, MessageSquarePlus, Send, X } from "lucide-react";
 import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Button } from "~/components/ui/button";
-import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
-import { toastManager } from "~/components/ui/toast";
-
 import type { CodeBlameDisplayMode, CodeBreakpoint } from "./codeIdeStore";
+import {
+  buildActiveDebugLineExtension,
+  buildBlameExtension,
+  buildBreakpointGutterExtension,
+  buildGitDiffGutterExtension,
+  type CodeBlameLineInfo,
+  type CodeCursorInfo,
+  type CodeEditorApi,
+  type CodeSelectionReference,
+  type FloatingSelectionState,
+} from "./codeEditorExtensions";
+import { CodeSelectionToolbar } from "./CodeSelectionToolbar";
 import { createLocalCompletionSource } from "./codeSymbols";
 import { getCodeEditorThemeExtension } from "./codeTheme";
 import { type CodeLanguageId, loadCodeLanguageExtension } from "./languageRegistry";
 import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
 
-export interface CodeBlameLineInfo {
-  readonly hash: string;
-  readonly shortHash: string;
-  readonly authorName: string;
-  readonly relativeTime: string;
-  readonly summary: string;
-  readonly isUncommitted: boolean;
-}
-
-export interface CodeCursorInfo {
-  readonly line: number;
-  readonly column: number;
-  readonly selectionLength: number;
-  readonly selectedLines: number;
-}
-
-export interface CodeSelectionReference {
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly selectedText: string;
-  readonly note?: string | undefined;
-}
-
-export interface CodeEditorApi {
-  readonly undo: () => boolean;
-  readonly redo: () => boolean;
-  readonly indentMore: () => boolean;
-  readonly indentLess: () => boolean;
-  readonly insertText: (text: string) => void;
-  readonly openFind: () => void;
-  readonly blur: () => void;
-}
+export type { CodeBlameLineInfo, CodeCursorInfo, CodeEditorApi, CodeSelectionReference };
 
 export interface CodeEditorViewportProps {
   readonly relativePath: string;
@@ -131,222 +102,6 @@ export interface CodeEditorViewportProps {
   readonly onOpenGoToSymbol?: () => void;
   readonly onOpenGoToLine?: () => void;
   readonly onRevealHandled?: (requestId: number) => void;
-}
-
-class BreakpointMarker extends GutterMarker {
-  constructor(
-    private readonly enabled: boolean,
-    private readonly conditional: boolean,
-  ) {
-    super();
-  }
-
-  override toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = !this.enabled
-      ? "cm-breakpoint-dot-disabled"
-      : this.conditional
-        ? "cm-breakpoint-dot-conditional"
-        : "cm-breakpoint-dot";
-    span.title = this.conditional
-      ? "Conditional breakpoint (click to remove, right-click to edit)"
-      : this.enabled
-        ? "Breakpoint (click to remove, right-click to add condition)"
-        : "Disabled breakpoint";
-    return span;
-  }
-}
-
-class GitDiffGutterMarker extends GutterMarker {
-  constructor(private readonly kind: "added" | "modified" | "deleted") {
-    super();
-  }
-
-  override toDOM(): HTMLElement {
-    const bar = document.createElement("span");
-    bar.className = `cm-git-diff-bar cm-git-diff-${this.kind}`;
-    bar.title =
-      this.kind === "added"
-        ? "Added line"
-        : this.kind === "modified"
-          ? "Modified line"
-          : "Deleted lines";
-    return bar;
-  }
-}
-
-class BlameGutterMarker extends GutterMarker {
-  constructor(
-    private readonly info: CodeBlameLineInfo,
-    private readonly onCommitClick?: (hash: string) => void,
-  ) {
-    super();
-  }
-
-  override toDOM(): HTMLElement {
-    const el = document.createElement("span");
-    el.textContent = this.info.isUncommitted
-      ? "Uncommitted"
-      : `${this.info.authorName} · ${this.info.relativeTime}`;
-    el.title = this.info.isUncommitted
-      ? "Not committed yet"
-      : `${this.info.shortHash} · ${this.info.authorName} · ${this.info.relativeTime}\n${this.info.summary}`;
-    if (!this.info.isUncommitted && this.onCommitClick) {
-      el.style.cursor = "pointer";
-      el.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.onCommitClick?.(this.info.hash);
-      });
-    }
-    return el;
-  }
-}
-
-class InlineBlameWidget extends WidgetType {
-  constructor(
-    private readonly info: CodeBlameLineInfo,
-    private readonly onCommitClick?: (hash: string) => void,
-  ) {
-    super();
-  }
-
-  override eq(other: InlineBlameWidget): boolean {
-    return (
-      other.info.hash === this.info.hash &&
-      other.info.authorName === this.info.authorName &&
-      other.info.relativeTime === this.info.relativeTime &&
-      other.info.summary === this.info.summary
-    );
-  }
-
-  override toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "cm-inline-blame-widget";
-    const summaryPreview =
-      this.info.summary.length > 52 ? `${this.info.summary.slice(0, 52)}…` : this.info.summary;
-    span.textContent = this.info.isUncommitted
-      ? "You · Uncommitted changes"
-      : `${this.info.authorName}, ${this.info.relativeTime} · ${summaryPreview}`;
-    span.title = this.info.isUncommitted
-      ? "Uncommitted local changes"
-      : `${this.info.shortHash} — ${this.info.authorName} (${this.info.relativeTime})\n${this.info.summary}\nClick to view revision diff`;
-    if (!this.info.isUncommitted && this.onCommitClick) {
-      span.addEventListener("mousedown", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.onCommitClick?.(this.info.hash);
-      });
-    }
-    return span;
-  }
-}
-
-interface FloatingSelectionState {
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly selectedText: string;
-  readonly top: number;
-  readonly left: number;
-}
-
-function buildBreakpointGutterExtension(
-  breakpoints: ReadonlyArray<CodeBreakpoint>,
-  onToggle: (line: number) => void,
-  onEditCondition?: (line: number) => void,
-): Extension {
-  const byLine = new Map<number, CodeBreakpoint>();
-  for (const bp of breakpoints) {
-    byLine.set(bp.line, bp);
-  }
-  return gutter({
-    class: "cm-breakpoint-gutter",
-    lineMarker(view, lineBlock) {
-      const lineNo = view.state.doc.lineAt(lineBlock.from).number;
-      const bp = byLine.get(lineNo);
-      if (!bp) return null;
-      return new BreakpointMarker(bp.enabled, Boolean(bp.condition));
-    },
-    initialSpacer: () => new BreakpointMarker(true, false),
-    domEventHandlers: {
-      mousedown(view, lineBlock, event) {
-        const mouseEvent = event as MouseEvent;
-        if (mouseEvent.button === 0) {
-          mouseEvent.preventDefault();
-          const lineNo = view.state.doc.lineAt(lineBlock.from).number;
-          onToggle(lineNo);
-          return true;
-        }
-        return false;
-      },
-      contextmenu(view, lineBlock, event) {
-        event.preventDefault();
-        const lineNo = view.state.doc.lineAt(lineBlock.from).number;
-        onEditCondition?.(lineNo);
-        return true;
-      },
-    },
-  });
-}
-
-function buildGitDiffGutterExtension(
-  markers: ReadonlyMap<number, "added" | "modified" | "deleted"> | undefined,
-): Extension {
-  if (!markers || markers.size === 0) return [];
-  return gutter({
-    class: "cm-git-diff-gutter",
-    lineMarker(view, lineBlock) {
-      const lineNo = view.state.doc.lineAt(lineBlock.from).number;
-      const kind = markers.get(lineNo);
-      return kind ? new GitDiffGutterMarker(kind) : null;
-    },
-  });
-}
-
-function buildBlameExtension(
-  blameLines: ReadonlyMap<number, CodeBlameLineInfo> | undefined,
-  enabled: boolean,
-  mode: CodeBlameDisplayMode,
-  activeLine: number,
-  onCommitClick?: (hash: string) => void,
-): Extension {
-  if (!enabled || !blameLines || blameLines.size === 0) return [];
-  if (mode === "gutter") {
-    return gutter({
-      class: "cm-blame-gutter",
-      lineMarker(view, lineBlock) {
-        const lineNo = view.state.doc.lineAt(lineBlock.from).number;
-        const info = blameLines.get(lineNo);
-        return info ? new BlameGutterMarker(info, onCommitClick) : null;
-      },
-    });
-  }
-  const activeInfo = blameLines.get(activeLine);
-  if (!activeInfo) return [];
-  return EditorView.decorations.compute(["doc"], (state): DecorationSet => {
-    if (activeLine < 1 || activeLine > state.doc.lines) return Decoration.none;
-    const lineObj = state.doc.line(activeLine);
-    const builder = new RangeSetBuilder<Decoration>();
-    builder.add(
-      lineObj.to,
-      lineObj.to,
-      Decoration.widget({
-        widget: new InlineBlameWidget(activeInfo, onCommitClick),
-        side: 1,
-      }),
-    );
-    return builder.finish();
-  });
-}
-
-function buildActiveDebugLineExtension(activeDebugLine: number | null | undefined): Extension {
-  if (!activeDebugLine || activeDebugLine < 1) return [];
-  return EditorView.decorations.compute(["doc"], (state): DecorationSet => {
-    if (activeDebugLine > state.doc.lines) return Decoration.none;
-    const lineObj = state.doc.line(activeDebugLine);
-    const builder = new RangeSetBuilder<Decoration>();
-    builder.add(lineObj.from, lineObj.from, Decoration.line({ class: "cm-debug-active-line" }));
-    return builder.finish();
-  });
 }
 
 export function CodeEditorViewport({
@@ -975,366 +730,48 @@ export function CodeEditorViewport({
     }
   }, [revealColumn, revealLine, revealRequestId]);
 
-  const selectionRangeLabel = floatingSelection
-    ? floatingSelection.startLine === floatingSelection.endLine
-      ? `L${floatingSelection.startLine}`
-      : `L${floatingSelection.startLine}-${floatingSelection.endLine}`
-    : "";
-
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       data-code-editor-viewport
     >
       <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />
-      {floatingSelection && compactMobile ? (
-        <div
-          data-code-selection-toolbar="mobile-docked"
-          className="z-20 flex shrink-0 flex-col gap-1.5 border-t border-border bg-popover/95 px-2 py-2 shadow-sm backdrop-blur-sm"
-          onTouchStart={() => {
-            // React attaches onTouchStart passively; flag interaction without preventDefault.
-            interactingWithSelectionBarRef.current = true;
-            window.setTimeout(() => {
-              interactingWithSelectionBarRef.current = false;
-            }, 350);
+      {floatingSelection ? (
+        <CodeSelectionToolbar
+          floatingSelection={floatingSelection}
+          compactMobile={compactMobile}
+          relativePath={relativePath}
+          referencePath={referencePath}
+          noteMode={noteMode}
+          noteText={noteText}
+          interactingWithSelectionBarRef={interactingWithSelectionBarRef}
+          onToggleNoteMode={() => {
+            setNoteMode((prev) => !prev);
+            setNoteText("");
           }}
-          onPointerDown={(event) => {
-            interactingWithSelectionBarRef.current = true;
-            window.setTimeout(() => {
-              interactingWithSelectionBarRef.current = false;
-            }, 350);
-            if (
-              !(
-                event.target instanceof HTMLInputElement ||
-                event.target instanceof HTMLTextAreaElement
-              )
-            ) {
-              event.preventDefault();
+          onCloseNoteMode={() => setNoteMode(false)}
+          onNoteTextChange={setNoteText}
+          onReferenceInChat={onReferenceInChat}
+          onInsertMentionInChat={onInsertMentionInChat}
+          onClearSelection={() => {
+            setFloatingSelection(null);
+            setNoteMode(false);
+          }}
+          onClearSelectionAndNote={() => {
+            setFloatingSelection(null);
+            setNoteMode(false);
+            setNoteText("");
+          }}
+          onDismissMobileSelection={() => {
+            interactingWithSelectionBarRef.current = false;
+            const view = viewRef.current;
+            if (view) {
+              view.dispatch({ selection: { anchor: view.state.selection.main.head } });
             }
+            setFloatingSelection(null);
+            setNoteMode(false);
           }}
-          onMouseDown={(event) => {
-            if (
-              !(
-                event.target instanceof HTMLInputElement ||
-                event.target instanceof HTMLTextAreaElement
-              )
-            ) {
-              event.preventDefault();
-            }
-          }}
-        >
-          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
-              {selectionRangeLabel}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="h-8 gap-1 px-2 text-xs font-medium touch-manipulation"
-              onClick={() => {
-                interactingWithSelectionBarRef.current = false;
-                onReferenceInChat({
-                  startLine: floatingSelection.startLine,
-                  endLine: floatingSelection.endLine,
-                  selectedText: floatingSelection.selectedText,
-                });
-                setFloatingSelection(null);
-                setNoteMode(false);
-              }}
-            >
-              <MessageSquarePlus className="size-3.5 text-gold-500" />
-              Quote
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={noteMode ? "default" : "ghost"}
-              className="h-8 gap-1 px-2 text-xs touch-manipulation"
-              onClick={() => {
-                setNoteMode((prev) => !prev);
-                setNoteText("");
-              }}
-            >
-              <MessageCircle className="size-3.5" />
-              Note
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-8 touch-manipulation"
-              aria-label="Insert @file:line mention into chat"
-              onClick={() => {
-                interactingWithSelectionBarRef.current = false;
-                onInsertMentionInChat({
-                  startLine: floatingSelection.startLine,
-                  endLine: floatingSelection.endLine,
-                });
-                setFloatingSelection(null);
-                setNoteMode(false);
-              }}
-            >
-              <AtSign className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-8 touch-manipulation"
-              aria-label="Copy file:line reference"
-              onClick={() => {
-                const ref = `${referencePath ?? relativePath}:${floatingSelection.startLine}${
-                  floatingSelection.endLine !== floatingSelection.startLine
-                    ? `-${floatingSelection.endLine}`
-                    : ""
-                }`;
-                void writeTextToClipboard(ref).then(() => {
-                  toastManager.add({
-                    type: "success",
-                    title: "Copied reference",
-                    description: ref,
-                  });
-                });
-              }}
-            >
-              <Copy className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="ml-auto size-8 touch-manipulation"
-              aria-label="Dismiss selection actions"
-              onClick={() => {
-                interactingWithSelectionBarRef.current = false;
-                const view = viewRef.current;
-                if (view) {
-                  view.dispatch({ selection: { anchor: view.state.selection.main.head } });
-                }
-                setFloatingSelection(null);
-                setNoteMode(false);
-              }}
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-          {noteMode ? (
-            <div className="flex items-center gap-1.5 border-t border-border/70 pt-1.5">
-              <input
-                type="text"
-                autoFocus
-                value={noteText}
-                onChange={(event) => setNoteText(event.target.value)}
-                placeholder={`Ask or request change on ${selectionRangeLabel}…`}
-                className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-base text-foreground outline-none focus:border-primary"
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setNoteMode(false);
-                    return;
-                  }
-                  if (event.key === "Enter" && noteText.trim().length > 0) {
-                    event.preventDefault();
-                    interactingWithSelectionBarRef.current = false;
-                    onReferenceInChat({
-                      startLine: floatingSelection.startLine,
-                      endLine: floatingSelection.endLine,
-                      selectedText: floatingSelection.selectedText,
-                      note: noteText.trim(),
-                    });
-                    setFloatingSelection(null);
-                    setNoteMode(false);
-                    setNoteText("");
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                size="icon"
-                variant="default"
-                className="size-9 shrink-0 touch-manipulation"
-                disabled={noteText.trim().length === 0}
-                aria-label="Send note to chat"
-                onClick={() => {
-                  if (!noteText.trim()) return;
-                  interactingWithSelectionBarRef.current = false;
-                  onReferenceInChat({
-                    startLine: floatingSelection.startLine,
-                    endLine: floatingSelection.endLine,
-                    selectedText: floatingSelection.selectedText,
-                    note: noteText.trim(),
-                  });
-                  setFloatingSelection(null);
-                  setNoteMode(false);
-                  setNoteText("");
-                }}
-              >
-                <Send className="size-4" />
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : floatingSelection ? (
-        <div
-          data-code-selection-toolbar
-          className="absolute z-30 flex flex-col gap-1.5 rounded-lg border border-border bg-popover/95 p-1 shadow-lg backdrop-blur-sm"
-          style={{ top: floatingSelection.top, left: floatingSelection.left }}
-          onMouseDown={(event) => {
-            // Keep CodeMirror selection intact when clicking toolbar buttons
-            if (
-              !(
-                event.target instanceof HTMLInputElement ||
-                event.target instanceof HTMLTextAreaElement
-              )
-            ) {
-              event.preventDefault();
-            }
-          }}
-        >
-          <div className="flex items-center gap-0.5">
-            <span className="px-1.5 font-mono text-[10px] text-muted-foreground">
-              {selectionRangeLabel}
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="h-6 gap-1 px-2 text-[11px] font-medium"
-              onClick={() => {
-                onReferenceInChat({
-                  startLine: floatingSelection.startLine,
-                  endLine: floatingSelection.endLine,
-                  selectedText: floatingSelection.selectedText,
-                });
-                setFloatingSelection(null);
-                setNoteMode(false);
-              }}
-            >
-              <MessageSquarePlus className="size-3.5 text-gold-500" />
-              Reference in Chat
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="h-6 gap-1 px-1.5 text-[11px]"
-              title="Add a note about this code for the chat"
-              onClick={() => {
-                setNoteMode((prev) => !prev);
-                setNoteText("");
-              }}
-            >
-              <MessageCircle className="size-3.5" />
-              Note
-            </Button>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              className="size-6"
-              title="Insert @file:line mention into chat"
-              aria-label="Insert @file:line mention into chat"
-              onClick={() => {
-                onInsertMentionInChat({
-                  startLine: floatingSelection.startLine,
-                  endLine: floatingSelection.endLine,
-                });
-                setFloatingSelection(null);
-                setNoteMode(false);
-              }}
-            >
-              <AtSign className="size-3.5" />
-            </Button>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              className="size-6"
-              title="Copy file:line reference"
-              aria-label="Copy file:line reference"
-              onClick={() => {
-                const ref = `${referencePath ?? relativePath}:${floatingSelection.startLine}${
-                  floatingSelection.endLine !== floatingSelection.startLine
-                    ? `-${floatingSelection.endLine}`
-                    : ""
-                }`;
-                void writeTextToClipboard(ref).then(() => {
-                  toastManager.add({
-                    type: "success",
-                    title: "Copied reference",
-                    description: ref,
-                  });
-                });
-              }}
-            >
-              <Copy className="size-3" />
-            </Button>
-          </div>
-          {noteMode ? (
-            <div className="flex items-center gap-1 border-t border-border/70 px-1 pt-1">
-              <input
-                type="text"
-                autoFocus
-                value={noteText}
-                onChange={(event) => setNoteText(event.target.value)}
-                placeholder={`Ask or request change on ${selectionRangeLabel}…`}
-                className="h-6 w-60 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setNoteMode(false);
-                    return;
-                  }
-                  if (event.key === "Enter" && noteText.trim().length > 0) {
-                    event.preventDefault();
-                    onReferenceInChat({
-                      startLine: floatingSelection.startLine,
-                      endLine: floatingSelection.endLine,
-                      selectedText: floatingSelection.selectedText,
-                      note: noteText.trim(),
-                    });
-                    setFloatingSelection(null);
-                    setNoteMode(false);
-                    setNoteText("");
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="default"
-                className="size-6"
-                disabled={noteText.trim().length === 0}
-                aria-label="Send note to chat"
-                onClick={() => {
-                  if (!noteText.trim()) return;
-                  onReferenceInChat({
-                    startLine: floatingSelection.startLine,
-                    endLine: floatingSelection.endLine,
-                    selectedText: floatingSelection.selectedText,
-                    note: noteText.trim(),
-                  });
-                  setFloatingSelection(null);
-                  setNoteMode(false);
-                  setNoteText("");
-                }}
-              >
-                <Send className="size-3" />
-              </Button>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                className="size-6"
-                aria-label="Cancel note"
-                onClick={() => setNoteMode(false)}
-              >
-                <X className="size-3" />
-              </Button>
-            </div>
-          ) : null}
-        </div>
+        />
       ) : null}
     </div>
   );
