@@ -3,6 +3,10 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
+  CommandId,
+  MessageId,
+  ProjectId,
+  ThreadId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -10,6 +14,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   RPC_REQUIRED_SCOPES,
+  orchestrationCommandRequiresTerminalScope,
   requiredScopeForRpcMethod,
   serverSettingsPatchRequiresTerminalScope,
 } from "./RpcAuthorization.ts";
@@ -122,6 +127,86 @@ describe("RPC authorization scopes", () => {
     expect(
       serverSettingsPatchRequiresTerminalScope({
         orchestrator: { voice: "alloy", language: "en" },
+      }),
+    ).toBe(false);
+  });
+
+  it("gates project script mutations and bootstrap setup-script execution behind terminal:operate", () => {
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.create",
+        commandId: CommandId.make("cmd-1"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(false);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.meta.update",
+        commandId: CommandId.make("cmd-2"),
+        projectId: ProjectId.make("proj-1"),
+        scripts: [
+          {
+            id: "setup",
+            name: "Setup",
+            command: "echo hi",
+            icon: "play",
+            runOnWorktreeCreate: true,
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.meta.update",
+        commandId: CommandId.make("cmd-3"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Renamed",
+      }),
+    ).toBe(false);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.meta.update",
+        commandId: CommandId.make("cmd-4"),
+        projectId: ProjectId.make("proj-1"),
+        scripts: [],
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-5"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: MessageId.make("msg-1"),
+          role: "user",
+          text: "Hello",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        bootstrap: {
+          runSetupScript: true,
+        },
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-6"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: MessageId.make("msg-1"),
+          role: "user",
+          text: "Hello",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdAt: "2026-12-06T00:00:00.000Z",
       }),
     ).toBe(false);
   });

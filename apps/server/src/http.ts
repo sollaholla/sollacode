@@ -104,8 +104,9 @@ import { AgentCallLive } from "./vm/AgentCallLive.ts";
 import { sessionDeviceLabel } from "./vm/AgentCalls.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as Duration from "effect/Duration";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as ServerSettings from "./serverSettings.ts";
+import { scrubServerProcessEnv } from "./process/scrubServerEnv.ts";
 import {
   browserApiCorsAllowedHeaders,
   browserApiCorsAllowedMethods,
@@ -636,7 +637,6 @@ export const serverEnvironmentHttpApiLayer = HttpApiBuilder.group(
 
 class DecodeOtlpTraceRecordsError extends Data.TaggedError("DecodeOtlpTraceRecordsError")<{
   readonly cause: unknown;
-  readonly bodyJson: OtlpTracer.TraceData;
 }> {}
 
 export const otlpTracesProxyRouteLayer = HttpRouter.add(
@@ -666,13 +666,17 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
 
     yield* Effect.try({
       try: () => decodeOtlpTraceRecords(tracePayload),
-      catch: (cause) => new DecodeOtlpTraceRecordsError({ cause, bodyJson: tracePayload }),
+      catch: (cause) => new DecodeOtlpTraceRecordsError({ cause }),
     }).pipe(
       Effect.flatMap((records) => browserTraceCollector.record(records)),
       Effect.catch((cause) =>
         Effect.logWarning("Failed to decode browser OTLP traces", {
           cause,
-          bodyJson: tracePayload,
+          contentLength: request.headers["content-length"] ?? null,
+          topLevelKeys:
+            tracePayload !== null && typeof tracePayload === "object"
+              ? Object.keys(tracePayload).slice(0, 16)
+              : [],
         }),
       ),
     );
@@ -1210,6 +1214,7 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
     // layer graph for it made every unrelated bootstrap require it too.
     const runner = yield* ProcessRunner.make();
     const platform = yield* HostProcessPlatform;
+    const hostEnv = yield* HostProcessEnvironment;
     const windows = platform === "win32";
 
     return yield* runner
@@ -1217,6 +1222,8 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
         command: windows ? "cmd" : "/bin/sh",
         args: windows ? ["/c", command] : ["-lc", command],
         ...(cwd === undefined ? {} : { cwd }),
+        env: scrubServerProcessEnv(hostEnv),
+        extendEnv: false,
         timeout: Duration.millis(ReadOnlyCommand.COMMAND_TIMEOUT_MS),
         maxOutputBytes: ReadOnlyCommand.COMMAND_MAX_OUTPUT_BYTES,
         outputMode: "truncate",

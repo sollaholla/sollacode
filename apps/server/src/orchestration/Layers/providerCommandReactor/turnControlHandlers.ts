@@ -748,7 +748,7 @@ export function makeTurnControlHandlers(
                     blockedReason: null,
                     updatedAt: yield* nowIso,
                   })
-                  .pipe(Effect.ignore);
+                  .pipe(Effect.ignoreCause({ log: true }));
                 if (isHeldMessageId(event.payload.messageId)) {
                   yield* appendQueuedTurnHandoffActivity({
                     threadId: event.payload.threadId,

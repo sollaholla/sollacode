@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import type { ThreadId } from "@t3tools/contracts";
+import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 
 /**
  * The project action marked "Check before finishing", resolved for one
@@ -74,7 +75,7 @@ export function runProjectCheck(
     const windows = NodeOS.platform() === "win32";
     const child = NodeChildProcess.spawn(check.command, {
       cwd: check.cwd,
-      env: { ...process.env, ...check.env },
+      env: { ...scrubServerProcessEnv(process.env), ...check.env },
       shell: true,
       detached: !windows,
       windowsHide: true,

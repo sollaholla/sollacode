@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import {
+  AuthTerminalOperateScope,
   CommandId,
   type OrchestrationCommand,
   OrchestrationDispatchCommandError,
@@ -37,6 +38,7 @@ import {
   projectActivityEvent,
   projectThreadDetailSnapshot,
 } from "../orchestration/ActivityPayloadProjection.ts";
+import { orchestrationCommandRequiresTerminalScope } from "../auth/RpcAuthorization.ts";
 import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -675,72 +677,75 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
     };
 
     const handlers: OrchestrationWsHandlers = {
-      [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) =>
-        observeRpcEffect(
-          ORCHESTRATION_WS_METHODS.dispatchCommand,
-          Effect.gen(function* () {
-            const normalizedCommand = yield* normalizeDispatchCommand(command);
-            const shouldStopSessionAfterArchive =
-              normalizedCommand.type === "thread.archive"
-                ? yield* projectionSnapshotQuery
-                    .getThreadShellById(normalizedCommand.threadId)
-                    .pipe(
-                      Effect.map(
-                        Option.match({
-                          onNone: () => false,
-                          onSome: (thread) =>
-                            thread.session !== null && thread.session.status !== "stopped",
-                        }),
-                      ),
-                      Effect.orElseSucceed(() => false),
-                    )
-                : false;
-            const result = yield* dispatchNormalizedCommand(normalizedCommand);
-            if (normalizedCommand.type === "thread.archive") {
-              if (shouldStopSessionAfterArchive) {
-                yield* Effect.gen(function* () {
-                  const stopCommand = yield* normalizeDispatchCommand({
-                    type: "thread.session.stop",
-                    commandId: CommandId.make(
-                      `session-stop-for-archive:${normalizedCommand.commandId}`,
-                    ),
-                    threadId: normalizedCommand.threadId,
-                    createdAt: yield* nowIso,
-                  });
-
-                  yield* dispatchNormalizedCommand(stopCommand);
-                }).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("failed to stop provider session during archive", {
-                      threadId: normalizedCommand.threadId,
-                      cause,
+      [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) => {
+        const executeDispatch = Effect.gen(function* () {
+          const normalizedCommand = yield* normalizeDispatchCommand(command);
+          const shouldStopSessionAfterArchive =
+            normalizedCommand.type === "thread.archive"
+              ? yield* projectionSnapshotQuery.getThreadShellById(normalizedCommand.threadId).pipe(
+                  Effect.map(
+                    Option.match({
+                      onNone: () => false,
+                      onSome: (thread) =>
+                        thread.session !== null && thread.session.status !== "stopped",
                     }),
                   ),
-                );
-              }
+                  Effect.orElseSucceed(() => false),
+                )
+              : false;
+          const result = yield* dispatchNormalizedCommand(normalizedCommand);
+          if (normalizedCommand.type === "thread.archive") {
+            if (shouldStopSessionAfterArchive) {
+              yield* Effect.gen(function* () {
+                const stopCommand = yield* normalizeDispatchCommand({
+                  type: "thread.session.stop",
+                  commandId: CommandId.make(
+                    `session-stop-for-archive:${normalizedCommand.commandId}`,
+                  ),
+                  threadId: normalizedCommand.threadId,
+                  createdAt: yield* nowIso,
+                });
 
-              yield* terminalManager.close({ threadId: normalizedCommand.threadId }).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("failed to close thread terminals after archive", {
+                yield* dispatchNormalizedCommand(stopCommand);
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("failed to stop provider session during archive", {
                     threadId: normalizedCommand.threadId,
-                    error: error.message,
+                    cause,
                   }),
                 ),
               );
             }
-            return result;
-          }).pipe(
-            Effect.mapError((cause) =>
-              isOrchestrationDispatchCommandError(cause)
-                ? cause
-                : new OrchestrationDispatchCommandError({
-                    message: "Failed to dispatch orchestration command",
-                    cause,
-                  }),
-            ),
+
+            yield* terminalManager.close({ threadId: normalizedCommand.threadId }).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("failed to close thread terminals after archive", {
+                  threadId: normalizedCommand.threadId,
+                  error: error.message,
+                }),
+              ),
+            );
+          }
+          return result;
+        }).pipe(
+          Effect.mapError((cause) =>
+            isOrchestrationDispatchCommandError(cause)
+              ? cause
+              : new OrchestrationDispatchCommandError({
+                  message: "Failed to dispatch orchestration command",
+                  cause,
+                }),
           ),
+        );
+
+        return observeRpcEffect(
+          ORCHESTRATION_WS_METHODS.dispatchCommand,
+          orchestrationCommandRequiresTerminalScope(command)
+            ? ctx.authorizeEffect(AuthTerminalOperateScope, executeDispatch)
+            : executeDispatch,
           { "rpc.aggregate": "orchestration" },
-        ),
+        );
+      },
       [ORCHESTRATION_WS_METHODS.getTurnDiff]: (input) =>
         observeRpcEffect(
           ORCHESTRATION_WS_METHODS.getTurnDiff,

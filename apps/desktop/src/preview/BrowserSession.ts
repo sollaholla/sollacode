@@ -1040,7 +1040,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
 
   /** A count only, so the logs can show this ran without saying who is signed in. */
   const checkAccounts = Effect.fn("BrowserSession.checkAccounts")(function* () {
-    yield* Effect.tryPromise(() => accounts.refreshAll()).pipe(Effect.ignore);
+    yield* Effect.tryPromise(() => accounts.refreshAll()).pipe(Effect.ignoreCause({ log: true }));
     const sessions = accounts.sessions();
     yield* Effect.logInfo("Checked who is signed in to the browser profiles.", {
       sessions: sessions.length,

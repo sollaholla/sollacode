@@ -8,6 +8,8 @@ import {
   AuthVmOperateScope,
   ORCHESTRATION_WS_METHODS,
   type AuthEnvironmentScope,
+  type ClientOrchestrationCommand,
+  type OrchestrationCommand,
   type ServerSettingsPatch,
   WS_METHODS,
   WsRpcGroup,
@@ -332,6 +334,23 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
         }
       }
     }
+  }
+  return false;
+}
+
+/**
+ * Orchestration commands that persist or run arbitrary host shell scripts
+ * (`project.scripts` or `bootstrap.runSetupScript`) require `terminal:operate`
+ * so a restricted `orchestration:operate` token cannot escalate to host RCE.
+ */
+export function orchestrationCommandRequiresTerminalScope(
+  command: ClientOrchestrationCommand | OrchestrationCommand,
+): boolean {
+  if (command.type === "project.meta.update") {
+    return command.scripts !== undefined;
+  }
+  if (command.type === "thread.turn.start") {
+    return "bootstrap" in command && command.bootstrap?.runSetupScript === true;
   }
   return false;
 }
