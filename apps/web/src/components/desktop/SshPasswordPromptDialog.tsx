@@ -1,6 +1,7 @@
 import type { DesktopSshPasswordPromptRequest } from "@t3tools/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -160,9 +161,17 @@ function ActiveSshPasswordPrompt({
         <DialogHeader>
           <DialogTitle>SSH Password Required</DialogTitle>
           <DialogDescription>
-            Solla Code needs your SSH password to connect to <code>{target}</code>. The password is
-            passed to the local SSH process for this connection attempt and is not saved by Solla
-            Code.
+            Solla Code needs your SSH password to connect to{" "}
+            <RedactedSensitiveText
+              value={target}
+              ariaLabel="SSH connection target"
+              revealTooltip="Click to reveal SSH target"
+              hideTooltip="Click to hide SSH target"
+              confirmationMessage="Reveal this SSH host address? Make sure nobody else can see your screen."
+              className="text-xs"
+            />
+            . The password is passed to the local SSH process for this connection attempt and is not
+            saved by Solla Code.
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="space-y-3" scrollFade={false}>

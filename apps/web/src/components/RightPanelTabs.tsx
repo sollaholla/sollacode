@@ -1018,7 +1018,7 @@ function SortableTab(props: {
         // Always visible: a close control that appears only on hover cannot be
         // aimed at, and touch has no hover at all. An unsaved file keeps its
         // dot until hovered, like an editor tab.
-        className="relative flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
+        className="relative flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
         aria-label={`Close ${props.title}`}
         onClick={() => props.onCloseSurface(props.surface)}
       >
@@ -1348,7 +1348,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
             {props.surfaces.length > 0 ? (
               <Menu>
                 <MenuTrigger
-                  className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Add panel surface"
                 >
                   <Plus className="size-4" />

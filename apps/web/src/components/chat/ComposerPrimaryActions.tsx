@@ -302,7 +302,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <button
             type="button"
             className={cn(
-              "flex h-9 w-9 touch-none select-none items-center justify-center rounded-full border border-[var(--line)] text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30 sm:h-8 sm:w-8",
+              "relative flex h-9 w-9 touch-none select-none items-center justify-center rounded-full border border-zinc-500 text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30 sm:h-8 sm:w-8",
               pushToTalkActive
                 ? "border-destructive/70 bg-destructive/15 text-destructive"
                 : "bg-surface-row hover:bg-surface-hover hover:text-foreground",
@@ -483,7 +483,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         {microphoneAction}
         <button
           type="button"
-          className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white  shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-all duration-150 hover:bg-destructive hover:scale-105 active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none sm:h-8 sm:w-8"
+          className="relative flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-all duration-150 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none sm:h-8 sm:w-8"
           {...pointerFocusProps}
           onClick={onInterrupt}
           disabled={isInterrupting}
@@ -605,7 +605,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // When sending cannot succeed (no provider, no project, or
           // disconnected), mute the button visually instead of advertising a
           // glowing active CTA, while keeping it clickable to explain why.
-          "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-[10px] transition-[background-color,box-shadow,color] duration-200 disabled:pointer-events-none sm:h-8 sm:w-8",
+          "relative isolate flex h-9 w-9 items-center justify-center rounded-[10px] transition-[background-color,box-shadow,color] duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none sm:h-8 sm:w-8",
           isSendVisuallyUnavailable
             ? "cursor-not-allowed border border-border bg-muted text-muted-foreground hover:bg-muted/80 disabled:opacity-60"
             : "bg-gold-500 text-(--gold-500-foreground) enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:text-(--gold-500-foreground)/45",

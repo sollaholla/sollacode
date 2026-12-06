@@ -257,7 +257,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --text-1: #18181b;
   --text-2: #3f3f46;
   --text-3: #52525b;
-  --text-4: #71717a;
+  --text-4: #5c5c66;
   --ok: #059669;
   --danger: #dc2626;
   --warn: #ea580c;
@@ -277,7 +277,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --text-1: #f4f4f5;
   --text-2: #b8b8c0;
   --text-3: #8f8f99;
-  --text-4: #6e6e77;
+  --text-4: #858591;
   --gold-glow: rgb(217 169 58 / 40%);
   --gold-tint: rgb(217 169 58 / 11%);
   --gold-tint-strong: rgb(217 169 58 / 18%);

@@ -75,6 +75,7 @@ it("switches named accounts without a logout flow and requires confirmation to d
   );
   expect(container.textContent).toContain("•••• 1234");
   expect(container.textContent).not.toContain("private-a");
+  expect(container.textContent).not.toContain("https://api.deepseek.com");
   await act(async () => button("Use this key").click());
   expect(onAction).toHaveBeenLastCalledWith({ action: "select", instanceId, id: "work" });
   act(() => button("Remove Personal").click());

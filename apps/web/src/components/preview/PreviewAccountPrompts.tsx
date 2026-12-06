@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 
 import { useProjects } from "~/state/entities";
 
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 
 function answer(id: string, value: PreviewAccountPromptAnswer): void {
@@ -17,7 +18,7 @@ function answer(id: string, value: PreviewAccountPromptAnswer): void {
 
 function PromptBar(props: {
   readonly icon: ReactNode;
-  readonly title: string;
+  readonly title: ReactNode;
   readonly detail?: string;
   readonly children: ReactNode;
 }) {
@@ -26,7 +27,7 @@ function PromptBar(props: {
       <div className="flex min-w-0 items-start gap-2">
         <span className="mt-0.5 shrink-0 text-muted-foreground [&>svg]:size-4">{props.icon}</span>
         <div className="min-w-0 flex-1">
-          <p className="break-words text-xs font-medium text-foreground">{props.title}</p>
+          <div className="break-words text-xs font-medium text-foreground">{props.title}</div>
           {props.detail ? (
             <p className="truncate text-[11px] text-muted-foreground">{props.detail}</p>
           ) : null}
@@ -47,13 +48,30 @@ function siteOf(origin: string): string {
   }
 }
 
+function RedactedLoginIdentity(props: { readonly value: string; readonly label?: string }) {
+  return (
+    <RedactedSensitiveText
+      value={props.value}
+      ariaLabel={props.label ?? "Account username"}
+      revealTooltip="Click to reveal account identity"
+      hideTooltip="Click to hide account identity"
+      confirmationMessage="Reveal this account identity? Make sure nobody else can see your screen."
+      className="text-xs font-medium text-foreground"
+    />
+  );
+}
+
 function RememberPrompt(props: { readonly prompt: PreviewAccountPrompt & { kind: "remember" } }) {
   const { id, origin, update, username } = props.prompt;
   if (update) {
     return (
       <PromptBar
         icon={<KeyRoundIcon />}
-        title={`Update the saved password for ${username}?`}
+        title={
+          <>
+            Update the saved password for <RedactedLoginIdentity value={username} />?
+          </>
+        }
         detail={siteOf(origin)}
       >
         <Button size="sm" variant="ghost" className={compact} onClick={() => answer(id, "dismiss")}>
@@ -68,7 +86,11 @@ function RememberPrompt(props: { readonly prompt: PreviewAccountPrompt & { kind:
   return (
     <PromptBar
       icon={<KeyRoundIcon />}
-      title={`Remember ${username} on this computer?`}
+      title={
+        <>
+          Remember <RedactedLoginIdentity value={username} /> on this computer?
+        </>
+      }
       detail={siteOf(origin)}
     >
       <Button
@@ -98,11 +120,20 @@ function UseAccountPrompt(props: {
     (candidate) =>
       candidate.environmentId === fromOwner.environmentId && candidate.id === fromOwner.ownerId,
   );
-  const name = identity ?? `your ${ACCOUNT_PROVIDER_LABELS[provider]} account`;
   return (
     <PromptBar
       icon={<UserRoundCheckIcon />}
-      title={`Use ${name}${project ? ` from ${project.title}` : ""}?`}
+      title={
+        <>
+          Use{" "}
+          {identity ? (
+            <RedactedLoginIdentity value={identity} label="Account identity" />
+          ) : (
+            `your ${ACCOUNT_PROVIDER_LABELS[provider]} account`
+          )}
+          {project ? ` from ${project.title}` : ""}?
+        </>
+      }
       detail="Signs this project in too, and keeps both signed in."
     >
       <Button size="sm" variant="ghost" className={compact} onClick={() => answer(id, "dismiss")}>
@@ -149,22 +180,41 @@ export function PreviewAccountPrompts(props: {
                         label.length > 0 &&
                         label.toLowerCase() !== host &&
                         label.toLowerCase() !== choice.username.trim().toLowerCase();
-                      const display = showLabel
-                        ? choice.username
-                          ? `${label} · ${choice.username}`
-                          : label
-                        : choice.username || label || "Saved login";
                       return (
-                        <Button
+                        <div
                           key={choice.promptId}
-                          size="sm"
-                          variant="outline"
-                          className="h-7 w-full justify-between px-2 text-xs"
-                          onClick={() => answer(choice.promptId, "accept")}
+                          className="flex min-h-8 w-full items-center justify-between gap-2 rounded-md border border-border/80 bg-background/70 px-2 py-1 text-xs"
                         >
-                          <span className="min-w-0 truncate">{display}</span>
-                          <span className="shrink-0 text-primary">Fill</span>
-                        </Button>
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                            {showLabel ? (
+                              <span className="truncate font-medium text-foreground">{label}</span>
+                            ) : null}
+                            {showLabel && choice.username ? (
+                              <span aria-hidden className="shrink-0 text-muted-foreground">
+                                ·
+                              </span>
+                            ) : null}
+                            {choice.username ? (
+                              <RedactedLoginIdentity
+                                value={choice.username}
+                                label={showLabel ? `${label} account username` : "Account username"}
+                              />
+                            ) : !showLabel ? (
+                              <span className="truncate text-foreground">
+                                {label || "Saved login"}
+                              </span>
+                            ) : null}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 shrink-0 px-2 text-xs text-primary"
+                            aria-label={showLabel ? `Fill ${label}` : "Fill saved login"}
+                            onClick={() => answer(choice.promptId, "accept")}
+                          >
+                            Fill
+                          </Button>
+                        </div>
                       );
                     })}
                   </div>
@@ -184,9 +234,13 @@ export function PreviewAccountPrompts(props: {
                 key={prompt.id}
                 icon={<KeyRoundIcon />}
                 title={
-                  prompt.username
-                    ? `Fill the saved password for ${prompt.username}?`
-                    : "Fill the saved password?"
+                  prompt.username ? (
+                    <>
+                      Fill the saved password for <RedactedLoginIdentity value={prompt.username} />?
+                    </>
+                  ) : (
+                    "Fill the saved password?"
+                  )
                 }
                 detail={siteOf(prompt.origin)}
               >

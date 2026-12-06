@@ -1224,7 +1224,7 @@ const SidebarV2Row = memo(function SidebarV2Row(props: {
               className={cn(
                 "pointer-events-none relative z-10 shrink-0 transition-opacity",
                 !props.isActive &&
-                  "opacity-65 grayscale group-hover/v2-row:opacity-100 group-hover/v2-row:grayscale-0",
+                  "opacity-85 grayscale group-hover/v2-row:opacity-100 group-hover/v2-row:grayscale-0",
               )}
             >
               <ProjectFavicon

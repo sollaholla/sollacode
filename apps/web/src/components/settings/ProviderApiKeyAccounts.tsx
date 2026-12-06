@@ -15,6 +15,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
+import { RedactedSensitiveText } from "./RedactedSensitiveText";
 
 export function ProviderApiKeyAccountsView(props: {
   readonly instanceId: ProviderInstanceId;
@@ -144,7 +145,16 @@ export function ProviderApiKeyAccountsView(props: {
                 <p className="break-all font-mono text-muted-foreground text-xs">
                   •••• {account.keySuffix}
                 </p>
-                <p className="break-all text-muted-foreground text-xs">{account.baseUrl}</p>
+                <div className="min-w-0">
+                  <RedactedSensitiveText
+                    value={account.baseUrl}
+                    ariaLabel={`${account.name} API endpoint`}
+                    revealTooltip="Click to reveal API endpoint"
+                    hideTooltip="Click to hide API endpoint"
+                    confirmationMessage="Reveal this API endpoint URL? Make sure nobody else can see your screen."
+                    className="break-all text-xs"
+                  />
+                </div>
               </div>
               {/* Icon-only controls sit inside a 44px row on touch: at icon-sm
                   alone they were a ~28px target next to each other. */}

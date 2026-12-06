@@ -66,12 +66,14 @@ describe("PreviewAccountPrompts", () => {
     });
 
     expect(container.textContent).toContain("Choose a saved login to fill");
-    expect(container.textContent).toContain("work@example.com");
-    expect(container.textContent).toContain("personal@example.com");
+    expect(container.textContent).toContain("Work");
+    expect(container.textContent).toContain("Personal");
+    expect(container.textContent).not.toContain("work@example.com");
+    expect(container.textContent).not.toContain("personal@example.com");
 
     const buttons = [...container.querySelectorAll("button")];
-    const personalButton = buttons.find((button) =>
-      button.textContent?.includes("personal@example.com"),
+    const personalButton = buttons.find(
+      (button) => button.getAttribute("aria-label") === "Fill Personal",
     );
     expect(personalButton).toBeInstanceOf(HTMLButtonElement);
     await act(async () => {
