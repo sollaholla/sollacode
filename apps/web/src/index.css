@@ -1006,6 +1006,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     cursor: pointer;
   }
 
+  @media (pointer: coarse), (max-width: 47.999rem) {
+    .glass-opacity-slider {
+      height: 2.75rem;
+    }
+  }
+
   .glass-opacity-slider::-webkit-slider-runnable-track {
     height: 0.375rem;
     border-radius: 9999px;

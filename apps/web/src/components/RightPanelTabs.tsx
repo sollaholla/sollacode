@@ -923,7 +923,7 @@ function SortableTab(props: {
       }}
       className={cn(
         // No iOS callout or text selection under a held finger: the hold opens the tab's menu.
-        "group flex h-7 min-w-25 max-w-44 shrink-0 items-center gap-1.5 rounded-md pr-1 pl-2 text-sm font-medium select-none [-webkit-touch-callout:none]",
+        "group flex h-7 max-md:h-11 pointer-coarse:h-11 min-w-25 max-w-44 max-md:max-w-52 pointer-coarse:max-w-52 shrink-0 items-center gap-1.5 max-md:gap-0 pointer-coarse:gap-0 rounded-md pr-1 max-md:pr-0 pointer-coarse:pr-0 pl-2 text-sm font-medium select-none [-webkit-touch-callout:none]",
         props.active
           ? "bg-[var(--gold-tint)] text-foreground shadow-[inset_0_-1.5px_0_var(--gold-500)]"
           : props.secondaryActive
@@ -961,7 +961,7 @@ function SortableTab(props: {
                 type="button"
                 id={rightPanelTabDomId(props.surface.id)}
                 ref={setActivatorNodeRef}
-                className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   if (props.dragSuppressedRef.current) {
                     props.dragSuppressedRef.current = false;
@@ -1027,7 +1027,7 @@ function SortableTab(props: {
         // Always visible: a close control that appears only on hover cannot be
         // aimed at, and touch has no hover at all. An unsaved file keeps its
         // dot until hovered, like an editor tab.
-        className="relative flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
+        className="relative flex size-6 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[active-tab=true]:text-muted-foreground"
         aria-label={`Close ${props.title}`}
         onClick={() => props.onCloseSurface(props.surface)}
       >
@@ -1369,7 +1369,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
             {props.surfaces.length > 0 ? (
               <Menu>
                 <MenuTrigger
-                  className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="relative inline-flex size-7 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Add panel surface"
                 >
                   <Plus className="size-4" aria-hidden />

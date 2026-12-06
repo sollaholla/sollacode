@@ -144,7 +144,7 @@ export const ThreadPausedCard = memo(function ThreadPausedCard(props: {
         <div className="mt-3 flex flex-col gap-2 sm:ms-11 sm:flex-row sm:items-center">
           <button
             type="button"
-            className="order-last self-start rounded-md text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:order-first sm:me-auto sm:self-center"
+            className="relative order-last inline-flex min-h-6 items-center self-start rounded-md text-xs text-muted-foreground underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:order-first sm:me-auto sm:self-center"
             aria-expanded={detailsOpen}
             onClick={() => setDetailsOpen((open) => !open)}
           >

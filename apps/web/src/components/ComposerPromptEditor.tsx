@@ -1088,7 +1088,7 @@ export function ComposerFollowUpSuggestion(props: { suggestion: string; onAccept
         type="button"
         aria-label="Use this suggestion"
         title="Use this suggestion (Tab from the end of the draft)"
-        className="shrink-0 rounded-md border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+        className="relative inline-flex min-h-6 shrink-0 items-center rounded-md border border-border/80 px-2 py-0.5 text-xs font-medium text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onMouseDown={(event) => event.preventDefault()}
         onClick={props.onAccept}
       >

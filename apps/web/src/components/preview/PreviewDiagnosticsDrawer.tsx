@@ -201,7 +201,7 @@ export function PreviewDiagnosticsDrawer({
               role="tab"
               aria-selected={activeTab === "console"}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "console"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -224,7 +224,7 @@ export function PreviewDiagnosticsDrawer({
               role="tab"
               aria-selected={activeTab === "network"}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                "relative inline-flex min-h-6 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 activeTab === "network"
                   ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",

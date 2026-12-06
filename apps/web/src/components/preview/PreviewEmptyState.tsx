@@ -59,7 +59,7 @@ export function PreviewEmptyState({
       <button
         type="button"
         onClick={() => setShowBackgroundPorts(!showBackgroundPorts)}
-        className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative inline-flex min-h-6 shrink-0 items-center rounded-sm text-xs text-muted-foreground underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {showBackgroundPorts
           ? "Hide system and Solla Code ports"
