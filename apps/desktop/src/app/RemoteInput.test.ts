@@ -9,6 +9,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
 import {
+  cleanupRemoteInputHelperDirectory,
   RemoteInputController,
   remoteInputCommand,
   remoteInputScriptSource,
@@ -553,12 +554,16 @@ public static class SollaRemoteInput {
     assert.include(source, "blocked -eq 'secure-desktop'");
   });
 
-  it("launches the Windows helper from a script file instead of an oversized command", () => {
-    const command = remoteInputCommand("win32");
-    assert.equal(command.command, "powershell.exe");
-    assert.isTrue(command.args.includes("-File"));
-    assert.isFalse(command.args.includes("-EncodedCommand"));
-    assert.match(command.args.at(-1) ?? "", /solla-remote-input\.ps1$/u);
+  it("launches the Windows helper from a script file using an absolute PowerShell path", async () => {
+    try {
+      const command = await remoteInputCommand("win32");
+      assert.match(command.command, /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
+      assert.isTrue(command.args.includes("-File"));
+      assert.isFalse(command.args.includes("-EncodedCommand"));
+      assert.match(command.args.at(-1) ?? "", /solla-remote-input\.ps1$/u);
+    } finally {
+      await cleanupRemoteInputHelperDirectory();
+    }
   });
 
   it("uses checked SendInput calls instead of silently acknowledged legacy Windows input", () => {

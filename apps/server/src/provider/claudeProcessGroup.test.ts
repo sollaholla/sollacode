@@ -1,8 +1,7 @@
-// @effect-diagnostics globalTimers:off - Waits for the OS to reap real processes.
 import * as NodeOS from "node:os";
 import type * as NodeStream from "node:stream";
 
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 
@@ -19,10 +18,8 @@ const isAlive = (pid: number) => {
 
 // A SIGKILLed orphan lingers as a zombie until launchd/init reaps it.
 const waitUntilGone = async (pid: number) => {
-  for (let attempt = 0; attempt < 100 && isAlive(pid); attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return !isAlive(pid);
+  await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 2_000, interval: 10 });
+  return true;
 };
 
 const exitOf = (child: SpawnedProcess) =>

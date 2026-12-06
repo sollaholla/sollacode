@@ -223,6 +223,37 @@ function shouldPersist(stream: EventNdjsonStream, event: unknown): boolean {
   }
 }
 
+async function writeBatchedMessagesAsync(
+  sink: Pick<RotatingFileSink, "writeAsync">,
+  records: ReadonlyArray<PendingRecord>,
+  maxBytes: number,
+  onWritten: (records: ReadonlyArray<PendingRecord>) => void,
+): Promise<void> {
+  let pendingRecords: Array<PendingRecord> = [];
+  let pendingBytes = 0;
+
+  const flush = async () => {
+    if (pendingRecords.length === 0) return;
+    const writtenRecords = pendingRecords;
+    await sink.writeAsync(writtenRecords.map((record) => record.line).join(""));
+    onWritten(writtenRecords);
+    pendingRecords = [];
+    pendingBytes = 0;
+  };
+
+  for (const record of records) {
+    if (pendingBytes > 0 && pendingBytes + record.bytes > maxBytes) {
+      await flush();
+    }
+    pendingRecords.push(record);
+    pendingBytes += record.bytes;
+    if (pendingBytes >= maxBytes) {
+      await flush();
+    }
+  }
+  await flush();
+}
+
 export function writeBatchedMessages(
   sink: Pick<RotatingFileSink, "write">,
   records: ReadonlyArray<PendingRecord>,
@@ -379,7 +410,7 @@ function resolveOptions(
   return Effect.succeed(resolved);
 }
 
-function drainPending(input: {
+async function drainPending(input: {
   readonly directory: string;
   readonly options: ResolvedOptions;
   readonly state: StoreState;
@@ -387,7 +418,7 @@ function drainPending(input: {
   readonly now: number;
   readonly timerFired: boolean;
   readonly close: boolean;
-}): readonly [DrainResult, StoreState] {
+}): Promise<readonly [DrainResult, StoreState]> {
   if (input.state.closed) {
     return [{ attributions: [], failures: [], retentionActiveFilePaths: null }, input.state];
   }
@@ -411,7 +442,7 @@ function drainPending(input: {
     let sink = sinks.get(threadSegment);
     if (!sink) {
       try {
-        sink = new RotatingFileSink({
+        sink = await RotatingFileSink.create({
           filePath,
           maxBytes: input.options.maxBytes,
           maxFiles: input.options.maxFiles,
@@ -425,7 +456,7 @@ function drainPending(input: {
     }
 
     try {
-      writeBatchedMessages(sink, records, input.options.maxBytes, (writtenRecords) => {
+      await writeBatchedMessagesAsync(sink, records, input.options.maxBytes, (writtenRecords) => {
         for (const record of writtenRecords) {
           const current = attributionByStream.get(record.stream) ?? {
             count: 0,
@@ -558,15 +589,17 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
     const startedAt = yield* Clock.currentTimeMillis;
     const result = yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
       Effect.gen(function* () {
-        const [drainResult, nextState] = drainPending({
-          directory,
-          options: resolved,
-          state,
-          filePrefix,
-          now: startedAt,
-          timerFired,
-          close,
-        });
+        const [drainResult, nextState] = yield* Effect.promise(() =>
+          drainPending({
+            directory,
+            options: resolved,
+            state,
+            filePrefix,
+            now: startedAt,
+            timerFired,
+            close,
+          }),
+        );
         if (drainResult.retentionActiveFilePaths === null) {
           return [drainResult, nextState] as const;
         }

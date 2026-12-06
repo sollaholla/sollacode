@@ -3,12 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { describe, expect, it } from "vite-plus/test";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 
 import {
   createAttachmentId,
   parseThreadSegmentFromAttachmentId,
-  resolveAttachmentPathById,
+  resolveAttachmentPathByIdEffect,
 } from "./attachmentStore.ts";
 
 describe("attachmentStore", () => {
@@ -44,37 +46,41 @@ describe("attachmentStore", () => {
     expect(parseThreadSegmentFromAttachmentId(attachmentId)).toBe("thread-foo");
   });
 
-  it("resolves attachment path by id using the extension that exists on disk", () => {
-    const attachmentsDir = NodeFS.mkdtempSync(
-      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-store-"),
-    );
-    try {
-      const attachmentId = "thread-1-attachment";
-      const pngPath = NodePath.join(attachmentsDir, `${attachmentId}.png`);
-      NodeFS.writeFileSync(pngPath, Buffer.from("hello"));
+  it.effect("resolves attachment path by id using the extension that exists on disk", () =>
+    Effect.gen(function* () {
+      const attachmentsDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3code-attachment-store-"),
+      );
+      try {
+        const attachmentId = "thread-1-attachment";
+        const pngPath = NodePath.join(attachmentsDir, `${attachmentId}.png`);
+        NodeFS.writeFileSync(pngPath, Buffer.from("hello"));
 
-      const resolved = resolveAttachmentPathById({
-        attachmentsDir,
-        attachmentId,
-      });
-      expect(resolved).toBe(pngPath);
-    } finally {
-      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
-    }
-  });
+        const resolved = yield* resolveAttachmentPathByIdEffect({
+          attachmentsDir,
+          attachmentId,
+        });
+        expect(resolved).toBe(pngPath);
+      } finally {
+        NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-  it("returns null when no attachment file exists for the id", () => {
-    const attachmentsDir = NodeFS.mkdtempSync(
-      NodePath.join(NodeOS.tmpdir(), "t3code-attachment-store-"),
-    );
-    try {
-      const resolved = resolveAttachmentPathById({
-        attachmentsDir,
-        attachmentId: "thread-1-missing",
-      });
-      expect(resolved).toBeNull();
-    } finally {
-      NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
-    }
-  });
+  it.effect("returns null when no attachment file exists for the id", () =>
+    Effect.gen(function* () {
+      const attachmentsDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3code-attachment-store-"),
+      );
+      try {
+        const resolved = yield* resolveAttachmentPathByIdEffect({
+          attachmentsDir,
+          attachmentId: "thread-1-missing",
+        });
+        expect(resolved).toBeNull();
+      } finally {
+        NodeFS.rmSync(attachmentsDir, { recursive: true, force: true });
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

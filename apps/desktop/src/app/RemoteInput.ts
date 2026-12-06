@@ -1412,46 +1412,95 @@ interface PendingCommand {
 }
 
 let remoteInputHelperDirectory: string | null = null;
+let remoteInputHelperDirectoryPromise: Promise<string> | null = null;
+let remoteInputExitCleanupRegistered = false;
+
+function registerRemoteInputExitCleanup(): void {
+  if (remoteInputExitCleanupRegistered) return;
+  remoteInputExitCleanupRegistered = true;
+  process.once("exit", () => {
+    const dir = remoteInputHelperDirectory;
+    remoteInputHelperDirectory = null;
+    remoteInputHelperDirectoryPromise = null;
+    if (!dir) return;
+    try {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort process-exit temp directory cleanup.
+    }
+  });
+}
+
+export async function cleanupRemoteInputHelperDirectory(): Promise<void> {
+  const dir =
+    remoteInputHelperDirectory ??
+    (remoteInputHelperDirectoryPromise
+      ? await remoteInputHelperDirectoryPromise.catch(() => null)
+      : null);
+  remoteInputHelperDirectory = null;
+  remoteInputHelperDirectoryPromise = null;
+  if (!dir) return;
+  await NodeFS.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+}
+
+export function resolveWindowsPowerShellExecutable(env: NodeJS.ProcessEnv = process.env): string {
+  const systemRoot = env.SystemRoot ?? env.WINDIR ?? String.raw`C:\Windows`;
+  return NodePath.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
 
 export function remoteInputScriptSource(platform: "darwin" | "win32"): string {
   return platform === "darwin" ? MACOS_REMOTE_INPUT_SOURCE : WINDOWS_REMOTE_INPUT_SOURCE;
 }
 
-function remoteInputScriptPath(platform: "darwin" | "win32"): string {
-  remoteInputHelperDirectory ??= NodeFS.mkdtempSync(
-    NodePath.join(NodeOS.tmpdir(), "solla-remote-input-"),
-  );
-  const path = NodePath.join(
-    remoteInputHelperDirectory,
+async function ensureRemoteInputHelperDirectory(): Promise<string> {
+  if (remoteInputHelperDirectory) return remoteInputHelperDirectory;
+  remoteInputHelperDirectoryPromise ??= NodeFS.promises
+    .mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-remote-input-"))
+    .then((dir) => {
+      remoteInputHelperDirectory = dir;
+      registerRemoteInputExitCleanup();
+      return dir;
+    })
+    .catch((cause) => {
+      remoteInputHelperDirectoryPromise = null;
+      throw cause;
+    });
+  return remoteInputHelperDirectoryPromise;
+}
+
+async function remoteInputScriptPath(platform: "darwin" | "win32"): Promise<string> {
+  const dir = await ensureRemoteInputHelperDirectory();
+  const scriptPath = NodePath.join(
+    dir,
     platform === "darwin" ? "solla-remote-input.js" : "solla-remote-input.ps1",
   );
-  NodeFS.writeFileSync(path, remoteInputScriptSource(platform), {
+  await NodeFS.promises.writeFile(scriptPath, remoteInputScriptSource(platform), {
     encoding: "utf8",
     mode: 0o600,
   });
-  return path;
+  return scriptPath;
 }
 
-export function remoteInputCommand(platform: NodeJS.Platform): {
+export async function remoteInputCommand(platform: NodeJS.Platform): Promise<{
   readonly command: string;
   readonly args: ReadonlyArray<string>;
-} {
+}> {
   if (platform === "darwin") {
     return {
       command: "/usr/bin/osascript",
-      args: ["-l", "JavaScript", remoteInputScriptPath("darwin")],
+      args: ["-l", "JavaScript", await remoteInputScriptPath("darwin")],
     };
   }
   if (platform === "win32") {
     return {
-      command: "powershell.exe",
+      command: resolveWindowsPowerShellExecutable(),
       args: [
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        remoteInputScriptPath("win32"),
+        await remoteInputScriptPath("win32"),
       ],
     };
   }
@@ -1460,6 +1509,7 @@ export function remoteInputCommand(platform: NodeJS.Platform): {
 
 export class RemoteInputController {
   private child: NodeChildProcess.ChildProcessWithoutNullStreams | null = null;
+  private childStartAttempt: Promise<NodeChildProcess.ChildProcessWithoutNullStreams> | null = null;
   private elevatedPipe: RemoteInputPipeSession | null = null;
   private elevatedConnectAttempt: Promise<RemoteInputPipeSession | null> | null = null;
   private elevatedRetryAfterMs = 0;
@@ -1659,34 +1709,45 @@ export class RemoteInputController {
     return attempt;
   }
 
-  private ensureChild(): NodeChildProcess.ChildProcessWithoutNullStreams {
+  private async ensureChild(): Promise<NodeChildProcess.ChildProcessWithoutNullStreams> {
     if (this.child && this.child.exitCode === null) return this.child;
-    const command = remoteInputCommand(this.platform);
-    const child = NodeChildProcess.spawn(command.command, command.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    this.child = child;
-    this.stderrTail = "";
+    if (this.childStartAttempt) return this.childStartAttempt;
+    const attempt = (async () => {
+      const command = await remoteInputCommand(this.platform);
+      const child = NodeChildProcess.spawn(command.command, command.args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      this.child = child;
+      this.stderrTail = "";
 
-    const lines = NodeReadline.createInterface({ input: child.stdout });
-    lines.on("line", (line) => this.handleReplyLine(line));
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2_000);
-    });
-    const rejectPending = () => {
-      if (this.child === child) this.child = null;
-      const detail = this.stderrTail.trim();
-      const error = new Error(
-        detail
-          ? `The remote-input helper stopped: ${detail}`
-          : "The remote-input helper stopped unexpectedly.",
-      );
-      this.rejectAllPending(error);
-    };
-    child.once("error", rejectPending);
-    child.once("exit", rejectPending);
-    return child;
+      const lines = NodeReadline.createInterface({ input: child.stdout });
+      lines.on("line", (line) => this.handleReplyLine(line));
+      child.stderr.on("data", (chunk: Buffer | string) => {
+        this.stderrTail = `${this.stderrTail}${String(chunk)}`.slice(-2_000);
+      });
+      const rejectPending = () => {
+        if (this.child === child) this.child = null;
+        const detail = this.stderrTail.trim();
+        const error = new Error(
+          detail
+            ? `The remote-input helper stopped: ${detail}`
+            : "The remote-input helper stopped unexpectedly.",
+        );
+        this.rejectAllPending(error);
+      };
+      child.once("error", rejectPending);
+      child.once("exit", rejectPending);
+      return child;
+    })();
+    this.childStartAttempt = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (this.childStartAttempt === attempt) {
+        this.childStartAttempt = null;
+      }
+    }
   }
 
   private async sendCommand(
@@ -1714,7 +1775,7 @@ export class RemoteInputController {
       });
     }
 
-    const child = this.ensureChild();
+    const child = await this.ensureChild();
     return new Promise<RemoteInputReply>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);

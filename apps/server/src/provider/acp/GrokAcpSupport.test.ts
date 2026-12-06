@@ -142,10 +142,8 @@ describe("isGrokAuthenticateFailure", () => {
 });
 
 describe("findGrokStoredSignIn", () => {
-  const files =
-    (entries: Record<string, number>): GrokAuthFileStat =>
-    (filePath) =>
-      filePath in entries ? { mtimeMs: 7, size: entries[filePath]! } : undefined;
+  const files = (entries: Record<string, number>) => (filePath: string) =>
+    filePath in entries ? { mtimeMs: 7, size: entries[filePath]! } : undefined;
   const homeAuth = NodePath.join("/home/dev", ".grok", "auth.json");
 
   it("finds the auth.json grok login leaves in the home directory", () => {
