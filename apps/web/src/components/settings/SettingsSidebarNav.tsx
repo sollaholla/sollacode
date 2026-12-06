@@ -386,7 +386,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   return (
     <>
-      <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden">
+      <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pb-4">
         <SidebarGroup className="px-2.5 pt-2.5 pb-1">
           <label className="flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -473,7 +473,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                     <SidebarMenuButton
                       isActive={active}
                       aria-current={active ? "page" : undefined}
-                      className={cn("settings-nav-item h-8 text-[13px]", active && "font-medium")}
+                      className={cn(
+                        "settings-nav-item h-8 scroll-mb-4 text-[13px]",
+                        active && "font-medium",
+                      )}
                       onClick={() => handleSectionClick(item.to)}
                     >
                       <Icon

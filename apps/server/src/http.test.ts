@@ -148,6 +148,31 @@ describe("assetResponseHeaders", () => {
     );
   });
 
+  it("applies fail-closed sandbox CSP to XML, XHTML, and unknown asset types", () => {
+    expect(assetResponseHeaders({ url: assetUrl, path: "/attachments/feed.xml" })).toMatchObject({
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "X-Content-Type-Options": "nosniff",
+    });
+    expect(
+      assetResponseHeaders({
+        url: assetUrl,
+        path: "/attachments/blob",
+        contentType: "application/xml",
+      }),
+    ).toMatchObject({
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    });
+    expect(
+      assetResponseHeaders({
+        url: assetUrl,
+        path: "/attachments/blob",
+        contentType: "image/svg+xml",
+      }),
+    ).toMatchObject({
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
+  });
+
   it("keeps cache-control derived from the URL, not the file path", () => {
     // The fork's revision-keyed URLs are what make an asset immutable; a
     // path-derived header would wrongly pin unversioned workspace files.

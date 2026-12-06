@@ -283,7 +283,7 @@ export const make = Effect.gen(function* () {
     sendAll: (channel, ...args) =>
       Effect.gen(function* () {
         for (const window of yield* listWindows) {
-          if (yield* isWindowDestroyed(window)) {
+          if (auxiliaryWindowIds.has(window.id) || (yield* isWindowDestroyed(window))) {
             continue;
           }
           yield* Effect.try({

@@ -294,6 +294,59 @@ export function heldAssetEtag(
   return etags.find((tag) => held.has("*") || held.has(strip(tag))) ?? null;
 }
 
+const DEFAULT_SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
+
+const PASSIVE_MEDIA_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".avif",
+  ".bmp",
+  ".ico",
+  ".mp4",
+  ".m4v",
+  ".mov",
+  ".webm",
+  ".mp3",
+  ".m4a",
+  ".wav",
+  ".ogg",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".otf",
+  ".pdf",
+]);
+
+function isPassiveMediaAsset(path: string | undefined, contentType: string | undefined): boolean {
+  const normalizedType = contentType?.split(";")[0]?.trim().toLowerCase();
+  if (normalizedType !== undefined) {
+    if (
+      normalizedType === "image/svg+xml" ||
+      normalizedType.includes("html") ||
+      normalizedType.includes("xml")
+    ) {
+      return false;
+    }
+    if (
+      normalizedType.startsWith("image/") ||
+      normalizedType.startsWith("audio/") ||
+      normalizedType.startsWith("video/") ||
+      normalizedType.startsWith("font/") ||
+      normalizedType === "application/pdf"
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (path === undefined) return false;
+  const dotIndex = path.lastIndexOf(".");
+  if (dotIndex < 0) return false;
+  return PASSIVE_MEDIA_EXTENSIONS.has(path.slice(dotIndex).toLowerCase());
+}
+
 export function assetResponseHeaders(input: {
   readonly url: URL;
   readonly path?: string;
@@ -318,7 +371,11 @@ export function assetResponseHeaders(input: {
             "Permissions-Policy": SANDBOXED_ASSET_PERMISSIONS_POLICY,
             "Referrer-Policy": "no-referrer",
           }
-        : {}),
+        : isPassiveMediaAsset(input.path, input.contentType)
+          ? {}
+          : {
+              "Content-Security-Policy": DEFAULT_SANDBOX_CONTENT_SECURITY_POLICY,
+            }),
   };
 }
 
@@ -1300,7 +1357,10 @@ export const assetRouteLayer = HttpRouter.add(
               url: url.value,
               ...(asset.kind === "bytes"
                 ? { contentType: asset.contentType }
-                : { path: asset.path }),
+                : {
+                    path: asset.path,
+                    ...(asset.contentType ? { contentType: asset.contentType } : {}),
+                  }),
               ...(immutable ? { revisioned: true } : {}),
             }),
     } as const;

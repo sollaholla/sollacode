@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import { compileResolvedKeybindingRule, DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
 import {
   buildKeybindingRows,
@@ -244,5 +245,15 @@ describe("KeybindingsSettings.logic", () => {
         when: "",
       }),
     ).toEqual(["Chat: New Local"]);
+  });
+
+  it("ships DEFAULT_KEYBINDINGS with zero default conflict warnings", () => {
+    const compiled = DEFAULT_KEYBINDINGS.flatMap((rule) => {
+      const resolved = compileResolvedKeybindingRule(rule);
+      return resolved ? [resolved] : [];
+    });
+    const rows = buildKeybindingRows(compiled, "");
+    const conflictingRows = rows.filter((row) => row.conflicts.length > 0);
+    expect(conflictingRows).toEqual([]);
   });
 });
