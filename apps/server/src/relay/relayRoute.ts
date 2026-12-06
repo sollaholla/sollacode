@@ -1,4 +1,11 @@
-import { AuthStandardClientScopes, EnvironmentId, MEDIA_CHANNEL_PATH } from "@t3tools/contracts";
+import {
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
+  type AuthEnvironmentScope,
+  AuthStandardClientScopes,
+  EnvironmentId,
+  MEDIA_CHANNEL_PATH,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -33,7 +40,10 @@ import {
   resolveClientRemoteIp,
   resolvePublicRequestOrigin,
 } from "../httpSecurity.ts";
+import { RELAY_HOP_HEADER, RELAY_SCOPES_HEADER } from "./relayHeaders.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
+
+export { RELAY_HOP_HEADER, RELAY_SCOPES_HEADER };
 
 /**
  * `/api/relay/<environment id>/<path>` reaches another machine through this
@@ -111,12 +121,62 @@ const FORWARDED_REQUEST_HEADERS = [
   "b3",
 ] as const;
 
-export const RELAY_HOP_HEADER = "x-solla-relay-hop";
+export type RelayPathAuthorization =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly kind: "forbidden" }
+  | { readonly ok: false; readonly kind: "scope_required"; readonly scope: AuthEnvironmentScope };
+
+/**
+ * Enforces scope parity on authentication routes crossed via relay.
+ *
+ * A host may hold an administrative bearer credential for a relayed machine,
+ * so standard-scope callers must never reach admin auth endpoints or token
+ * minting/renewal routes through `/api/relay/*`.
+ */
+export function authorizeRelayPath(
+  path: string,
+  method: string,
+  callerScopes: ReadonlyArray<AuthEnvironmentScope>,
+): RelayPathAuthorization {
+  const upper = method.toUpperCase();
+  if (path === "/oauth" || path.startsWith("/oauth/")) {
+    return { ok: false, kind: "forbidden" };
+  }
+  if (path === "/api/auth" || path.startsWith("/api/auth/")) {
+    if (path === "/api/auth/websocket-ticket" && upper === "POST") {
+      return { ok: true };
+    }
+    if (path === "/api/auth/session" && (upper === "GET" || upper === "HEAD")) {
+      return { ok: true };
+    }
+    if (
+      (path === "/api/auth/clients" || path === "/api/auth/pairing-links") &&
+      (upper === "GET" || upper === "HEAD")
+    ) {
+      return callerScopes.includes(AuthAccessReadScope)
+        ? { ok: true }
+        : { ok: false, kind: "scope_required", scope: AuthAccessReadScope };
+    }
+    if (
+      path === "/api/auth/pairing-token" ||
+      path === "/api/auth/pairing-credential" ||
+      path.startsWith("/api/auth/pairing-links/") ||
+      path.startsWith("/api/auth/clients/")
+    ) {
+      return callerScopes.includes(AuthAccessWriteScope)
+        ? { ok: true }
+        : { ok: false, kind: "scope_required", scope: AuthAccessWriteScope };
+    }
+    return { ok: false, kind: "forbidden" };
+  }
+  return { ok: true };
+}
 
 /** The caller's request headers worth passing on, signed with the host's credential. */
 export function relayRequestHeaders(
   incoming: Readonly<Record<string, string | undefined>>,
   bearerToken: string | null,
+  callerScopes?: ReadonlyArray<AuthEnvironmentScope>,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const name of FORWARDED_REQUEST_HEADERS) {
@@ -124,7 +184,10 @@ export function relayRequestHeaders(
     if (value !== undefined) headers[name] = value;
   }
   headers[RELAY_HOP_HEADER] = "1";
-  if (bearerToken !== null) headers.authorization = `Bearer ${bearerToken}`;
+  if (bearerToken !== null) {
+    headers.authorization = `Bearer ${bearerToken}`;
+    headers[RELAY_SCOPES_HEADER] = (callerScopes ?? AuthStandardClientScopes).join(",");
+  }
   return headers;
 }
 
@@ -394,8 +457,19 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const httpClient = yield* HttpClient.HttpClient;
   const clientKey = resolveRelayClientKey(request);
   const isPublic = relayPathIsPublic(path, request.method);
+  let callerScopes: ReadonlyArray<AuthEnvironmentScope> | undefined;
   if (!isPublic) {
-    yield* authenticateRelayCaller(request);
+    const callerSession = yield* authenticateRelayCaller(request);
+    const pathAuthorization = authorizeRelayPath(path, request.method, callerSession.scopes);
+    if (!pathAuthorization.ok) {
+      if (pathAuthorization.kind === "scope_required") {
+        return yield* failEnvironmentScopeRequired(pathAuthorization.scope);
+      }
+      return HttpServerResponse.text("This authentication endpoint is not available over relay.", {
+        status: 403,
+      });
+    }
+    callerScopes = callerSession.scopes;
     recordActiveRelayClient(environmentId, clientKey, yield* Clock.currentTimeMillis);
   }
   const source = yield* relays.get(environmentId);
@@ -422,7 +496,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const send = (bearerToken: string | null) =>
     httpClient.execute(
       HttpClientRequest.make(request.method)(upstreamUrl, {
-        headers: relayRequestHeaders(request.headers, bearerToken),
+        headers: relayRequestHeaders(request.headers, bearerToken, callerScopes),
         ...(bodyBytes === null
           ? {}
           : { body: HttpBody.uint8Array(bodyBytes, request.headers["content-type"]) }),

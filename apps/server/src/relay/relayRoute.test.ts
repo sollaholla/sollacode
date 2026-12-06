@@ -1,4 +1,5 @@
 import {
+  AuthAdministrativeScopes,
   AuthOrchestrationReadScope,
   AuthSessionId,
   AuthStandardClientScopes,
@@ -21,10 +22,12 @@ import { httpCompressionLayer } from "../http.ts";
 import * as HttpResponseCompression from "../httpCompression/HttpResponseCompression.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RelayedEnvironments from "./RelayedEnvironments.ts";
+import { attenuateRelayedSessionScopes } from "./relayHeaders.ts";
 import {
   allowRelayMediaDial,
   parseRelayPath,
   RELAY_HOP_HEADER,
+  RELAY_SCOPES_HEADER,
   recordActiveRelayClient,
   readBoundedRelayBody,
   relayBuffersForCompression,
@@ -71,17 +74,45 @@ describe("relay paths", () => {
   it("signs with the host's credential and never forwards the caller's", () => {
     expect(
       relayRequestHeaders(
-        { authorization: "Bearer caller", cookie: "session=caller", range: "bytes=0-9" },
+        {
+          authorization: "Bearer caller",
+          cookie: "session=caller",
+          range: "bytes=0-9",
+          [RELAY_SCOPES_HEADER]: "access:write",
+        },
         "host-token",
       ),
     ).toEqual({
       authorization: "Bearer host-token",
       range: "bytes=0-9",
       [RELAY_HOP_HEADER]: "1",
+      [RELAY_SCOPES_HEADER]: AuthStandardClientScopes.join(","),
     });
     expect(relayRequestHeaders({ authorization: "Bearer caller" }, null)).toEqual({
       [RELAY_HOP_HEADER]: "1",
     });
+  });
+
+  it("attenuates relayed session scopes monotonically and fails closed when header is absent", () => {
+    expect(attenuateRelayedSessionScopes({}, [...AuthAdministrativeScopes])).toEqual(
+      AuthAdministrativeScopes,
+    );
+    expect(
+      attenuateRelayedSessionScopes({ [RELAY_HOP_HEADER]: "1" }, [...AuthAdministrativeScopes]),
+    ).toEqual(AuthStandardClientScopes);
+    expect(
+      attenuateRelayedSessionScopes(
+        { [RELAY_HOP_HEADER]: "1", [RELAY_SCOPES_HEADER]: AuthStandardClientScopes.join(",") },
+        [...AuthAdministrativeScopes],
+      ),
+    ).toEqual(AuthStandardClientScopes);
+    // Cannot widen a standard session even if header asks for admin scopes.
+    expect(
+      attenuateRelayedSessionScopes(
+        { [RELAY_HOP_HEADER]: "1", [RELAY_SCOPES_HEADER]: AuthAdministrativeScopes.join(",") },
+        [...AuthStandardClientScopes],
+      ),
+    ).toEqual(AuthStandardClientScopes);
   });
 
   it("drops cookies and encodings the relay cannot vouch for", () => {
@@ -203,7 +234,9 @@ function relayFixture(
           method: "bearer-access-token",
           scopes: authorization.endsWith("read-only")
             ? [AuthOrchestrationReadScope]
-            : [...AuthStandardClientScopes],
+            : authorization.endsWith("admin")
+              ? [...AuthAdministrativeScopes]
+              : [...AuthStandardClientScopes],
         });
       },
     }),
@@ -493,6 +526,66 @@ describe("relay route", () => {
       expect(okResp.headers.get("content-security-policy")).toContain(
         `https://studio.example.ts.net/api/relay/${windows}/api/assets/`,
       );
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("blocks standard callers from relayed admin auth routes and forwards attenuated scopes on websocket-ticket", async () => {
+    const { app, call, upstream } = relayFixture(
+      () =>
+        new Response(JSON.stringify({ ok: true }), {
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    try {
+      const blockedForStandard: ReadonlyArray<readonly [string, string]> = [
+        ["GET", "windows-env/api/auth/clients"],
+        ["GET", "windows-env/api/auth/pairing-links"],
+        ["POST", "windows-env/api/auth/pairing-token"],
+        ["POST", "windows-env/api/auth/pairing-links/revoke"],
+        ["POST", "windows-env/api/auth/clients/revoke"],
+        ["POST", "windows-env/api/auth/clients/revoke-others"],
+        ["POST", "windows-env/api/auth/renew"],
+        ["POST", "windows-env/api/auth/browser-session"],
+        ["POST", "windows-env/oauth/token"],
+      ];
+      for (const [method, path] of blockedForStandard) {
+        const res = await call(path, {
+          method,
+          headers: {
+            authorization: "Bearer caller",
+            [RELAY_SCOPES_HEADER]: AuthAdministrativeScopes.join(","),
+          },
+        });
+        expect(res.status, `${method} ${path}`).toBe(403);
+      }
+      expect(upstream).toHaveLength(0);
+
+      // Standard caller's websocket-ticket request carries only standard scopes (spoofed header stripped).
+      const ticketRes = await call("windows-env/api/auth/websocket-ticket", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer caller",
+          [RELAY_SCOPES_HEADER]: AuthAdministrativeScopes.join(","),
+        },
+      });
+      expect(ticketRes.status).toBe(200);
+      expect(upstream[0]?.headers[RELAY_SCOPES_HEADER]).toBe(AuthStandardClientScopes.join(","));
+
+      // Admin caller can reach admin access-management routes, but token-minting routes stay blocked.
+      const adminClients = await call("windows-env/api/auth/clients", {
+        method: "GET",
+        headers: { authorization: "Bearer caller-admin" },
+      });
+      expect(adminClients.status).toBe(200);
+      expect(upstream[1]?.headers[RELAY_SCOPES_HEADER]).toBe(AuthAdministrativeScopes.join(","));
+
+      const adminRenew = await call("windows-env/api/auth/renew", {
+        method: "POST",
+        headers: { authorization: "Bearer caller-admin" },
+      });
+      expect(adminRenew.status).toBe(403);
     } finally {
       await app.dispose();
     }

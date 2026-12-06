@@ -607,6 +607,36 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
       expect(afterReconnect[0]?.lastConnectedAt?.toString()).not.toBe(firstConnectedAt?.toString());
     }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
   );
+
+  it.effect("attenuates websocket ticket scopes monotonically without allowing escalation", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const adminSession = yield* sessions.issue({
+        method: "bearer-access-token",
+        subject: "desktop-admin",
+        scopes: ["orchestration:read", "orchestration:operate", "access:read", "access:write"],
+      });
+      const narrowedTicket = yield* sessions.issueWebSocketToken(adminSession.sessionId, {
+        scopes: ["orchestration:read", "orchestration:operate"],
+      });
+      const verifiedNarrowed = yield* sessions.verifyWebSocketToken(narrowedTicket.token);
+      expect(verifiedNarrowed.scopes).toEqual(["orchestration:read", "orchestration:operate"]);
+
+      const standardSession = yield* sessions.issue({
+        method: "bearer-access-token",
+        subject: "phone-standard",
+        scopes: ["orchestration:read"],
+      });
+      const escalationAttemptTicket = yield* sessions.issueWebSocketToken(
+        standardSession.sessionId,
+        {
+          scopes: ["orchestration:read", "access:write"],
+        },
+      );
+      const verifiedStandard = yield* sessions.verifyWebSocketToken(escalationAttemptTicket.token);
+      expect(verifiedStandard.scopes).toEqual(["orchestration:read"]);
+    }).pipe(Effect.provide(makeSessionStoreLayer())),
+  );
 });
 
 it("gives a paired device a credential that outlives a month away from the machine", () => {

@@ -379,6 +379,7 @@ export class SessionStore extends Context.Service<
       sessionId: AuthSessionId,
       input?: {
         readonly ttl?: Duration.Duration;
+        readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
       },
     ) => Effect.Effect<
       {
@@ -473,6 +474,7 @@ const WebSocketClaims = Schema.Struct({
   sid: AuthSessionId,
   iat: Schema.Number,
   exp: Schema.Number,
+  scopes: Schema.optional(AuthEnvironmentScopes),
 });
 type WebSocketClaims = typeof WebSocketClaims.Type;
 
@@ -932,6 +934,7 @@ export const make = Effect.gen(function* () {
       sid: sessionId,
       iat: issuedAt.epochMilliseconds,
       exp: expiresAt.epochMilliseconds,
+      ...(input?.scopes !== undefined ? { scopes: input.scopes } : {}),
     };
     const encodedPayload = yield* encodeWsClaims(claims).pipe(
       Effect.map(base64UrlEncode),
@@ -1011,6 +1014,11 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    const effectiveScopes =
+      claims.scopes === undefined
+        ? row.value.scopes
+        : row.value.scopes.filter((scope) => claims.scopes!.includes(scope));
+
     return {
       sessionId: row.value.sessionId,
       token,
@@ -1018,7 +1026,7 @@ export const make = Effect.gen(function* () {
       client: toClientMetadata(row.value.client),
       expiresAt: row.value.expiresAt,
       subject: row.value.subject,
-      scopes: row.value.scopes,
+      scopes: effectiveScopes,
     } satisfies VerifiedSession;
   });
 
