@@ -2235,6 +2235,8 @@ function ChatViewContent(props: ChatViewContentProps) {
     visibleRightPanelPreviewSurface !== null && isPreviewSupportedInRuntime();
   const rightPanelOpen = rightPanelState.isOpen;
   const prevShouldUsePlanSidebarSheetRef = useRef(shouldUsePlanSidebarSheet);
+  const enteringPlanSidebarSheet =
+    !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
   useEffect(() => {
     const enteredSheetMode = !prevShouldUsePlanSidebarSheetRef.current && shouldUsePlanSidebarSheet;
     prevShouldUsePlanSidebarSheetRef.current = shouldUsePlanSidebarSheet;
@@ -2242,7 +2244,8 @@ function ChatViewContent(props: ChatViewContentProps) {
       useRightPanelStore.getState().close(activeThreadRef);
     }
   }, [activeThreadRef, rightPanelOpen, shouldUsePlanSidebarSheet]);
-  const visibleRightPanelOpen = !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive;
+  const visibleRightPanelOpen =
+    !embeddedSideChat && rightPanelOpen && !terminalMainSurfaceActive && !enteringPlanSidebarSheet;
   const canMaximizeRightPanel = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;
   const rightPanelMaximized = canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = visibleRightPanelOpen && !shouldUsePlanSidebarSheet;

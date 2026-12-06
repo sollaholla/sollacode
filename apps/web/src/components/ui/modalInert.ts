@@ -17,6 +17,7 @@ let scheduledRafId: number | null = null;
 let modalOpenSequence = 0;
 const modalOpenOrder = new Map<HTMLElement, number>();
 const inertManagedElements = new Set<HTMLElement>();
+const closedDialogInertElements = new Set<HTMLElement>();
 const ariaHiddenManagedElements = new Map<HTMLElement, string | null>();
 
 function isVisibleElement(el: HTMLElement): boolean {
@@ -26,6 +27,26 @@ function isVisibleElement(el: HTMLElement): boolean {
     style.visibility !== "hidden" &&
     el.getBoundingClientRect().width > 0
   );
+}
+
+function isClosedOrClosingDialog(el: HTMLElement): boolean {
+  if (
+    el.hidden ||
+    el.hasAttribute("data-closed") ||
+    el.hasAttribute("data-ending-style") ||
+    el.closest("[data-closed], [data-ending-style], [hidden]") !== null
+  ) {
+    return true;
+  }
+  const style = getComputedStyle(el);
+  if (style.pointerEvents === "none") {
+    return true;
+  }
+  const parent = el.parentElement;
+  if (parent && getComputedStyle(parent).pointerEvents === "none") {
+    return true;
+  }
+  return false;
 }
 
 function isExternallyAriaHidden(el: HTMLElement): boolean {
@@ -78,12 +99,38 @@ function isTabbableElement(el: HTMLElement): boolean {
  */
 export function syncAriaHiddenInert(): void {
   if (typeof document === "undefined" || !document.body) return;
-  const openDialogs = Array.from(
-    document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR),
-  ).filter((dialog) => !isExternallyAriaHidden(dialog) && isVisibleElement(dialog));
+  const allDialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR));
+  const nextClosedDialogs = new Set<HTMLElement>();
+  const openDialogs: HTMLElement[] = [];
+
+  for (const dialog of allDialogs) {
+    if (isClosedOrClosingDialog(dialog)) {
+      if (hasFocusableDescendant(dialog)) {
+        nextClosedDialogs.add(dialog);
+      }
+      continue;
+    }
+    if (!isExternallyAriaHidden(dialog) && isVisibleElement(dialog)) {
+      openDialogs.push(dialog);
+    }
+  }
+
+  for (const closedDialog of nextClosedDialogs) {
+    if (!closedDialog.inert) {
+      closedDialog.inert = true;
+      closedDialogInertElements.add(closedDialog);
+    }
+  }
+  for (const closedDialog of Array.from(closedDialogInertElements)) {
+    if (!nextClosedDialogs.has(closedDialog)) {
+      closedDialog.inert = false;
+      closedDialogInertElements.delete(closedDialog);
+    }
+  }
+
   if (openDialogs.length === 0) {
     modalOpenOrder.clear();
-    clearManagedInert();
+    clearManagedBackgroundInert();
     return;
   }
 
@@ -234,7 +281,7 @@ function scheduleSyncAriaHiddenInert(): void {
   }
 }
 
-function clearManagedInert(): void {
+function clearManagedBackgroundInert(): void {
   if (scheduledRafId !== null && typeof cancelAnimationFrame === "function") {
     cancelAnimationFrame(scheduledRafId);
     scheduledRafId = null;
@@ -251,6 +298,14 @@ function clearManagedInert(): void {
     }
   }
   ariaHiddenManagedElements.clear();
+}
+
+function clearManagedInert(): void {
+  clearManagedBackgroundInert();
+  for (const element of closedDialogInertElements) {
+    element.inert = false;
+  }
+  closedDialogInertElements.clear();
 }
 
 export function useModalInertBackground(): void {
@@ -299,6 +354,7 @@ export function useModalInertBackground(): void {
           "hidden",
           "data-open",
           "data-closed",
+          "data-ending-style",
         ],
       });
     }

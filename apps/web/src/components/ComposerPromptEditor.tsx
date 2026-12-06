@@ -2574,6 +2574,7 @@ function ComposerPromptEditorInner({
                 )}
                 data-testid="composer-editor"
                 {...NO_INLINE_PREDICTIONS}
+                aria-label={placeholder || "Message composer"}
                 aria-placeholder={placeholder}
                 aria-describedby={ariaDescribedBy}
                 aria-invalid={ariaInvalid || undefined}

@@ -3590,12 +3590,22 @@ export function ConnectionsSettings() {
                 ) : null}
                 <div className="rounded-md border border-border/70 bg-muted/20 px-3 py-2">
                   <p className="text-xs font-medium text-muted-foreground">HTTPS endpoint</p>
-                  <p
-                    className="mt-1 truncate text-sm text-foreground"
-                    title={pendingTailscaleServeBaseUrl ?? undefined}
-                  >
-                    {pendingTailscaleServeBaseUrl ?? "Pending MagicDNS endpoint"}
-                  </p>
+                  <div className="mt-1 min-w-0">
+                    {pendingTailscaleServeBaseUrl ? (
+                      <RedactedSensitiveText
+                        value={pendingTailscaleServeBaseUrl}
+                        ariaLabel="Pending Tailscale HTTPS endpoint"
+                        revealTooltip="Click to reveal Tailscale HTTPS endpoint"
+                        hideTooltip="Click to hide Tailscale HTTPS endpoint"
+                        confirmationMessage="Reveal this Tailscale HTTPS address? Make sure nobody else can see your screen."
+                        className="max-w-full truncate text-sm text-foreground"
+                      />
+                    ) : (
+                      <p className="truncate text-sm text-muted-foreground">
+                        Pending MagicDNS endpoint
+                      </p>
+                    )}
+                  </div>
                 </div>
               </DialogPanel>
               <DialogFooter>

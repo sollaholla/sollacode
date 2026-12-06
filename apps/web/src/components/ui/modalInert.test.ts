@@ -246,4 +246,46 @@ describe("syncAriaHiddenInert", () => {
     expect(earlierPortal.getAttribute("aria-hidden")).toBeNull();
     expect(toastPortal.inert).toBe(false);
   });
+
+  it("releases #root and marks a Base UI data-closed/data-ending-style sheet inert so off-screen buttons cannot deadlock the app", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const sheetPortal = document.createElement("div");
+    const sheetDialog = document.createElement("div");
+    sheetDialog.setAttribute("role", "dialog");
+    sheetDialog.setAttribute("aria-modal", "true");
+    sheetDialog.setAttribute("data-open", "");
+    sheetDialog.append(document.createElement("button"));
+    sheetPortal.append(sheetDialog);
+    makeVisible(sheetDialog);
+
+    document.body.append(appRoot, sheetPortal);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+    expect(sheetDialog.inert).toBe(false);
+
+    // Base UI transitions the sheet to closed/ending-style while keeping it mounted off-screen.
+    sheetDialog.removeAttribute("data-open");
+    sheetDialog.setAttribute("data-closed", "");
+    sheetDialog.setAttribute("data-ending-style", "");
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(false);
+    expect(appRoot.getAttribute("aria-hidden")).toBeNull();
+    expect(sheetDialog.inert).toBe(true);
+
+    // Re-opening the same keepMounted sheet restores interactivity on the sheet and isolates #root again.
+    sheetDialog.removeAttribute("data-closed");
+    sheetDialog.removeAttribute("data-ending-style");
+    sheetDialog.setAttribute("data-open", "");
+    syncAriaHiddenInert();
+
+    expect(sheetDialog.inert).toBe(false);
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+  });
 });
