@@ -36,13 +36,13 @@ const colorMap = {
 function getSizeClass(size: "default" | "sm" | "lg") {
   switch (size) {
     case "sm":
-      return "size-4";
+      return "size-6";
     case "default":
-      return "size-5";
+      return "size-6";
     case "lg":
       return "size-6";
     default:
-      return "size-5";
+      return "size-6";
   }
 }
 
@@ -68,14 +68,18 @@ export function ColorSelector({
   const sizeClass = getSizeClass(size);
 
   return (
-    <div className={cn("flex gap-2", className)}>
+    <div className={cn("flex flex-wrap gap-2 max-md:gap-5 pointer-coarse:gap-5", className)}>
       {name && <input type="hidden" name={name} value={selectedColor} />}
       {colors.map((color) => {
         const colorValue = getColorValue(color);
         return (
-          <div
+          <button
             key={color}
-            className={`${sizeClass} cursor-pointer rounded-full transition-transform duration-200 active:scale-90`}
+            type="button"
+            className={cn(
+              sizeClass,
+              "relative cursor-pointer rounded-full transition-transform duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+            )}
             style={{
               backgroundColor: colorValue,
               ...(selectedColor === color && {
@@ -83,14 +87,6 @@ export function ColorSelector({
               }),
             }}
             onClick={() => handleColorSelect(color)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                handleColorSelect(color);
-              }
-            }}
-            tabIndex={0}
-            role="button"
             aria-label={`Select ${color} color`}
             aria-pressed={selectedColor === color}
           />

@@ -945,7 +945,11 @@ function MarkdownCodeBlock({
             theme={theme}
           />
         </span>
-        <span className="flex items-center gap-0.5" role="toolbar" aria-label="Code block actions">
+        <span
+          className="flex items-center gap-0.5 max-md:gap-4 pointer-coarse:gap-4"
+          role="toolbar"
+          aria-label="Code block actions"
+        >
           <Tooltip>
             <TooltipTrigger
               render={

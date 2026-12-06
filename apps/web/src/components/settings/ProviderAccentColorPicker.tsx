@@ -311,7 +311,7 @@ export function ProviderAccentColorPicker(props: {
           defaultValue={selectedValue}
           size="lg"
           onColorSelect={commitAccentColor}
-          className="flex-wrap gap-1.5"
+          className="flex-wrap gap-1.5 max-md:gap-5 pointer-coarse:gap-5"
         />
         <Button
           type="button"

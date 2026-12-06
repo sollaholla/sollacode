@@ -3494,7 +3494,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
             <MessageCopyButton text={parsedShipIt.prompt} variant="ghost" />
             <DeleteMessageButton messageId={row.message.id} />
           </div>
@@ -3618,7 +3618,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
             {ctx.onEditUserMessage !== undefined && parsedEdit.editedText.trim().length > 0 ? (
               <EditUserMessageButton onClick={() => setEditing(true)} />
             ) : null}
@@ -3739,7 +3739,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
           </TooltipPopup>
         </Tooltip>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
           {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
           {canEditUserMessage ? <EditUserMessageButton onClick={() => setEditing(true)} /> : null}
           {Boolean(row.message.senderThreadId) && displayedUserMessage.copyText ? (
@@ -4239,7 +4239,7 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           </div>
         ) : null}
         {row.showAssistantMeta ? (
-          <div className="mt-1.5 flex items-center gap-2 text-xs tabular-nums">
+          <div className="mt-1.5 flex items-center gap-2 max-md:gap-5 pointer-coarse:gap-5 text-xs tabular-nums">
             <AssistantCopyButton row={row} />
             {!row.message.streaming && (
               <Tooltip>
