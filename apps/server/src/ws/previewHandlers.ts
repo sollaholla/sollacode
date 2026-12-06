@@ -33,6 +33,30 @@ export interface PreviewRpcBrokers {
   readonly previewMediaBroker: PreviewMediaBroker.PreviewMediaBroker["Service"];
 }
 
+/**
+ * Only the local Solla Code desktop session on this machine may claim local-host
+ * routing priority (`environmentLocal`) or saved-password vault management
+ * (`manageCredentials`). Remote paired sessions are clamped to `false`.
+ */
+export function clampPreviewAutomationHostPrivileges<
+  Input extends {
+    readonly manageCredentials?: boolean | undefined;
+    readonly environmentLocal?: boolean | undefined;
+  },
+>(input: Input, isLocalDesktopSession: boolean): Input {
+  if (isLocalDesktopSession) {
+    return input;
+  }
+  if (!input.manageCredentials && !input.environmentLocal) {
+    return input;
+  }
+  return {
+    ...input,
+    ...(input.manageCredentials ? { manageCredentials: false } : {}),
+    ...(input.environmentLocal ? { environmentLocal: false } : {}),
+  };
+}
+
 export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: PreviewRpcBrokers) =>
   Effect.gen(function* () {
     const {
@@ -189,14 +213,13 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
       [WS_METHODS.previewAutomationConnect]: (input) =>
         observeRpcStreamEffect(
           WS_METHODS.previewAutomationConnect,
-          // Only the desktop on this machine may receive saved-password
-          // changes: a paired client claiming the role would be handed every
-          // new password typed into another device's settings.
+          // Only the desktop on this machine may claim local-host priority or
+          // receive saved-password changes: a paired client claiming either
+          // role could hijack preview routing or read credentials typed on
+          // another device.
           previewAutomationBroker
             .connect(
-              input.manageCredentials && !isLocalDesktopSession
-                ? { ...input, manageCredentials: false }
-                : input,
+              clampPreviewAutomationHostPrivileges(input, isLocalDesktopSession),
               currentSessionId,
             )
             .pipe(
