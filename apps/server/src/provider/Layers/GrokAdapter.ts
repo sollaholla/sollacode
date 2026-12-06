@@ -198,9 +198,6 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               const displayModel = currentModelId
                 ? resolveGrokAcpBaseModelId(currentModelId)
                 : undefined;
-              for (let yieldAttempt = 0; yieldAttempt < 8; yieldAttempt += 1) {
-                yield* Effect.yieldNow;
-              }
               if (ctx.interruptedTurnIds.has(turnId)) {
                 yield* settlePromptInFlight(input.threadId, turnId, ctx.acpSessionId, {
                   completedStopReason: "cancelled",
@@ -506,11 +503,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   });
                 }
                 // Keep prompt settlement atomic with respect to Stop and steering.
-                // interruptTurn marks its target before waiting for this lock, so
-                // cancellation can still win while queued ACP events are drained.
-                for (let yieldAttempt = 0; yieldAttempt < 8; yieldAttempt += 1) {
-                  yield* Effect.yieldNow;
-                }
+                // `drainEvents` pushes an explicit EventStreamBarrier into the ACP
+                // queue so every prior runtime event is processed deterministically.
                 yield* prepared.acp.drainEvents;
                 if (ctx.interruptedTurnIds.has(prepared.turnId)) {
                   // Do not mark settled until the session is actually ready —

@@ -273,9 +273,9 @@ export const makeAgentMessagesRuntime = Effect.fn("AgentMessages.makeRuntime")(f
       : Effect.void;
   };
 
-  const readHost = <A>(read: () => A) =>
-    Effect.try({
-      try: read,
+  const readHost = <A>(read: () => A | Promise<A>) =>
+    Effect.tryPromise({
+      try: async () => await read(),
       catch: (error) =>
         error instanceof MessagesReadError
           ? error

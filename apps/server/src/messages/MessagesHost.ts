@@ -12,7 +12,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
+import type * as NodeSqlite from "node:sqlite";
 import * as NodeTimers from "node:timers";
 import * as NodeTimersPromises from "node:timers/promises";
 
@@ -20,6 +20,11 @@ import type { MessagesPrivacyPane, VmAgentMessagesAccess } from "@t3tools/contra
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 
 import { normalizeHandle, type MessagesRow } from "./messagesLogic.ts";
+import {
+  querySqliteReadOnly,
+  type SqliteReadQuery,
+  type SqliteReadRow,
+} from "./sqliteReadWorker.ts";
 
 export interface MessagesChat {
   readonly guid: string;
@@ -53,9 +58,15 @@ export class MessagesSendError extends Error {
 export interface MessagesHost {
   /** Messages exists here (a Mac). */
   readonly supported: boolean;
-  readonly latestRowId: () => number;
-  readonly readSince: (rowId: number, limit: number) => ReadonlyArray<MessagesRow>;
-  readonly recentInChat: (chatGuid: string, limit: number) => ReadonlyArray<MessagesRow>;
+  readonly latestRowId: () => Promise<number> | number;
+  readonly readSince: (
+    rowId: number,
+    limit: number,
+  ) => Promise<ReadonlyArray<MessagesRow>> | ReadonlyArray<MessagesRow>;
+  readonly recentInChat: (
+    chatGuid: string,
+    limit: number,
+  ) => Promise<ReadonlyArray<MessagesRow>> | ReadonlyArray<MessagesRow>;
   /**
    * Texts in these chats sent within [sinceMs, untilMs], newest first, at
    * most `limit`: the haystack an agent's history search scans.
@@ -63,12 +74,12 @@ export interface MessagesHost {
   readonly rowsInChats: (
     chatGuids: ReadonlyArray<string>,
     range: { readonly sinceMs: number; readonly untilMs: number; readonly limit: number },
-  ) => ReadonlyArray<MessagesRow>;
+  ) => Promise<ReadonlyArray<MessagesRow>> | ReadonlyArray<MessagesRow>;
   /** The user's own addresses, as raw handles. */
-  readonly ownAddresses: () => ReadonlyArray<string>;
-  readonly oneToOneChats: () => ReadonlyArray<MessagesChat>;
+  readonly ownAddresses: () => Promise<ReadonlyArray<string>> | ReadonlyArray<string>;
+  readonly oneToOneChats: () => Promise<ReadonlyArray<MessagesChat>> | ReadonlyArray<MessagesChat>;
   /** Group chats (`chat.style = 43`) with their participant handles from `chat_handle_join`. */
-  readonly groupChats?: () => ReadonlyArray<MessagesChat>;
+  readonly groupChats?: () => Promise<ReadonlyArray<MessagesChat>> | ReadonlyArray<MessagesChat>;
   readonly send: (input: {
     readonly chatGuid: string | null;
     readonly handle: string | null;
@@ -94,7 +105,7 @@ export interface MessagesHost {
    * The Automation decision for Solla controlling Messages, read from the
    * user's TCC.db (readable with Full Disk Access) without prompting.
    */
-  readonly sendAccess: () => VmAgentMessagesAccess;
+  readonly sendAccess: () => Promise<VmAgentMessagesAccess> | VmAgentMessagesAccess;
   /** Names from the user's Contacts, with optional unified contact key grouping linked cards and multi-handle cards. */
   readonly contacts: () =>
     | Promise<
@@ -201,7 +212,7 @@ const ROW_JOINS = `
   LEFT JOIN chat c ON c.ROWID = j.chat_id
 `;
 
-type RawRow = Record<string, NodeSqlite.SQLOutputValue>;
+type RawRow = SqliteReadRow;
 
 const asNumber = (value: NodeSqlite.SQLOutputValue | undefined): number =>
   typeof value === "number" ? value : typeof value === "bigint" ? Number(value) : 0;
@@ -224,47 +235,20 @@ const classifyReadError = (error: unknown): MessagesReadError => {
   );
 };
 
-const withDatabase = <A>(use: (database: NodeSqlite.DatabaseSync) => A): A => {
-  let database: NodeSqlite.DatabaseSync;
+const queryMessagesDb = async (
+  queries: ReadonlyArray<SqliteReadQuery>,
+): Promise<ReadonlyArray<ReadonlyArray<RawRow>>> => {
   try {
-    database = new NodeSqlite.DatabaseSync(DATABASE_PATH, { readOnly: true });
+    return await querySqliteReadOnly(DATABASE_PATH, queries);
   } catch (error) {
     throw classifyReadError(error);
-  }
-  try {
-    return use(database);
-  } catch (error) {
-    throw classifyReadError(error);
-  } finally {
-    database.close();
   }
 };
 
-const toRows = (
-  database: NodeSqlite.DatabaseSync,
-  raws: ReadonlyArray<RawRow>,
-): ReadonlyArray<MessagesRow> => {
+const toRows = async (raws: ReadonlyArray<RawRow>): Promise<ReadonlyArray<MessagesRow>> => {
   const withAttachments = raws
     .filter((raw) => asNumber(raw["hasAttachments"]) === 1)
     .map((raw) => asNumber(raw["rowId"]));
-  const attachments = new Map<number, Array<string>>();
-  if (withAttachments.length > 0) {
-    const placeholders = withAttachments.map(() => "?").join(",");
-    const found = database
-      .prepare(
-        `SELECT maj.message_id AS messageId, a.filename AS filename
-         FROM message_attachment_join maj
-         JOIN attachment a ON a.ROWID = maj.attachment_id
-         WHERE maj.message_id IN (${placeholders})`,
-      )
-      .all(...withAttachments);
-    for (const row of found) {
-      const filename = asString(row["filename"]);
-      if (filename === null) continue;
-      const id = asNumber(row["messageId"]);
-      attachments.set(id, [...(attachments.get(id) ?? []), expandHome(filename)]);
-    }
-  }
   const groupChatIds = [
     ...new Set(
       raws
@@ -273,18 +257,48 @@ const toRows = (
         .filter((id) => id > 0),
     ),
   ];
-  const participantsByChatId = new Map<number, Array<string>>();
+
+  const secondaryQueries: Array<SqliteReadQuery> = [];
+  let attachmentQueryIndex = -1;
+  let participantQueryIndex = -1;
+  if (withAttachments.length > 0) {
+    attachmentQueryIndex = secondaryQueries.length;
+    const placeholders = withAttachments.map(() => "?").join(",");
+    secondaryQueries.push({
+      sql: `SELECT maj.message_id AS messageId, a.filename AS filename
+         FROM message_attachment_join maj
+         JOIN attachment a ON a.ROWID = maj.attachment_id
+         WHERE maj.message_id IN (${placeholders})`,
+      params: withAttachments,
+    });
+  }
   if (groupChatIds.length > 0) {
+    participantQueryIndex = secondaryQueries.length;
     const placeholders = groupChatIds.map(() => "?").join(",");
-    const found = database
-      .prepare(
-        `SELECT chj.chat_id AS chatId, h.id AS handle
+    secondaryQueries.push({
+      sql: `SELECT chj.chat_id AS chatId, h.id AS handle
          FROM chat_handle_join chj
          JOIN handle h ON h.ROWID = chj.handle_id
          WHERE chj.chat_id IN (${placeholders})`,
-      )
-      .all(...groupChatIds);
-    for (const row of found) {
+      params: groupChatIds,
+    });
+  }
+
+  const secondaryResults =
+    secondaryQueries.length > 0 ? await queryMessagesDb(secondaryQueries) : [];
+
+  const attachments = new Map<number, Array<string>>();
+  if (attachmentQueryIndex >= 0) {
+    for (const row of secondaryResults[attachmentQueryIndex] ?? []) {
+      const filename = asString(row["filename"]);
+      if (filename === null) continue;
+      const id = asNumber(row["messageId"]);
+      attachments.set(id, [...(attachments.get(id) ?? []), expandHome(filename)]);
+    }
+  }
+  const participantsByChatId = new Map<number, Array<string>>();
+  if (participantQueryIndex >= 0) {
+    for (const row of secondaryResults[participantQueryIndex] ?? []) {
       const handle = asString(row["handle"]);
       if (handle === null || handle.trim().length === 0) continue;
       const chatId = asNumber(row["chatId"]);
@@ -365,22 +379,25 @@ const FILE_SEND_WATCH_MS = 20_000;
 const FILE_SEND_POLL_MS = 500;
 
 /** The newest sent attachment named `name`: its message's error and sent flag. */
-const sentFileState = (name: string) =>
-  withDatabase((database) => {
-    const row = database
-      .prepare(
-        `SELECT m.error AS error, m.is_sent AS isSent
+const sentFileState = async (
+  name: string,
+): Promise<{ readonly error: number; readonly isSent: boolean } | null> => {
+  const [rows] = await queryMessagesDb([
+    {
+      sql: `SELECT m.error AS error, m.is_sent AS isSent
          FROM attachment a
          JOIN message_attachment_join maj ON maj.attachment_id = a.ROWID
          JOIN message m ON m.ROWID = maj.message_id
          WHERE m.is_from_me = 1 AND a.transfer_name = ?
          ORDER BY m.ROWID DESC LIMIT 1`,
-      )
-      .get(name);
-    return row === undefined
-      ? null
-      : { error: asNumber(row["error"]), isSent: asNumber(row["isSent"]) === 1 };
-  });
+      params: [name],
+    },
+  ]);
+  const row = rows?.[0];
+  return row === undefined
+    ? null
+    : { error: asNumber(row["error"]), isSent: asNumber(row["isSent"]) === 1 };
+};
 
 const PRIVACY_SETTINGS_URLS: Readonly<Record<MessagesPrivacyPane, string>> = {
   "full-disk-access": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
@@ -425,132 +442,134 @@ const classifySendError = (error: unknown): MessagesSendError => {
 /** `platform` is the host's (HostProcessPlatform); Messages exists only on "darwin". */
 export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => ({
   supported: platform === "darwin",
-  latestRowId: () =>
-    withDatabase((database) =>
-      asNumber(database.prepare("SELECT MAX(ROWID) AS rowId FROM message").get()?.["rowId"]),
-    ),
-  readSince: (rowId, limit) =>
-    withDatabase((database) =>
-      toRows(
-        database,
-        database
-          .prepare(`SELECT ${ROW_COLUMNS} ${ROW_JOINS} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`)
-          .all(rowId, limit),
-      ),
-    ),
-  recentInChat: (chatGuid, limit) =>
-    withDatabase((database) =>
-      toRows(
-        database,
-        database
-          .prepare(
-            `SELECT ${ROW_COLUMNS} ${ROW_JOINS} WHERE c.guid = ? ORDER BY m.ROWID DESC LIMIT ?`,
-          )
-          .all(chatGuid, limit),
-      ).toReversed(),
-    ),
-  rowsInChats: (chatGuids, range) =>
-    chatGuids.length === 0
-      ? []
-      : withDatabase((database) =>
-          toRows(
-            database,
-            database
-              .prepare(
-                `SELECT ${ROW_COLUMNS} ${ROW_JOINS}
-                 WHERE c.guid IN (${chatGuids.map(() => "?").join(",")})
-                   AND ${unixMs("m.date")} BETWEEN ? AND ?
-                 ORDER BY m.ROWID DESC LIMIT ?`,
-              )
-              .all(...chatGuids, range.sinceMs, range.untilMs, range.limit),
-          ),
-        ),
-  ownAddresses: () =>
-    withDatabase((database) => {
-      const addresses = new Set<string>();
-      for (const row of database
-        .prepare(
-          `SELECT DISTINCT destination_caller_id AS address FROM message
-           WHERE is_from_me = 1 AND destination_caller_id IS NOT NULL`,
-        )
-        .all()) {
-        const address = asString(row["address"]);
-        if (address !== null && address.length > 0) addresses.add(address);
-      }
-      for (const row of database
-        .prepare("SELECT DISTINCT account_login AS login FROM chat WHERE account_login IS NOT NULL")
-        .all()) {
-        // "E:me@example.com" / "P:+15550100": the prefix names the kind.
-        const login = asString(row["login"])?.replace(/^[A-Z]:/, "");
-        if (login !== undefined && login.length > 0) addresses.add(login);
-      }
-      return [...addresses];
-    }),
-  oneToOneChats: () =>
-    withDatabase((database) =>
-      database
-        .prepare(
-          `SELECT c.guid AS guid, c.style AS style, c.chat_identifier AS identifier,
-             c.service_name AS service,
-             COALESCE((SELECT ${unixMs("MAX(j.message_date)")} FROM chat_message_join j WHERE j.chat_id = c.ROWID), 0) AS lastDate
-           FROM chat c WHERE c.style = 45`,
-        )
-        .all()
-        .map((row) => ({
-          guid: asString(row["guid"]) ?? "",
-          style: asNumber(row["style"]),
-          identifier: asString(row["identifier"]),
-          service: asString(row["service"]),
-          displayName: null,
-          participants: [],
-          lastDate: asNumber(row["lastDate"]),
-        })),
-    ),
-  groupChats: () =>
-    withDatabase((database) => {
-      const chats = database
-        .prepare(
-          `SELECT c.ROWID AS chatId, c.guid AS guid, c.style AS style,
-             c.chat_identifier AS identifier, c.service_name AS service,
-             c.display_name AS displayName,
-             COALESCE((SELECT ${unixMs("MAX(j.message_date)")} FROM chat_message_join j WHERE j.chat_id = c.ROWID), 0) AS lastDate
-           FROM chat c WHERE c.style = 43`,
-        )
-        .all();
-      const participantsByChatId = new Map<number, Array<string>>();
-      if (chats.length > 0) {
-        const joinRows = database
-          .prepare(
-            `SELECT chj.chat_id AS chatId, h.id AS handle
-             FROM chat_handle_join chj
-             JOIN chat c ON c.ROWID = chj.chat_id
-             JOIN handle h ON h.ROWID = chj.handle_id
-             WHERE c.style = 43`,
-          )
-          .all();
-        for (const row of joinRows) {
-          const handle = asString(row["handle"]);
-          if (handle === null || handle.trim().length === 0) continue;
-          const chatId = asNumber(row["chatId"]);
-          const list = participantsByChatId.get(chatId) ?? [];
-          if (!list.includes(handle)) list.push(handle);
-          participantsByChatId.set(chatId, list);
-        }
-      }
-      return chats.map((row) => {
-        const chatId = asNumber(row["chatId"]);
-        const rawName = asString(row["displayName"])?.trim() ?? "";
-        return {
-          guid: asString(row["guid"]) ?? "",
-          style: asNumber(row["style"]),
-          identifier: asString(row["identifier"]),
-          service: asString(row["service"]),
-          displayName: rawName.length > 0 ? rawName : null,
-          participants: participantsByChatId.get(chatId) ?? [],
-          lastDate: asNumber(row["lastDate"]),
-        };
-      });
-    }),
+  latestRowId: async () => {
+    const [rows] = await queryMessagesDb([{ sql: "SELECT MAX(ROWID) AS rowId FROM message" }]);
+    return asNumber(rows?.[0]?.["rowId"]);
+  },
+  readSince: async (rowId, limit) => {
+    const [rows] = await queryMessagesDb([
+      {
+        sql: `SELECT ${ROW_COLUMNS} ${ROW_JOINS} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`,
+        params: [rowId, limit],
+      },
+    ]);
+    return toRows(rows ?? []);
+  },
+  recentInChat: async (chatGuid, limit) => {
+    const [rows] = await queryMessagesDb([
+      {
+        sql: `SELECT ${ROW_COLUMNS} ${ROW_JOINS} WHERE c.guid = ? ORDER BY m.ROWID DESC LIMIT ?`,
+        params: [chatGuid, limit],
+      },
+    ]);
+    return (await toRows(rows ?? [])).toReversed();
+  },
+  rowsInChats: async (chatGuids, range) => {
+    if (chatGuids.length === 0) return [];
+    const [rows] = await queryMessagesDb([
+      {
+        sql: `SELECT ${ROW_COLUMNS} ${ROW_JOINS}
+              WHERE c.guid IN (${chatGuids.map(() => "?").join(",")})
+                AND ${unixMs("m.date")} BETWEEN ? AND ?
+              ORDER BY m.ROWID DESC LIMIT ?`,
+        params: [...chatGuids, range.sinceMs, range.untilMs, range.limit],
+      },
+    ]);
+    return toRows(rows ?? []);
+  },
+  ownAddresses: async () => {
+    const [messageRows, chatRows] = await queryMessagesDb([
+      {
+        sql: `SELECT DISTINCT destination_caller_id AS address FROM message
+              WHERE is_from_me = 1 AND destination_caller_id IS NOT NULL`,
+      },
+      {
+        sql: "SELECT DISTINCT account_login AS login FROM chat WHERE account_login IS NOT NULL",
+      },
+    ]);
+    const addresses = new Set<string>();
+    for (const row of messageRows ?? []) {
+      const address = asString(row["address"]);
+      if (address !== null && address.length > 0) addresses.add(address);
+    }
+    for (const row of chatRows ?? []) {
+      // "E:me@example.com" / "P:+15550100": the prefix names the kind.
+      const login = asString(row["login"])?.replace(/^[A-Z]:/, "");
+      if (login !== undefined && login.length > 0) addresses.add(login);
+    }
+    return [...addresses];
+  },
+  oneToOneChats: async () => {
+    const [rows] = await queryMessagesDb([
+      {
+        sql: `SELECT c.guid AS guid, c.style AS style, c.chat_identifier AS identifier,
+                c.service_name AS service,
+                COALESCE(${unixMs("latest.maxDate")}, 0) AS lastDate
+              FROM chat c
+              LEFT JOIN (
+                SELECT chat_id, MAX(message_date) AS maxDate
+                FROM chat_message_join
+                GROUP BY chat_id
+              ) latest ON latest.chat_id = c.ROWID
+              WHERE c.style = 45`,
+      },
+    ]);
+    return (rows ?? []).map((row) => ({
+      guid: asString(row["guid"]) ?? "",
+      style: asNumber(row["style"]),
+      identifier: asString(row["identifier"]),
+      service: asString(row["service"]),
+      displayName: null,
+      participants: [],
+      lastDate: asNumber(row["lastDate"]),
+    }));
+  },
+  groupChats: async () => {
+    const [chats, joinRows] = await queryMessagesDb([
+      {
+        sql: `SELECT c.ROWID AS chatId, c.guid AS guid, c.style AS style,
+                c.chat_identifier AS identifier, c.service_name AS service,
+                c.display_name AS displayName,
+                COALESCE(${unixMs("latest.maxDate")}, 0) AS lastDate
+              FROM chat c
+              LEFT JOIN (
+                SELECT chat_id, MAX(message_date) AS maxDate
+                FROM chat_message_join
+                GROUP BY chat_id
+              ) latest ON latest.chat_id = c.ROWID
+              WHERE c.style = 43`,
+      },
+      {
+        sql: `SELECT chj.chat_id AS chatId, h.id AS handle
+              FROM chat_handle_join chj
+              JOIN chat c ON c.ROWID = chj.chat_id
+              JOIN handle h ON h.ROWID = chj.handle_id
+              WHERE c.style = 43`,
+      },
+    ]);
+    const participantsByChatId = new Map<number, Array<string>>();
+    for (const row of joinRows ?? []) {
+      const handle = asString(row["handle"]);
+      if (handle === null || handle.trim().length === 0) continue;
+      const chatId = asNumber(row["chatId"]);
+      const list = participantsByChatId.get(chatId) ?? [];
+      if (!list.includes(handle)) list.push(handle);
+      participantsByChatId.set(chatId, list);
+    }
+    return (chats ?? []).map((row) => {
+      const chatId = asNumber(row["chatId"]);
+      const rawName = asString(row["displayName"])?.trim() ?? "";
+      return {
+        guid: asString(row["guid"]) ?? "",
+        style: asNumber(row["style"]),
+        identifier: asString(row["identifier"]),
+        service: asString(row["service"]),
+        displayName: rawName.length > 0 ? rawName : null,
+        participants: participantsByChatId.get(chatId) ?? [],
+        lastDate: asNumber(row["lastDate"]),
+      };
+    });
+  },
   send: async ({ chatGuid, handle, text }) => {
     try {
       await runOsascript(SEND_SCRIPT, [text, chatGuid ?? "", handle ?? ""], 40_000);
@@ -567,9 +586,9 @@ export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => 
     }
     const deadline = performance.now() + FILE_SEND_WATCH_MS;
     while (performance.now() < deadline) {
-      let state: ReturnType<typeof sentFileState> = null;
+      let state: Awaited<ReturnType<typeof sentFileState>> = null;
       try {
-        state = sentFileState(name);
+        state = await sentFileState(name);
       } catch {
         // The history unreadable for a moment: keep watching.
       }
@@ -592,25 +611,21 @@ export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => 
       return classifySendError(error).access;
     }
   },
-  sendAccess: () => {
+  sendAccess: async () => {
     try {
-      const database = new NodeSqlite.DatabaseSync(TCC_DATABASE_PATH, { readOnly: true });
-      try {
-        const row = database
-          .prepare(
-            `SELECT auth_value AS value FROM access
-             WHERE service = 'kTCCServiceAppleEvents'
-               AND client LIKE 'com.sollacode.%'
-               AND indirect_object_identifier = 'com.apple.MobileSMS'
-             ORDER BY last_modified DESC LIMIT 1`,
-          )
-          .get();
-        if (row === undefined) return "unknown";
-        const value = asNumber(row["value"]);
-        return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
-      } finally {
-        database.close();
-      }
+      const [rows] = await querySqliteReadOnly(TCC_DATABASE_PATH, [
+        {
+          sql: `SELECT auth_value AS value FROM access
+                WHERE service = 'kTCCServiceAppleEvents'
+                  AND client LIKE 'com.sollacode.%'
+                  AND indirect_object_identifier = 'com.apple.MobileSMS'
+                ORDER BY last_modified DESC LIMIT 1`,
+        },
+      ]);
+      const row = rows?.[0];
+      if (row === undefined) return "unknown";
+      const value = asNumber(row["value"]);
+      return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
     } catch {
       return "unknown";
     }
@@ -620,60 +635,48 @@ export const makeMacMessagesHost = (platform: NodeJS.Platform): MessagesHost => 
     const seen = new Set<string>();
     for (const [storeIndex, path] of (await addressBookPaths()).entries()) {
       try {
-        const database = new NodeSqlite.DatabaseSync(path, { readOnly: true });
-        try {
-          const columns = new Set(
-            database
-              .prepare("PRAGMA table_info(ZABCDRECORD)")
-              .all()
-              .map((column) => column["name"]),
-          );
-          const select = (column: string, alias: string) =>
-            `${columns.has(column) ? `r.${column}` : "NULL"} AS ${alias}`;
-          const people = `SELECT ${select("Z_PK", "recordId")}, ${select("ZLINKID", "linkId")},
-            ${select("ZFIRSTNAME", "first")},
-            ${select("ZLASTNAME", "last")}, ${select("ZNICKNAME", "nickname")},
-            ${select("ZORGANIZATION", "organization")}`;
-          const query = (sql: string) => {
-            try {
-              return database.prepare(sql).all();
-            } catch {
-              // An account may only populate one kind of address.
-              return [];
-            }
-          };
-          for (const row of [
-            ...query(
-              `${people}, p.ZFULLNUMBER AS address FROM ZABCDPHONENUMBER p
-               JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER`,
-            ),
-            ...query(
-              `${people}, e.ZADDRESS AS address FROM ZABCDEMAILADDRESS e
-               JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER`,
-            ),
-          ]) {
-            const address = asString(row["address"]);
-            const name = displayName(row);
-            if (address === null || name === null) continue;
-            const key = normalizeHandle(address);
-            if (key.length === 0 || seen.has(key)) continue;
-            seen.add(key);
-            const linkId = asString(row["linkId"])?.trim() ?? "";
-            const recordId = asNumber(row["recordId"]);
-            const contactKey =
-              linkId.length > 0
-                ? `link:${linkId}`
-                : recordId > 0
-                  ? `card:${storeIndex}:${recordId}`
-                  : undefined;
-            contacts.push({
-              handle: address,
-              name: name.slice(0, 120),
-              ...(contactKey !== undefined ? { contactKey } : {}),
-            });
-          }
-        } finally {
-          database.close();
+        const [tableInfo] = await querySqliteReadOnly(path, [
+          { sql: "PRAGMA table_info(ZABCDRECORD)" },
+        ]);
+        const columns = new Set((tableInfo ?? []).map((column) => column["name"]));
+        const select = (column: string, alias: string) =>
+          `${columns.has(column) ? `r.${column}` : "NULL"} AS ${alias}`;
+        const people = `SELECT ${select("Z_PK", "recordId")}, ${select("ZLINKID", "linkId")},
+          ${select("ZFIRSTNAME", "first")},
+          ${select("ZLASTNAME", "last")}, ${select("ZNICKNAME", "nickname")},
+          ${select("ZORGANIZATION", "organization")}`;
+        const [phoneRows, emailRows] = await querySqliteReadOnly(path, [
+          {
+            sql: `${people}, p.ZFULLNUMBER AS address FROM ZABCDPHONENUMBER p
+                  JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER`,
+            ignoreError: true,
+          },
+          {
+            sql: `${people}, e.ZADDRESS AS address FROM ZABCDEMAILADDRESS e
+                  JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER`,
+            ignoreError: true,
+          },
+        ]);
+        for (const row of [...(phoneRows ?? []), ...(emailRows ?? [])]) {
+          const address = asString(row["address"]);
+          const name = displayName(row);
+          if (address === null || name === null) continue;
+          const key = normalizeHandle(address);
+          if (key.length === 0 || seen.has(key)) continue;
+          seen.add(key);
+          const linkId = asString(row["linkId"])?.trim() ?? "";
+          const recordId = asNumber(row["recordId"]);
+          const contactKey =
+            linkId.length > 0
+              ? `link:${linkId}`
+              : recordId > 0
+                ? `card:${storeIndex}:${recordId}`
+                : undefined;
+          contacts.push({
+            handle: address,
+            name: name.slice(0, 120),
+            ...(contactKey !== undefined ? { contactKey } : {}),
+          });
         }
       } catch {
         // A store this process can't read is skipped.

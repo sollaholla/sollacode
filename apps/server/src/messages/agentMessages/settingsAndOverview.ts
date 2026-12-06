@@ -57,7 +57,7 @@ export function makeSettingsAndOverview(
     yield* refreshListening;
     // Read without prompting, so the setup knows before anyone asks macOS.
     if (host.supported && status.send === "unknown") {
-      const known = host.sendAccess();
+      const known = yield* Effect.promise(() => Promise.resolve(host.sendAccess()));
       if (known !== "unknown") status.send = known;
     }
     const hasNoteToSelfChat = host.supported

@@ -8,9 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
   HttpBody,
@@ -29,15 +31,18 @@ import { annotateEnvironmentRequest } from "../auth/http.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
-import { authenticateRawRouteWithScope } from "./auth.ts";
+import { authenticateRawRouteWithScope, readBoundedText } from "./auth.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
+const OTLP_TRACES_UPSTREAM_TIMEOUT = Duration.seconds(5);
 
 const OtlpTracePayloadSchema = Schema.Struct({
   resourceSpans: Schema.Array(Schema.Unknown),
 });
-const decodeOtlpTracePayload = Schema.decodeUnknownOption(OtlpTracePayloadSchema);
+const decodeOtlpTraceJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OtlpTracePayloadSchema),
+);
 
 export const serverEnvironmentHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -70,17 +75,13 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
     const otlpTracesUrl = config.otlpTracesUrl;
     const browserTraceCollector = yield* BrowserTraceCollector.BrowserTraceCollector;
     const httpClient = yield* HttpClient.HttpClient;
-    const bodyJson = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(OTLP_TRACES_MAX_BODY_BYTES),
-      ),
-      Effect.option,
+    const rawTextResult = yield* readBoundedText(request, OTLP_TRACES_MAX_BODY_BYTES).pipe(
+      Effect.result,
     );
-    if (Option.isNone(bodyJson)) {
-      return HttpServerResponse.text("Invalid or oversized trace payload.", { status: 413 });
+    if (Result.isFailure(rawTextResult)) {
+      return HttpServerResponse.text("Trace payload too large.", { status: 413 });
     }
-    const decodedPayload = decodeOtlpTracePayload(bodyJson.value);
+    const decodedPayload = decodeOtlpTraceJson(rawTextResult.success);
     if (Option.isNone(decodedPayload)) {
       return HttpServerResponse.text("Invalid OTLP trace payload.", { status: 400 });
     }
@@ -114,6 +115,18 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
       .pipe(
         Effect.flatMap(HttpClientResponse.filterStatusOk),
         Effect.as(HttpServerResponse.empty({ status: 204 })),
+        Effect.timeoutOption(OTLP_TRACES_UPSTREAM_TIMEOUT),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.logWarning("Timed out exporting browser OTLP traces", {
+                otlpTracesUrl,
+              }).pipe(
+                Effect.as(HttpServerResponse.text("Trace export timed out.", { status: 504 })),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
         Effect.tapError((cause) =>
           Effect.logWarning("Failed to export browser OTLP traces", {
             cause,

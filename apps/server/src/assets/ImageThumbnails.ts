@@ -32,6 +32,8 @@ export const THUMBNAIL_SIZES = [THUMBNAIL_MAX_PX, 640, 1024, 2048] as const;
 export type ThumbnailSize = (typeof THUMBNAIL_SIZES)[number];
 /** Smaller images are sent as they are; `sips` would only enlarge them. */
 export const THUMBNAIL_MIN_SOURCE_BYTES = 96 * 1024;
+/** Larger images are sent as-is without loading huge buffers into the resize worker or `sips`. */
+export const THUMBNAIL_MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 /** Longest side of a favicon copy: sharp at 16 points on a 3x screen. */
 export const FAVICON_MAX_PX = 64;
 /** Favicons at or under this size are sent as they are. */
@@ -246,8 +248,8 @@ try {
   let image;
   let orientation = 1;
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    if (bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > workerData.maxPixels) {
-      throw new Error("too large to resize");
+    if (bytes.length < 24 || bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > workerData.maxPixels) {
+      throw new Error("too large or invalid PNG to resize");
     }
     image = require(workerData.pngModulePath).PNG.sync.read(bytes);
   } else if (bytes[0] === 0xff && bytes[1] === 0xd8) {
@@ -257,7 +259,7 @@ try {
       formatAsRGBA: true,
       tolerantDecoding: true,
       maxResolutionInMP: workerData.maxPixels / 1e6,
-      maxMemoryUsageInMB: 1024,
+      maxMemoryUsageInMB: 256,
     });
   } else {
     throw new Error("neither a PNG nor a JPEG");
@@ -354,9 +356,19 @@ export const layer = Layer.effect(
           );
           if (bytes === null) return null;
           const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
-          yield* fileSystem.writeFile(temp, bytes);
-          yield* fileSystem.rename(temp, target);
-          return yield* fileSystem.readFile(target);
+          let renamed = false;
+          return yield* Effect.gen(function* () {
+            yield* fileSystem.writeFile(temp, bytes);
+            yield* fileSystem.rename(temp, target);
+            renamed = true;
+            return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                renamed ? Effect.void : fileSystem.remove(temp).pipe(Effect.ignore),
+              ),
+            ),
+          );
         }),
       );
 
@@ -380,33 +392,42 @@ export const layer = Layer.effect(
           const side = yield* longestSide(source);
           const fitPx = side !== null && side > 0 ? Math.min(maxPx, side) : maxPx;
           const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
-          const exitCode = yield* spawner
-            .exitCode(
-              ChildProcess.make(
-                "/usr/bin/sips",
-                [
-                  "-s",
-                  "format",
-                  "jpeg",
-                  "-s",
-                  "formatOptions",
-                  String(THUMBNAIL_JPEG_QUALITY),
-                  "-Z",
-                  String(fitPx),
-                  source,
-                  "--out",
-                  temp,
-                ],
-                { env: scrubServerProcessEnv(process.env), extendEnv: false },
+          let renamed = false;
+          return yield* Effect.gen(function* () {
+            const exitCode = yield* spawner
+              .exitCode(
+                ChildProcess.make(
+                  "/usr/bin/sips",
+                  [
+                    "-s",
+                    "format",
+                    "jpeg",
+                    "-s",
+                    "formatOptions",
+                    String(THUMBNAIL_JPEG_QUALITY),
+                    "-Z",
+                    String(fitPx),
+                    source,
+                    "--out",
+                    temp,
+                  ],
+                  { env: scrubServerProcessEnv(process.env), extendEnv: false },
+                ),
+              )
+              .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
+            if (Number(exitCode) !== 0) {
+              return null;
+            }
+            yield* fileSystem.rename(temp, target);
+            renamed = true;
+            return yield* fileSystem.readFile(target);
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                renamed ? Effect.void : fileSystem.remove(temp).pipe(Effect.ignore),
               ),
-            )
-            .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
-          if (Number(exitCode) !== 0) {
-            yield* fileSystem.remove(temp).pipe(Effect.ignore);
-            return null;
-          }
-          yield* fileSystem.rename(temp, target);
-          return yield* fileSystem.readFile(target);
+            ),
+          );
         }),
       );
 
@@ -420,7 +441,13 @@ export const layer = Layer.effect(
         if (!isThumbnailSourcePath(source)) return null;
         const info = yield* fileSystem.stat(source);
         const bytes = Number(info.size);
-        if (info.type !== "File" || bytes <= THUMBNAIL_MIN_SOURCE_BYTES) return null;
+        if (
+          info.type !== "File" ||
+          bytes <= THUMBNAIL_MIN_SOURCE_BYTES ||
+          bytes > THUMBNAIL_MAX_SOURCE_BYTES
+        ) {
+          return null;
+        }
         const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
         // Not a template with `\0${…}`: the bundler inlines the constant, and
         // `\0` followed by its digits is an octal escape that fails to load.
@@ -453,7 +480,13 @@ export const layer = Layer.effect(
         if (platform !== "darwin" || !isThumbnailSourcePath(source)) return null;
         const info = yield* fileSystem.stat(source);
         const bytes = Number(info.size);
-        if (info.type !== "File" || bytes <= FAVICON_MIN_SOURCE_BYTES) return null;
+        if (
+          info.type !== "File" ||
+          bytes <= FAVICON_MIN_SOURCE_BYTES ||
+          bytes > THUMBNAIL_MAX_SOURCE_BYTES
+        ) {
+          return null;
+        }
         const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
         const key = NodeCrypto.createHash("sha256")
           .update([source, bytes, modifiedMs, "favicon", FAVICON_MAX_PX].join("\0"))
@@ -464,27 +497,35 @@ export const layer = Layer.effect(
         return yield* permits.withPermits(1)(
           Effect.gen(function* () {
             const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.png`);
-            const exitCode = yield* spawner
-              .exitCode(
-                ChildProcess.make(
-                  "/usr/bin/sips",
-                  ["-s", "format", "png", "-Z", String(FAVICON_MAX_PX), source, "--out", temp],
-                  { env: scrubServerProcessEnv(process.env), extendEnv: false },
+            let renamed = false;
+            return yield* Effect.gen(function* () {
+              const exitCode = yield* spawner
+                .exitCode(
+                  ChildProcess.make(
+                    "/usr/bin/sips",
+                    ["-s", "format", "png", "-Z", String(FAVICON_MAX_PX), source, "--out", temp],
+                    { env: scrubServerProcessEnv(process.env), extendEnv: false },
+                  ),
+                )
+                .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
+              if (Number(exitCode) !== 0) {
+                return null;
+              }
+              const resized = yield* fileSystem.readFile(temp);
+              // A tiny source can come out larger as PNG; keep the original then.
+              if (resized.length >= bytes) {
+                return null;
+              }
+              yield* fileSystem.rename(temp, target);
+              renamed = true;
+              return resized;
+            }).pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  renamed ? Effect.void : fileSystem.remove(temp).pipe(Effect.ignore),
                 ),
-              )
-              .pipe(Effect.timeout(THUMBNAIL_TIMEOUT));
-            if (Number(exitCode) !== 0) {
-              yield* fileSystem.remove(temp).pipe(Effect.ignore);
-              return null;
-            }
-            const resized = yield* fileSystem.readFile(temp);
-            // A tiny source can come out larger as PNG; keep the original then.
-            if (resized.length >= bytes) {
-              yield* fileSystem.remove(temp).pipe(Effect.ignore);
-              return null;
-            }
-            yield* fileSystem.rename(temp, target);
-            return resized;
+              ),
+            );
           }),
         );
       }).pipe(

@@ -5,7 +5,8 @@ import {
   AuthVmOperateScope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { HttpServerRequest } from "effect/unstable/http";
+import * as FileSystem from "effect/FileSystem";
+import { HttpIncomingMessage, HttpServerRequest } from "effect/unstable/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import {
@@ -16,6 +17,23 @@ import {
 import { enforceMutatingRouteSecurity } from "../httpSecurity.ts";
 
 export const JSON_CONTROL_ROUTE_MAX_BODY_BYTES = 512 * 1024;
+
+/**
+ * Reads an HTTP request body as UTF-8 text while enforcing `maxBytes` across
+ * both Node streams (`MaxBodySize`) and Web `Request` adapters (`Buffer.byteLength`).
+ */
+export const readBoundedText = (
+  request: HttpServerRequest.HttpServerRequest,
+  maxBytes: number,
+): Effect.Effect<string, "too_large"> =>
+  request.text.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBytes)),
+    Effect.mapError(() => "too_large" as const),
+    Effect.filterOrFail(
+      (text) => Buffer.byteLength(text, "utf8") <= maxBytes,
+      () => "too_large" as const,
+    ),
+  );
 
 export const authenticateRawRouteWithScope = (
   scope:

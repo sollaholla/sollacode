@@ -196,12 +196,17 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
     });
   }
 
+  private setStatus(status: CodeDebugSessionStatus): void {
+    this.status = status;
+    this.notifyStateChange();
+  }
+
   private async attachToPort(port: number): Promise<void> {
     try {
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        this.status = "error";
         this.errorMessage = "Attach port must be between 1 and 65535.";
         this.appendConsole("stderr", this.errorMessage);
+        this.setStatus("error");
         return;
       }
       const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
@@ -214,9 +219,9 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
         (t) => typeof t.webSocketDebuggerUrl === "string",
       )?.webSocketDebuggerUrl;
       if (!wsUrl) {
-        this.status = "error";
         this.errorMessage = `No inspectable V8 target found on port ${port}.`;
         this.appendConsole("stderr", this.errorMessage);
+        this.setStatus("error");
         return;
       }
       const parsedWs = new URL(wsUrl);
@@ -226,17 +231,17 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
           parsedWs.hostname === "localhost" ||
           parsedWs.hostname === "[::1]");
       if (!isLoopback) {
-        this.status = "error";
         this.errorMessage = "Refusing to attach to non-loopback inspector endpoint.";
         this.appendConsole("stderr", this.errorMessage);
+        this.setStatus("error");
         return;
       }
       await this.connectWebSocket(wsUrl);
     } catch (err) {
       if (this.disposed) return;
-      this.status = "error";
       this.errorMessage = err instanceof Error ? err.message : String(err);
       this.appendConsole("stderr", `Attach failed: ${this.errorMessage}`);
+      this.setStatus("error");
     }
   }
 
@@ -294,7 +299,7 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
 
       ws.addEventListener("close", () => {
         if (!this.disposed && this.status !== "stopped" && this.status !== "error") {
-          this.status = "stopped";
+          this.setStatus("stopped");
         }
       });
 
@@ -305,13 +310,13 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
         this.closeWs();
         return;
       }
-      this.status = "running";
+      this.setStatus("running");
       await this.sendCdp("Runtime.runIfWaitingForDebugger");
     } catch (err) {
       if (this.disposed) return;
-      this.status = "error";
       this.errorMessage = err instanceof Error ? err.message : String(err);
       this.appendConsole("stderr", `Inspector connection error: ${this.errorMessage}`);
+      this.setStatus("error");
     }
   }
 
@@ -572,12 +577,12 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
   dispose(): void {
     this.disposed = true;
     this.pauseGeneration += 1;
-    this.status = "stopped";
     this.callFrames = [];
     this.scopes = [];
     this.scriptUrls.clear();
     this.closeWs();
     terminateDebugChildProcess(this.proc);
     this.proc = null;
+    this.setStatus("stopped");
   }
 }

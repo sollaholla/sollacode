@@ -9,7 +9,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
+import type * as NodeSqlite from "node:sqlite";
 
 import type { VmAgentMessagesAccess } from "@t3tools/contracts";
 import {
@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import { normalizeHandle } from "./messagesLogic.ts";
+import { querySqliteReadOnly } from "./sqliteReadWorker.ts";
 
 export interface MacContactRecord {
   readonly id: string;
@@ -71,7 +72,7 @@ export interface ContactsHost {
     limit?: number,
   ) => Promise<ReadonlyArray<MacContactRecord>> | ReadonlyArray<MacContactRecord>;
   readonly applyContactChange: (request: ContactChangeRequest) => Promise<AppliedContactChange>;
-  readonly contactsAccess: () => VmAgentMessagesAccess;
+  readonly contactsAccess: () => Promise<VmAgentMessagesAccess> | VmAgentMessagesAccess;
 }
 
 export interface AgentContactsShape {
@@ -112,8 +113,6 @@ const TCC_DATABASE_PATH = NodePath.join(
 );
 /** Core Data / Apple reference date: 2001-01-01T00:00:00Z in Unix ms. */
 const APPLE_EPOCH_MS = 978_307_200_000;
-
-type RawRow = Record<string, NodeSqlite.SQLOutputValue>;
 
 const asString = (value: NodeSqlite.SQLOutputValue | undefined): string | null =>
   typeof value === "string" ? value : null;
@@ -183,138 +182,141 @@ const addressBookPaths = async (): Promise<ReadonlyArray<string>> => {
   return existing;
 };
 
-const readContactsFromDatabase = (dbPath: string): ReadonlyArray<MacContactRecord> => {
-  const database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const query = (sql: string): ReadonlyArray<RawRow> => {
-      try {
-        return database.prepare(sql).all();
-      } catch {
-        return [];
-      }
-    };
-    const phonesByOwner = new Map<number, Array<ContactLabeledValue>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZFULLNUMBER AS value
-       FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const value = asString(row["value"])?.trim();
-      if (owner === null || !value) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = phonesByOwner.get(owner) ?? [];
-      list.push({ value, ...(label ? { label } : {}) });
-      phonesByOwner.set(owner, list);
-    }
+const readContactsFromDatabase = async (
+  dbPath: string,
+): Promise<ReadonlyArray<MacContactRecord>> => {
+  const [phoneRows, emailRows, addressRows, noteRows, recordRows] = await querySqliteReadOnly(
+    dbPath,
+    [
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZFULLNUMBER AS value
+              FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZADDRESS AS value
+              FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZOWNER AS owner, ZLABEL AS label, ZSTREET AS street, ZCITY AS city,
+                     ZSTATE AS state, ZZIPCODE AS postalCode, ZCOUNTRYNAME AS country
+              FROM ZABCDPOSTALADDRESS`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT ZCONTACT AS owner, ZTEXT AS text FROM ZABCDNOTE WHERE ZTEXT IS NOT NULL`,
+        ignoreError: true,
+      },
+      {
+        sql: `SELECT Z_PK AS pk, ZFIRSTNAME AS firstName, ZLASTNAME AS lastName,
+                     ZNICKNAME AS nickname, ZORGANIZATION AS organization,
+                     ZJOBTITLE AS jobTitle, ZBIRTHDAY AS birthday,
+                     ZBIRTHDAYYEAR AS birthdayYear, ZUNIQUEID AS uniqueId
+              FROM ZABCDRECORD`,
+        ignoreError: true,
+      },
+    ],
+  );
 
-    const emailsByOwner = new Map<number, Array<ContactLabeledValue>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZADDRESS AS value
-       FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const value = asString(row["value"])?.trim();
-      if (owner === null || !value) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = emailsByOwner.get(owner) ?? [];
-      list.push({ value, ...(label ? { label } : {}) });
-      emailsByOwner.set(owner, list);
-    }
-
-    const addressesByOwner = new Map<number, Array<ContactPostalAddress>>();
-    for (const row of query(
-      `SELECT ZOWNER AS owner, ZLABEL AS label, ZSTREET AS street, ZCITY AS city,
-              ZSTATE AS state, ZZIPCODE AS postalCode, ZCOUNTRYNAME AS country
-       FROM ZABCDPOSTALADDRESS`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      if (owner === null) continue;
-      const street = asString(row["street"])?.trim() || undefined;
-      const city = asString(row["city"])?.trim() || undefined;
-      const state = asString(row["state"])?.trim() || undefined;
-      const postalCode = asString(row["postalCode"])?.trim() || undefined;
-      const country = asString(row["country"])?.trim() || undefined;
-      if (!street && !city && !state && !postalCode && !country) continue;
-      const label = cleanAppleLabel(asString(row["label"]));
-      const list = addressesByOwner.get(owner) ?? [];
-      list.push({
-        ...(label ? { label } : {}),
-        ...(street ? { street } : {}),
-        ...(city ? { city } : {}),
-        ...(state ? { state } : {}),
-        ...(postalCode ? { postalCode } : {}),
-        ...(country ? { country } : {}),
-      });
-      addressesByOwner.set(owner, list);
-    }
-
-    const notesByOwner = new Map<number, string>();
-    for (const row of query(
-      `SELECT ZCONTACT AS owner, ZTEXT AS text FROM ZABCDNOTE WHERE ZTEXT IS NOT NULL`,
-    )) {
-      const owner = asNumber(row["owner"]);
-      const text = asString(row["text"])?.trim();
-      if (owner !== null && text) notesByOwner.set(owner, text);
-    }
-
-    const records: Array<MacContactRecord> = [];
-    for (const row of query(
-      `SELECT Z_PK AS pk, ZFIRSTNAME AS firstName, ZLASTNAME AS lastName,
-              ZNICKNAME AS nickname, ZORGANIZATION AS organization,
-              ZJOBTITLE AS jobTitle, ZBIRTHDAY AS birthday,
-              ZBIRTHDAYYEAR AS birthdayYear, ZUNIQUEID AS uniqueId
-       FROM ZABCDRECORD`,
-    )) {
-      const pk = asNumber(row["pk"]);
-      if (pk === null) continue;
-      const firstName = asString(row["firstName"])?.trim() || null;
-      const lastName = asString(row["lastName"])?.trim() || null;
-      const nickname = asString(row["nickname"])?.trim() || null;
-      const organization = asString(row["organization"])?.trim() || null;
-      const jobTitle = asString(row["jobTitle"])?.trim() || null;
-      const phones = phonesByOwner.get(pk) ?? [];
-      const emails = emailsByOwner.get(pk) ?? [];
-      const addresses = addressesByOwner.get(pk) ?? [];
-      const note = notesByOwner.get(pk) ?? null;
-      const birthday = formatAppleBirthday(
-        asNumber(row["birthday"]),
-        asNumber(row["birthdayYear"]),
-      );
-      if (
-        firstName === null &&
-        lastName === null &&
-        nickname === null &&
-        organization === null &&
-        phones.length === 0 &&
-        emails.length === 0
-      ) {
-        continue;
-      }
-      const displayName = formatContactName({
-        ...(firstName ? { firstName } : {}),
-        ...(lastName ? { lastName } : {}),
-        ...(nickname ? { nickname } : {}),
-        ...(organization ? { organization } : {}),
-      });
-      records.push({
-        id: asString(row["uniqueId"]) ?? `${dbPath}:${pk}`,
-        displayName,
-        firstName,
-        lastName,
-        nickname,
-        organization,
-        jobTitle,
-        birthday,
-        note,
-        phones,
-        emails,
-        addresses,
-      });
-    }
-    return records;
-  } finally {
-    database.close();
+  const phonesByOwner = new Map<number, Array<ContactLabeledValue>>();
+  for (const row of phoneRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const value = asString(row["value"])?.trim();
+    if (owner === null || !value) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = phonesByOwner.get(owner) ?? [];
+    list.push({ value, ...(label ? { label } : {}) });
+    phonesByOwner.set(owner, list);
   }
+
+  const emailsByOwner = new Map<number, Array<ContactLabeledValue>>();
+  for (const row of emailRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const value = asString(row["value"])?.trim();
+    if (owner === null || !value) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = emailsByOwner.get(owner) ?? [];
+    list.push({ value, ...(label ? { label } : {}) });
+    emailsByOwner.set(owner, list);
+  }
+
+  const addressesByOwner = new Map<number, Array<ContactPostalAddress>>();
+  for (const row of addressRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    if (owner === null) continue;
+    const street = asString(row["street"])?.trim() || undefined;
+    const city = asString(row["city"])?.trim() || undefined;
+    const state = asString(row["state"])?.trim() || undefined;
+    const postalCode = asString(row["postalCode"])?.trim() || undefined;
+    const country = asString(row["country"])?.trim() || undefined;
+    if (!street && !city && !state && !postalCode && !country) continue;
+    const label = cleanAppleLabel(asString(row["label"]));
+    const list = addressesByOwner.get(owner) ?? [];
+    list.push({
+      ...(label ? { label } : {}),
+      ...(street ? { street } : {}),
+      ...(city ? { city } : {}),
+      ...(state ? { state } : {}),
+      ...(postalCode ? { postalCode } : {}),
+      ...(country ? { country } : {}),
+    });
+    addressesByOwner.set(owner, list);
+  }
+
+  const notesByOwner = new Map<number, string>();
+  for (const row of noteRows ?? []) {
+    const owner = asNumber(row["owner"]);
+    const text = asString(row["text"])?.trim();
+    if (owner !== null && text) notesByOwner.set(owner, text);
+  }
+
+  const records: Array<MacContactRecord> = [];
+  for (const row of recordRows ?? []) {
+    const pk = asNumber(row["pk"]);
+    if (pk === null) continue;
+    const firstName = asString(row["firstName"])?.trim() || null;
+    const lastName = asString(row["lastName"])?.trim() || null;
+    const nickname = asString(row["nickname"])?.trim() || null;
+    const organization = asString(row["organization"])?.trim() || null;
+    const jobTitle = asString(row["jobTitle"])?.trim() || null;
+    const phones = phonesByOwner.get(pk) ?? [];
+    const emails = emailsByOwner.get(pk) ?? [];
+    const addresses = addressesByOwner.get(pk) ?? [];
+    const note = notesByOwner.get(pk) ?? null;
+    const birthday = formatAppleBirthday(asNumber(row["birthday"]), asNumber(row["birthdayYear"]));
+    if (
+      firstName === null &&
+      lastName === null &&
+      nickname === null &&
+      organization === null &&
+      phones.length === 0 &&
+      emails.length === 0
+    ) {
+      continue;
+    }
+    const displayName = formatContactName({
+      ...(firstName ? { firstName } : {}),
+      ...(lastName ? { lastName } : {}),
+      ...(nickname ? { nickname } : {}),
+      ...(organization ? { organization } : {}),
+    });
+    records.push({
+      id: asString(row["uniqueId"]) ?? `${dbPath}:${pk}`,
+      displayName,
+      firstName,
+      lastName,
+      nickname,
+      organization,
+      jobTitle,
+      birthday,
+      note,
+      phones,
+      emails,
+      addresses,
+    });
+  }
+  return records;
 };
 
 export const findContactInList = (
@@ -601,7 +603,7 @@ export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => 
     const all: Array<MacContactRecord> = [];
     for (const dbPath of await addressBookPaths()) {
       try {
-        for (const record of readContactsFromDatabase(dbPath)) {
+        for (const record of await readContactsFromDatabase(dbPath)) {
           if (seenIds.has(record.id)) continue;
           seenIds.add(record.id);
           all.push(record);
@@ -647,26 +649,22 @@ export const makeMacContactsHost = (platform: NodeJS.Platform): ContactsHost => 
         throw classifyContactsError(error);
       }
     },
-    contactsAccess: () => {
+    contactsAccess: async () => {
       if (platform !== "darwin") return "unknown";
       try {
-        const database = new NodeSqlite.DatabaseSync(TCC_DATABASE_PATH, { readOnly: true });
-        try {
-          const row = database
-            .prepare(
-              `SELECT auth_value AS value FROM access
-               WHERE client LIKE 'com.sollacode.%'
-                 AND (service = 'kTCCServiceAddressBook'
-                   OR (service = 'kTCCServiceAppleEvents' AND indirect_object_identifier = 'com.apple.AddressBook'))
-               ORDER BY last_modified DESC LIMIT 1`,
-            )
-            .get();
-          if (row === undefined) return "unknown";
-          const value = asNumber(row["value"]);
-          return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
-        } finally {
-          database.close();
-        }
+        const [rows] = await querySqliteReadOnly(TCC_DATABASE_PATH, [
+          {
+            sql: `SELECT auth_value AS value FROM access
+                  WHERE client LIKE 'com.sollacode.%'
+                    AND (service = 'kTCCServiceAddressBook'
+                      OR (service = 'kTCCServiceAppleEvents' AND indirect_object_identifier = 'com.apple.AddressBook'))
+                  ORDER BY last_modified DESC LIMIT 1`,
+          },
+        ]);
+        const row = rows?.[0];
+        if (row === undefined) return "unknown";
+        const value = asNumber(row["value"]);
+        return value === 2 ? "granted" : value === 0 ? "denied" : "unknown";
       } catch {
         return "unknown";
       }
@@ -679,7 +677,7 @@ export const makeAgentContacts = (host: ContactsHost): AgentContactsShape => {
   return {
     supported: host.supported,
     revision: Effect.sync(() => writeRevision),
-    contactsAccess: Effect.sync(() => host.contactsAccess()),
+    contactsAccess: Effect.promise(() => Promise.resolve(host.contactsAccess())),
     listContacts: Effect.promise(() => Promise.resolve(host.listContacts())),
     findContact: (query) => Effect.promise(() => Promise.resolve(host.findContact(query))),
     searchContacts: (query, limit) =>

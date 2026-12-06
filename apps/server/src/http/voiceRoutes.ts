@@ -48,7 +48,15 @@ import * as ServerSettings from "../serverSettings.ts";
 import { AgentCallLive } from "../vm/AgentCallLive.ts";
 import { sessionDeviceLabel } from "../vm/AgentCalls.ts";
 import { type QuickAnswerRequest, type QuickOutcome, VoiceLookups } from "../voice/VoiceLookups.ts";
-import { authenticateRawRouteWithScope, JSON_CONTROL_ROUTE_MAX_BODY_BYTES } from "./auth.ts";
+import {
+  authenticateRawRouteWithScope,
+  JSON_CONTROL_ROUTE_MAX_BODY_BYTES,
+  readBoundedText,
+} from "./auth.ts";
+
+const decodeJsonObject = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 const liveRouteError = (error: OrchestratorLiveError) =>
   Effect.succeed(HttpServerResponse.text(error.detail, { status: error.status }));
@@ -489,17 +497,17 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
     }
 
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const bodyOption = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-      ),
+    const rawTextOption = yield* readBoundedText(request, JSON_CONTROL_ROUTE_MAX_BODY_BYTES).pipe(
       Effect.option,
     );
-    if (Option.isNone(bodyOption)) {
-      return HttpServerResponse.text("Request body is invalid or too large.", { status: 413 });
+    if (Option.isNone(rawTextOption)) {
+      return HttpServerResponse.text("Request body is too large.", { status: 413 });
     }
-    const payload = (bodyOption.value ?? {}) as Record<string, unknown>;
+    const parsedBody = decodeJsonObject(rawTextOption.value);
+    if (Option.isNone(parsedBody)) {
+      return HttpServerResponse.text("Invalid JSON request body.", { status: 400 });
+    }
+    const payload = parsedBody.value;
     const command = typeof payload.command === "string" ? payload.command : "";
     const cwd = typeof payload.cwd === "string" && payload.cwd.length > 0 ? payload.cwd : undefined;
 

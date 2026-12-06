@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import {
   ImageThumbnails,
+  THUMBNAIL_MAX_SOURCE_BYTES,
   imagePixelSize,
   isThumbnailSourcePath,
   layer,
@@ -67,6 +68,9 @@ describe("image thumbnails", () => {
     expect(imagePixelSize(jpeg)).toEqual({ width: 40, height: 24 });
     const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0x01, 0x08, 0x00]);
     expect(imagePixelSize(gif)).toEqual({ width: 272, height: 8 });
+    expect(
+      imagePixelSize(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    ).toBeNull();
     expect(imagePixelSize(NodeCrypto.randomBytes(64).fill(0, 0, 4))).toBeNull();
   });
 
@@ -210,6 +214,44 @@ describe("image thumbnails", () => {
       expect(cachedSizes).toContain(0);
       expect(yield* thumbnails.thumbnail(coarse, 1024)).toBeNull();
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips oversized sources above THUMBNAIL_MAX_SOURCE_BYTES and leaves no orphaned temp files",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-thumbnails-bounds-")),
+        );
+        const oversized = NodePath.join(baseDir, "huge.png");
+        const corrupt = NodePath.join(baseDir, "corrupt.png");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(oversized, noisyPng(16, 16));
+          await NodeFSP.truncate(oversized, THUMBNAIL_MAX_SOURCE_BYTES + 1);
+          await NodeFSP.writeFile(
+            corrupt,
+            Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), NodeCrypto.randomBytes(120_000)]),
+          );
+        });
+
+        try {
+          const thumbnails = yield* ImageThumbnails.pipe(
+            Effect.provide(
+              layer.pipe(
+                Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+          );
+          expect(yield* thumbnails.thumbnail(oversized)).toBeNull();
+          expect(yield* thumbnails.thumbnail(corrupt)).toBeNull();
+          const thumbDir = NodePath.join(baseDir, "thumbnails");
+          const entries = yield* Effect.promise(() => NodeFSP.readdir(thumbDir).catch(() => []));
+          expect(entries.filter((name) => name.includes(".tmp."))).toEqual([]);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(baseDir, { recursive: true, force: true }));
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 
