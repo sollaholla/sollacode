@@ -152,14 +152,63 @@ describe("floating orb hint", () => {
 
   it("opens the thread without toggling voice or leaving the hint open", async () => {
     await hoverOrb();
-    const thread = container.querySelector('[data-testid="orchestrator-bubble-open-thread"]')!;
-    await act(async () =>
+    const thread = container.querySelector<HTMLButtonElement>(
+      '[data-testid="orchestrator-bubble-open-thread"]',
+    )!;
+    await act(async () => {
       thread.dispatchEvent(
         new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }),
-      ),
-    );
+      );
+      thread.click();
+    });
     expect(bridge.open).toHaveBeenCalledTimes(1);
+    expect(bridge.beginDrag).not.toHaveBeenCalled();
     expect(bridge.toggleVoice).not.toHaveBeenCalled();
     expect(tooltip()).toBeNull();
+  });
+
+  it("exposes sibling native buttons with keyboard activation, >=24px targets, and reduced-motion spinner CSS", async () => {
+    const surface = container.querySelector<HTMLElement>('[data-testid="orchestrator-bubble"]')!;
+    const voiceButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="orchestrator-bubble-toggle-voice"]',
+    )!;
+    const threadButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="orchestrator-bubble-open-thread"]',
+    )!;
+
+    // Generic drag wrapper must not carry an aria-label; sibling buttons must never nest.
+    expect(surface.hasAttribute("aria-label")).toBe(false);
+    expect(voiceButton.tagName).toBe("BUTTON");
+    expect(threadButton.tagName).toBe("BUTTON");
+    expect(voiceButton.contains(threadButton)).toBe(false);
+    expect(threadButton.contains(voiceButton)).toBe(false);
+    expect(voiceButton.getAttribute("aria-label")).toBe("Talk to the orchestrator");
+    expect(voiceButton.getAttribute("aria-pressed")).toBe("false");
+    expect(Number.parseInt(threadButton.style.width, 10)).toBeGreaterThanOrEqual(24);
+    expect(Number.parseInt(threadButton.style.height, 10)).toBeGreaterThanOrEqual(24);
+
+    // Keyboard / assistive-tech activation (click with detail === 0) invokes each control cleanly.
+    await act(async () => voiceButton.click());
+    expect(bridge.toggleVoice).toHaveBeenCalledTimes(1);
+
+    // A pointer tap followed by a browser mouse click (detail: 1) must not double-toggle voice.
+    await pointer("pointerdown");
+    await pointer("pointerup");
+    await act(async () => {
+      voiceButton.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(bridge.toggleVoice).toHaveBeenCalledTimes(2);
+
+    // Working spinner uses CSS class disabled by prefers-reduced-motion, never inline animation.
+    await publishState({ status: "working", micLevel: 0, assistantLevel: 0 });
+    expect(voiceButton.getAttribute("aria-label")).toBe("Stop talking to the orchestrator");
+    expect(voiceButton.getAttribute("aria-pressed")).toBe("true");
+    const spinner = container.querySelector<SVGElement>(".orchestrator-bubble-spinner");
+    expect(spinner).not.toBeNull();
+    expect(spinner?.style.animation ?? "").toBe("");
+    const styleText = container.querySelector("style")?.textContent ?? "";
+    expect(styleText).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(styleText).toContain(".orchestrator-bubble-spinner");
+    expect(styleText).toContain("animation: none;");
   });
 });

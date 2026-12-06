@@ -18,6 +18,7 @@ import {
   resolveHorizontalTabWheelDelta,
   resolveRightPanelSurfaceTitle,
   rightPanelTabContextMenuItems,
+  rightPanelTabDomId,
   RightPanelEmptyState,
   RIGHT_PANEL_HEADER_Z_INDEX,
   RightPanelTabs,
@@ -695,5 +696,27 @@ describe("right-panel split controls", () => {
     expect(markup).toContain('aria-selected="true"');
     expect(markup).toContain('aria-selected="false"');
     expect(markup).toContain('role="tabpanel"');
+    // Tablist owns only valid whitespace-free `role="tab"` ids via `aria-owns`,
+    // never dnd-kit's `role="status"` live region or close buttons, and tabs
+    // never inherit invalid `aria-pressed` / `aria-roledescription="sortable"`.
+    const expectedOwned = `${rightPanelTabDomId("browser:tab-1")} ${rightPanelTabDomId("diff")}`;
+    expect(markup).toContain(`aria-owns="${expectedOwned}"`);
+    expect(markup).toContain(`aria-labelledby="${rightPanelTabDomId("browser:tab-1")}"`);
+    const tabTags = markup.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
+    expect(tabTags).toHaveLength(2);
+    for (const tabTag of tabTags) {
+      expect(tabTag).not.toContain("aria-pressed=");
+      expect(tabTag).not.toContain("aria-roledescription=");
+    }
+    expect(markup).toMatch(
+      /<div role="tablist" aria-label="Open workspace tabs" aria-owns="[^"]+" class="pointer-events-none absolute inset-0"><\/div>/,
+    );
+  });
+
+  it("encodes spaces in file-tab DOM ids so aria-owns and aria-labelledby remain valid IDREFs", () => {
+    const spacedId = "file:docs/Release Notes.md";
+    const domId = rightPanelTabDomId(spacedId);
+    expect(domId).not.toMatch(/\s/);
+    expect(domId).toBe("right-panel-tab-file%3Adocs%2FRelease%20Notes.md");
   });
 });

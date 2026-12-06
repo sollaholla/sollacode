@@ -164,10 +164,11 @@ export function AgentTasksPanel(props: {
                         size="icon-sm"
                         variant="outline"
                         title="Run now"
+                        aria-label={`Run ${task.title} now`}
                         type="button"
                         onClick={() => void mutate("run", task)}
                       >
-                        <PlayIcon />
+                        <PlayIcon aria-hidden />
                       </Button>
                       <Button
                         size="sm"
@@ -185,10 +186,11 @@ export function AgentTasksPanel(props: {
                     size="icon-sm"
                     variant="ghost"
                     title="Delete task"
+                    aria-label={`Delete ${task.title}`}
                     type="button"
                     onClick={() => void mutate("delete", task)}
                   >
-                    <Trash2Icon />
+                    <Trash2Icon aria-hidden />
                   </Button>
                 </div>
               </div>

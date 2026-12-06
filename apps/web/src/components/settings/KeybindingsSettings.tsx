@@ -127,11 +127,11 @@ function ExpandableHeaderSearch({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                className="size-5 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
                 onClick={() => onOpenChange(true)}
                 aria-label="Search keybindings"
               >
-                <SearchIcon className="size-3" />
+                <SearchIcon className="size-3" aria-hidden />
               </Button>
             }
           />

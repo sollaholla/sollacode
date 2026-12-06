@@ -775,13 +775,13 @@ export function ProviderInstanceCard({
                         type="button"
                         size="xs"
                         variant="outline"
-                        className="h-5 gap-1 rounded-sm px-1.5 text-[11px]"
+                        className="h-6 gap-1 rounded-sm px-1.5 text-[11px]"
                         aria-label={`Install ${displayName}`}
                       >
                         {isInstalling ? (
-                          <LoaderIcon className="animate-spin" />
+                          <LoaderIcon className="animate-spin" aria-hidden />
                         ) : (
-                          <DownloadIcon className="size-3" />
+                          <DownloadIcon className="size-3" aria-hidden />
                         )}
                         {isInstalling ? "Installing" : "Install"}
                       </Button>

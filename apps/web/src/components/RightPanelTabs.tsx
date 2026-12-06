@@ -839,8 +839,17 @@ export function shouldShowFloatingPreviewIcon(
 }
 
 /**
+ * Stable, whitespace-free DOM id for a right-panel tab trigger. File surface
+ * ids include relative paths that may contain spaces, which would otherwise
+ * break `aria-owns` and `aria-labelledby` IDREF lists.
+ */
+export function rightPanelTabDomId(surfaceId: string): string {
+  return `right-panel-tab-${encodeURIComponent(surfaceId)}`;
+}
+
+/**
  * One tab, draggable by its label on desktop. The close button is deliberately
- * not a drag handle: it is a 16px target whose only job is closing the tab.
+ * not a drag handle: it is a 24px target whose only job is closing the tab.
  */
 function SortableTab(props: {
   surface: RightPanelSurface;
@@ -950,7 +959,7 @@ function SortableTab(props: {
             render={
               <button
                 type="button"
-                id={`right-panel-tab-${props.surface.id}`}
+                id={rightPanelTabDomId(props.surface.id)}
                 ref={setActivatorNodeRef}
                 className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
@@ -966,7 +975,6 @@ function SortableTab(props: {
                     listeners?.onKeyDown?.(event);
                   }
                 }}
-                {...(props.reorderable ? attributes : {})}
                 {...(props.reorderable
                   ? Object.fromEntries(
                       Object.entries(listeners ?? {}).filter(([key]) => key !== "onKeyDown"),
@@ -975,6 +983,7 @@ function SortableTab(props: {
                 role="tab"
                 aria-selected={props.active}
                 aria-controls="right-panel-tabpanel"
+                aria-describedby={props.reorderable ? attributes["aria-describedby"] : undefined}
                 tabIndex={props.active ? 0 : -1}
               >
                 <SurfaceIcon
@@ -1028,10 +1037,10 @@ function SortableTab(props: {
               className="size-2 rounded-full bg-current group-hover:hidden pointer-coarse:hidden"
               aria-hidden
             />
-            <X className="hidden size-3.5 group-hover:block pointer-coarse:block" />
+            <X className="hidden size-3.5 group-hover:block pointer-coarse:block" aria-hidden />
           </>
         ) : (
-          <X className="size-3.5" />
+          <X className="size-3.5" aria-hidden />
         )}
       </button>
     </div>
@@ -1208,7 +1217,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
       if (!nextSurface) return;
       event.preventDefault();
       props.onActivate(nextSurface);
-      const nextTab = document.getElementById(`right-panel-tab-${nextSurface.id}`);
+      const nextTab = document.getElementById(rightPanelTabDomId(nextSurface.id));
       if (nextTab instanceof HTMLElement) {
         nextTab.focus();
       }
@@ -1244,6 +1253,10 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
     const activeTab = tabListRef.current?.querySelector<HTMLElement>("[data-active-tab='true']");
     activeTab?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [props.activeSurfaceId]);
+
+  const ownedTabIds = props.surfaces
+    .filter((surface) => surface.id !== renamingSurfaceId)
+    .map((surface) => rightPanelTabDomId(surface.id));
 
   return (
     <PreviewPanelShell
@@ -1286,19 +1299,27 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
           data-right-panel-tab-list
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">
-            <div
-              role="tablist"
-              aria-label="Open workspace tabs"
-              className="flex h-full items-center gap-1"
+            <DndContext
+              sensors={tabSensors}
+              collisionDetection={closestCenter}
+              modifiers={[restrictToHorizontalAxis, restrictToFirstScrollableAncestor]}
+              onDragStart={handleTabDragStart}
+              onDragEnd={handleTabDragEnd}
+              onDragCancel={handleTabDragCancel}
             >
-              <DndContext
-                sensors={tabSensors}
-                collisionDetection={closestCenter}
-                modifiers={[restrictToHorizontalAxis, restrictToFirstScrollableAncestor]}
-                onDragStart={handleTabDragStart}
-                onDragEnd={handleTabDragEnd}
-                onDragCancel={handleTabDragCancel}
-              >
+              <div className="relative flex h-full items-center gap-1">
+                {ownedTabIds.length > 0 ? (
+                  // Own only the `role="tab"` buttons via `aria-owns`: dnd-kit's
+                  // live region stays outside the tablist, and each tab's close
+                  // button remains a sibling control rather than an invalid child
+                  // of `tablist` or a nested control inside `tab`.
+                  <div
+                    role="tablist"
+                    aria-label="Open workspace tabs"
+                    aria-owns={ownedTabIds.join(" ")}
+                    className="pointer-events-none absolute inset-0"
+                  />
+                ) : null}
                 <SortableContext
                   items={props.surfaces.map((surface) => surface.id)}
                   strategy={horizontalListSortingStrategy}
@@ -1343,15 +1364,15 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
                     />
                   ))}
                 </SortableContext>
-              </DndContext>
-            </div>
+              </div>
+            </DndContext>
             {props.surfaces.length > 0 ? (
               <Menu>
                 <MenuTrigger
                   className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label="Add panel surface"
                 >
-                  <Plus className="size-4" />
+                  <Plus className="size-4" aria-hidden />
                 </MenuTrigger>
                 <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-44">
                   {rightPanelNewSurfaceKinds(props.artifactMenu != null).map((kind) => {
@@ -1631,7 +1652,9 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
         id={props.activeSurfaceId !== null ? "right-panel-tabpanel" : undefined}
         role={props.activeSurfaceId !== null ? "tabpanel" : undefined}
         aria-labelledby={
-          props.activeSurfaceId !== null ? `right-panel-tab-${props.activeSurfaceId}` : undefined
+          props.activeSurfaceId !== null && props.activeSurfaceId !== renamingSurfaceId
+            ? rightPanelTabDomId(props.activeSurfaceId)
+            : undefined
         }
         className={cn(
           "flex min-h-0 flex-1 flex-col",
