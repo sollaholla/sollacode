@@ -1,5 +1,12 @@
-import type { OrchestrationThreadActivity } from "@t3tools/contracts";
+import type {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  OrchestrationThreadActivity,
+  ThreadId,
+} from "@t3tools/contracts";
 
+export const MESSAGE_DELIVERED_ACTIVITY_KIND = "message.delivered";
 export const QUEUED_TURN_PROMOTION_SUCCEEDED_ACTIVITY_KIND = "provider.queue.promoted";
 export const QUEUED_TURN_PROMOTION_FAILED_ACTIVITY_KIND = "provider.queue.promote.failed";
 
@@ -12,6 +19,28 @@ export type QueuedTurnPromotionOutcome =
       readonly status: "failed";
       readonly detail: string;
     };
+
+export interface QueuedTurnPromotionRequest {
+  readonly commandId: CommandId;
+  readonly environmentId: EnvironmentId;
+  readonly messageIds: ReadonlyArray<MessageId>;
+  readonly serverProjectionRequiredMessageIds: ReadonlyArray<MessageId>;
+  readonly threadId: ThreadId;
+}
+
+export type QueuedTurnPromotionPhase = "requested" | "awaiting-projection";
+
+export interface QueuedTurnPromotionState extends QueuedTurnPromotionRequest {
+  readonly phase: QueuedTurnPromotionPhase;
+}
+
+export interface QueuedTurnCandidateMessage<TId extends string = MessageId> {
+  readonly id: TId;
+  readonly role: string;
+  readonly turnId: string | null;
+  readonly createdAt: string;
+  readonly voiceTranscript?: boolean | undefined;
+}
 
 function payloadRecord(payload: unknown): Readonly<Record<string, unknown>> | null {
   return typeof payload === "object" && payload !== null
@@ -73,8 +102,20 @@ export function resolveQueuedTurnPromotionOutcome(input: {
 /** Idle debounce before the client starts draining Grok's native follow-up queue. */
 export const QUEUED_MESSAGE_AUTO_PROMOTE_DELAY_MS = 1_000;
 
+/** Composer lock timeout if the provider never projects a terminal promotion outcome. */
+export const QUEUED_MESSAGE_PROMOTION_STALE_MS = 20_000;
+
 export function queuedMessageAutoPromoteDelayMs(drainActive: boolean): number {
   return drainActive ? 0 : QUEUED_MESSAGE_AUTO_PROMOTE_DELAY_MS;
+}
+
+export function isQueuedTurnPromotionStale(input: {
+  readonly startedAtMs: number;
+  readonly nowMs: number;
+  readonly staleAfterMs?: number | undefined;
+}): boolean {
+  const limit = input.staleAfterMs ?? QUEUED_MESSAGE_PROMOTION_STALE_MS;
+  return input.nowMs - input.startedAtMs >= limit;
 }
 
 export function collectDeliveredMessageIds(
@@ -82,12 +123,232 @@ export function collectDeliveredMessageIds(
 ): ReadonlySet<string> {
   const delivered = new Set<string>();
   for (const activity of activities) {
-    if (activity.kind !== "message.delivered") continue;
+    if (activity.kind !== MESSAGE_DELIVERED_ACTIVITY_KIND) continue;
     const payload = payloadRecord(activity.payload);
     const messageId = payload?.messageId;
     if (typeof messageId === "string" && messageId.length > 0) delivered.add(messageId);
   }
   return delivered;
+}
+
+/** Collects message ids confirmed in `provider.queue.promoted` activities. */
+export function collectPromotedQueuedMessageIds(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): ReadonlySet<string> {
+  const promoted = new Set<string>();
+  for (const activity of activities) {
+    if (activity.kind !== QUEUED_TURN_PROMOTION_SUCCEEDED_ACTIVITY_KIND) continue;
+    const payload = payloadRecord(activity.payload);
+    const messageIds = payload?.messageIds;
+    if (!Array.isArray(messageIds)) continue;
+    for (const messageId of messageIds) {
+      if (typeof messageId === "string" && messageId.length > 0) promoted.add(messageId);
+    }
+  }
+  return promoted;
+}
+
+/**
+ * Expands the delivered receipt set using send order: because providers consume
+ * coalesced queued prompts in order, any user message preceding the newest
+ * delivered receipt was necessarily consumed as part of that prompt too.
+ */
+export function expandDeliveredMessageIds(
+  orderedUserMessageIds: ReadonlyArray<string>,
+  delivered: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (delivered.size === 0) return delivered;
+  let newestDeliveredIndex = -1;
+  for (const [index, messageId] of orderedUserMessageIds.entries()) {
+    if (delivered.has(messageId)) newestDeliveredIndex = index;
+  }
+  if (newestDeliveredIndex < 0) return delivered;
+  const expanded = new Set(delivered);
+  for (let index = 0; index < newestDeliveredIndex; index += 1) {
+    const messageId = orderedUserMessageIds[index];
+    if (messageId !== undefined) expanded.add(messageId);
+  }
+  return expanded;
+}
+
+/**
+ * Server-persisted user messages that are still waiting behind an active turn.
+ * Local outbox rows are tracked separately because they have not reached the
+ * server yet and must drain before promotion is dispatched.
+ */
+export function queuedTurnMessageIds<TId extends string = MessageId>(input: {
+  readonly messages: ReadonlyArray<QueuedTurnCandidateMessage<TId>>;
+  readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
+  readonly activeWorkStartedAt: string | null;
+  readonly excludeMessageIds?: ReadonlySet<string> | undefined;
+}): ReadonlyArray<TId> {
+  const orderedUserMessageIds = input.messages
+    .filter((message) => message.role === "user" && message.voiceTranscript !== true)
+    .map((message) => message.id);
+  const delivered = expandDeliveredMessageIds(
+    orderedUserMessageIds,
+    collectDeliveredMessageIds(input.activities),
+  );
+  const promoted = collectPromotedQueuedMessageIds(input.activities);
+
+  return input.messages
+    .filter(
+      (message) =>
+        message.role === "user" &&
+        message.voiceTranscript !== true &&
+        message.turnId === null &&
+        (input.activeWorkStartedAt === null || message.createdAt > input.activeWorkStartedAt) &&
+        !delivered.has(message.id) &&
+        !promoted.has(message.id) &&
+        !(input.excludeMessageIds?.has(message.id) ?? false),
+    )
+    .map((message) => message.id);
+}
+
+/**
+ * Combines native-queue rows already projected by the server with local outbox
+ * rows that must be projected before promotion. Creation time is the shared
+ * ordering key across both stores; if the same message exists in both, the
+ * server copy wins the tie because it has already reached native admission.
+ */
+export function orderedQueuedTurnPromotionMessageIds<TId extends string = MessageId>(input: {
+  readonly localMessages: ReadonlyArray<{
+    readonly messageId: TId;
+    readonly createdAt: string;
+  }>;
+  readonly serverMessages: ReadonlyArray<{
+    readonly id: TId;
+    readonly createdAt: string;
+  }>;
+  readonly serverQueuedMessageIds: ReadonlyArray<TId>;
+}): ReadonlyArray<TId> {
+  const serverQueuedIds = new Set<string>(input.serverQueuedMessageIds);
+  const candidates = [
+    ...input.serverMessages
+      .filter((message) => serverQueuedIds.has(message.id))
+      .map((message, sourceIndex) => ({
+        messageId: message.id,
+        createdAt: message.createdAt,
+        sourceRank: 0,
+        sourceIndex,
+      })),
+    ...input.localMessages.map((message, sourceIndex) => ({
+      messageId: message.messageId,
+      createdAt: message.createdAt,
+      sourceRank: 1,
+      sourceIndex,
+    })),
+  ].sort((left, right) => {
+    if (left.createdAt !== right.createdAt) {
+      return left.createdAt < right.createdAt ? -1 : 1;
+    }
+    if (left.sourceRank !== right.sourceRank) {
+      return left.sourceRank - right.sourceRank;
+    }
+    return left.sourceIndex - right.sourceIndex;
+  });
+  const seen = new Set<string>();
+  return candidates.flatMap((candidate) => {
+    if (seen.has(candidate.messageId)) return [];
+    seen.add(candidate.messageId);
+    return [candidate.messageId];
+  });
+}
+
+/** Whether a running Grok session has local or server-queued follow-ups eligible to send now. */
+export function hasQueuedTurnSendNow(input: {
+  readonly activeThreadBusy: boolean;
+  readonly providerName: string | null | undefined;
+  readonly localQueueCount: number;
+  readonly serverQueuedCount: number;
+}): boolean {
+  return (
+    input.activeThreadBusy &&
+    input.providerName?.toLowerCase() === "grok" &&
+    (input.localQueueCount > 0 || input.serverQueuedCount > 0)
+  );
+}
+
+/** Pure reducer: locks a thread into a new promotion request if none is already active. */
+export function beginQueuedTurnPromotionRequest(
+  requests: Readonly<Record<string, QueuedTurnPromotionState>>,
+  threadKey: string,
+  request: QueuedTurnPromotionRequest,
+): Record<string, QueuedTurnPromotionState> {
+  if (requests[threadKey] !== undefined) {
+    return requests as Record<string, QueuedTurnPromotionState>;
+  }
+  return {
+    ...requests,
+    [threadKey]: { ...request, phase: "requested" },
+  };
+}
+
+/** Pure reducer: moves a requested promotion to awaiting projection after RPC admission. */
+export function advanceQueuedTurnPromotionAwaitingProjection(
+  requests: Readonly<Record<string, QueuedTurnPromotionState>>,
+  threadKey: string,
+): Record<string, QueuedTurnPromotionState> {
+  const existing = requests[threadKey];
+  if (!existing || existing.phase === "awaiting-projection") {
+    return requests as Record<string, QueuedTurnPromotionState>;
+  }
+  return {
+    ...requests,
+    [threadKey]: { ...existing, phase: "awaiting-projection" },
+  };
+}
+
+/** Pure reducer: releases the promotion lock for a thread once settled or failed. */
+export function clearQueuedTurnPromotionState(
+  requests: Readonly<Record<string, QueuedTurnPromotionState>>,
+  threadKey: string,
+): Record<string, QueuedTurnPromotionState> {
+  if (requests[threadKey] === undefined) {
+    return requests as Record<string, QueuedTurnPromotionState>;
+  }
+  const next = { ...requests };
+  delete next[threadKey];
+  return next;
+}
+
+/** Whether a requested promotion can now be dispatched over the wire. */
+export function isQueuedTurnPromotionReadyForDispatch(input: {
+  readonly request: Pick<QueuedTurnPromotionState, "phase">;
+  readonly hasLocalQueuedMessages: boolean;
+  readonly environmentConnected: boolean;
+}): boolean {
+  return (
+    input.request.phase === "requested" &&
+    !input.hasLocalQueuedMessages &&
+    input.environmentConnected
+  );
+}
+
+/**
+ * Evaluates a promotion request against projected messages and activities.
+ * Returns null while awaiting RPC admission, while required local messages have
+ * not yet appeared in server projection, or before a correlated terminal arrives.
+ */
+export function evaluateQueuedTurnPromotionOutcome(input: {
+  readonly state: QueuedTurnPromotionState;
+  readonly projectedMessageIds: ReadonlyArray<MessageId>;
+  readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
+}): QueuedTurnPromotionOutcome | null {
+  if (input.state.phase !== "awaiting-projection") return null;
+  const projectedMessageIds = new Set<string>(input.projectedMessageIds);
+  if (
+    input.state.serverProjectionRequiredMessageIds.some(
+      (messageId) => !projectedMessageIds.has(messageId),
+    )
+  ) {
+    return null;
+  }
+  return resolveQueuedTurnPromotionOutcome({
+    activities: input.activities,
+    expectedMessageIds: input.state.messageIds,
+    requestId: input.state.commandId,
+  });
 }
 
 /**

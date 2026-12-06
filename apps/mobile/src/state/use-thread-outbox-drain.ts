@@ -46,6 +46,7 @@ import { useRemoteConnectionStatus } from "./use-remote-environment-registry";
 import { setPendingConnectionError } from "./use-remote-environment-registry";
 import {
   clearQueuedTurnPromotionRequest,
+  isQueuedTurnPromotionReadyForDispatch,
   markQueuedTurnPromotionAwaitingProjection,
   queuedTurnPromotionRequestsAtom,
 } from "./thread-queued-turn-promotion";
@@ -445,12 +446,18 @@ export function useThreadOutboxDrain(): void {
     if (dispatchingQueuedMessageId !== null || promotingThreadKeyRef.current !== null) return;
 
     for (const [threadKey, request] of Object.entries(queuedTurnPromotionRequests)) {
-      if (request.phase !== "requested") continue;
-      if ((queuedMessagesByThreadKey[threadKey] ?? []).length > 0) continue;
       const environment = connectedEnvironments.find(
         (candidate) => candidate.environmentId === request.environmentId,
       );
-      if (environment?.connectionState !== "connected") continue;
+      if (
+        !isQueuedTurnPromotionReadyForDispatch({
+          request,
+          hasLocalQueuedMessages: (queuedMessagesByThreadKey[threadKey] ?? []).length > 0,
+          environmentConnected: environment?.connectionState === "connected",
+        })
+      ) {
+        continue;
+      }
 
       promotingThreadKeyRef.current = threadKey;
       void promoteQueuedTurns({

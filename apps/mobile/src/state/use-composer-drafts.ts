@@ -1,24 +1,50 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  ModelSelection as ModelSelectionSchema,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  ProviderInteractionMode as ProviderInteractionModeSchema,
-  RuntimeMode as RuntimeModeSchema,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-} from "@t3tools/contracts";
+  appendComposerDraftAttachmentsState,
+  appendComposerDraftTextState,
+  clearComposerDraftContentState,
+  clearComposerDraftState,
+  countSkippedComposerDraftAttachments,
+  createPersistedComposerDraftsDocument,
+  decodePersistedComposerDrafts,
+  EMPTY_COMPOSER_DRAFT,
+  hydrateComposerDraftsState,
+  isComposerDraftEmpty,
+  mergeComposerDraftContentState,
+  normalizeComposerDraft,
+  removeComposerDraftAttachmentState,
+  removeComposerDraftsForEnvironment,
+  replaceComposerDraftAttachmentsState,
+  restoreComposerDraftSnapshotState,
+  setComposerDraftTextState,
+  updateComposerDraftSettingsState,
+  type ComposerDraft,
+  type ComposerDraftContent,
+  type ComposerDraftSettingsUpdate,
+  type ComposerDraftWorkspaceSelection,
+} from "@t3tools/client-runtime/state/composer-drafts";
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 import { Atom } from "effect/unstable/reactivity";
 
-import { DraftComposerImageAttachmentSchema } from "../lib/composer-image-schema";
 import type { DraftComposerImageAttachment } from "../lib/composerImages";
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
 
-const COMPOSER_DRAFTS_SCHEMA_VERSION = 1;
+export {
+  clearComposerDraftContentState,
+  decodePersistedComposerDrafts,
+  isComposerDraftEmpty,
+  mergeComposerDraftContentState,
+  removeComposerDraftsForEnvironment,
+  restoreComposerDraftSnapshotState,
+  type ComposerDraft,
+  type ComposerDraftContent,
+  type ComposerDraftSettingsUpdate,
+  type ComposerDraftWorkspaceSelection,
+};
+
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";
 const COMPOSER_DRAFTS_FILE = "drafts.json";
 const PERSIST_DEBOUNCE_MS = 200;
@@ -37,65 +63,6 @@ export class ComposerDraftPersistenceError extends Schema.TaggedErrorClass<Compo
   }
 }
 
-export interface ComposerDraft {
-  readonly text: string;
-  readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
-  readonly importedShareIds?: ReadonlyArray<string>;
-  readonly modelSelection?: ModelSelection;
-  readonly runtimeMode?: RuntimeMode;
-  readonly interactionMode?: ProviderInteractionMode;
-  readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
-}
-
-export interface ComposerDraftContent {
-  readonly text: string;
-  readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
-  readonly sourceShareId?: string;
-}
-
-export interface ComposerDraftWorkspaceSelection {
-  readonly mode: "local" | "worktree";
-  readonly branch: string | null;
-  readonly worktreePath: string | null;
-  readonly startFromOrigin?: boolean;
-}
-
-export type ComposerDraftSettingsUpdate = Pick<
-  ComposerDraft,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceSelection"
->;
-
-const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
-  mode: Schema.Literals(["local", "worktree"]),
-  branch: Schema.NullOr(Schema.String),
-  worktreePath: Schema.NullOr(Schema.String),
-  startFromOrigin: Schema.optional(Schema.Boolean),
-});
-
-const ComposerDraftSchema = Schema.Struct({
-  text: Schema.String,
-  attachments: Schema.Array(DraftComposerImageAttachmentSchema),
-  importedShareIds: Schema.optional(Schema.Array(Schema.String)),
-  modelSelection: Schema.optional(ModelSelectionSchema),
-  runtimeMode: Schema.optional(RuntimeModeSchema),
-  interactionMode: Schema.optional(ProviderInteractionModeSchema),
-  workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
-});
-
-const PersistedComposerDraftsSchema = Schema.Struct({
-  schemaVersion: Schema.Literal(COMPOSER_DRAFTS_SCHEMA_VERSION),
-  drafts: Schema.Record(Schema.String, ComposerDraftSchema),
-});
-
-const decodePersistedComposerDraftsDocument = Schema.decodeUnknownSync(
-  PersistedComposerDraftsSchema,
-);
-
-const EMPTY_DRAFT: ComposerDraft = {
-  text: "",
-  attachments: [],
-};
-
 export const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).pipe(
   Atom.keepAlive,
   Atom.withLabel("mobile:composer-drafts"),
@@ -105,41 +72,8 @@ let loadPromise: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 const persistenceQueue = new SerializedAsyncQueue();
 
-function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {
-  if (!draft) {
-    return EMPTY_DRAFT;
-  }
-  return {
-    ...draft,
-    text: draft.text,
-    attachments: draft.attachments,
-  };
-}
-
 export function getComposerDraftSnapshot(draftKey: string): ComposerDraft {
-  return normalizeDraft(appAtomRegistry.get(composerDraftsAtom)[draftKey]);
-}
-
-export function isComposerDraftEmpty(draft: ComposerDraft): boolean {
-  return isEmptyDraft(draft);
-}
-
-function isEmptyDraft(draft: ComposerDraft): boolean {
-  return (
-    draft.text.length === 0 &&
-    draft.attachments.length === 0 &&
-    draft.modelSelection === undefined &&
-    draft.runtimeMode === undefined &&
-    draft.interactionMode === undefined &&
-    draft.workspaceSelection === undefined
-  );
-}
-
-export function decodePersistedComposerDrafts(value: unknown): Record<string, ComposerDraft> {
-  const parsed = decodePersistedComposerDraftsDocument(value);
-  return Object.fromEntries(
-    Object.entries(parsed.drafts).filter(([, draft]) => !isEmptyDraft(draft)),
-  );
+  return normalizeComposerDraft(appAtomRegistry.get(composerDraftsAtom)[draftKey]);
 }
 
 async function getComposerDraftsFile() {
@@ -179,14 +113,7 @@ async function writePersistedComposerDrafts(drafts: Record<string, ComposerDraft
   try {
     const file = await getComposerDraftsFile();
     operation = "encode";
-    const nonEmptyDrafts = Object.fromEntries(
-      Object.entries(drafts).filter(([, draft]) => !isEmptyDraft(draft)),
-    );
-    const document = {
-      schemaVersion: COMPOSER_DRAFTS_SCHEMA_VERSION,
-      drafts: nonEmptyDrafts,
-    } as const;
-    const encoded = JSON.stringify(document);
+    const encoded = JSON.stringify(createPersistedComposerDraftsDocument(drafts));
     operation = "write";
     if (!file.exists) {
       file.create({ intermediates: true, overwrite: true });
@@ -227,14 +154,11 @@ export function ensureComposerDraftsLoaded(): void {
   }
   loadPromise = loadPersistedComposerDrafts()
     .then((persistedDrafts) => {
-      if (Object.keys(persistedDrafts).length === 0) {
-        return;
-      }
       const current = appAtomRegistry.get(composerDraftsAtom);
-      appAtomRegistry.set(composerDraftsAtom, {
-        ...persistedDrafts,
-        ...current,
-      });
+      const next = hydrateComposerDraftsState(persistedDrafts, current);
+      if (next !== current) {
+        appAtomRegistry.set(composerDraftsAtom, next);
+      }
     })
     .catch((cause) => {
       console.warn(
@@ -259,21 +183,7 @@ function updateComposerDrafts(
 }
 
 export function setComposerDraftText(draftKey: string, value: string): void {
-  updateComposerDrafts((current) => {
-    const draft = {
-      ...normalizeDraft(current[draftKey]),
-      text: value,
-    };
-    if (isEmptyDraft(draft)) {
-      const next = { ...current };
-      delete next[draftKey];
-      return next;
-    }
-    return {
-      ...current,
-      [draftKey]: draft,
-    };
-  });
+  updateComposerDrafts((current) => setComposerDraftTextState(current, draftKey, value));
 }
 
 /**
@@ -293,16 +203,7 @@ export async function transformComposerDraftText(
 }
 
 export function appendComposerDraftText(draftKey: string, value: string): void {
-  updateComposerDrafts((current) => {
-    const existing = normalizeDraft(current[draftKey]);
-    return {
-      ...current,
-      [draftKey]: {
-        ...existing,
-        text: `${existing.text}${value}`,
-      },
-    };
-  });
+  updateComposerDrafts((current) => appendComposerDraftTextState(current, draftKey, value));
 }
 
 export function appendComposerDraftAttachments(
@@ -312,174 +213,29 @@ export function appendComposerDraftAttachments(
   if (attachments.length === 0) {
     return;
   }
-  updateComposerDrafts((current) => {
-    const existing = normalizeDraft(current[draftKey]);
-    return {
-      ...current,
-      [draftKey]: {
-        ...existing,
-        attachments: [...existing.attachments, ...attachments],
-      },
-    };
-  });
+  updateComposerDrafts((current) =>
+    appendComposerDraftAttachmentsState(current, draftKey, attachments),
+  );
 }
 
 export function replaceComposerDraftAttachments(
   draftKey: string,
   attachments: ReadonlyArray<DraftComposerImageAttachment>,
 ): void {
-  updateComposerDrafts((current) => {
-    const draft = {
-      ...normalizeDraft(current[draftKey]),
-      attachments,
-    };
-    if (isEmptyDraft(draft)) {
-      const next = { ...current };
-      delete next[draftKey];
-      return next;
-    }
-    return {
-      ...current,
-      [draftKey]: draft,
-    };
-  });
+  updateComposerDrafts((current) =>
+    replaceComposerDraftAttachmentsState(current, draftKey, attachments),
+  );
 }
 
 export function removeComposerDraftAttachment(draftKey: string, imageId: string): void {
-  updateComposerDrafts((current) => {
-    const existing = normalizeDraft(current[draftKey]);
-    const draft = {
-      ...existing,
-      attachments: existing.attachments.filter((image) => image.id !== imageId),
-    };
-    if (isEmptyDraft(draft)) {
-      const next = { ...current };
-      delete next[draftKey];
-      return next;
-    }
-    return {
-      ...current,
-      [draftKey]: draft,
-    };
-  });
+  updateComposerDrafts((current) => removeComposerDraftAttachmentState(current, draftKey, imageId));
 }
 
 export function updateComposerDraftSettings(
   draftKey: string,
   settings: Partial<ComposerDraftSettingsUpdate>,
 ): void {
-  updateComposerDrafts((current) => {
-    const draft = {
-      ...normalizeDraft(current[draftKey]),
-      ...settings,
-    };
-    if (isEmptyDraft(draft)) {
-      const next = { ...current };
-      delete next[draftKey];
-      return next;
-    }
-    return {
-      ...current,
-      [draftKey]: draft,
-    };
-  });
-}
-
-export function clearComposerDraftContentState(
-  current: Record<string, ComposerDraft>,
-  draftKey: string,
-): Record<string, ComposerDraft> {
-  const existing = current[draftKey];
-  if (!existing) {
-    return current;
-  }
-  const { importedShareIds: _importedShareIds, ...retained } = existing;
-  const draft = {
-    ...retained,
-    text: "",
-    attachments: [],
-  };
-  if (isEmptyDraft(draft)) {
-    const next = { ...current };
-    delete next[draftKey];
-    return next;
-  }
-  return {
-    ...current,
-    [draftKey]: draft,
-  };
-}
-
-export function restoreComposerDraftSnapshotState(
-  current: Record<string, ComposerDraft>,
-  draftKey: string,
-  snapshot: ComposerDraft,
-): Record<string, ComposerDraft> {
-  const next = { ...current };
-  if (isEmptyDraft(snapshot)) {
-    delete next[draftKey];
-  } else {
-    next[draftKey] = snapshot;
-  }
-  return next;
-}
-
-function mergeComposerDraftText(existing: string, incoming: string): string {
-  if (incoming.length === 0) {
-    return existing;
-  }
-  if (existing.length === 0) {
-    return incoming;
-  }
-  // Import retries are possible after an interrupted native handoff. Keep the
-  // operation idempotent when the same shared text is already present.
-  if (existing === incoming || existing.endsWith(`\n\n${incoming}`)) {
-    return existing;
-  }
-  return `${existing}\n\n${incoming}`;
-}
-
-export function mergeComposerDraftContentState(
-  current: Record<string, ComposerDraft>,
-  draftKey: string,
-  content: ComposerDraftContent,
-): Record<string, ComposerDraft> {
-  const existing = normalizeDraft(current[draftKey]);
-  if (content.sourceShareId && existing.importedShareIds?.includes(content.sourceShareId)) {
-    return current;
-  }
-  const attachmentIds = new Set(existing.attachments.map((attachment) => attachment.id));
-  const incomingAttachments = content.attachments.filter((attachment) => {
-    if (attachmentIds.has(attachment.id)) {
-      return false;
-    }
-    attachmentIds.add(attachment.id);
-    return true;
-  });
-  const attachments = [...existing.attachments, ...incomingAttachments].slice(
-    0,
-    PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  );
-  const text = mergeComposerDraftText(existing.text, content.text);
-  const importedShareIds = content.sourceShareId
-    ? [...(existing.importedShareIds ?? []), content.sourceShareId]
-    : existing.importedShareIds;
-  if (
-    text === existing.text &&
-    attachments.length === existing.attachments.length &&
-    importedShareIds === existing.importedShareIds
-  ) {
-    return current;
-  }
-  return {
-    ...current,
-    [draftKey]: {
-      ...existing,
-      text,
-      attachments,
-      ...(importedShareIds ? { importedShareIds } : {}),
-    },
-  };
+  updateComposerDrafts((current) => updateComposerDraftSettingsState(current, draftKey, settings));
 }
 
 /**
@@ -500,16 +256,11 @@ export async function mergeComposerDraftContent(
   }
   const current = appAtomRegistry.get(composerDraftsAtom);
   const next = mergeComposerDraftContentState(current, draftKey, content);
-  const currentAttachmentIds = new Set(
-    normalizeDraft(current[draftKey]).attachments.map((attachment) => attachment.id),
+  const skippedAttachmentCount = countSkippedComposerDraftAttachments(
+    current[draftKey],
+    next[draftKey],
+    content.attachments,
   );
-  const nextAttachmentIds = new Set(
-    normalizeDraft(next[draftKey]).attachments.map((attachment) => attachment.id),
-  );
-  const skippedAttachmentCount = content.attachments.filter(
-    (attachment) =>
-      !currentAttachmentIds.has(attachment.id) && !nextAttachmentIds.has(attachment.id),
-  ).length;
   // Publish the content and its import receipt together before the filesystem
   // await. Typing during persistence then builds on the receipt-bearing state,
   // and its debounced write is serialized after this transaction.
@@ -547,28 +298,7 @@ export function clearComposerDraftContent(draftKey: string): void {
 }
 
 export function clearComposerDraft(draftKey: string): void {
-  updateComposerDrafts((current) => {
-    if (!current[draftKey]) {
-      return current;
-    }
-    const next = { ...current };
-    delete next[draftKey];
-    return next;
-  });
-}
-
-export function removeComposerDraftsForEnvironment(
-  drafts: Record<string, ComposerDraft>,
-  environmentId: EnvironmentId,
-): Record<string, ComposerDraft> {
-  const environmentPrefix = `${environmentId}:`;
-  const newTaskPrefix = `new-task:${environmentId}:`;
-  return Object.fromEntries(
-    Object.entries(drafts).filter(
-      ([draftKey]) =>
-        !draftKey.startsWith(environmentPrefix) && !draftKey.startsWith(newTaskPrefix),
-    ),
-  );
+  updateComposerDrafts((current) => clearComposerDraftState(current, draftKey));
 }
 
 export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {
@@ -595,5 +325,5 @@ export function useComposerDraft(draftKey: string | null): ComposerDraft {
   useEffect(() => {
     ensureComposerDraftsLoaded();
   }, []);
-  return draftKey ? normalizeDraft(drafts[draftKey]) : EMPTY_DRAFT;
+  return draftKey ? normalizeComposerDraft(drafts[draftKey]) : EMPTY_COMPOSER_DRAFT;
 }
