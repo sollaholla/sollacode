@@ -869,6 +869,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         yield* removeSessionShellBridge(current);
       }
       McpProviderSession.clearMcpProviderSession(threadId);
+      SessionAgentContext.clearSessionAgentContext(threadId);
+      setSollaSkillsEnabled(threadId, false);
+      setProjectCheck(threadId, null);
     });
 
   const pendingTurnAnalytics = new Map<

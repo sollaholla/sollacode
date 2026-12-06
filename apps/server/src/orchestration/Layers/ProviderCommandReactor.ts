@@ -107,6 +107,9 @@ import { increment, orchestrationEventsProcessedTotal } from "../../observabilit
 import { isAsyncQuestionRequestId } from "../../provider/asyncQuestions.ts";
 import { ProviderAdapterRequestError } from "../../provider/Errors.ts";
 import { isHistoryUnusableFailure } from "../../provider/historyUnusableFailure.ts";
+import { setProjectCheck } from "../../provider/projectCheckHook.ts";
+import * as SessionAgentContext from "../../provider/sessionAgentContext.ts";
+import { setSollaSkillsEnabled } from "../../provider/sollaSkills.ts";
 import { historyResetReminderBlock } from "../../provider/contextRecovery.ts";
 import {
   shouldRetryTransientUpstream,
@@ -7768,6 +7771,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           threadModelSelections.delete(event.payload.threadId);
           providerSessionModelSelections.delete(event.payload.threadId);
           deferredSteerRetries.delete(event.payload.threadId);
+          SessionAgentContext.clearSessionAgentContext(event.payload.threadId);
+          setSollaSkillsEnabled(event.payload.threadId, false);
+          setProjectCheck(event.payload.threadId, null);
           return;
         }
         if (
