@@ -531,7 +531,7 @@ function canSignalProcess(process: ResourceTelemetryProcess): boolean {
   );
 }
 
-function ProcessActions({
+export function ProcessActions({
   process,
   signalingKeys,
   onSignal,
