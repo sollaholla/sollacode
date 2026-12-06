@@ -12,7 +12,10 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+
 export class SaveTargetRefused extends Error {}
+export class UploadSourceRefused extends Error {}
 
 export interface EvaluationFile {
   readonly bytes: Buffer;
@@ -104,6 +107,58 @@ export async function resolveSaveTarget(
   const stat = await NodeFSP.stat(target).catch(() => undefined);
   if (stat !== undefined && !stat.isFile()) {
     throw new SaveTargetRefused("something other than a file is already there.");
+  }
+  return target;
+}
+
+/**
+ * Canonicalizes and validates a local file path for `preview_upload`.
+ *
+ * Follows symlinks before containment and sensitive-path checks so links inside
+ * an allowed folder cannot exfiltrate credentials or host state. `roots` must
+ * already be canonical paths.
+ */
+export async function resolveUploadSource(
+  requested: string,
+  roots: ReadonlyArray<string>,
+  options: {
+    readonly sensitiveHostOptions?: {
+      readonly homeDir?: string | undefined;
+      readonly baseDir?: string | undefined;
+      readonly stateDir?: string | undefined;
+    };
+    readonly browserDownloadsDir?: string | undefined;
+    readonly caseInsensitive?: boolean | undefined;
+  } = {},
+): Promise<string> {
+  if (!NodePath.isAbsolute(requested)) {
+    throw new UploadSourceRefused("it isn't an absolute path. Give the full path.");
+  }
+  const resolved = NodePath.resolve(requested);
+  let target: string;
+  try {
+    target = await NodeFSP.realpath(resolved);
+  } catch {
+    throw new UploadSourceRefused("the file does not exist or cannot be read.");
+  }
+  const stat = await NodeFSP.stat(target).catch(() => undefined);
+  if (stat === undefined || !stat.isFile()) {
+    throw new UploadSourceRefused("it is not a regular file.");
+  }
+  const caseInsensitive = options.caseInsensitive ?? false;
+  const inBrowserDownloads =
+    options.browserDownloadsDir !== undefined &&
+    isPathWithinCanonicalRoot(target, options.browserDownloadsDir, { caseInsensitive: true });
+  if (
+    !inBrowserDownloads &&
+    isHardDeniedSensitiveHostPath(target, options.sensitiveHostOptions ?? {})
+  ) {
+    throw new UploadSourceRefused("sensitive system or credential files cannot be uploaded.");
+  }
+  if (!roots.some((root) => isPathWithinCanonicalRoot(target, root, { caseInsensitive }))) {
+    throw new UploadSourceRefused(
+      "it is outside the folders this can upload from: the chat's project folder, its worktree or agent folder, browser downloads, and the temp folder.",
+    );
   }
   return target;
 }

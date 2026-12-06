@@ -100,6 +100,7 @@ import {
   PREVIEW_USER_INPUT_CHANNEL,
 } from "../ipc/channels.ts";
 import { PreviewActivityConsumer, PreviewActivityLeases } from "./ActivityLeases.ts";
+import { validateDesktopAutomationUploadPath } from "./uploadPathPolicy.ts";
 import {
   createScreencastPacer,
   REMOTE_FRAME_MIN_INTERVAL_MS,
@@ -8640,32 +8641,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const files = yield* Effect.forEach(
       input.paths,
       (filePath) =>
-        Effect.gen(function* () {
-          if (!path.isAbsolute(filePath)) {
-            return yield* new PreviewOperationError({
-              operation: "automationUpload.validatePath",
-              tabId,
-              cause: new Error(`Upload path must be absolute: ${filePath}`),
-            });
-          }
-          const stat = yield* fileSystem.stat(filePath).pipe(
-            Effect.mapError(
-              (cause) =>
-                new PreviewOperationError({
-                  operation: "automationUpload.statPath",
-                  tabId,
-                  cause,
-                }),
-            ),
-          );
-          if (stat.type !== "File") {
-            return yield* new PreviewOperationError({
-              operation: "automationUpload.validatePath",
-              tabId,
-              cause: new Error(`Upload path is not a regular file: ${filePath}`),
-            });
-          }
-          return path.resolve(filePath);
+        validateDesktopAutomationUploadPath({
+          filePath,
+          tabId,
+          fileSystem,
+          path,
+          environment,
         }),
       { concurrency: 4 },
     );

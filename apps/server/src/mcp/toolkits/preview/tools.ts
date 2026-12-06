@@ -220,7 +220,7 @@ export const PreviewUploadTool = browserTool(
     parameters: PreviewAutomationUploadInput,
     success: PreviewAutomationUploadResult,
     failure: PreviewAutomationError,
-    dependencies,
+    dependencies: [...dependencies, ProjectionSnapshotQuery, ServerConfig.ServerConfig],
   }).annotate(Tool.Title, "Upload files to preview page"),
 );
 

@@ -5,11 +5,14 @@ import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizePreviewPressKey } from "@t3tools/shared/preview";
 import {
   PREVIEW_EVALUATE_SAVE_MAX_BYTES,
   PreviewAutomationSaveRefusedError,
+  PreviewAutomationUploadRefusedError,
   type PreviewAutomationEvaluateInput,
+  type PreviewAutomationUploadInput,
 } from "@t3tools/contracts";
 import type {
   PreviewAutomationCloseResult,
@@ -33,13 +36,17 @@ import type {
 import * as ServerConfig from "../../../config.ts";
 import { agentAttachmentRoots } from "../../../messages/messagesAttachments.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../../../sensitiveHostOptions.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { resolveOwningThreadId } from "../../owningThread.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import {
   evaluationFileContents,
   realRoots,
   resolveSaveTarget,
+  resolveUploadSource,
   SaveTargetRefused,
+  UploadSourceRefused,
 } from "./savedEvaluation.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
@@ -141,6 +148,92 @@ const saveRootsForThisChat = Effect.fn("PreviewToolkit.saveRootsForThisChat")(fu
   return [...resolvedFolders, ...attachmentRoots];
 });
 
+/**
+ * The folders `preview_upload` may read from for the calling chat: its
+ * project folder, worktree, agent folder, browser downloads folder, and temp
+ * folder (plus its connected parent thread's roots when called from a side chat).
+ */
+const uploadRootsForThisChat = Effect.fn("PreviewToolkit.uploadRootsForThisChat")(function* () {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const projection = yield* ProjectionSnapshotQuery;
+  const config = yield* ServerConfig.ServerConfig;
+  const owningThreadId = yield* resolveOwningThreadId(invocation.threadId);
+  const threadIds =
+    owningThreadId === invocation.threadId
+      ? [invocation.threadId]
+      : [invocation.threadId, owningThreadId];
+  const folders: Array<string> = [];
+  for (const threadId of threadIds) {
+    const thread = yield* projection
+      .getThreadShellById(threadId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(thread)) {
+      if (thread.value.worktreePath !== null) folders.push(thread.value.worktreePath);
+      if (typeof thread.value.projectId === "string" && thread.value.projectId.length > 0) {
+        const project = yield* projection
+          .getProjectShellById(thread.value.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(project) && !isAgentsProjectId(project.value.id)) {
+          folders.push(project.value.workspaceRoot);
+        }
+      }
+    }
+  }
+  const rawBrowserDownloadsDir = NodePath.join(config.stateDir, "browser-artifacts", "downloads");
+  const [resolvedFolders, browserDownloadsRoots, ...attachmentRootLists] = yield* Effect.promise(
+    () =>
+      Promise.all([
+        realRoots(folders),
+        realRoots([rawBrowserDownloadsDir]),
+        ...threadIds.map((agentThreadId) =>
+          agentAttachmentRoots({
+            agentsWorkspaceDir: config.agentsWorkspaceDir,
+            agentThreadId,
+          }),
+        ),
+      ]),
+  );
+  const roots = [
+    ...new Set([...resolvedFolders, ...browserDownloadsRoots, ...attachmentRootLists.flat()]),
+  ];
+  return {
+    roots,
+    browserDownloadsDir: browserDownloadsRoots[0],
+  };
+});
+
+/** Validates every upload path against authorized roots and sensitive host paths before invoking desktop CDP. */
+const uploadAuthorizedFiles = Effect.fn("PreviewToolkit.uploadAuthorizedFiles")(function* (
+  input: PreviewAutomationUploadInput,
+) {
+  const [{ roots, browserDownloadsDir }, sensitiveHostOptions] = yield* Effect.all([
+    uploadRootsForThisChat(),
+    resolveCanonicalSensitiveHostOptions(),
+  ]);
+  const platform = yield* HostProcessPlatform;
+  const caseInsensitive = platform === "win32" || platform === "darwin";
+  const resolvedPaths = yield* Effect.forEach(input.paths, (requestedPath) =>
+    Effect.tryPromise({
+      try: () =>
+        resolveUploadSource(requestedPath, roots, {
+          sensitiveHostOptions,
+          browserDownloadsDir,
+          caseInsensitive,
+        }),
+      catch: (cause) =>
+        new PreviewAutomationUploadRefusedError({
+          path: requestedPath,
+          reason: cause instanceof UploadSourceRefused ? cause.message : describeFailure(cause),
+        }),
+    }),
+  );
+  return yield* invokeTargeted<PreviewAutomationUploadResult>(
+    "upload",
+    { ...input, paths: resolvedPaths },
+    input.timeoutMs,
+  );
+});
+
 const describeFailure = (cause: unknown): string =>
   cause instanceof Error && cause.message.length > 0 ? cause.message : String(cause);
 
@@ -200,8 +293,7 @@ const handlers = {
     invokeTargeted<PreviewAutomationCredentialListResult>("credentialList", input ?? {}),
   preview_fill_credential: (input) =>
     invokeTargeted<PreviewAutomationCredentialFillResult>("credentialFill", input, input.timeoutMs),
-  preview_upload: (input) =>
-    invokeTargeted<PreviewAutomationUploadResult>("upload", input, input.timeoutMs),
+  preview_upload: (input) => uploadAuthorizedFiles(input),
   preview_select_option: (input) =>
     invokeTargeted<PreviewAutomationSelectOptionResult>("selectOption", input, input.timeoutMs),
   preview_press: (input) => {

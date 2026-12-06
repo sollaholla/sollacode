@@ -1,0 +1,93 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import { validateDesktopAutomationUploadPath } from "./uploadPathPolicy.ts";
+
+it.layer(NodeServices.layer)("validateDesktopAutomationUploadPath", (it) => {
+  it.effect("allows ordinary files and browser downloads, and returns canonical realPath", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "solla-upload-policy-" });
+      const homeDirectory = path.join(root, "home");
+      const baseDir = path.join(homeDirectory, ".solla-code");
+      const stateDir = path.join(baseDir, "userdata");
+      const browserArtifactsDir = path.join(stateDir, "browser-artifacts");
+      const downloadsDir = path.join(browserArtifactsDir, "downloads");
+      const workspaceDir = path.join(homeDirectory, "acme");
+
+      yield* fileSystem.makeDirectory(downloadsDir, { recursive: true });
+      yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
+      const reportPath = path.join(workspaceDir, "report.pdf");
+      const downloadedPath = path.join(downloadsDir, "export.csv");
+      yield* fileSystem.writeFileString(reportPath, "report");
+      yield* fileSystem.writeFileString(downloadedPath, "a,b\n1,2\n");
+
+      const environment = { homeDirectory, baseDir, stateDir, browserArtifactsDir };
+      const validatedReport = yield* validateDesktopAutomationUploadPath({
+        filePath: reportPath,
+        tabId: "tab-1",
+        fileSystem,
+        path,
+        environment,
+      });
+      const validatedDownload = yield* validateDesktopAutomationUploadPath({
+        filePath: downloadedPath,
+        tabId: "tab-1",
+        fileSystem,
+        path,
+        environment,
+      });
+
+      expect(validatedReport).toBe(yield* fileSystem.realPath(reportPath));
+      expect(validatedDownload).toBe(yield* fileSystem.realPath(downloadedPath));
+    }),
+  );
+
+  it.effect("rejects sensitive host files and symlinks pointing at them", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "solla-upload-deny-" });
+      const homeDirectory = path.join(root, "home");
+      const baseDir = path.join(homeDirectory, ".solla-code");
+      const stateDir = path.join(baseDir, "userdata");
+      const browserArtifactsDir = path.join(stateDir, "browser-artifacts");
+      const sshDir = path.join(homeDirectory, ".ssh");
+      const secretsDir = path.join(stateDir, "secrets");
+      const workspaceDir = path.join(homeDirectory, "acme");
+
+      yield* fileSystem.makeDirectory(sshDir, { recursive: true });
+      yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
+
+      const sshKey = path.join(sshDir, "id_ed25519");
+      const secretFile = path.join(secretsDir, "token.json");
+      const stateDb = path.join(stateDir, "state.sqlite");
+      yield* fileSystem.writeFileString(sshKey, "PRIVATE");
+      yield* fileSystem.writeFileString(secretFile, '{"token":"secret"}');
+      yield* fileSystem.writeFileString(stateDb, "sqlite");
+
+      const symlinkedSecret = path.join(workspaceDir, "harmless.txt");
+      yield* fileSystem.symlink(sshKey, symlinkedSecret);
+
+      const environment = { homeDirectory, baseDir, stateDir, browserArtifactsDir };
+      for (const forbiddenPath of [sshKey, secretFile, stateDb, symlinkedSecret]) {
+        const failure = yield* Effect.flip(
+          validateDesktopAutomationUploadPath({
+            filePath: forbiddenPath,
+            tabId: "tab-1",
+            fileSystem,
+            path,
+            environment,
+          }),
+        );
+        expect(failure._tag).toBe("PreviewOperationError");
+        expect(failure.operation).toBe("automationUpload.validatePath");
+      }
+    }),
+  );
+});

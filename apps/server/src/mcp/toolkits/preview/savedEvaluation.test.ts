@@ -5,7 +5,12 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
 
-import { evaluationFileContents, realRoots, resolveSaveTarget } from "./savedEvaluation.ts";
+import {
+  evaluationFileContents,
+  realRoots,
+  resolveSaveTarget,
+  resolveUploadSource,
+} from "./savedEvaluation.ts";
 
 const tempDir = (prefix: string) =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
@@ -68,5 +73,61 @@ describe("evaluation results saved to a file", () => {
     expect(await refusal(NodePath.join(root, "pointer.png"))).toMatch(/link to nothing|outside/);
     expect(await refusal(NodePath.join(root, "shots.png"))).toMatch(/other than a file/);
     expect(await refusal(NodePath.join(root, "fine.png"))).toBeNull();
+  });
+
+  it("allows workspace and browser download uploads while blocking sensitive files and escapes", async () => {
+    const parent = tempDir("upload-parent-");
+    const homeDir = NodePath.join(parent, "home");
+    const baseDir = NodePath.join(homeDir, ".solla-code");
+    const stateDir = NodePath.join(baseDir, "userdata");
+    const downloadsDir = NodePath.join(stateDir, "browser-artifacts", "downloads");
+    const workspaceDir = NodePath.join(homeDir, "acme");
+    const sshDir = NodePath.join(homeDir, ".ssh");
+    const secretsDir = NodePath.join(stateDir, "secrets");
+    const outsideDir = tempDir("upload-outside-");
+
+    for (const dir of [downloadsDir, workspaceDir, sshDir, secretsDir]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+    }
+    const workspaceFile = NodePath.join(workspaceDir, "logo.png");
+    const downloadedFile = NodePath.join(downloadsDir, "invoice.pdf");
+    const sshKey = NodePath.join(sshDir, "id_ed25519");
+    const secretFile = NodePath.join(secretsDir, "token.json");
+    const outsideFile = NodePath.join(outsideDir, "notes.txt");
+    NodeFS.writeFileSync(workspaceFile, "png");
+    NodeFS.writeFileSync(downloadedFile, "pdf");
+    NodeFS.writeFileSync(sshKey, "key");
+    NodeFS.writeFileSync(secretFile, "secret");
+    NodeFS.writeFileSync(outsideFile, "outside");
+
+    const linkToSsh = NodePath.join(workspaceDir, "link-ssh.txt");
+    const linkOutside = NodePath.join(workspaceDir, "link-out.txt");
+    NodeFS.symlinkSync(sshKey, linkToSsh);
+    NodeFS.symlinkSync(outsideFile, linkOutside);
+
+    const roots = await realRoots([workspaceDir, downloadsDir]);
+    const options = {
+      sensitiveHostOptions: { homeDir, baseDir, stateDir },
+      browserDownloadsDir: (await realRoots([downloadsDir]))[0],
+    };
+
+    expect(await resolveUploadSource(workspaceFile, roots, options)).toBe(workspaceFile);
+    expect(await resolveUploadSource(downloadedFile, roots, options)).toBe(downloadedFile);
+
+    const refusal = async (candidate: string) => {
+      try {
+        await resolveUploadSource(candidate, roots, options);
+        return null;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    expect(await refusal("logo.png")).toMatch(/absolute path/);
+    expect(await refusal(sshKey)).toMatch(/sensitive system or credential files/);
+    expect(await refusal(secretFile)).toMatch(/sensitive system or credential files/);
+    expect(await refusal(linkToSsh)).toMatch(/sensitive system or credential files/);
+    expect(await refusal(outsideFile)).toMatch(/outside the folders/);
+    expect(await refusal(linkOutside)).toMatch(/outside the folders/);
+    expect(await refusal(workspaceDir)).toMatch(/not a regular file/);
   });
 });

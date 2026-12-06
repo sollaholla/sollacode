@@ -401,4 +401,68 @@ it.layer(testLayer)("thread artifact toolkit", (it) => {
       expect(harness.listInputs.map((input) => input.threadId)).toEqual([callerThreadId]);
     }),
   );
+
+  it.effect(
+    "publishes localPath files from authorized roots and rejects sensitive host paths",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+
+        const okDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "artifact-ok-" });
+        yield* fileSystem.writeFileString(path.join(okDir, "index.html"), "<h1>Safe</h1>");
+
+        const secretsDir = path.join(config.stateDir, "secrets");
+        yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+        const secretPath = path.join(secretsDir, "credentials.json");
+        yield* fileSystem.writeFileString(secretPath, '{"secret":"top"}');
+
+        const harness = makeHarness();
+        const okResult = yield* runAs(
+          handleThreadArtifact({
+            action: "publish",
+            key: artifactKey,
+            title: "Safe artifact",
+            kind: "web",
+            entryPath: "index.html",
+            localDir: okDir,
+            files: [
+              {
+                path: "index.html",
+                contentType: "text/html",
+                localPath: "index.html",
+              },
+            ],
+          }),
+          harness.service,
+        );
+        expect(okResult.action).toBe("publish");
+
+        const sensitiveError = yield* Effect.flip(
+          runAs(
+            handleThreadArtifact({
+              action: "publish",
+              key: artifactKey,
+              title: "Leak attempt",
+              kind: "web",
+              entryPath: "credentials.json",
+              localDir: secretsDir,
+              files: [
+                {
+                  path: "credentials.json",
+                  contentType: "application/json",
+                  localPath: "credentials.json",
+                },
+              ],
+            }),
+            harness.service,
+          ),
+        );
+        expect(sensitiveError._tag).toBe("ThreadArtifactInvalidInputError");
+        if (sensitiveError._tag === "ThreadArtifactInvalidInputError") {
+          expect(sensitiveError.reason).toMatch(/sensitive system or credential files/);
+        }
+      }),
+  );
 });

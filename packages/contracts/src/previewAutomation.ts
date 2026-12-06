@@ -1976,6 +1976,19 @@ export class PreviewAutomationSaveRefusedError extends Schema.TaggedErrorClass<P
   }
 }
 
+/** `preview_upload` refused a path outside authorized roots or pointing at sensitive host files. */
+export class PreviewAutomationUploadRefusedError extends Schema.TaggedErrorClass<PreviewAutomationUploadRefusedError>()(
+  "PreviewAutomationUploadRefusedError",
+  {
+    path: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Couldn't upload ${this.path}: ${this.reason}`;
+  }
+}
+
 export const PreviewAutomationError = Schema.Union([
   PreviewAutomationUnavailableError,
   PreviewAutomationNoAvailableHostError,
@@ -1997,6 +2010,7 @@ export const PreviewAutomationError = Schema.Union([
   PreviewAutomationScreenshotUnavailableError,
   PreviewAutomationViewportUnavailableError,
   PreviewAutomationSaveRefusedError,
+  PreviewAutomationUploadRefusedError,
 ]);
 export type PreviewAutomationError = typeof PreviewAutomationError.Type;
 

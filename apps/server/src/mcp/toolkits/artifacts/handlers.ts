@@ -6,10 +6,20 @@ import {
 } from "@t3tools/contracts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { issueArtifactAssetUrl } from "../../../assets/AssetAccess.ts";
 import { ThreadArtifactService } from "../../../artifacts/ThreadArtifactService.ts";
+import * as ServerConfig from "../../../config.ts";
+import { agentAttachmentRoots } from "../../../messages/messagesAttachments.ts";
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../../../sensitiveHostOptions.ts";
+import { realRoots } from "../preview/savedEvaluation.ts";
 import {
   describeLocalPathRejection,
   isInside,
@@ -91,6 +101,11 @@ export const handleThreadArtifact = Effect.fn("ThreadArtifact.handle")(function*
         requireField(input, "entryPath"),
         requireField(input, "files"),
       ]);
+      const localRoots = files.some((file) => file.localPath !== undefined)
+        ? yield* artifactLocalRootsForThisChat(artifactThreadId)
+        : null;
+      const sensitiveHostOptions =
+        localRoots !== null ? yield* resolveCanonicalSensitiveHostOptions() : null;
       const decodedFiles = yield* Effect.forEach(files, (file) => {
         const hasText = file.text !== undefined;
         const hasBase64 = file.dataBase64 !== undefined;
@@ -108,6 +123,9 @@ export const handleThreadArtifact = Effect.fn("ThreadArtifact.handle")(function*
             contentType: file.contentType,
             localPath: file.localPath,
             localDir: input.localDir,
+            allowedRoots: localRoots?.roots ?? [],
+            browserDownloadsDir: localRoots?.browserDownloadsDir,
+            sensitiveHostOptions: sensitiveHostOptions ?? {},
           });
         }
         if (file.text !== undefined) {
@@ -258,19 +276,77 @@ const handlers = {
 
 export const ThreadArtifactToolkitHandlersLive = ThreadArtifactToolkit.toLayer(handlers);
 
+const artifactLocalRootsForThisChat = Effect.fn("ThreadArtifact.localRootsForThisChat")(function* (
+  owningThreadId: ThreadId,
+) {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const projection = yield* ProjectionSnapshotQuery;
+  const config = yield* ServerConfig.ServerConfig;
+  const threadIds =
+    owningThreadId === invocation.threadId
+      ? [invocation.threadId]
+      : [invocation.threadId, owningThreadId];
+  const folders: Array<string> = [];
+  for (const threadId of threadIds) {
+    const thread = yield* projection
+      .getThreadShellById(threadId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isSome(thread)) {
+      if (typeof thread.value.worktreePath === "string" && thread.value.worktreePath.length > 0) {
+        folders.push(thread.value.worktreePath);
+      }
+      if (typeof thread.value.projectId === "string" && thread.value.projectId.length > 0) {
+        const project = yield* projection
+          .getProjectShellById(thread.value.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(project) && !isAgentsProjectId(project.value.id)) {
+          folders.push(project.value.workspaceRoot);
+        }
+      }
+    }
+  }
+  const rawBrowserDownloadsDir = NodePath.join(config.stateDir, "browser-artifacts", "downloads");
+  const [resolvedFolders, browserDownloadsRoots, ...attachmentRootLists] = yield* Effect.promise(
+    () =>
+      Promise.all([
+        realRoots(folders),
+        realRoots([rawBrowserDownloadsDir]),
+        ...threadIds.map((agentThreadId) =>
+          agentAttachmentRoots({
+            agentsWorkspaceDir: config.agentsWorkspaceDir,
+            agentThreadId,
+          }),
+        ),
+      ]),
+  );
+  return {
+    roots: [
+      ...new Set([...resolvedFolders, ...browserDownloadsRoots, ...attachmentRootLists.flat()]),
+    ],
+    browserDownloadsDir: browserDownloadsRoots[0],
+  };
+});
+
 /**
  * Reads one bundle file from disk instead of from the tool call.
  *
- * Confinement is checked twice on purpose. `resolveArtifactLocalPath` rejects
- * the path as written, and the realpath check below rejects it as the
- * filesystem actually resolves it — a symlink inside the directory pointing
- * anywhere else passes the first and fails the second.
+ * Confinement is checked against both `localDir` and the calling chat's
+ * authorized roots (project workspace, worktree, agent folder, browser
+ * downloads, and temp folder), after following symlinks and hard-denying
+ * sensitive host paths.
  */
 const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function* (input: {
   readonly path: string;
   readonly contentType: string;
   readonly localPath: string;
   readonly localDir: string | undefined;
+  readonly allowedRoots: ReadonlyArray<string>;
+  readonly browserDownloadsDir: string | undefined;
+  readonly sensitiveHostOptions: {
+    readonly homeDir?: string | undefined;
+    readonly baseDir?: string | undefined;
+    readonly stateDir?: string | undefined;
+  };
 }) {
   const resolution = resolveArtifactLocalPath({
     localPath: input.localPath,
@@ -315,6 +391,30 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
     return yield* new ThreadArtifactInvalidInputError({
       field: `files.${input.path}.localPath`,
       reason: `'${input.localPath}' resolves through a link to '${real}', outside localDir`,
+    });
+  }
+  const platform = yield* HostProcessPlatform;
+  const caseInsensitive = platform === "win32" || platform === "darwin";
+  const inBrowserDownloads =
+    input.browserDownloadsDir !== undefined &&
+    isPathWithinCanonicalRoot(real, input.browserDownloadsDir, { caseInsensitive: true });
+  if (
+    !inBrowserDownloads &&
+    (isHardDeniedSensitiveHostPath(realDir, input.sensitiveHostOptions) ||
+      isHardDeniedSensitiveHostPath(real, input.sensitiveHostOptions))
+  ) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: `files.${input.path}.localPath`,
+      reason: "sensitive system or credential files cannot be published as artifacts",
+    });
+  }
+  if (
+    !input.allowedRoots.some((root) => isPathWithinCanonicalRoot(real, root, { caseInsensitive }))
+  ) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: "localDir",
+      reason:
+        "must be inside this chat's project folder, worktree, agent folder, browser downloads, or temp folder",
     });
   }
 
