@@ -419,7 +419,10 @@
       "types": "./src/remoteFrameGestures.ts",
       "import": "./src/remoteFrameGestures.ts"
     },
-    "./heldMessages": "./src/heldMessages.ts",
+    "./heldMessages": {
+      "types": "./src/heldMessages.ts",
+      "import": "./src/heldMessages.ts"
+    },
     "./backgroundTasks": {
       "types": "./src/backgroundTasks.ts",
       "import": "./src/backgroundTasks.ts"

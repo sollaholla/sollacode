@@ -9,56 +9,29 @@ import {
   derivePendingApprovals,
   derivePendingUserInputs,
   describeRunningBackgroundTasks,
-  isReasoningStatusPlaceholder,
-  isRoutineMusePollingNotice,
-  isPausedProviderFailureActivity,
-  isProviderInterruptionErrorActivity,
-  requestKindFromRequestType,
   setPendingUserInputCustomAnswer,
-  withoutRedundantAutoAnswerResolutions,
   type PendingApproval,
   type PendingUserInput,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/thread-activity";
-import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
-  inlineToolImageDataUrl,
-  previewSnapshotImage,
-  toolResultImageAttachmentId,
-  readImageToolOutputPath,
-} from "@t3tools/shared/filePreview";
-import { SHIP_IT_CTA_ACTIVITY_KIND } from "@t3tools/contracts";
-import { isToolLifecycleItemType } from "@t3tools/shared/providerRuntime";
-import type {
-  OrchestrationLatestTurn,
-  OrchestrationThread,
-  OrchestrationThreadActivity,
-  ToolLifecycleItemType,
-  TurnId,
-} from "@t3tools/contracts";
+  deriveWorkLogEntries,
+  normalizeCompactToolLabel,
+  workEntryIndicatesToolFailure,
+  workEntryIndicatesToolSuccess,
+  workLogEntryIsToolLike,
+  type WorkLogEntry,
+} from "@t3tools/client-runtime/state/work-log-derivation";
+import type { OrchestrationLatestTurn, OrchestrationThread, TurnId } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
-import { normalizeToolActivityPayload } from "@t3tools/shared/toolActivity";
-import {
-  extractToolChangeDiff,
-  splitDisplayFilePath,
-  type ToolChangeDiffSummary,
-} from "@t3tools/shared/toolChangeDiff";
-import { MESSAGE_ERASED_ACTIVITY_KIND } from "@t3tools/shared/messageErase";
-import {
-  parseSollaToolUpdateActivity,
-  SOLLA_TOOLS_UPDATED_ACTIVITY_KIND,
-  type ParsedSollaToolUpdate,
-} from "@t3tools/shared/sollaToolUpdate";
-import { TURN_USAGE_ACTIVITY_KIND } from "@t3tools/shared/turnUsage";
+import { splitDisplayFilePath, type ToolChangeDiffSummary } from "@t3tools/shared/toolChangeDiff";
+import { SOLLA_TOOLS_UPDATED_ACTIVITY_KIND } from "@t3tools/shared/sollaToolUpdate";
 import {
   previewComputerControlAction,
   previewComputerControlHeading,
 } from "@t3tools/shared/previewComputerControl";
 import {
   describeSollaToolCall,
-  mergeSollaToolSentMessages,
-  recognizeSollaToolCall,
-  sollaToolSentMessage,
   type SollaToolCall,
   type SollaToolIcon,
   type SollaToolSentMessage,
@@ -134,47 +107,6 @@ export interface ThreadFeedActivity {
 }
 
 const MAX_VISIBLE_WORK_LOG_ENTRIES = 1;
-
-type WorkLogToolLifecycleStatus = "inProgress" | "completed" | "failed" | "declined" | "stopped";
-
-interface WorkLogEntry {
-  /** A call to one of Solla's own MCP tools. */
-  sollaTool?: SollaToolCall;
-  sollaMessage?: SollaToolSentMessage;
-  id: string;
-  createdAt: string;
-  turnId: TurnId | null;
-  label: string;
-  detail?: string;
-  hasFullOutput?: boolean;
-  fullOutputSourceActivityId?: string;
-  outputFormat?: "markdown" | "plain";
-  command?: string;
-  readImagePath?: string;
-  readImageSourceActivityId?: string;
-  readImageInlineSrc?: string;
-  readImageAttachmentId?: string;
-  snapshotImageSrc?: string;
-  snapshotAttachmentId?: string;
-  rawCommand?: string;
-  changedFiles?: ReadonlyArray<string>;
-  fileChangeDiff?: ToolChangeDiffSummary;
-  tone: "thinking" | "tool" | "info" | "error";
-  toolTitle?: string;
-  itemType?: ToolLifecycleItemType;
-  requestKind?: PendingApproval["requestKind"];
-  toolLifecycleStatus?: WorkLogToolLifecycleStatus;
-  toolData?: unknown;
-  /** A thought that is the model's own working: drawn folded to one line. */
-  folded?: boolean;
-  /** Parsed Solla MCP tool delta notice delivered to the provider session. */
-  sollaToolUpdate?: ParsedSollaToolUpdate;
-}
-
-interface DerivedWorkLogEntry extends WorkLogEntry {
-  activityKind: OrchestrationThreadActivity["kind"];
-  collapseKey?: string;
-}
 
 type RawThreadFeedEntry =
   /**
@@ -266,392 +198,12 @@ export type ThreadFeedLatestTurn = Pick<
   "turnId" | "state" | "startedAt" | "completedAt"
 >;
 
-function deriveWorkLogEntries(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): DerivedWorkLogEntry[] {
-  const ordered = Arr.sort(withoutRedundantAutoAnswerResolutions(activities), activityOrder);
-  const entries: DerivedWorkLogEntry[] = [];
-  for (const activity of ordered) {
-    if (isPausedProviderFailureActivity(activity)) continue;
-    if (isProviderInterruptionErrorActivity(activity)) continue;
-    if (activity.kind === "tool.started") continue;
-    if (activity.kind === "task.started") continue;
-    if (activity.kind === "context-window.updated") continue;
-    if (activity.kind === "provider.usage.updated") continue;
-    // Answered approvals: the tool's own row shows how it ended (see web).
-    if (activity.kind === "approval.resolved") continue;
-    // Token accounting for Settings → Projects, not something that happened.
-    if (activity.kind === TURN_USAGE_ACTIVITY_KIND) continue;
-    // The message it names is gone from the chat; that is all there is to see.
-    if (activity.kind === MESSAGE_ERASED_ACTIVITY_KIND) continue;
-    // The glowing Ship it CTA bar above the composer already presents this.
-    if (activity.kind === SHIP_IT_CTA_ACTIVITY_KIND) continue;
-    // Drop malformed or empty tool-update rows instead of leaking them into activity groups.
-    if (
-      activity.kind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
-      parseSollaToolUpdateActivity(activity) === null
-    ) {
-      continue;
-    }
-    // Shown as the Working row's label, not as a log line.
-    if (activity.kind === "provider.overload.retrying") continue;
-    if (isRoutineMusePollingNotice(activity)) continue;
-    if (isReasoningStatusPlaceholder(activity)) continue;
-    if (activity.summary === "Checkpoint captured") continue;
-    if (isPlanBoundaryToolActivity(activity)) continue;
-    entries.push(toDerivedWorkLogEntry(activity));
-  }
-  return collapseDerivedWorkLogEntries(entries);
-}
-
-function isPlanBoundaryToolActivity(activity: OrchestrationThreadActivity): boolean {
-  if (activity.kind !== "tool.updated" && activity.kind !== "tool.completed") {
-    return false;
-  }
-
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? (activity.payload as Record<string, unknown>)
-      : null;
-  return typeof payload?.detail === "string" && payload.detail.startsWith("ExitPlanMode:");
-}
-
-function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWorkLogEntry {
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? normalizeToolActivityPayload(activity.payload as Record<string, unknown>)
-      : null;
-  const commandPreview = extractToolCommand(payload);
-  const changedFiles = extractChangedFiles(payload);
-  const title = extractToolTitle(payload);
-  const isTaskActivity = activity.kind === "task.progress" || activity.kind === "task.completed";
-  const taskSummary =
-    isTaskActivity && typeof payload?.summary === "string" && payload.summary.length > 0
-      ? payload.summary
-      : null;
-  const taskDetailAsLabel =
-    isTaskActivity &&
-    !taskSummary &&
-    typeof payload?.detail === "string" &&
-    payload.detail.length > 0
-      ? payload.detail
-      : null;
-  const taskLabel = taskSummary || taskDetailAsLabel;
-  const entry: DerivedWorkLogEntry = {
-    id: activity.id,
-    createdAt: activity.createdAt,
-    turnId: activity.turnId,
-    label: taskLabel || activity.summary,
-    tone:
-      activity.kind === "task.progress"
-        ? "thinking"
-        : activity.tone === "approval"
-          ? "info"
-          : activity.tone,
-    activityKind: activity.kind,
-  };
-  if (activity.kind === "reasoning.updated" && payload?.folded === true) {
-    entry.folded = true;
-  }
-  if (activity.kind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND) {
-    const sollaToolUpdate = parseSollaToolUpdateActivity(activity);
-    if (sollaToolUpdate !== null) {
-      entry.sollaToolUpdate = sollaToolUpdate;
-    }
-  }
-  const itemType = extractWorkLogItemType(payload);
-  const requestKind = extractWorkLogRequestKind(payload);
-  const imagePath = readImageToolOutputPath(payload);
-  if (imagePath) {
-    entry.readImagePath = imagePath;
-    entry.readImageSourceActivityId = activity.id;
-    const inlineSrc = inlineToolImageDataUrl(payload);
-    if (inlineSrc) {
-      entry.readImageInlineSrc = inlineSrc;
-    }
-    const attachmentId = toolResultImageAttachmentId(payload);
-    if (attachmentId) {
-      entry.readImageAttachmentId = attachmentId;
-    }
-  } else {
-    const snapshotImage = previewSnapshotImage(payload, activity.summary);
-    if (snapshotImage?.kind === "attachment") {
-      entry.snapshotAttachmentId = snapshotImage.attachmentId;
-    } else if (snapshotImage?.kind === "inline") {
-      entry.snapshotImageSrc = snapshotImage.src;
-    }
-  }
-  if (
-    !taskDetailAsLabel &&
-    payload &&
-    typeof payload.detail === "string" &&
-    payload.detail.length > 0
-  ) {
-    const detail = stripTrailingExitCode(payload.detail).output;
-    if (detail) {
-      entry.detail =
-        imagePath ??
-        (activity.kind === "user-input.auto-answered" ? notificationDisplayText(detail) : detail);
-    }
-  }
-  if (!imagePath && payload?.hasFullOutput === true) {
-    entry.hasFullOutput = true;
-    entry.fullOutputSourceActivityId = activity.id;
-  }
-  if (payload?.outputFormat === "markdown" || payload?.outputFormat === "plain") {
-    entry.outputFormat = payload.outputFormat;
-  }
-  if (commandPreview.command) {
-    entry.command = commandPreview.command;
-  }
-  if (commandPreview.rawCommand) {
-    entry.rawCommand = commandPreview.rawCommand;
-  }
-  if (changedFiles.length > 0 && !imagePath) {
-    entry.changedFiles = changedFiles;
-  }
-  if (!isTaskActivity && !imagePath) {
-    const fileChangeDiff = extractToolChangeDiff({
-      itemType,
-      payloadData: payload?.data,
-      changedFiles,
-    });
-    if (fileChangeDiff) {
-      entry.fileChangeDiff = fileChangeDiff;
-      if (!entry.changedFiles || entry.changedFiles.length === 0) {
-        entry.changedFiles = fileChangeDiff.files.map((file) => file.path);
-      }
-    }
-  }
-  if (title) {
-    entry.toolTitle = imagePath ? "Read image" : title;
-  }
-  if (itemType === "mcp_tool_call") {
-    const data = asRecord(payload?.data);
-    if (data?.item !== undefined) {
-      entry.toolData = data.item;
-    }
-  }
-  if (activity.kind.startsWith("tool.")) {
-    const sollaTool = recognizeSollaToolCall({
-      title,
-      data: payload?.data,
-      detail: typeof payload?.detail === "string" ? payload.detail : null,
-    });
-    if (sollaTool) {
-      entry.sollaTool = sollaTool;
-      const sentMessage = sollaToolSentMessage(sollaTool, payload?.data);
-      if (sentMessage) {
-        entry.sollaMessage = sentMessage;
-      }
-    }
-  }
-  if (itemType) {
-    entry.itemType = itemType;
-  }
-  if (requestKind) {
-    entry.requestKind = requestKind;
-  }
-  let toolLifecycleStatus = extractWorkLogToolLifecycleStatus(payload);
-  if (!toolLifecycleStatus && activity.kind === "tool.completed") {
-    toolLifecycleStatus = "completed";
-  }
-  if (toolLifecycleStatus) {
-    entry.toolLifecycleStatus = toolLifecycleStatus;
-  }
-  const collapseKey = deriveToolLifecycleCollapseKey(entry);
-  if (collapseKey) {
-    entry.collapseKey = collapseKey;
-  }
-  return entry;
-}
-
-function collapseDerivedWorkLogEntries(
-  entries: ReadonlyArray<DerivedWorkLogEntry>,
-): DerivedWorkLogEntry[] {
-  const collapsed: DerivedWorkLogEntry[] = [];
-  for (const entry of entries) {
-    const previous = collapsed.at(-1);
-    if (previous && shouldCollapseToolLifecycleEntries(previous, entry)) {
-      collapsed[collapsed.length - 1] = mergeDerivedWorkLogEntries(previous, entry);
-      continue;
-    }
-    collapsed.push(entry);
-  }
-  return collapsed;
-}
-
-function shouldCollapseToolLifecycleEntries(
-  previous: DerivedWorkLogEntry,
-  next: DerivedWorkLogEntry,
-): boolean {
-  if (previous.activityKind !== "tool.updated" && previous.activityKind !== "tool.completed") {
-    return false;
-  }
-  if (next.activityKind !== "tool.updated" && next.activityKind !== "tool.completed") {
-    return false;
-  }
-  if (previous.activityKind === "tool.completed") {
-    return false;
-  }
-  return previous.collapseKey !== undefined && previous.collapseKey === next.collapseKey;
-}
-
-function mergeDerivedWorkLogEntries(
-  previous: DerivedWorkLogEntry,
-  next: DerivedWorkLogEntry,
-): DerivedWorkLogEntry {
-  const changedFiles = mergeChangedFiles(previous.changedFiles, next.changedFiles);
-  const fileChangeDiff = next.fileChangeDiff ?? previous.fileChangeDiff;
-  const detail = next.detail ?? previous.detail;
-  const hasFullOutput =
-    next.hasFullOutput === true || previous.hasFullOutput === true ? true : undefined;
-  const fullOutputSourceActivityId =
-    next.hasFullOutput === true
-      ? (next.fullOutputSourceActivityId ?? next.id)
-      : previous.hasFullOutput === true
-        ? (previous.fullOutputSourceActivityId ?? previous.id)
-        : undefined;
-  const outputFormat = next.outputFormat ?? previous.outputFormat;
-  const command = next.command ?? previous.command;
-  const rawCommand = next.rawCommand ?? previous.rawCommand;
-  const toolTitle = next.toolTitle ?? previous.toolTitle;
-  const itemType = next.itemType ?? previous.itemType;
-  const requestKind = next.requestKind ?? previous.requestKind;
-  const collapseKey = next.collapseKey ?? previous.collapseKey;
-  const toolLifecycleStatus = next.toolLifecycleStatus ?? previous.toolLifecycleStatus;
-  const toolData = next.toolData ?? previous.toolData;
-  // A started call often has no arguments yet; keep whichever frame reported them.
-  const hasArgs = (call: SollaToolCall | undefined) =>
-    call?.args != null && Object.keys(call.args).length > 0;
-  const sollaTool = hasArgs(next.sollaTool)
-    ? next.sollaTool
-    : hasArgs(previous.sollaTool)
-      ? previous.sollaTool
-      : (next.sollaTool ?? previous.sollaTool);
-  const sollaMessage = mergeSollaToolSentMessages(previous.sollaMessage, next.sollaMessage);
-  return {
-    ...previous,
-    ...next,
-    ...(sollaTool !== undefined ? { sollaTool } : {}),
-    ...(sollaMessage !== undefined ? { sollaMessage } : {}),
-    ...(detail ? { detail } : {}),
-    ...(hasFullOutput ? { hasFullOutput } : {}),
-    ...(fullOutputSourceActivityId ? { fullOutputSourceActivityId } : {}),
-    ...(outputFormat ? { outputFormat } : {}),
-    ...(command ? { command } : {}),
-    ...(rawCommand ? { rawCommand } : {}),
-    ...(changedFiles.length > 0 ? { changedFiles } : {}),
-    ...(fileChangeDiff ? { fileChangeDiff } : {}),
-    ...(toolTitle ? { toolTitle } : {}),
-    ...(itemType ? { itemType } : {}),
-    ...(requestKind ? { requestKind } : {}),
-    ...(collapseKey ? { collapseKey } : {}),
-    ...(toolLifecycleStatus ? { toolLifecycleStatus } : {}),
-    ...(toolData !== undefined ? { toolData } : {}),
-  };
-}
-
-function mergeChangedFiles(
-  previous: ReadonlyArray<string> | undefined,
-  next: ReadonlyArray<string> | undefined,
-): string[] {
-  const merged = [...(previous ?? []), ...(next ?? [])];
-  if (merged.length === 0) {
-    return [];
-  }
-  return [...new Set(merged)];
-}
-
-function deriveToolLifecycleCollapseKey(entry: DerivedWorkLogEntry): string | undefined {
-  if (entry.activityKind !== "tool.updated" && entry.activityKind !== "tool.completed") {
-    return undefined;
-  }
-  const normalizedLabel = normalizeCompactToolLabel(entry.toolTitle ?? entry.label);
-  const detail = entry.detail?.trim() ?? "";
-  const itemType = entry.itemType ?? "";
-  if (normalizedLabel.length === 0 && detail.length === 0 && itemType.length === 0) {
-    return undefined;
-  }
-  return [itemType, normalizedLabel, detail].join("\u001f");
-}
-
-function normalizeCompactToolLabel(value: string): string {
-  return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
-}
-
-function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
-  if (entry.tone === "tool" || entry.tone === "thinking" || entry.tone === "error") {
-    return true;
-  }
-  if (entry.command !== undefined && entry.command.trim().length > 0) {
-    return true;
-  }
-  if (entry.requestKind !== undefined) {
-    return true;
-  }
-  return entry.itemType !== undefined && isToolLifecycleItemType(entry.itemType);
-}
-
-function toolDetailTextLooksLikeFailure(text: string): boolean {
-  const normalized = text.toLowerCase();
-  return (
-    normalized.includes("file not found") ||
-    normalized.includes("no files found") ||
-    normalized.includes("enoent") ||
-    normalized.includes("no such file or directory") ||
-    normalized.includes("no such file") ||
-    normalized.includes("commandnotfoundexception") ||
-    normalized.includes("command not found") ||
-    (normalized.includes("cannot find path") && normalized.includes("because it does not exist")) ||
-    (normalized.includes("is not recognized") && normalized.includes("the term '")) ||
-    /<exited with exit code\s+[1-9]\d*\s*>/i.test(text) ||
-    /exit(?:ed)? with exit code\s+[1-9]\d*/i.test(text) ||
-    /exit code\s*[:\s]\s*[1-9]\d*\b/i.test(text)
-  );
-}
-
-function workEntryIndicatesToolFailure(entry: WorkLogEntry): boolean {
-  if (entry.tone === "error") {
-    return true;
-  }
-  if (entry.toolLifecycleStatus === "failed" || entry.toolLifecycleStatus === "declined") {
-    return true;
-  }
-  if (!workLogEntryIsToolLike(entry)) {
-    return false;
-  }
-  return toolDetailTextLooksLikeFailure([entry.detail, entry.command].filter(Boolean).join("\n"));
-}
-
-function workEntryIndicatesToolSuccess(entry: WorkLogEntry): boolean {
-  if (!workLogEntryIsToolLike(entry) || workEntryIndicatesToolFailure(entry)) {
-    return false;
-  }
-  if (entry.tone === "thinking") {
-    return false;
-  }
-  return (
-    entry.toolLifecycleStatus !== "inProgress" &&
-    entry.toolLifecycleStatus !== "stopped" &&
-    entry.toolLifecycleStatus !== "failed" &&
-    entry.toolLifecycleStatus !== "declined"
-  );
-}
-
 /**
  * The thought text of an untitled reasoning row, or null when the entry is
  * something else.
- *
- * Titled reasoning is not the model thinking — it is a bridge narrating its
- * own state ("Delivering your message to the browser") or a provider's summary
- * heading — and stays an ordinary work row. The test is the absence of a
- * provider title rather than the heading text, because the host defaults an
- * untitled row's summary to "Thinking" and a row carrying that as its literal
- * title would otherwise draw a paragraph saying only "Thinking".
  */
-function workLogEntryThoughtText(entry: DerivedWorkLogEntry): string | null {
-  if (entry.activityKind !== "reasoning.updated") {
+function workLogEntryThoughtText(entry: WorkLogEntry): string | null {
+  if (entry.sourceActivityKind !== "reasoning.updated") {
     return null;
   }
   if (entry.toolTitle !== undefined) {
@@ -674,15 +226,15 @@ function workEntryStatus(entry: WorkLogEntry): ThreadFeedActivity["status"] {
   return "neutral";
 }
 
-function workEntryIcon(entry: DerivedWorkLogEntry): ThreadFeedActivity["icon"] {
+function workEntryIcon(entry: WorkLogEntry): ThreadFeedActivity["icon"] {
   if (
-    entry.activityKind === "user-input.requested" ||
-    entry.activityKind === "user-input.resolved" ||
-    entry.activityKind === "user-input.auto-answered"
+    entry.sourceActivityKind === "user-input.requested" ||
+    entry.sourceActivityKind === "user-input.resolved" ||
+    entry.sourceActivityKind === "user-input.auto-answered"
   ) {
     return "message";
   }
-  if (entry.activityKind === "runtime.warning") return "warning";
+  if (entry.sourceActivityKind === "runtime.warning") return "warning";
   if (entry.requestKind === "command") return "command";
   if (entry.requestKind === "file-read") return "eye";
   if (entry.requestKind === "file-change") return "edit";
@@ -724,7 +276,7 @@ function buildWorkEntryExpandedBody(entry: WorkLogEntry): string | null {
     appendUniqueBlock(args === null ? tool : `${tool}\n${JSON.stringify(args, null, 2)}`);
   }
   appendUniqueBlock(entry.rawCommand ?? entry.command);
-  appendUniqueBlock(entry.detail);
+  appendUniqueBlock(entry.detail ?? entry.readImagePath);
   if ((entry.changedFiles?.length ?? 0) > 0) {
     appendUniqueBlock(entry.changedFiles!.join("\n"));
   }
@@ -744,7 +296,7 @@ function workEntryHasExpandedBody(entry: WorkLogEntry): boolean {
     (entry.itemType === "mcp_tool_call" && entry.toolData !== undefined) ||
     entry.sollaTool !== undefined ||
     Boolean((entry.rawCommand ?? entry.command)?.trim()) ||
-    Boolean(entry.detail?.trim()) ||
+    Boolean((entry.detail ?? entry.readImagePath)?.trim()) ||
     (entry.changedFiles?.some((path) => path.trim().length > 0) ?? false)
   );
 }
@@ -776,7 +328,7 @@ function workEntryFilePreview(workEntry: WorkLogEntry): ThreadFeedFilePreview | 
       extraFileCount: Math.max(0, (workEntry.changedFiles?.length ?? 1) - 1),
     };
   }
-  const detail = workEntry.detail?.trim();
+  const detail = (workEntry.detail ?? workEntry.readImagePath)?.trim();
   if (!detail || detail.includes("\n")) return undefined;
   const heading = normalizeCompactToolLabel(workEntry.toolTitle ?? workEntry.label);
   const looksLikeFileTool =
@@ -797,10 +349,12 @@ function workEntryFilePreview(workEntry: WorkLogEntry): ThreadFeedFilePreview | 
 }
 
 function workEntryPreview(
-  workEntry: Pick<WorkLogEntry, "detail" | "command" | "changedFiles">,
+  workEntry: Pick<WorkLogEntry, "detail" | "command" | "changedFiles" | "readImagePath">,
 ): string | null {
   if (workEntry.command) return workEntry.command;
-  if ((workEntry.changedFiles?.length ?? 0) === 0) return workEntry.detail ?? null;
+  if ((workEntry.changedFiles?.length ?? 0) === 0) {
+    return workEntry.detail ?? workEntry.readImagePath ?? null;
+  }
   const [firstPath] = workEntry.changedFiles ?? [];
   if (!firstPath) return null;
   return workEntry.changedFiles!.length === 1
@@ -817,8 +371,6 @@ function capitalizePhrase(value: string): string {
 }
 
 function workEntryHeading(workEntry: WorkLogEntry): string {
-  // The built-in Preview MCP tools are the agent driving the user's browser;
-  // "t3-code · preview_click" describes the transport, not the act.
   const computerControlAction = previewComputerControlAction({
     ...(workEntry.toolTitle !== undefined ? { toolTitle: workEntry.toolTitle } : {}),
     toolData: workEntry.toolData,
@@ -831,382 +383,6 @@ function workEntryHeading(workEntry: WorkLogEntry): string {
   }
   return capitalizePhrase(normalizeCompactToolLabel(workEntry.toolTitle));
 }
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
-}
-
-function asTrimmedString(value: unknown): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function trimMatchingOuterQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"'))
-  ) {
-    const unquoted = trimmed.slice(1, -1).trim();
-    return unquoted.length > 0 ? unquoted : trimmed;
-  }
-  return trimmed;
-}
-
-function executableBasename(value: string): string | null {
-  const trimmed = trimMatchingOuterQuotes(value);
-  if (trimmed.length === 0) {
-    return null;
-  }
-  const normalized = trimmed.replace(/\\/g, "/");
-  const segments = normalized.split("/");
-  const last = segments.at(-1)?.trim() ?? "";
-  return last.length > 0 ? last.toLowerCase() : null;
-}
-
-function splitExecutableAndRest(value: string): { executable: string; rest: string } | null {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-
-  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
-    const quote = trimmed.charAt(0);
-    const closeIndex = trimmed.indexOf(quote, 1);
-    if (closeIndex <= 0) {
-      return null;
-    }
-    return {
-      executable: trimmed.slice(0, closeIndex + 1),
-      rest: trimmed.slice(closeIndex + 1).trim(),
-    };
-  }
-
-  const firstWhitespace = trimmed.search(/\s/);
-  if (firstWhitespace < 0) {
-    return {
-      executable: trimmed,
-      rest: "",
-    };
-  }
-
-  return {
-    executable: trimmed.slice(0, firstWhitespace),
-    rest: trimmed.slice(firstWhitespace).trim(),
-  };
-}
-
-const SHELL_WRAPPER_SPECS = [
-  {
-    executables: ["pwsh", "pwsh.exe", "powershell", "powershell.exe"],
-    wrapperFlagPattern: /(?:^|\s)-command\s+/i,
-  },
-  {
-    executables: ["cmd", "cmd.exe"],
-    wrapperFlagPattern: /(?:^|\s)\/c\s+/i,
-  },
-  {
-    executables: ["bash", "sh", "zsh"],
-    wrapperFlagPattern: /(?:^|\s)-(?:l)?c\s+/i,
-  },
-] as const;
-
-function findShellWrapperSpec(shell: string) {
-  return SHELL_WRAPPER_SPECS.find((spec) =>
-    (spec.executables as ReadonlyArray<string>).includes(shell),
-  );
-}
-
-function unwrapCommandRemainder(value: string, wrapperFlagPattern: RegExp): string | null {
-  const match = wrapperFlagPattern.exec(value);
-  if (!match) {
-    return null;
-  }
-
-  const command = value.slice(match.index + match[0].length).trim();
-  if (command.length === 0) {
-    return null;
-  }
-
-  const unwrapped = trimMatchingOuterQuotes(command);
-  return unwrapped.length > 0 ? unwrapped : null;
-}
-
-function unwrapKnownShellCommandWrapper(value: string): string {
-  const split = splitExecutableAndRest(value);
-  if (!split || split.rest.length === 0) {
-    return value;
-  }
-
-  const shell = executableBasename(split.executable);
-  if (!shell) {
-    return value;
-  }
-
-  const spec = findShellWrapperSpec(shell);
-  if (!spec) {
-    return value;
-  }
-
-  return unwrapCommandRemainder(split.rest, spec.wrapperFlagPattern) ?? value;
-}
-
-function formatCommandArrayPart(value: string): string {
-  return /[\s"'`]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
-}
-
-function formatCommandValue(value: unknown): string | null {
-  const direct = asTrimmedString(value);
-  if (direct) {
-    return direct;
-  }
-  if (!Array.isArray(value)) {
-    return null;
-  }
-  const parts: Array<string> = [];
-  for (const entry of value) {
-    const part = asTrimmedString(entry);
-    if (part !== null) {
-      parts.push(part);
-    }
-  }
-  if (parts.length === 0) {
-    return null;
-  }
-  return parts.map((part) => formatCommandArrayPart(part)).join(" ");
-}
-
-function normalizeCommandValue(value: unknown): string | null {
-  const formatted = formatCommandValue(value);
-  return formatted ? unwrapKnownShellCommandWrapper(formatted) : null;
-}
-
-function toRawToolCommand(value: unknown, normalizedCommand: string | null): string | null {
-  const formatted = formatCommandValue(value);
-  if (!formatted || normalizedCommand === null) {
-    return null;
-  }
-  return formatted === normalizedCommand ? null : formatted;
-}
-
-function extractToolCommand(payload: Record<string, unknown> | null): {
-  command: string | null;
-  rawCommand: string | null;
-} {
-  const data = asRecord(payload?.data);
-  const item = asRecord(data?.item);
-  const itemResult = asRecord(item?.result);
-  const itemInput = asRecord(item?.input);
-  const itemType = asTrimmedString(payload?.itemType);
-  const detail = asTrimmedString(payload?.detail);
-  const candidates: unknown[] = [
-    item?.command,
-    itemInput?.command,
-    itemResult?.command,
-    data?.command,
-    itemType === "command_execution" && detail ? stripTrailingExitCode(detail).output : null,
-  ];
-
-  for (const candidate of candidates) {
-    const command = normalizeCommandValue(candidate);
-    if (!command) {
-      continue;
-    }
-    return {
-      command,
-      rawCommand: toRawToolCommand(candidate, command),
-    };
-  }
-
-  return {
-    command: null,
-    rawCommand: null,
-  };
-}
-
-function extractToolTitle(payload: Record<string, unknown> | null): string | null {
-  return asTrimmedString(payload?.title);
-}
-
-function extractWorkLogToolLifecycleStatus(
-  payload: Record<string, unknown> | null,
-): WorkLogToolLifecycleStatus | undefined {
-  const status = payload?.status;
-  if (
-    status === "inProgress" ||
-    status === "completed" ||
-    status === "failed" ||
-    status === "declined" ||
-    status === "stopped"
-  ) {
-    return status;
-  }
-  return undefined;
-}
-
-function stripTrailingExitCode(value: string): {
-  output: string | null;
-  exitCode?: number | undefined;
-} {
-  const trimmed = value.trim();
-  const match = /^(?<output>[\s\S]*?)(?:\s*<exited with exit code (?<code>\d+)>)\s*$/i.exec(
-    trimmed,
-  );
-  if (!match?.groups) {
-    return {
-      output: trimmed.length > 0 ? trimmed : null,
-    };
-  }
-  const exitCode = Number.parseInt(match.groups.code ?? "", 10);
-  const normalizedOutput = match.groups.output?.trim() ?? "";
-  return {
-    output: normalizedOutput.length > 0 ? normalizedOutput : null,
-    ...(Number.isInteger(exitCode) ? { exitCode } : {}),
-  };
-}
-
-function extractWorkLogItemType(
-  payload: Record<string, unknown> | null,
-): WorkLogEntry["itemType"] | undefined {
-  if (typeof payload?.itemType === "string" && isToolLifecycleItemType(payload.itemType)) {
-    return payload.itemType;
-  }
-  return undefined;
-}
-
-function extractWorkLogRequestKind(
-  payload: Record<string, unknown> | null,
-): WorkLogEntry["requestKind"] | undefined {
-  if (
-    payload?.requestKind === "command" ||
-    payload?.requestKind === "file-read" ||
-    payload?.requestKind === "file-change"
-  ) {
-    return payload.requestKind;
-  }
-  return requestKindFromRequestType(payload?.requestType) ?? undefined;
-}
-
-function pushChangedFile(target: string[], seen: Set<string>, value: unknown) {
-  const normalized = asTrimmedString(value);
-  if (!normalized || seen.has(normalized)) {
-    return;
-  }
-  seen.add(normalized);
-  target.push(normalized);
-}
-
-function collectChangedFiles(
-  value: unknown,
-  target: string[],
-  seen: Set<string>,
-  depth: number,
-  includeToolInputPaths: boolean,
-) {
-  if (depth > 4 || target.length >= 12) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      collectChangedFiles(entry, target, seen, depth + 1, includeToolInputPaths);
-      if (target.length >= 12) {
-        return;
-      }
-    }
-    return;
-  }
-
-  const record = asRecord(value);
-  if (!record) {
-    return;
-  }
-
-  pushChangedFile(target, seen, record.path);
-  pushChangedFile(target, seen, record.filePath);
-  pushChangedFile(target, seen, record.relativePath);
-  pushChangedFile(target, seen, record.filename);
-  pushChangedFile(target, seen, record.newPath);
-  pushChangedFile(target, seen, record.oldPath);
-  if (includeToolInputPaths) {
-    pushChangedFile(target, seen, record.Path);
-    pushChangedFile(target, seen, record.AbsolutePath);
-    pushChangedFile(target, seen, record.TargetFile);
-    pushChangedFile(target, seen, record.file_path);
-  }
-
-  const nestedKeys = includeToolInputPaths
-    ? [
-        "item",
-        "result",
-        "input",
-        "arguments",
-        "args",
-        "rawInput",
-        "state",
-        "data",
-        "changes",
-        "files",
-        "edits",
-        "patch",
-        "patches",
-        "operations",
-        "content",
-      ]
-    : [
-        "item",
-        "result",
-        "input",
-        "data",
-        "changes",
-        "files",
-        "edits",
-        "patch",
-        "patches",
-        "operations",
-      ];
-
-  for (const nestedKey of nestedKeys) {
-    if (!(nestedKey in record)) {
-      continue;
-    }
-    collectChangedFiles(record[nestedKey], target, seen, depth + 1, includeToolInputPaths);
-    if (target.length >= 12) {
-      return;
-    }
-  }
-}
-
-function extractChangedFiles(payload: Record<string, unknown> | null): string[] {
-  const changedFiles: string[] = [];
-  const seen = new Set<string>();
-  const includeToolInputPaths =
-    payload?.itemType === "file_change" || payload?.requestKind === "file-change";
-  collectChangedFiles(asRecord(payload?.data), changedFiles, seen, 0, includeToolInputPaths);
-  return changedFiles;
-}
-
-function compareActivityLifecycleRank(kind: string): number {
-  if (kind.endsWith(".started") || kind === "tool.started") {
-    return 0;
-  }
-  if (kind.endsWith(".progress") || kind.endsWith(".updated")) {
-    return 1;
-  }
-  if (kind.endsWith(".completed") || kind.endsWith(".resolved")) {
-    return 2;
-  }
-  return 1;
-}
-
-const activityOrder = Order.combineAll<OrchestrationThreadActivity>([
-  Order.mapInput(Order.Number, (activity) => activity.sequence ?? Number.MAX_SAFE_INTEGER),
-  Order.mapInput(Order.String, (activity) => activity.createdAt),
-  Order.mapInput(Order.Number, (activity) => compareActivityLifecycleRank(activity.kind)),
-  Order.mapInput(Order.String, (activity) => activity.id),
-]);
 
 function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
   if (entry.type !== "message") {
@@ -1221,7 +397,6 @@ function groupAdjacentActivities(entries: ReadonlyArray<RawThreadFeedEntry>): Th
   const grouped: ThreadFeedEntry[] = [];
 
   for (const entry of entries) {
-    // Skip empty messages so they don't break activity grouping.
     if (isEmptyMessage(entry)) {
       continue;
     }
@@ -1285,24 +460,18 @@ interface ThreadFeedTurnFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
   readonly label: string;
   readonly elapsedMs: number | null;
-  /** Its label is the plain "Worked for…", not one that says how the turn ended. */
   readonly plain: boolean;
 }
 
 const workedLabel = (elapsedMs: number | null) =>
   elapsedMs !== null ? `Worked for ${formatDuration(elapsedMs)}` : "Worked";
 
-/**
- * Markers for what the person did to the queue or the turn. They name a fold
- * and hold it open, but draw no row; the web timeline keeps the same list.
- */
 const WORK_LOG_MARKER_KINDS: ReadonlySet<string> = new Set([
   "turn.follow-up",
   "queue.message-send-now",
   "queue.message-removed",
 ]);
 
-/** Whether a turn ended because the person's own message took its place. */
 function endedForThePersonsMessage(entries: ReadonlyArray<ThreadFeedEntry>): boolean {
   return entries.some(
     (entry) =>
@@ -1360,9 +529,6 @@ function deriveThreadFeedTurnFolds(
   }
 
   const unsettledTurnId = deriveUnsettledTurnId(latestTurn);
-  // A turn the person cut short to say something stays open until the work
-  // that replaced it settles; the web timeline's `deriveTurnFolds` has the
-  // same rule and the reasoning.
   const openForReplacementTurnIds = new Set<TurnId>();
   if (threadIsWorking || unsettledTurnId !== null) {
     const turnIds = [...groupsByTurnId.keys()];
@@ -1494,11 +660,6 @@ export function deriveThreadFeedPresentation(
       const previous = result.at(-1);
       const activeAnchor =
         activeExpandedFoldIndex !== null ? result[activeExpandedFoldIndex] : undefined;
-      // Folded turns with nothing drawn between them read as one row: to the
-      // person reading they are one stretch of work, both folded and expanded.
-      // Only plain folds merge; one that says how its turn ended keeps its own
-      // line. The merged row keeps the first turn's id, so it stays the same
-      // row as turns join it.
       if (
         previous?.type === "turn-fold" &&
         previous.mergeable &&
@@ -1679,8 +840,9 @@ export function buildThreadFeed(
           );
         })
         .map<RawThreadFeedEntry>((entry) => {
+          const entryTurnId = entry.turnId ?? null;
           if (
-            entry.activityKind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
+            entry.sourceActivityKind === SOLLA_TOOLS_UPDATED_ACTIVITY_KIND &&
             entry.sollaToolUpdate !== undefined
           ) {
             return {
@@ -1698,13 +860,11 @@ export function buildThreadFeed(
               type: "thought",
               id: entry.id,
               createdAt: entry.createdAt,
-              turnId: entry.turnId,
+              turnId: entryTurnId,
               text: thought,
               folded: entry.folded === true,
             };
           }
-          // Solla's own tools say what they did instead of the MCP transport;
-          // the row names the chat they acted on (it knows the titles).
           const solla = entry.sollaTool
             ? describeSollaToolCall(entry.sollaTool, {
                 chatTitle: entry.sollaMessage?.fallbackTargetTitle,
@@ -1740,12 +900,14 @@ export function buildThreadFeed(
             type: "activity",
             id: entry.id,
             createdAt: entry.createdAt,
-            turnId: entry.turnId,
+            turnId: entryTurnId,
             activity: {
-              sourceActivityKind: entry.activityKind,
+              ...(entry.sourceActivityKind !== undefined
+                ? { sourceActivityKind: entry.sourceActivityKind }
+                : {}),
               id: entry.id,
               createdAt: entry.createdAt,
-              turnId: entry.turnId,
+              turnId: entryTurnId,
               summary,
               detail,
               ...(filePreview ? { filePreview } : {}),
@@ -1757,7 +919,9 @@ export function buildThreadFeed(
               ...(entry.readImagePath
                 ? {
                     readImagePath: entry.readImagePath,
-                    readImageSourceActivityId: entry.readImageSourceActivityId,
+                    ...(entry.readImageSourceActivityId
+                      ? { readImageSourceActivityId: entry.readImageSourceActivityId }
+                      : {}),
                     ...(entry.readImageInlineSrc
                       ? { readImageInlineSrc: entry.readImageInlineSrc }
                       : {}),

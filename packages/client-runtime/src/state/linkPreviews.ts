@@ -1,4 +1,8 @@
-import type { SparkLinkPreview } from "@t3tools/contracts";
+import { SparkLinkPreview } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+const decodeSparkLinkPreview = Schema.decodeUnknownOption(SparkLinkPreview);
 
 export const DEFAULT_LINK_PREVIEW_MAX_ENTRIES = 128;
 export const DEFAULT_LINK_PREVIEW_MAX_BYTES = 24 * 1024 * 1024;
@@ -280,8 +284,11 @@ export async function fetchLinkPreviewMetadata(input: {
     if (!response.ok) {
       return { status: "empty" };
     }
-    const preview = (await response.json()) as SparkLinkPreview;
-    return { status: "ok", preview };
+    const decoded = decodeSparkLinkPreview(await response.json());
+    if (Option.isNone(decoded)) {
+      return { status: "empty" };
+    }
+    return { status: "ok", preview: decoded.value };
   } catch {
     return { status: "error" };
   }

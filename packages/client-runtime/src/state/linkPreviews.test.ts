@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createLinkPreviewCache,
   createLinkPreviewLoader,
+  fetchLinkPreviewMetadata,
   formatLinkPreviewLabels,
   linkPreviewCacheKey,
   resolveLinkPreviewApiUrl,
@@ -54,6 +55,52 @@ describe("linkPreviews helpers", () => {
       "http://127.0.0.1:3773|https://example.com",
     );
     expect(linkPreviewCacheKey(null, "https://example.com")).toBe("none|https://example.com");
+  });
+
+  it("validates link preview JSON against SparkLinkPreview schema and rejects malformed payloads", async () => {
+    const badFetch = vi.fn(
+      async () => new Response(JSON.stringify({ unexpected: 123 }), { status: 200 }),
+    );
+    expect(
+      await fetchLinkPreviewMetadata({
+        fetchImpl: badFetch,
+        httpBaseUrl: "http://127.0.0.1:3773",
+        url: "https://example.com/bad",
+        bearerToken: null,
+      }),
+    ).toEqual({ status: "empty" });
+
+    const goodFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            url: "https://example.com/ok",
+            host: "example.com",
+            title: "Docs",
+            description: null,
+            siteName: "Acme",
+            hasImage: false,
+          }),
+          { status: 200 },
+        ),
+    );
+    const ok = await fetchLinkPreviewMetadata({
+      fetchImpl: goodFetch,
+      httpBaseUrl: "http://127.0.0.1:3773",
+      url: "https://example.com/ok",
+      bearerToken: null,
+    });
+    expect(ok).toEqual({
+      status: "ok",
+      preview: {
+        url: "https://example.com/ok",
+        host: "example.com",
+        title: "Docs",
+        description: null,
+        siteName: "Acme",
+        hasImage: false,
+      },
+    });
   });
 });
 

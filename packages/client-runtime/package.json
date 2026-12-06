@@ -315,6 +315,10 @@
       "types": "./src/state/threadActivity.ts",
       "default": "./src/state/threadActivity.ts"
     },
+    "./state/work-log-derivation": {
+      "types": "./src/state/workLogDerivation.ts",
+      "default": "./src/state/workLogDerivation.ts"
+    },
     "./state/queued-turn-promotion": {
       "types": "./src/state/queuedTurnPromotion.ts",
       "default": "./src/state/queuedTurnPromotion.ts"
