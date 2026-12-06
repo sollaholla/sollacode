@@ -164,7 +164,9 @@ const config: ExpoConfig = {
     ...(isIosPersonalTeamBuild ? {} : { appleTeamId: "ARK85ZXQ4Z" }),
     infoPlist: {
       NSAppTransportSecurity: {
-        NSAllowsArbitraryLoads: true,
+        // Scope cleartext HTTP strictly to local/LAN/Bonjour targets while
+        // keeping ATS HTTPS enforcement enabled for all public internet hosts.
+        NSAllowsLocalNetworking: true,
       },
       NSLocalNetworkUsageDescription:
         "Allow Solla Code to connect to Solla Code servers on your local network or tailnet.",

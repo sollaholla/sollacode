@@ -48,6 +48,10 @@ export function WorkspaceFileWebPreview(props: { readonly uri: string | null }) 
       <WebView
         source={{ uri: entryUri }}
         originWhitelist={[`${entryOrigin}/*`, "about:blank"]}
+        incognito
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        domStorageEnabled={false}
         javaScriptCanOpenWindowsAutomatically={false}
         allowsBackForwardNavigationGestures={false}
         allowsFullscreenVideo

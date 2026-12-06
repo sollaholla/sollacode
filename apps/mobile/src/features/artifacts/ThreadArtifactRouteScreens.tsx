@@ -598,6 +598,10 @@ function ArtifactWebSurface(props: { readonly title: string; readonly uri: strin
         source={{ uri: entryUri }}
         accessibilityLabel={`${props.title} artifact preview`}
         originWhitelist={[`${entryOrigin}/*`, "about:blank"]}
+        incognito
+        sharedCookiesEnabled={false}
+        thirdPartyCookiesEnabled={false}
+        domStorageEnabled={false}
         javaScriptCanOpenWindowsAutomatically={false}
         setSupportMultipleWindows={false}
         allowsBackForwardNavigationGestures={false}

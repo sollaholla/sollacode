@@ -86,11 +86,10 @@ export function EnvironmentWebScreen(props: {
       mediaPlaybackRequiresUserAction={false}
       allowsInlineMediaPlayback
       // WKWebView otherwise prompts for the microphone on every session, on top
-      // of the OS prompt the app already asks for. Granting here is safe because
-      // this WebView only ever loads the environment's own pages (the
-      // orchestrator or an agent call) —
-      // `onShouldStartLoadWithRequest` below enforces that.
-      mediaCapturePermissionGrantType="grant"
+      // of the OS prompt the app already asks for. Granting only for the same
+      // host keeps voice capture seamless while denying unexpected cross-host
+      // subframes.
+      mediaCapturePermissionGrantType="grantIfSameHostElseDeny"
       // Android needs the app-level RECORD_AUDIO permission (declared in
       // app.config.ts) before the WebView may capture at all.
       allowsProtectedMedia
