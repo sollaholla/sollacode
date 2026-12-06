@@ -8,6 +8,12 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { createExecutableConfirmations } from "../process/executableFile.ts";
 import * as Stream from "effect/Stream";
 import {
+  AuthOrchestrationReadScope,
+  CodeIdeError,
+  EnvironmentAuthorizationError,
+  GitCommandError,
+  SourceControlRepositoryError,
+  VcsRepositoryDetectionError,
   type OrchestrationCommand,
   type GitActionProgressEvent,
   type GitManagerServiceError,
@@ -36,7 +42,8 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import { isPathWithinCanonicalRoot } from "../fileView.ts";
+import { makeWorkspaceAuthorizer } from "./workspaceAuthorization.ts";
 import {
   activityAuthorizesExternalFilePath,
   activityAuthorizesExternalImagePath,
@@ -138,75 +145,38 @@ export const makeWorkspaceRpcHandlers = (
         return { check };
       });
 
-    const canonicalizePathBestEffort = (target: string) =>
+    const workspaceAuth = yield* makeWorkspaceAuthorizer;
+    const {
+      canonicalizePathBestEffort,
+      isSensitiveHostPath,
+      loadAuthorizedWorkspaceRoots,
+      verifyAuthorizedWorkspaceCwd,
+      canonicalKeybindingsPath,
+      canonicalLogsDir,
+    } = workspaceAuth;
+
+    const requireCodeWorkspace = (operation: string, cwd: string) =>
       Effect.gen(function* () {
-        const resolved = path.resolve(target);
-        let probe = resolved;
-        const tail: string[] = [];
-        while (true) {
-          const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
-          if (Option.isSome(real)) {
-            return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
-          }
-          const parent = path.dirname(probe);
-          if (parent === probe) {
-            return resolved;
-          }
-          tail.push(path.basename(probe));
-          probe = parent;
+        const check = yield* verifyAuthorizedWorkspaceCwd(cwd);
+        if (!check.authorized) {
+          return yield* new CodeIdeError({
+            operation,
+            detail: "Workspace directory is not authorized.",
+          });
         }
       });
 
-    const canonicalHomeDir = yield* canonicalizePathBestEffort(NodeOS.homedir());
-    const canonicalStateDir = yield* canonicalizePathBestEffort(serverConfig.stateDir);
-    const canonicalBaseDir = yield* canonicalizePathBestEffort(serverConfig.baseDir);
-    const canonicalKeybindingsPath = yield* canonicalizePathBestEffort(
-      serverConfig.keybindingsConfigPath,
-    );
-    const canonicalLogsDir = yield* canonicalizePathBestEffort(
-      path.join(serverConfig.stateDir, "logs"),
-    );
-    const sensitiveHostOptions = {
-      homeDir: canonicalHomeDir,
-      stateDir: canonicalStateDir,
-      baseDir: canonicalBaseDir,
-    };
-
-    const loadAuthorizedWorkspaceRoots = () =>
+    const requireGitWorkspace = (operation: string, cwd: string) =>
       Effect.gen(function* () {
-        const snapshot = yield* projectionSnapshotQuery
-          .getShellSnapshot()
-          .pipe(Effect.orElseSucceed(() => null));
-        const candidateRoots = new Set<string>();
-        if (snapshot !== null) {
-          for (const project of snapshot.projects) {
-            if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
-          }
-          for (const thread of snapshot.threads) {
-            if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
-          }
+        const check = yield* verifyAuthorizedWorkspaceCwd(cwd);
+        if (!check.authorized) {
+          return yield* new GitCommandError({
+            operation,
+            command: operation,
+            cwd,
+            detail: "Workspace directory is not authorized.",
+          });
         }
-        return yield* Effect.forEach([...candidateRoots], canonicalizePathBestEffort, {
-          concurrency: 8,
-        });
-      });
-
-    /**
-     * Ensures `projects.*` RPCs only operate inside a registered project
-     * workspace root or thread worktree and never touch sensitive host
-     * credential/state paths.
-     */
-    const verifyAuthorizedWorkspaceCwd = (cwd: string) =>
-      Effect.gen(function* () {
-        const canonicalCwd = yield* canonicalizePathBestEffort(cwd);
-        if (isHardDeniedSensitiveHostPath(canonicalCwd, sensitiveHostOptions)) {
-          return { authorized: false as const, canonicalCwd };
-        }
-        const canonicalRoots = yield* loadAuthorizedWorkspaceRoots();
-        const authorized = canonicalRoots.some((root) =>
-          isPathWithinCanonicalRoot(canonicalCwd, root),
-        );
-        return { authorized, canonicalCwd };
       });
 
     const authorizeEditorTarget = (
@@ -231,7 +201,7 @@ export const makeWorkspaceRpcHandlers = (
         ) {
           return;
         }
-        if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveHostOptions)) {
+        if (isSensitiveHostPath(canonicalTarget)) {
           return yield* new ExternalLauncherEditorSpawnError({
             editor,
             target: rawTarget,
@@ -277,9 +247,19 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.sourceControlPublishRepository]: (input) =>
         observeRpcEffect(
           WS_METHODS.sourceControlPublishRepository,
-          sourceControlRepositories
-            .publishRepository(input)
-            .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new SourceControlRepositoryError({
+                operation: "publishRepository",
+                provider: input.provider,
+                detail: "Workspace directory is not authorized.",
+              });
+            }
+            return yield* sourceControlRepositories
+              .publishRepository(input)
+              .pipe(Effect.tap(() => refreshGitStatus(input.cwd)));
+          }),
           {
             "rpc.aggregate": "source-control",
           },
@@ -583,9 +563,17 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.shellInspectExecutable]: ({ path: targetPath }) =>
         observeRpcEffect(
           WS_METHODS.shellInspectExecutable,
-          Effect.promise(() =>
-            executableConfirmations.inspect(expandHostHomePath(targetPath, NodeOS.homedir())),
-          ),
+          Effect.gen(function* () {
+            const expanded = expandHostHomePath(targetPath, NodeOS.homedir());
+            const check = yield* verifyAuthorizedWorkspaceCwd(expanded);
+            if (!check.authorized) {
+              return yield* new EnvironmentAuthorizationError({
+                message: "Executable inspection is restricted to authorized workspaces.",
+                requiredScope: AuthOrchestrationReadScope,
+              });
+            }
+            return yield* Effect.promise(() => executableConfirmations.inspect(expanded));
+          }),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.shellRunExecutable]: ({ confirmationId, fileName }) =>
@@ -602,51 +590,98 @@ export const makeWorkspaceRpcHandlers = (
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.codeGitBlame]: (input) =>
-        observeRpcEffect(WS_METHODS.codeGitBlame, codeGitService.blameFile(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeGitBlame,
+          requireCodeWorkspace("gitBlame", input.cwd).pipe(
+            Effect.andThen(codeGitService.blameFile(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeGitFileHistory]: (input) =>
-        observeRpcEffect(WS_METHODS.codeGitFileHistory, codeGitService.fileHistory(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeGitFileHistory,
+          requireCodeWorkspace("gitFileHistory", input.cwd).pipe(
+            Effect.andThen(codeGitService.fileHistory(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeGitRevisionDiff]: (input) =>
-        observeRpcEffect(WS_METHODS.codeGitRevisionDiff, codeGitService.revisionDiff(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeGitRevisionDiff,
+          requireCodeWorkspace("gitRevisionDiff", input.cwd).pipe(
+            Effect.andThen(codeGitService.revisionDiff(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeGitWorkingDiffMarkers]: (input) =>
         observeRpcEffect(
           WS_METHODS.codeGitWorkingDiffMarkers,
-          codeGitService.workingDiffMarkers(input),
+          requireCodeWorkspace("gitWorkingDiffMarkers", input.cwd).pipe(
+            Effect.andThen(codeGitService.workingDiffMarkers(input)),
+          ),
           { "rpc.aggregate": "code" },
         ),
       [WS_METHODS.codeLspStatus]: (input) =>
-        observeRpcEffect(WS_METHODS.codeLspStatus, codeLspService.status(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeLspStatus,
+          requireCodeWorkspace("lspStatus", input.cwd).pipe(
+            Effect.andThen(codeLspService.status(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeLspSyncDocument]: (input) =>
-        observeRpcEffect(WS_METHODS.codeLspSyncDocument, codeLspService.syncDocument(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeLspSyncDocument,
+          requireCodeWorkspace("lspSyncDocument", input.cwd).pipe(
+            Effect.andThen(codeLspService.syncDocument(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeLspComplete]: (input) =>
-        observeRpcEffect(WS_METHODS.codeLspComplete, codeLspService.complete(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeLspComplete,
+          requireCodeWorkspace("lspComplete", input.cwd).pipe(
+            Effect.andThen(codeLspService.complete(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeLspHover]: (input) =>
-        observeRpcEffect(WS_METHODS.codeLspHover, codeLspService.hover(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeLspHover,
+          requireCodeWorkspace("lspHover", input.cwd).pipe(
+            Effect.andThen(codeLspService.hover(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeLspDefinition]: (input) =>
-        observeRpcEffect(WS_METHODS.codeLspDefinition, codeLspService.definition(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeLspDefinition,
+          requireCodeWorkspace("lspDefinition", input.cwd).pipe(
+            Effect.andThen(codeLspService.definition(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeDebugDetectConfigs]: (input) =>
-        observeRpcEffect(WS_METHODS.codeDebugDetectConfigs, codeDebugService.detectConfigs(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeDebugDetectConfigs,
+          requireCodeWorkspace("debugDetectConfigs", input.cwd).pipe(
+            Effect.andThen(codeDebugService.detectConfigs(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeDebugStart]: (input) =>
-        observeRpcEffect(WS_METHODS.codeDebugStart, codeDebugService.start(input), {
-          "rpc.aggregate": "code",
-        }),
+        observeRpcEffect(
+          WS_METHODS.codeDebugStart,
+          requireCodeWorkspace("debugStart", input.cwd).pipe(
+            Effect.andThen(
+              input.program
+                ? requireCodeWorkspace("debugStart", path.resolve(input.cwd, input.program))
+                : Effect.void,
+            ),
+            Effect.andThen(codeDebugService.start(input)),
+          ),
+          { "rpc.aggregate": "code" },
+        ),
       [WS_METHODS.codeDebugControl]: (input) =>
         observeRpcEffect(WS_METHODS.codeDebugControl, codeDebugService.control(input), {
           "rpc.aggregate": "code",
@@ -1183,7 +1218,9 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.vcsRefreshStatus]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsRefreshStatus,
-          vcsStatusBroadcaster.refreshStatus(input.cwd),
+          requireGitWorkspace("vcs.refreshStatus", input.cwd).pipe(
+            Effect.andThen(vcsStatusBroadcaster.refreshStatus(input.cwd)),
+          ),
           {
             "rpc.aggregate": "vcs",
           },
@@ -1191,100 +1228,167 @@ export const makeWorkspaceRpcHandlers = (
       [WS_METHODS.vcsPull]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsPull,
-          gitWorkflow.pullCurrentBranch(input.cwd).pipe(
-            Effect.matchCauseEffect({
-              onFailure: (cause) => Effect.failCause(cause),
-              onSuccess: (result) =>
-                refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
-            }),
+          requireGitWorkspace("vcs.pull", input.cwd).pipe(
+            Effect.andThen(
+              gitWorkflow.pullCurrentBranch(input.cwd).pipe(
+                Effect.matchCauseEffect({
+                  onFailure: (cause) => Effect.failCause(cause),
+                  onSuccess: (result) =>
+                    refreshGitStatus(input.cwd).pipe(
+                      Effect.ignore({ log: true }),
+                      Effect.as(result),
+                    ),
+                }),
+              ),
+            ),
           ),
           { "rpc.aggregate": "git" },
         ),
       [WS_METHODS.gitRunStackedAction]: (input) =>
         observeRpcStream(
           WS_METHODS.gitRunStackedAction,
-          Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
-            gitWorkflow
-              .runStackedAction(input, {
-                actionId: input.actionId,
-                progressReporter: {
-                  publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
-                },
-              })
-              .pipe(
-                Effect.matchCauseEffect({
-                  onFailure: (cause) => Queue.failCause(queue, cause),
-                  onSuccess: () =>
-                    refreshGitStatus(input.cwd).pipe(
-                      Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
+          Stream.unwrap(
+            requireGitWorkspace("git.runStackedAction", input.cwd).pipe(
+              Effect.as(
+                Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
+                  gitWorkflow
+                    .runStackedAction(input, {
+                      actionId: input.actionId,
+                      progressReporter: {
+                        publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
+                      },
+                    })
+                    .pipe(
+                      Effect.matchCauseEffect({
+                        onFailure: (cause) => Queue.failCause(queue, cause),
+                        onSuccess: () =>
+                          refreshGitStatus(input.cwd).pipe(
+                            Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
+                          ),
+                      }),
                     ),
-                }),
+                ),
               ),
+            ),
           ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.gitResolvePullRequest]: (input) =>
-        observeRpcEffect(WS_METHODS.gitResolvePullRequest, gitWorkflow.resolvePullRequest(input), {
-          "rpc.aggregate": "git",
-        }),
+        observeRpcEffect(
+          WS_METHODS.gitResolvePullRequest,
+          requireGitWorkspace("git.resolvePullRequest", input.cwd).pipe(
+            Effect.andThen(gitWorkflow.resolvePullRequest(input)),
+          ),
+          {
+            "rpc.aggregate": "git",
+          },
+        ),
       [WS_METHODS.gitPreparePullRequestThread]: (input) =>
         observeRpcEffect(
           WS_METHODS.gitPreparePullRequestThread,
-          gitWorkflow
-            .preparePullRequestThread(input)
-            .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          requireGitWorkspace("git.preparePullRequestThread", input.cwd).pipe(
+            Effect.andThen(
+              gitWorkflow
+                .preparePullRequestThread(input)
+                .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            ),
+          ),
           { "rpc.aggregate": "git" },
         ),
       [WS_METHODS.vcsListRefs]: (input) =>
-        observeRpcEffect(WS_METHODS.vcsListRefs, gitWorkflow.listRefs(input), {
-          "rpc.aggregate": "vcs",
-        }),
+        observeRpcEffect(
+          WS_METHODS.vcsListRefs,
+          requireGitWorkspace("vcs.listRefs", input.cwd).pipe(
+            Effect.andThen(gitWorkflow.listRefs(input)),
+          ),
+          {
+            "rpc.aggregate": "vcs",
+          },
+        ),
       [WS_METHODS.vcsCreateWorktree]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsCreateWorktree,
-          gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          requireGitWorkspace("vcs.createWorktree", input.cwd).pipe(
+            Effect.andThen(
+              input.path
+                ? requireGitWorkspace("vcs.createWorktree", path.resolve(input.cwd, input.path))
+                : Effect.void,
+            ),
+            Effect.andThen(
+              gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            ),
+          ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.vcsRemoveWorktree]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsRemoveWorktree,
-          gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          requireGitWorkspace("vcs.removeWorktree", input.cwd).pipe(
+            Effect.andThen(requireGitWorkspace("vcs.removeWorktree", input.path)),
+            Effect.andThen(
+              gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            ),
+          ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.vcsCreateRef]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsCreateRef,
-          gitWorkflow.createRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          requireGitWorkspace("vcs.createRef", input.cwd).pipe(
+            Effect.andThen(
+              gitWorkflow.createRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            ),
+          ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.vcsSwitchRef]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsSwitchRef,
-          gitWorkflow.switchRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          requireGitWorkspace("vcs.switchRef", input.cwd).pipe(
+            Effect.andThen(
+              gitWorkflow.switchRef(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            ),
+          ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.vcsDiscardFile]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsDiscardFile,
-          gitWorkflow
-            .discardFile(input)
-            .pipe(
-              Effect.tap(() =>
-                Effect.all(
-                  [
-                    refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true })),
-                    workspaceEntries.refresh(input.cwd).pipe(Effect.ignore({ log: true })),
-                  ],
-                  { discard: true },
+          requireGitWorkspace("vcs.discardFile", input.cwd).pipe(
+            Effect.andThen(
+              gitWorkflow
+                .discardFile(input)
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.all(
+                      [
+                        refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true })),
+                        workspaceEntries.refresh(input.cwd).pipe(Effect.ignore({ log: true })),
+                      ],
+                      { discard: true },
+                    ),
+                  ),
                 ),
-              ),
             ),
+          ),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.vcsInit]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsInit,
-          vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+          Effect.gen(function* () {
+            const check = yield* verifyAuthorizedWorkspaceCwd(input.cwd);
+            if (!check.authorized) {
+              return yield* new VcsRepositoryDetectionError({
+                operation: "vcs.init",
+                cwd: input.cwd,
+                detail: "Workspace directory is not authorized.",
+              });
+            }
+            return yield* vcsProvisioning
+              .initRepository(input)
+              .pipe(Effect.tap(() => refreshGitStatus(input.cwd)));
+          }),
           { "rpc.aggregate": "vcs" },
         ),
       [WS_METHODS.reviewGetDiffPreview]: (input) =>

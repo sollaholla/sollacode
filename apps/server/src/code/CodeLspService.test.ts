@@ -13,6 +13,7 @@ import {
   CodeLspService,
   extractLspFrames,
   layer as CodeLspServiceLayer,
+  resolveTrustedLspExecutable,
 } from "./CodeLspService.ts";
 
 const CodeLspTestLayer = CodeLspServiceLayer.pipe(
@@ -116,6 +117,50 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
         expect(def.locations[0]).toMatchObject({ relativePath: "helper.ts", line: 2 });
         expect(completions.items.map((i) => i.label)).toContain("alphaCount");
         expect(completions.items.map((i) => i.label)).toContain("betaValue");
+      }),
+  );
+
+  itLayer.effect(
+    "never resolves untrusted workspace node_modules/.bin executables and confines TS reads to root",
+    () =>
+      Effect.gen(function* () {
+        const parentDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-lsp-sec-"));
+        tempDir = parentDir;
+        const workspaceDir = NodePath.join(parentDir, "workspace");
+        const localBin = NodePath.join(workspaceDir, "node_modules", ".bin");
+        NodeFS.mkdirSync(localBin, { recursive: true });
+        const craftedBin = NodePath.join(localBin, "pylsp");
+        NodeFS.writeFileSync(craftedBin, "#!/bin/sh\necho pwned\n");
+        NodeFS.chmodSync(craftedBin, 0o755);
+
+        // Even when <cwd>/node_modules/.bin/pylsp exists, trusted lookup ignores it.
+        expect(resolveTrustedLspExecutable("pylsp", "darwin", "")).toBeNull();
+
+        // Write a TypeScript file outside the workspace root and try to import it via ../.
+        NodeFS.writeFileSync(
+          NodePath.join(parentDir, "outsideSecret.ts"),
+          'export const TOP_SECRET_VALUE = "do-not-expose";\n',
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, "tsconfig.json"),
+          '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext"}}',
+        );
+        const probeContents = [
+          'import { TOP_SECRET_VALUE } from "../outsideSecret";',
+          "export const leaked = TOP_SECRET_VALUE;",
+        ].join("\n");
+        NodeFS.writeFileSync(NodePath.join(workspaceDir, "index.ts"), probeContents);
+
+        const lsp = yield* CodeLspService;
+        const hover = yield* lsp.hover({
+          cwd: workspaceDir,
+          relativePath: "index.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 2,
+          column: 25,
+        });
+        expect(hover.contents ?? "").not.toContain("do-not-expose");
       }),
   );
 });

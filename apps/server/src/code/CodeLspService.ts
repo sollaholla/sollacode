@@ -3,6 +3,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -27,6 +28,7 @@ import {
   type CodeLspSyncDocumentInput,
 } from "@t3tools/contracts";
 
+import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 const IDLE_TTL_MS = 5 * 60 * 1000;
@@ -106,16 +108,18 @@ export class CodeLspService extends Context.Service<
 >()("t3/code/CodeLspService") {}
 
 // ---------------------------------------------------------------------------
-// Utility: Executable resolution on host PATH + workspace node_modules/.bin
+// Utility: Executable resolution strictly on trusted host PATH (never untrusted
+// repository-controlled `<cwd>/node_modules/.bin`).
 // ---------------------------------------------------------------------------
 
-function resolveExecutable(bin: string, cwd: string, platform: string): string | null {
+export function resolveTrustedLspExecutable(
+  bin: string,
+  platform: string,
+  pathEnv: string | undefined = process.env.PATH,
+): string | null {
   const isWin = platform === "win32";
   const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
-  const localBinDir = NodePath.join(cwd, "node_modules", ".bin");
-  const pathDirs = [localBinDir, ...(process.env.PATH ?? "").split(NodePath.delimiter)].filter(
-    Boolean,
-  );
+  const pathDirs = (pathEnv ?? "").split(NodePath.delimiter).filter(Boolean);
 
   for (const dir of pathDirs) {
     for (const ext of exts) {
@@ -226,10 +230,19 @@ function loadTypeScriptModule(): TsModule | null {
 }
 
 function safeRealpath(p: string): string {
-  try {
-    return NodeFS.realpathSync(p);
-  } catch {
-    return NodePath.resolve(p);
+  const resolved = NodePath.resolve(p);
+  let probe = resolved;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = NodeFS.realpathSync(probe);
+      return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
+    } catch {
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) return resolved;
+      tail.push(NodePath.basename(probe));
+      probe = parent;
+    }
   }
 }
 
@@ -276,6 +289,8 @@ class WorkspaceTsHost {
   constructor(ts: TsModule, root: string) {
     this.ts = ts;
     this.root = root;
+    const canonicalRoot = safeRealpath(root);
+    const canonicalHomeDir = safeRealpath(NodeOS.homedir());
 
     let compilerOptions: Record<string, unknown> = {
       allowJs: true,
@@ -289,19 +304,56 @@ class WorkspaceTsHost {
       noEmit: true,
     };
 
-    const configPath = ts.findConfigFile(root, ts.sys.fileExists, "tsconfig.json");
+    const canonicalTsLibDir = safeRealpath(
+      NodePath.dirname(ts.getDefaultLibFilePath(compilerOptions)),
+    );
+    const isAllowedTsPath = (targetPath: string): boolean => {
+      const canonical = safeRealpath(targetPath);
+      if (isHardDeniedSensitiveHostPath(canonical, { homeDir: canonicalHomeDir })) {
+        return false;
+      }
+      return (
+        isPathWithinCanonicalRoot(canonical, canonicalRoot) ||
+        isPathWithinCanonicalRoot(canonical, canonicalTsLibDir)
+      );
+    };
+
+    const boundedFileExists = (filePath: string): boolean =>
+      isAllowedTsPath(filePath) && ts.sys.fileExists(filePath);
+    const boundedReadFile = (filePath: string): string | undefined =>
+      isAllowedTsPath(filePath) ? ts.sys.readFile(filePath) : undefined;
+    const boundedDirectoryExists = (dirPath: string): boolean =>
+      isAllowedTsPath(dirPath) && ts.sys.directoryExists(dirPath);
+    const boundedGetDirectories = (dirPath: string): ReadonlyArray<string> =>
+      isAllowedTsPath(dirPath) ? ts.sys.getDirectories(dirPath) : [];
+    const boundedReadDirectory = (...args: ReadonlyArray<unknown>): ReadonlyArray<string> => {
+      const dirPath = typeof args[0] === "string" ? args[0] : "";
+      if (!dirPath || !isAllowedTsPath(dirPath)) return [];
+      return ts.sys.readDirectory(...args).filter((entry) => isAllowedTsPath(entry));
+    };
+
+    const boundedSys = {
+      ...ts.sys,
+      fileExists: boundedFileExists,
+      readFile: boundedReadFile,
+      readDirectory: boundedReadDirectory,
+      directoryExists: boundedDirectoryExists,
+      getDirectories: boundedGetDirectories,
+    };
+
+    const configPath = ts.findConfigFile(root, boundedFileExists, "tsconfig.json");
     if (configPath && toRelativeWithinRoot(root, configPath) !== null) {
-      const read = ts.readConfigFile(configPath, ts.sys.readFile);
+      const read = ts.readConfigFile(configPath, boundedReadFile);
       if (!read.error && read.config) {
         const parsed = ts.parseJsonConfigFileContent(
           read.config,
-          ts.sys,
+          boundedSys,
           NodePath.dirname(configPath),
         );
         compilerOptions = { ...compilerOptions, ...parsed.options, noEmit: true };
         for (const f of parsed.fileNames) {
           if (this.projectFileNames.size >= 4_000) break;
-          if (toRelativeWithinRoot(root, f) !== null) {
+          if (toRelativeWithinRoot(root, f) !== null && isAllowedTsPath(f)) {
             this.projectFileNames.add(NodePath.resolve(f));
           }
         }
@@ -315,6 +367,7 @@ class WorkspaceTsHost {
         const abs = NodePath.resolve(fileName);
         const buf = this.openBuffers.get(abs);
         if (buf) return String(buf.version);
+        if (!isAllowedTsPath(abs)) return "0";
         try {
           return String(NodeFS.statSync(abs).mtimeMs);
         } catch {
@@ -325,7 +378,7 @@ class WorkspaceTsHost {
         const abs = NodePath.resolve(fileName);
         const buf = this.openBuffers.get(abs);
         if (buf) return ts.ScriptSnapshot.fromString(buf.contents);
-        if (!NodeFS.existsSync(abs)) return undefined;
+        if (!isAllowedTsPath(abs) || !NodeFS.existsSync(abs)) return undefined;
         try {
           return ts.ScriptSnapshot.fromString(NodeFS.readFileSync(abs, "utf8"));
         } catch {
@@ -336,11 +389,11 @@ class WorkspaceTsHost {
       getCompilationSettings: () => compilerOptions,
       getDefaultLibFileName: (options: Record<string, unknown>) =>
         ts.getDefaultLibFilePath(options),
-      fileExists: ts.sys.fileExists,
-      readFile: ts.sys.readFile,
-      readDirectory: ts.sys.readDirectory,
-      directoryExists: ts.sys.directoryExists,
-      getDirectories: ts.sys.getDirectories,
+      fileExists: boundedFileExists,
+      readFile: boundedReadFile,
+      readDirectory: boundedReadDirectory,
+      directoryExists: boundedDirectoryExists,
+      getDirectories: boundedGetDirectories,
     };
 
     this.service = ts.createLanguageService(host, ts.createDocumentRegistry());
@@ -1019,7 +1072,7 @@ export const make = Effect.gen(function* () {
       lspClients.delete(key);
     }
     for (const candidate of spec.commands) {
-      const binPath = resolveExecutable(candidate.bin, root, platform);
+      const binPath = resolveTrustedLspExecutable(candidate.bin, platform);
       if (binPath) {
         if (lspClients.size >= MAX_LSP_CLIENTS) {
           const oldestKey = lspClients.keys().next().value;
@@ -1062,7 +1115,7 @@ export const make = Effect.gen(function* () {
     const engines: CodeLspEngineInfo[] = HOST_LSP_SPECS.map((spec) => {
       const isTs = spec.languageIds.includes("typescript");
       const cmdAvailable = spec.commands.some(
-        (cmd) => resolveExecutable(cmd.bin, root, platform) !== null,
+        (cmd) => resolveTrustedLspExecutable(cmd.bin, platform) !== null,
       );
       const available = isTs ? tsAvailable || cmdAvailable : cmdAvailable;
       const running = isTs
@@ -1083,7 +1136,10 @@ export const make = Effect.gen(function* () {
         activeEngine = "TypeScript";
       } else {
         const spec = HOST_LSP_SPECS.find((s) => s.languageIds.includes(input.languageId!));
-        if (spec && spec.commands.some((c) => resolveExecutable(c.bin, root, platform) !== null)) {
+        if (
+          spec &&
+          spec.commands.some((c) => resolveTrustedLspExecutable(c.bin, platform) !== null)
+        ) {
           activeEngine = spec.serverName;
         }
       }

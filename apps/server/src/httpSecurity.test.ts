@@ -2,7 +2,11 @@ import * as Option from "effect/Option";
 import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveClientRemoteIp, resolvePublicRequestOrigin } from "./httpSecurity.ts";
+import {
+  isAllowedCookieBrowserOrigin,
+  resolveClientRemoteIp,
+  resolvePublicRequestOrigin,
+} from "./httpSecurity.ts";
 
 function fakeRequest(input: {
   readonly remoteAddress?: string | undefined;
@@ -67,5 +71,38 @@ describe("resolvePublicRequestOrigin", () => {
     expect(resolvePublicRequestOrigin(req, new URL("http://192.0.2.10:3773/api/relay/env/x"))).toBe(
       "http://192.0.2.10:3773",
     );
+  });
+
+  it("uses the rightmost X-Forwarded-Host and X-Forwarded-Proto entries behind appending proxies", () => {
+    const req = fakeRequest({
+      remoteAddress: "127.0.0.1",
+      xForwardedProto: "http, https",
+      xForwardedHost: "spoofed.example, studio.example.ts.net",
+    });
+    expect(resolvePublicRequestOrigin(req, new URL("http://127.0.0.1:3773/api/relay/env/x"))).toBe(
+      "https://studio.example.ts.net",
+    );
+
+    expect(
+      isAllowedCookieBrowserOrigin({
+        originHeader: "https://spoofed.example",
+        secFetchSiteHeader: "same-origin",
+        requestUrl: new URL("http://127.0.0.1:3773/api/auth/logout"),
+        forwardedHost: "spoofed.example, studio.example.ts.net",
+        forwardedProto: "http, https",
+        trustForwardedHeaders: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      isAllowedCookieBrowserOrigin({
+        originHeader: "https://studio.example.ts.net",
+        secFetchSiteHeader: "same-origin",
+        requestUrl: new URL("http://127.0.0.1:3773/api/auth/logout"),
+        forwardedHost: "spoofed.example, studio.example.ts.net",
+        forwardedProto: "http, https",
+        trustForwardedHeaders: true,
+      }),
+    ).toBe(true);
   });
 });

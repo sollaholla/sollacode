@@ -176,7 +176,7 @@ it.effect("clones a looked-up repository into the requested destination", () =>
       assert.deepStrictEqual(cloneCalls, [
         {
           cwd: parent,
-          args: ["clone", CLONE_URLS.url, "t3code"],
+          args: ["clone", "--", CLONE_URLS.url, "t3code"],
         },
       ]);
     }).pipe(
@@ -397,3 +397,60 @@ it.effect("publish succeeds with status remote_added when the local repo has no 
     ),
   );
 });
+
+it.effect("rejects git option injection, dangerous schemes, and sensitive clone destinations", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-clone-sec-" });
+    const cloneCalls: Array<ReadonlyArray<string>> = [];
+
+    yield* Effect.gen(function* () {
+      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+
+      for (const badRemote of [
+        "--upload-pack=touch /tmp/pwn",
+        "ext::sh -c id",
+        "file:///etc/passwd",
+        "/tmp/local-repo",
+      ]) {
+        const err = yield* Effect.flip(
+          service.cloneRepository({
+            remoteUrl: badRemote,
+            destinationPath: `${parent}/safe-repo`,
+          }),
+        );
+        assert.strictEqual(err._tag, "SourceControlRepositoryError");
+      }
+
+      const flagDestErr = yield* Effect.flip(
+        service.cloneRepository({
+          remoteUrl: CLONE_URLS.url,
+          destinationPath: `${parent}/--upload-pack=evil`,
+        }),
+      );
+      assert.strictEqual(flagDestErr._tag, "SourceControlRepositoryError");
+
+      const sensitiveDestErr = yield* Effect.flip(
+        service.cloneRepository({
+          remoteUrl: CLONE_URLS.url,
+          destinationPath: "~/.ssh/cloned-repo",
+        }),
+      );
+      assert.strictEqual(sensitiveDestErr._tag, "SourceControlRepositoryError");
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          git: {
+            execute: (input) =>
+              Effect.sync(() => {
+                cloneCalls.push(input.args);
+                return processOutput();
+              }),
+          },
+        }),
+      ),
+    );
+
+    assert.strictEqual(cloneCalls.length, 0);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

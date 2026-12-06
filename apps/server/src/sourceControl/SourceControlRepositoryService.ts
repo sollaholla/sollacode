@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -20,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 
 import { ServerConfig } from "../config.ts";
+import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
@@ -77,6 +79,37 @@ function selectRemoteUrl(
   }
 }
 
+const ALLOWED_CLONE_URL_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
+const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$/u;
+
+/**
+ * Validates a Git clone remote URL against option injection (`-`-prefixed flags)
+ * and dangerous remote helpers (`ext::`, `fd::`, `file://`, arbitrary local paths).
+ */
+export function validateCloneRemoteUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+  if (/[\u0000-\u001f\u007f\s]/u.test(trimmed)) return null;
+  if (trimmed.toLowerCase().startsWith("ext::") || trimmed.toLowerCase().startsWith("fd::")) {
+    return null;
+  }
+  if (SCP_LIKE_REMOTE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_CLONE_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+      return null;
+    }
+    if (!parsed.hostname || parsed.hostname.startsWith("-")) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 function expandHomePath(input: string, path: Path.Path): string {
   if (input === "~") {
     return NodeOS.homedir();
@@ -126,6 +159,29 @@ export const make = Effect.gen(function* () {
     return toRepositoryInfo(providerKind, urls);
   });
 
+  const canonicalizeBestEffort = (target: string) =>
+    Effect.gen(function* () {
+      const resolved = path.resolve(target);
+      let probe = resolved;
+      const tail: string[] = [];
+      while (true) {
+        const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
+        if (Option.isSome(real)) {
+          return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
+        }
+        const parent = path.dirname(probe);
+        if (parent === probe) {
+          return resolved;
+        }
+        tail.push(path.basename(probe));
+        probe = parent;
+      }
+    });
+
+  const canonicalHomeDir = yield* canonicalizeBestEffort(NodeOS.homedir());
+  const canonicalStateDir = yield* canonicalizeBestEffort(config.stateDir);
+  const canonicalBaseDir = yield* canonicalizeBestEffort(config.baseDir);
+
   const normalizeDestinationPath = Effect.fn("SourceControlRepositoryService.normalizeDestination")(
     function* (destinationPath: string) {
       const trimmed = destinationPath.trim();
@@ -137,7 +193,32 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return path.resolve(expandHomePath(trimmed, path));
+      const resolved = path.resolve(expandHomePath(trimmed, path));
+      const directoryName = path.basename(resolved);
+      if (directoryName.length === 0 || directoryName.startsWith("-")) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: "unknown",
+          detail: "Destination folder name cannot start with '-'.",
+        });
+      }
+
+      const canonicalDestination = yield* canonicalizeBestEffort(resolved);
+      if (
+        isHardDeniedSensitiveHostPath(canonicalDestination, {
+          homeDir: canonicalHomeDir,
+          stateDir: canonicalStateDir,
+          baseDir: canonicalBaseDir,
+        })
+      ) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: "unknown",
+          detail: "Cannot clone into a protected host or Solla state directory.",
+        });
+      }
+
+      return resolved;
     },
   );
 
@@ -203,17 +284,26 @@ export const make = Effect.gen(function* () {
       });
     }
 
+    const validatedRemoteUrl = validateCloneRemoteUrl(remoteUrl);
+    if (validatedRemoteUrl === null) {
+      return yield* new SourceControlRepositoryError({
+        operation: "cloneRepository",
+        provider,
+        detail: "Enter a valid HTTPS, SSH, or Git repository URL.",
+      });
+    }
+
     yield* git.execute({
       operation: "SourceControlRepositoryService.cloneRepository",
       cwd: preparedDestination.parentPath,
-      args: ["clone", remoteUrl, preparedDestination.directoryName],
+      args: ["clone", "--", validatedRemoteUrl, preparedDestination.directoryName],
       timeoutMs: 120_000,
       maxOutputBytes: 256 * 1024,
     });
 
     return {
       cwd: preparedDestination.destinationPath,
-      remoteUrl,
+      remoteUrl: validatedRemoteUrl,
       repository,
     };
   });

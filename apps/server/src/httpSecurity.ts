@@ -75,6 +75,19 @@ export function isTrustedForwardedProxy(request: HttpServerRequest.HttpServerReq
 }
 
 /**
+ * Reads the rightmost non-empty value from a comma-separated forwarded header
+ * (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`). Trusted local
+ * reverse proxies append to the right, so reading the rightmost entry prevents
+ * clients from spoofing a leftmost value.
+ */
+export function rightmostForwardedHeaderValue(header: string | undefined): string | undefined {
+  return header
+    ?.split(",")
+    .map((entry) => entry.trim())
+    .findLast((entry) => entry.length > 0);
+}
+
+/**
  * Resolves the real client IP for rate-limiting and per-peer isolation.
  * Standard loopback reverse proxies (Tailscale Serve, Vite dev proxy, nginx,
  * Caddy) append the connecting peer's IP to the **right** end of
@@ -87,10 +100,7 @@ export function resolveClientRemoteIp(
 ): string {
   const direct = getDirectRemoteAddress(request)?.trim();
   if (isTrustedForwardedProxy(request)) {
-    const forwardedFor = request.headers["x-forwarded-for"]
-      ?.split(",")
-      .map((entry) => entry.trim())
-      .findLast((entry) => entry.length > 0);
+    const forwardedFor = rightmostForwardedHeaderValue(request.headers["x-forwarded-for"]);
     if (forwardedFor) return forwardedFor;
   }
   return direct && direct.length > 0 ? direct : fallback;
@@ -106,9 +116,11 @@ export function resolvePublicRequestOrigin(
   fallbackUrl: URL,
 ): string {
   if (isTrustedForwardedProxy(request)) {
-    const forwardedHost = request.headers["x-forwarded-host"]?.split(",")[0]?.trim();
+    const forwardedHost = rightmostForwardedHeaderValue(request.headers["x-forwarded-host"]);
     if (forwardedHost && !/[\s/@\\?#]/.test(forwardedHost)) {
-      const rawProto = request.headers["x-forwarded-proto"]?.split(",")[0]?.trim().toLowerCase();
+      const rawProto = rightmostForwardedHeaderValue(
+        request.headers["x-forwarded-proto"],
+      )?.toLowerCase();
       const proto =
         rawProto === "https" || rawProto === "http" ? `${rawProto}:` : fallbackUrl.protocol;
       try {
@@ -204,9 +216,11 @@ export function isAllowedCookieBrowserOrigin(input: {
   if (input.devUrl && matchesTargetOrigin(input.devUrl)) return true;
 
   const forwardedHost =
-    input.trustForwardedHeaders === false ? undefined : input.forwardedHost?.split(",")[0]?.trim();
-  if (forwardedHost) {
-    const rawProto = input.forwardedProto?.split(",")[0]?.trim().toLowerCase();
+    input.trustForwardedHeaders === false
+      ? undefined
+      : rightmostForwardedHeaderValue(input.forwardedHost);
+  if (forwardedHost && !/[\s/@\\?#]/.test(forwardedHost)) {
+    const rawProto = rightmostForwardedHeaderValue(input.forwardedProto)?.toLowerCase();
     const proto =
       rawProto === "https" || rawProto === "http" ? `${rawProto}:` : input.requestUrl.protocol;
     try {

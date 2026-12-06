@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import {
   DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   AuthAccessStreamError,
+  GitCommandError,
   type AuthAccessStreamEvent,
   type DiscoveredLocalServerList,
   type OrchestrationCommand,
@@ -101,6 +102,7 @@ import {
   toAuthAccessStreamEvent,
 } from "./helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "./shared.ts";
+import { makeWorkspaceAuthorizer } from "./workspaceAuthorization.ts";
 
 export const makeServerRpcHandlers = (
   ctx: WsRpcSessionContext,
@@ -144,6 +146,7 @@ export const makeServerRpcHandlers = (
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const httpClient = yield* HttpClient.HttpClient;
     const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+    const workspaceAuth = yield* makeWorkspaceAuthorizer;
     const terminalManager = yield* TerminalManager.TerminalManager;
     const automaticGitFetchInterval = serverSettings.getSettings.pipe(
       Effect.map(
@@ -991,9 +994,22 @@ export const makeServerRpcHandlers = (
       [WS_METHODS.subscribeVcsStatus]: (input) =>
         observeRpcStream(
           WS_METHODS.subscribeVcsStatus,
-          vcsStatusBroadcaster.streamStatus(input, {
-            automaticRemoteRefreshInterval: automaticGitFetchInterval,
-          }),
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const check = yield* workspaceAuth.verifyAuthorizedWorkspaceCwd(input.cwd);
+              if (!check.authorized) {
+                return yield* new GitCommandError({
+                  operation: "subscribeVcsStatus",
+                  command: "subscribeVcsStatus",
+                  cwd: input.cwd,
+                  detail: "Workspace directory is not authorized.",
+                });
+              }
+              return vcsStatusBroadcaster.streamStatus(input, {
+                automaticRemoteRefreshInterval: automaticGitFetchInterval,
+              });
+            }),
+          ),
           {
             "rpc.aggregate": "vcs",
           },

@@ -45,6 +45,7 @@ import {
   enforceMutatingRouteSecurity,
   isTrustedForwardedProxy,
   resolveClientRemoteIp,
+  rightmostForwardedHeaderValue,
 } from "../httpSecurity.ts";
 
 const AUTH_FAILURE_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -289,10 +290,9 @@ export const environmentAuthenticatedAuthLayer = Layer.effect(
 
 export function isSecureHttpRequest(request: HttpServerRequest.HttpServerRequest): boolean {
   if (isTrustedForwardedProxy(request)) {
-    const forwardedProto = request.headers["x-forwarded-proto"]
-      ?.split(",")[0]
-      ?.trim()
-      .toLowerCase();
+    const forwardedProto = rightmostForwardedHeaderValue(
+      request.headers["x-forwarded-proto"],
+    )?.toLowerCase();
     if (forwardedProto === "https") return true;
   }
   if (request.originalUrl.toLowerCase().startsWith("https://")) return true;

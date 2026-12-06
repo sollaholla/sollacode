@@ -235,16 +235,15 @@ const makeDefaultOrchestrationReadModel = () => {
   };
 };
 
-const registeredWorkspaceProjectionLayer = (workspaceRoot: string) => ({
+const registeredWorkspaceProjectionLayer = (...workspaceRoots: ReadonlyArray<string>) => ({
   getShellSnapshot: () =>
     Effect.succeed({
       snapshotSequence: 1,
-      projects: [
-        {
-          ...makeDefaultOrchestrationReadModel().projects[0]!,
-          workspaceRoot,
-        },
-      ],
+      projects: workspaceRoots.map((workspaceRoot, index) => ({
+        ...makeDefaultOrchestrationReadModel().projects[0]!,
+        id: ProjectId.make(`project-registered-${index}`),
+        workspaceRoot,
+      })),
       threads: [],
       updatedAt: "2026-01-01T00:00:00.000Z",
     }),
@@ -5051,6 +5050,34 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 cwd: `${registeredDir}/index.ts:10:2`,
                 editor: "cursor",
               }).pipe(Effect.result),
+              lspUnregistered: client[WS_METHODS.codeLspStatus]({
+                cwd: unregisteredDir,
+              }).pipe(Effect.result),
+              codeGitUnregistered: client[WS_METHODS.codeGitBlame]({
+                cwd: unregisteredDir,
+                relativePath: "secret.txt",
+              }).pipe(Effect.result),
+              codeDebugUnregistered: client[WS_METHODS.codeDebugDetectConfigs]({
+                cwd: unregisteredDir,
+              }).pipe(Effect.result),
+              vcsRefreshUnregistered: client[WS_METHODS.vcsRefreshStatus]({
+                cwd: unregisteredDir,
+              }).pipe(Effect.result),
+              vcsInitUnregistered: client[WS_METHODS.vcsInit]({
+                cwd: unregisteredDir,
+              }).pipe(Effect.result),
+              subscribeVcsUnregistered: client[WS_METHODS.subscribeVcsStatus]({
+                cwd: unregisteredDir,
+              }).pipe(Stream.runCollect, Effect.result),
+              publishRepoUnregistered: client[WS_METHODS.sourceControlPublishRepository]({
+                cwd: unregisteredDir,
+                provider: "github",
+                repository: "octocat/demo",
+                visibility: "private",
+              }).pipe(Effect.result),
+              inspectExecUnregistered: client[WS_METHODS.shellInspectExecutable]({
+                path: path.join(unregisteredDir, "secret.txt"),
+              }).pipe(Effect.result),
             }),
           ),
         );
@@ -5063,6 +5090,14 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         assert.equal(results.editorFlagInjection._tag, "Failure");
         assert.equal(results.editorRegistered._tag, "Success");
         assert.equal(launchedTarget, `${registeredDir}/index.ts:10:2`);
+        assert.equal(results.lspUnregistered._tag, "Failure");
+        assert.equal(results.codeGitUnregistered._tag, "Failure");
+        assert.equal(results.codeDebugUnregistered._tag, "Failure");
+        assert.equal(results.vcsRefreshUnregistered._tag, "Failure");
+        assert.equal(results.vcsInitUnregistered._tag, "Failure");
+        assert.equal(results.subscribeVcsUnregistered._tag, "Failure");
+        assert.equal(results.publishRepoUnregistered._tag, "Failure");
+        assert.equal(results.inspectExecUnregistered._tag, "Failure");
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -5073,6 +5108,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           cwd: "/tmp/repo",
         },
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo", "/tmp/wt"),
           vcsDriver: {
             isInsideWorkTree: () => Effect.succeed(true),
           },
@@ -5394,6 +5430,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       let statusCalls = 0;
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo"),
           gitVcsDriver: {
             pullCurrentBranch: () => Effect.fail(gitError),
           },
@@ -5474,6 +5511,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       let statusCalls = 0;
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo"),
           gitManager: {
             invalidateLocalStatus: () =>
               Effect.sync(() => {
@@ -5549,6 +5587,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const releaseRemoteStatus = yield* Deferred.make<void>();
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo"),
           gitVcsDriver: {
             pullCurrentBranch: () =>
               Effect.succeed({
@@ -5599,6 +5638,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         const releaseRemoteStatus = yield* Deferred.make<void>();
         yield* buildAppUnderTest({
           layers: {
+            projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo"),
             vcsDriver: {
               isInsideWorkTree: () => Effect.succeed(true),
             },
@@ -5673,6 +5713,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
         yield* buildAppUnderTest({
           layers: {
+            projectionSnapshotQuery: registeredWorkspaceProjectionLayer("/tmp/repo"),
             vcsDriver: {
               isInsideWorkTree: () => Effect.succeed(true),
             },
