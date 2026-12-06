@@ -91,6 +91,10 @@
       "types": "./src/state/eventWindow.ts",
       "default": "./src/state/eventWindow.ts"
     },
+    "./state/link-previews": {
+      "types": "./src/state/linkPreviews.ts",
+      "default": "./src/state/linkPreviews.ts"
+    },
     "./preview/remote-frame": {
       "types": "./src/preview/remoteFrame.ts",
       "default": "./src/preview/remoteFrame.ts"

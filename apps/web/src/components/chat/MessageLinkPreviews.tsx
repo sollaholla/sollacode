@@ -1,4 +1,13 @@
 import type { ScopedThreadRef, SparkLinkPreview } from "@t3tools/contracts";
+import {
+  createLinkPreviewLoader,
+  DEFAULT_LINK_PREVIEW_MAX_BYTES,
+  DEFAULT_LINK_PREVIEW_MAX_ENTRIES,
+  fetchLinkPreviewMetadata,
+  formatLinkPreviewLabels,
+  linkPreviewCacheKey,
+  resolveLinkPreviewApiUrl,
+} from "@t3tools/client-runtime/state/link-previews";
 import type { ReferencedLink } from "@t3tools/shared/referencedLinks";
 import * as Option from "effect/Option";
 import { Globe2Icon } from "lucide-react";
@@ -20,34 +29,21 @@ import {
 interface CachedPreviewEntry {
   readonly preview: SparkLinkPreview | null;
   readonly heroImageUrl: string | null;
+  readonly heroImageBytes: number;
 }
 
-const MAX_LINK_PREVIEW_CACHE = 128;
-const linkPreviewCache = new Map<string, CachedPreviewEntry>();
-
-function resolveApiUrl(httpBaseUrl: string, pathWithQuery: string): string | null {
-  try {
-    const base = httpBaseUrl.endsWith("/") ? httpBaseUrl : `${httpBaseUrl}/`;
-    const relative = pathWithQuery.startsWith("/") ? pathWithQuery.slice(1) : pathWithQuery;
-    return new URL(relative, base).toString();
-  } catch {
-    return null;
+function revokePreviewEntry(entry: CachedPreviewEntry): void {
+  if (entry.heroImageUrl?.startsWith("blob:")) {
+    URL.revokeObjectURL(entry.heroImageUrl);
   }
 }
 
-function setCache(key: string, entry: CachedPreviewEntry): void {
-  linkPreviewCache.delete(key);
-  linkPreviewCache.set(key, entry);
-  while (linkPreviewCache.size > MAX_LINK_PREVIEW_CACHE) {
-    const oldest = linkPreviewCache.keys().next().value;
-    if (oldest === undefined) break;
-    const evicted = linkPreviewCache.get(oldest);
-    linkPreviewCache.delete(oldest);
-    if (evicted?.heroImageUrl?.startsWith("blob:")) {
-      URL.revokeObjectURL(evicted.heroImageUrl);
-    }
-  }
-}
+const webLinkPreviewLoader = createLinkPreviewLoader<CachedPreviewEntry>({
+  maxEntries: DEFAULT_LINK_PREVIEW_MAX_ENTRIES,
+  maxBytes: DEFAULT_LINK_PREVIEW_MAX_BYTES,
+  sizeOf: (entry) => entry.heroImageBytes,
+  onEvict: revokePreviewEntry,
+});
 
 function useResolvedLinkPreview(
   link: ReferencedLink,
@@ -59,70 +55,79 @@ function useResolvedLinkPreview(
     Option.isSome(prepared) && prepared.value.httpAuthorization !== null
       ? prepared.value.httpAuthorization.token
       : null;
-  const cacheKey = `${httpBaseUrl ?? "none"}|${link.url}`;
+  const cacheKey = linkPreviewCacheKey(httpBaseUrl, link.url);
   const [entry, setEntry] = useState<CachedPreviewEntry | null>(
-    () => linkPreviewCache.get(cacheKey) ?? null,
+    () => webLinkPreviewLoader.cache.get(cacheKey) ?? null,
   );
 
   useEffect(() => {
-    const cached = linkPreviewCache.get(cacheKey);
+    const cached = webLinkPreviewLoader.cache.get(cacheKey);
     if (cached) {
       setEntry(cached);
       return;
     }
+    setEntry(null);
     if (!httpBaseUrl) return;
-    const previewEndpoint = resolveApiUrl(
-      httpBaseUrl,
-      `/api/link-preview?url=${encodeURIComponent(link.url)}`,
-    );
-    if (!previewEndpoint) return;
 
-    let cancelled = false;
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    const controller = new AbortController();
     const credentials: RequestCredentials = bearerToken ? "omit" : "include";
 
-    void (async () => {
-      try {
-        const res = await fetch(previewEndpoint, { headers, credentials });
-        if (!res.ok) {
-          const empty: CachedPreviewEntry = { preview: null, heroImageUrl: null };
-          setCache(cacheKey, empty);
-          if (!cancelled) setEntry(empty);
-          return;
-        }
-        const preview = (await res.json()) as SparkLinkPreview;
-        let heroImageUrl: string | null = null;
-        if (preview.hasImage) {
-          const imageEndpoint = resolveApiUrl(
+    void webLinkPreviewLoader
+      .load(
+        cacheKey,
+        async (signal) => {
+          const meta = await fetchLinkPreviewMetadata({
+            fetchImpl: globalThis.fetch,
             httpBaseUrl,
-            `/api/link-preview/image?url=${encodeURIComponent(link.url)}`,
-          );
-          if (imageEndpoint) {
-            if (bearerToken) {
-              const imgRes = await fetch(imageEndpoint, {
-                headers: { Authorization: `Bearer ${bearerToken}`, Accept: "image/*" },
-                credentials: "omit",
-              });
-              if (imgRes.ok) {
-                const blob = await imgRes.blob();
-                heroImageUrl = URL.createObjectURL(blob);
+            url: link.url,
+            bearerToken,
+            credentials,
+            signal,
+          });
+          if (signal.aborted || meta.status === "error") {
+            return null;
+          }
+          if (meta.status === "empty") {
+            return { preview: null, heroImageUrl: null, heroImageBytes: 0 };
+          }
+          const preview = meta.preview;
+          let heroImageUrl: string | null = null;
+          let heroImageBytes = 0;
+          if (preview.hasImage) {
+            const imageEndpoint = resolveLinkPreviewApiUrl(
+              httpBaseUrl,
+              `/api/link-preview/image?url=${encodeURIComponent(link.url)}`,
+            );
+            if (imageEndpoint) {
+              if (bearerToken) {
+                const imgRes = await fetch(imageEndpoint, {
+                  headers: { Authorization: `Bearer ${bearerToken}`, Accept: "image/*" },
+                  credentials: "omit",
+                  signal,
+                });
+                if (imgRes.ok) {
+                  const blob = await imgRes.blob();
+                  if (signal.aborted) return null;
+                  heroImageBytes = blob.size;
+                  heroImageUrl = URL.createObjectURL(blob);
+                }
+              } else {
+                heroImageUrl = imageEndpoint;
               }
-            } else {
-              heroImageUrl = imageEndpoint;
             }
           }
+          return { preview, heroImageUrl, heroImageBytes };
+        },
+        controller.signal,
+      )
+      .then((loaded) => {
+        if (!controller.signal.aborted && loaded !== null) {
+          setEntry(loaded);
         }
-        const loaded: CachedPreviewEntry = { preview, heroImageUrl };
-        setCache(cacheKey, loaded);
-        if (!cancelled) setEntry(loaded);
-      } catch {
-        // Keep compact fallback card on transient network failures.
-      }
-    })();
+      });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [bearerToken, cacheKey, httpBaseUrl, link.url]);
 
@@ -138,14 +143,15 @@ const LinkPreviewCard = memo(function LinkPreviewCard(props: {
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const canOpenInPreview = Boolean(props.threadRef) && isPreviewSupportedInRuntime();
 
-  const title = resolved?.preview?.title?.trim() || props.link.label?.trim() || props.link.host;
-  const siteName = resolved?.preview?.siteName?.trim();
-  const subtitle =
-    siteName &&
-    siteName.toLowerCase() !== title.toLowerCase() &&
-    siteName.toLowerCase() !== props.link.host.toLowerCase()
-      ? `${siteName} · ${props.link.host}`
-      : props.link.host;
+  useEffect(() => {
+    setImageFailed(false);
+  }, [props.link.url]);
+
+  const { title, subtitle } = formatLinkPreviewLabels({
+    preview: resolved?.preview,
+    label: props.link.label,
+    host: props.link.host,
+  });
   const heroSrc = !imageFailed ? (resolved?.heroImageUrl ?? null) : null;
 
   const openExternal = async (target: string) => {
@@ -269,5 +275,5 @@ export const MessageLinkPreviews = memo(function MessageLinkPreviews(props: {
 
 /** Exposed for unit tests to keep preview cache isolated. */
 export function clearWebLinkPreviewCache(): void {
-  linkPreviewCache.clear();
+  webLinkPreviewLoader.clear();
 }

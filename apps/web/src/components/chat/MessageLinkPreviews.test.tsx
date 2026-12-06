@@ -107,3 +107,43 @@ it("renders a Messages-style hero card when og:image exists and collapses cleanl
   expect(cards[1]?.querySelector("img")).toBeNull();
   expect(cards[1]?.textContent).toContain("Plain Guide");
 });
+
+it("aborts in-flight preview fetches when unmounted", async () => {
+  let observedSignal: AbortSignal | undefined;
+  const fetchMock = vi.fn(
+    (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        observedSignal = init?.signal ?? undefined;
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          {
+            once: true,
+          },
+        );
+      }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  const { root } = mount();
+  const threadRef = {
+    environmentId: EnvironmentId.make("env-1"),
+    threadId: ThreadId.make("thread-1"),
+  };
+  await act(async () => {
+    root.render(
+      <MessageLinkPreviews
+        threadRef={threadRef}
+        links={[{ url: "https://example.com/slow", host: "example.com" }]}
+      />,
+    );
+  });
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(observedSignal?.aborted).toBe(false);
+
+  await act(async () => {
+    root.unmount();
+  });
+  expect(observedSignal?.aborted).toBe(true);
+});

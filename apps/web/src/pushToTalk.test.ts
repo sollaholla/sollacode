@@ -294,28 +294,36 @@ describe("cueThenMuteSystemAudio", () => {
 
 describe("withTranscriptionDeadline", () => {
   it("clears its deadline when transcription settles", async () => {
-    const onTimeout = vi.fn();
-    await expect(
-      withTranscriptionDeadline(Promise.resolve("transcript"), onTimeout, 10),
-    ).resolves.toBe("transcript");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(onTimeout).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      const onTimeout = vi.fn();
+      await expect(
+        withTranscriptionDeadline(Promise.resolve("transcript"), onTimeout, 10),
+      ).resolves.toBe("transcript");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(onTimeout).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects and runs worker cleanup when transcription stalls", async () => {
     vi.useFakeTimers();
-    const onTimeout = vi.fn();
-    const transcription = withTranscriptionDeadline(
-      new Promise<string>(() => undefined),
-      onTimeout,
-      25,
-    );
+    try {
+      const onTimeout = vi.fn();
+      const transcription = withTranscriptionDeadline(
+        new Promise<string>(() => undefined),
+        onTimeout,
+        25,
+      );
 
-    const rejection = expect(transcription).rejects.toThrow("took too long");
-    await vi.advanceTimersByTimeAsync(25);
-    await rejection;
-    expect(onTimeout).toHaveBeenCalledOnce();
-    vi.useRealTimers();
+      const rejection = expect(transcription).rejects.toThrow("took too long");
+      await vi.advanceTimersByTimeAsync(25);
+      await rejection;
+      expect(onTimeout).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

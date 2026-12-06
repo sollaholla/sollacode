@@ -1,4 +1,11 @@
 import type { EnvironmentId, SparkLinkPreview } from "@t3tools/contracts";
+import {
+  createLinkPreviewLoader,
+  fetchLinkPreviewMetadata,
+  formatLinkPreviewLabels,
+  linkPreviewCacheKey,
+  resolveLinkPreviewApiUrl,
+} from "@t3tools/client-runtime/state/link-previews";
 import type { ReferencedLink } from "@t3tools/shared/referencedLinks";
 import { Image } from "expo-image";
 import * as Option from "effect/Option";
@@ -15,17 +22,9 @@ interface MobileLinkPreviewState {
   readonly headers: Record<string, string> | undefined;
 }
 
-const previewCache = new Map<string, MobileLinkPreviewState>();
-
-function buildApiUrl(httpBaseUrl: string, pathWithQuery: string): string | null {
-  try {
-    const base = httpBaseUrl.endsWith("/") ? httpBaseUrl : `${httpBaseUrl}/`;
-    const rel = pathWithQuery.startsWith("/") ? pathWithQuery.slice(1) : pathWithQuery;
-    return new URL(rel, base).toString();
-  } catch {
-    return null;
-  }
-}
+const mobileLinkPreviewLoader = createLinkPreviewLoader<MobileLinkPreviewState>({
+  maxEntries: 80,
+});
 
 const MobileLinkPreviewCard = memo(function MobileLinkPreviewCard(props: {
   readonly environmentId: EnvironmentId;
@@ -38,73 +37,75 @@ const MobileLinkPreviewCard = memo(function MobileLinkPreviewCard(props: {
     Option.isSome(prepared) && prepared.value.httpAuthorization !== null
       ? prepared.value.httpAuthorization.token
       : null;
-  const cacheKey = `${httpBaseUrl ?? "none"}|${props.link.url}`;
+  const cacheKey = linkPreviewCacheKey(httpBaseUrl, props.link.url);
   const [resolved, setResolved] = useState<MobileLinkPreviewState | null>(
-    () => previewCache.get(cacheKey) ?? null,
+    () => mobileLinkPreviewLoader.cache.get(cacheKey) ?? null,
   );
   const [imageFailed, setImageFailed] = useState(false);
   const mutedIcon = useThemeColor("--color-icon-muted");
 
   useEffect(() => {
-    const cached = previewCache.get(cacheKey);
+    setImageFailed(false);
+  }, [props.link.url]);
+
+  useEffect(() => {
+    const cached = mobileLinkPreviewLoader.cache.get(cacheKey);
     if (cached) {
       setResolved(cached);
       return;
     }
+    setResolved(null);
     if (!httpBaseUrl) return;
-    const endpoint = buildApiUrl(
-      httpBaseUrl,
-      `/api/link-preview?url=${encodeURIComponent(props.link.url)}`,
-    );
-    if (!endpoint) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const authHeaders: Record<string, string> | undefined = bearerToken
       ? { Authorization: `Bearer ${bearerToken}` }
       : undefined;
 
-    void (async () => {
-      try {
-        const res = await fetch(endpoint, {
-          headers: { Accept: "application/json", ...authHeaders },
-        });
-        if (!res.ok) return;
-        const preview = (await res.json()) as SparkLinkPreview;
-        const heroImageUrl = preview.hasImage
-          ? buildApiUrl(
-              httpBaseUrl,
-              `/api/link-preview/image?url=${encodeURIComponent(props.link.url)}`,
-            )
-          : null;
-        const next: MobileLinkPreviewState = {
-          preview,
-          heroImageUrl,
-          headers: authHeaders,
-        };
-        if (previewCache.size >= 80) {
-          const oldest = previewCache.keys().next().value;
-          if (oldest !== undefined) previewCache.delete(oldest);
+    void mobileLinkPreviewLoader
+      .load(
+        cacheKey,
+        async (signal) => {
+          const meta = await fetchLinkPreviewMetadata({
+            fetchImpl: globalThis.fetch,
+            httpBaseUrl,
+            url: props.link.url,
+            bearerToken,
+            signal,
+          });
+          if (signal.aborted || meta.status !== "ok") {
+            return null;
+          }
+          const heroImageUrl = meta.preview.hasImage
+            ? resolveLinkPreviewApiUrl(
+                httpBaseUrl,
+                `/api/link-preview/image?url=${encodeURIComponent(props.link.url)}`,
+              )
+            : null;
+          return {
+            preview: meta.preview,
+            heroImageUrl,
+            headers: authHeaders,
+          };
+        },
+        controller.signal,
+      )
+      .then((next) => {
+        if (!controller.signal.aborted && next !== null) {
+          setResolved(next);
         }
-        previewCache.set(cacheKey, next);
-        if (!cancelled) setResolved(next);
-      } catch {
-        // Leave compact fallback card.
-      }
-    })();
+      });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [bearerToken, cacheKey, httpBaseUrl, props.link.url]);
 
-  const title = resolved?.preview?.title?.trim() || props.link.label?.trim() || props.link.host;
-  const siteName = resolved?.preview?.siteName?.trim();
-  const subtitle =
-    siteName &&
-    siteName.toLowerCase() !== title.toLowerCase() &&
-    siteName.toLowerCase() !== props.link.host.toLowerCase()
-      ? `${siteName} · ${props.link.host}`
-      : props.link.host;
+  const { title, subtitle } = formatLinkPreviewLabels({
+    preview: resolved?.preview,
+    label: props.link.label,
+    host: props.link.host,
+  });
   const heroUrl = !imageFailed ? (resolved?.heroImageUrl ?? null) : null;
 
   return (
