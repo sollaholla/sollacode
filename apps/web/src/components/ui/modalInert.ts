@@ -42,10 +42,6 @@ function isClosedOrClosingDialog(el: HTMLElement): boolean {
   if (style.pointerEvents === "none") {
     return true;
   }
-  const parent = el.parentElement;
-  if (parent && getComputedStyle(parent).pointerEvents === "none") {
-    return true;
-  }
   return false;
 }
 

@@ -288,4 +288,33 @@ describe("syncAriaHiddenInert", () => {
     expect(appRoot.inert).toBe(true);
     expect(appRoot.getAttribute("aria-hidden")).toBe("true");
   });
+
+  it("keeps an open pointer-events-auto CommandDialogPopup interactive inside a pointer-events-none viewport", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const portal = document.createElement("div");
+    const viewport = document.createElement("div");
+    viewport.style.pointerEvents = "none";
+    const popup = document.createElement("div");
+    popup.setAttribute("role", "dialog");
+    popup.setAttribute("aria-modal", "true");
+    popup.setAttribute("data-open", "");
+    popup.setAttribute("data-slot", "command-dialog-popup");
+    popup.style.pointerEvents = "auto";
+    const input = document.createElement("input");
+    popup.append(input);
+    viewport.append(popup);
+    portal.append(viewport);
+    makeVisible(popup);
+
+    document.body.append(appRoot, portal);
+    syncAriaHiddenInert();
+
+    expect(popup.inert).toBe(false);
+    expect(portal.inert).toBe(false);
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+  });
 });

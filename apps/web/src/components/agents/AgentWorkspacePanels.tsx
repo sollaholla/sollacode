@@ -411,6 +411,7 @@ function WorkspaceHtmlPreview(props: { readonly html: string; readonly css?: str
       title="Agent dashboard"
       srcDoc={documentHtml}
       sandbox="allow-scripts"
+      allow=""
       referrerPolicy="no-referrer"
       className="min-h-[28rem] min-w-0 w-full flex-1 rounded-xl border-0 bg-background"
     />

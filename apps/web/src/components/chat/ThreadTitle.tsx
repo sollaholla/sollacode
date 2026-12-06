@@ -38,7 +38,7 @@ export const ThreadTitle = memo(function ThreadTitle(props: { readonly title: st
           ref={triggerRef}
           openOnHover
           delay={500}
-          className="block min-h-6 w-full min-w-0 cursor-pointer truncate rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative block min-h-6 w-full min-w-0 cursor-pointer truncate rounded-sm text-left pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
           {title}
         </PopoverTrigger>

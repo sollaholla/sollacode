@@ -128,17 +128,21 @@ describe("PreviewControlChip", () => {
 });
 
 describe("taking a tab over from an agent", () => {
-  it("covers the page without asking anything until it is clicked", () => {
+  it("covers the page with a native focusable button without asking anything until clicked", () => {
     const cover = renderToStaticMarkup(<PreviewAgentControlCover onTakeOver={() => {}} />);
+    expect(cover).toContain("<button");
     expect(cover).toContain("data-preview-agent-control-cover");
+    expect(cover).toContain("focus-visible:ring-2");
+    expect(cover).not.toContain('role="button"');
     expect(cover).not.toContain("alertdialog");
   });
 
-  it("asks before the tab changes hands, saying what the agent will do", () => {
+  it("asks before the tab changes hands in an accessible modal alertdialog", () => {
     const question = renderToStaticMarkup(
       <PreviewTakeOverConfirm onCancel={() => {}} onConfirm={() => {}} />,
     );
     expect(question).toContain('role="alertdialog"');
+    expect(question).toContain('aria-modal="true"');
     expect(question).toContain("Take over this tab?");
     expect(question).toContain("It waits while you have the tab");
     expect(question).toContain("Cancel");

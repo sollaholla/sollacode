@@ -3127,7 +3127,22 @@ export function ConnectionsSettings() {
   const renderTailscaleRow = () => (
     <SettingsRow
       title="Tailscale HTTPS"
-      description={tailscaleServePresentation.description}
+      description={
+        tailscaleServePresentation.endpointUrl ? (
+          <>
+            <RedactedSensitiveText
+              value={tailscaleServePresentation.endpointUrl}
+              ariaLabel="Toggle Tailscale HTTPS endpoint visibility"
+              revealTooltip="Click to reveal Tailscale HTTPS endpoint"
+              hideTooltip="Click to hide Tailscale HTTPS endpoint"
+              className="mr-1.5 font-mono text-[12.5px] leading-[1.45]"
+            />
+            {tailscaleServePresentation.description}
+          </>
+        ) : (
+          tailscaleServePresentation.description
+        )
+      }
       status={
         desktopServerExposureState?.tailscaleServeRequested ? (
           <span className="flex flex-wrap items-center gap-2">

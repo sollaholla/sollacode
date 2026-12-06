@@ -15,10 +15,18 @@ import {
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { ThreadId, type PreviewSessionSnapshot, type ScopedThreadRef } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
 
 import { SenderThreadAvatarIcon } from "~/components/chat/SenderThreadAvatar";
 import { Button } from "~/components/ui/button";
+import { useModalFocusTrap } from "~/components/ui/modalInert";
 import { useNowMinuteValue } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -108,46 +116,57 @@ const swallow = (event: SyntheticEvent) => {
 export function PreviewAgentControlCover(props: { readonly onTakeOver: () => void }) {
   const { onTakeOver } = props;
   const [confirming, setConfirming] = useState(false);
+  const coverButtonRef = useRef<HTMLButtonElement | null>(null);
+  const handleCancelConfirm = useCallback(() => {
+    setConfirming(false);
+    coverButtonRef.current?.focus();
+  }, []);
+  const handleAcceptConfirm = useCallback(() => {
+    setConfirming(false);
+    onTakeOver();
+  }, [onTakeOver]);
+
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`${PREVIEW_AGENT_CONTROL_LABEL}. ${PREVIEW_TAKE_OVER_LABEL}`}
-      data-preview-agent-control-cover=""
-      className="absolute inset-0 z-[35] cursor-pointer touch-none outline-none"
-      onPointerDown={swallow}
-      onPointerUp={swallow}
-      onMouseDown={swallow}
-      onDoubleClick={swallow}
-      onContextMenu={swallow}
-      onWheel={(event) => event.stopPropagation()}
-      onTouchStart={(event) => event.stopPropagation()}
-      onClick={(event) => {
-        swallow(event);
-        setConfirming((asking) => !asking);
-      }}
-      onKeyDown={(event) => {
-        // Keys never reach the page. The question's own buttons keep theirs.
-        event.stopPropagation();
-        if (event.key === "Escape") {
-          event.preventDefault();
-          setConfirming(false);
-          return;
-        }
-        if (event.target !== event.currentTarget) return;
-        event.preventDefault();
-        if (event.key === "Enter" || event.key === " ") setConfirming(true);
-      }}
-    >
-      <div aria-hidden className="preview-agent-aura pointer-events-none absolute inset-0" />
-      {confirming ? (
-        <PreviewTakeOverConfirm
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
+    <div className="absolute inset-0 z-[35]">
+      <button
+        ref={coverButtonRef}
+        type="button"
+        aria-label={`${PREVIEW_AGENT_CONTROL_LABEL}. ${PREVIEW_TAKE_OVER_LABEL}`}
+        data-preview-agent-control-cover=""
+        className="absolute inset-0 cursor-pointer touch-none bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        onPointerDown={swallow}
+        onPointerUp={swallow}
+        onMouseDown={swallow}
+        onDoubleClick={swallow}
+        onContextMenu={swallow}
+        onWheel={(event) => event.stopPropagation()}
+        onTouchStart={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          swallow(event);
+          setConfirming((asking) => !asking);
+        }}
+        onKeyDown={(event) => {
+          // Keys never reach the page behind the cover.
+          event.stopPropagation();
+          if (event.key === "Escape") {
+            event.preventDefault();
             setConfirming(false);
-            onTakeOver();
-          }}
-        />
+            return;
+          }
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setConfirming(true);
+            return;
+          }
+          if (event.key !== "Tab") {
+            event.preventDefault();
+          }
+        }}
+      >
+        <div aria-hidden className="preview-agent-aura pointer-events-none absolute inset-0" />
+      </button>
+      {confirming ? (
+        <PreviewTakeOverConfirm onCancel={handleCancelConfirm} onConfirm={handleAcceptConfirm} />
       ) : null}
     </div>
   );
@@ -163,15 +182,39 @@ export function PreviewTakeOverConfirm(props: {
   readonly onConfirm: () => void;
   readonly inline?: boolean;
 }) {
+  const { onCancel, onConfirm, inline } = props;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(dialogRef, true);
+
   return (
     <div
       className={cn(
         "flex cursor-default items-center justify-center",
-        props.inline ? "px-2" : "absolute inset-0 bg-background/45 px-4",
+        inline ? "px-2" : "absolute inset-0 z-10 bg-background/45 px-4",
       )}
+      onPointerDown={swallow}
+      onPointerUp={swallow}
+      onMouseDown={swallow}
+      onDoubleClick={swallow}
+      onContextMenu={swallow}
+      onWheel={(event) => event.stopPropagation()}
+      onTouchStart={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        swallow(event);
+        onCancel();
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onCancel();
+        }
+      }}
     >
       <div
+        ref={dialogRef}
         role="alertdialog"
+        aria-modal="true"
         aria-label={PREVIEW_TAKE_OVER_CONFIRM_TITLE}
         className="w-full max-w-xs rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
         // A click on the card is not a click on the page behind it.
@@ -181,13 +224,13 @@ export function PreviewTakeOverConfirm(props: {
         <p className="mt-1 text-xs leading-snug text-muted-foreground">
           {PREVIEW_TAKE_OVER_CONFIRM_DETAIL}
         </p>
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-3 flex justify-end gap-2 max-md:gap-5 pointer-coarse:gap-5">
           <Button
             size="xs"
             variant="outline"
             onClick={(event) => {
               swallow(event);
-              props.onCancel();
+              onCancel();
             }}
           >
             Cancel
@@ -197,7 +240,7 @@ export function PreviewTakeOverConfirm(props: {
             autoFocus
             onClick={(event) => {
               swallow(event);
-              props.onConfirm();
+              onConfirm();
             }}
           >
             {PREVIEW_TAKE_OVER_CONFIRM_ACTION}
