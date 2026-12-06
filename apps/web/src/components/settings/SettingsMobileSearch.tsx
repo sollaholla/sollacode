@@ -48,7 +48,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
 
   return (
     <div className="relative min-w-0 flex-1">
-      <label className="flex h-8 items-center gap-2 rounded-md border border-zinc-500 bg-surface-row px-2 text-[13px] text-foreground focus-within:border-[var(--gold-line)]">
+      <label className="flex h-8 items-center gap-2 rounded-md border border-zinc-500 bg-surface-row/90 px-2 text-[13px] text-foreground backdrop-blur-sm focus-within:border-[var(--gold-line)] focus-within:bg-card">
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
           type="search"

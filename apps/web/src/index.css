@@ -632,6 +632,33 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
       var(--app-scrollbar-width) 100%;
   }
 
+  /* Fade scrolled sidebar/list rows as they glide behind a pinned search bar
+     without painting an opaque box that would hard-clip stage backdrop art. */
+  .settings-search-scroll-fade {
+    --settings-search-fade-start: 1.5rem;
+    --settings-search-fade-end: 3.5rem;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent var(--settings-search-fade-start),
+      rgb(0 0 0 / 18%) calc(var(--settings-search-fade-start) + 0.45rem),
+      rgb(0 0 0 / 56%) calc(var(--settings-search-fade-start) + 1rem),
+      rgb(0 0 0 / 88%) calc(var(--settings-search-fade-start) + 1.55rem),
+      black var(--settings-search-fade-end),
+      black 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent var(--settings-search-fade-start),
+      rgb(0 0 0 / 18%) calc(var(--settings-search-fade-start) + 0.45rem),
+      rgb(0 0 0 / 56%) calc(var(--settings-search-fade-start) + 1rem),
+      rgb(0 0 0 / 88%) calc(var(--settings-search-fade-start) + 1.55rem),
+      black var(--settings-search-fade-end),
+      black 100%
+    );
+  }
+
   .workspace-titlebar-controls {
     position: absolute;
     top: var(--workspace-controls-top);
