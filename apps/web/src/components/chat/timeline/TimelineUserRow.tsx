@@ -921,6 +921,7 @@ function RevertUserMessageButton({ messageId }: { messageId: MessageId }) {
             disabled={activity.isRevertingCheckpoint || activity.isWorking}
             onClick={() => ctx.onRevertUserMessage(messageId)}
             aria-label="Revert to this message"
+            className="max-md:min-h-9 max-md:min-w-9"
           />
         }
       >
@@ -946,6 +947,7 @@ export function ReplyToMessageButton({ text }: { text: string }) {
             variant="ghost"
             onClick={() => onReply(text)}
             aria-label="Reply to message"
+            className="max-md:min-h-9 max-md:min-w-9"
           />
         }
       >
@@ -973,6 +975,7 @@ export function DeleteMessageButton({ messageId }: { messageId: MessageId }) {
             disabled={activity.isWorking}
             onClick={() => onDelete(messageId)}
             aria-label="Delete message"
+            className="max-md:min-h-9 max-md:min-w-9"
           />
         }
       >
