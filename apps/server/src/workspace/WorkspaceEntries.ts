@@ -23,8 +23,12 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
 
+import * as ServerConfig from "../config.ts";
+import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
+
+const MAX_BROWSE_ENTRIES = 500;
 
 export class WorkspaceEntriesWindowsPathUnsupportedError extends Schema.TaggedErrorClass<WorkspaceEntriesWindowsPathUnsupportedError>()(
   "WorkspaceEntriesWindowsPathUnsupportedError",
@@ -297,6 +301,24 @@ export const make = Effect.gen(function* () {
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
 
+      const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const sensitiveOptions = {
+        homeDir: NodeOS.homedir(),
+        ...(serverConfigOption._tag === "Some"
+          ? {
+              stateDir: serverConfigOption.value.stateDir,
+              baseDir: serverConfigOption.value.baseDir,
+            }
+          : {}),
+      };
+      const canonicalParent = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(parentPath),
+        catch: () => parentPath,
+      }).pipe(Effect.orElseSucceed(() => parentPath));
+      if (isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)) {
+        return { parentPath, entries: [] };
+      }
+
       const dirents = yield* Effect.tryPromise({
         try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
         catch: (cause) =>
@@ -325,16 +347,24 @@ export const make = Effect.gen(function* () {
           dirent.name.toLowerCase().startsWith(lowerPrefix) &&
           (showHidden || !dirent.name.startsWith("."))
         ) {
+          const fullPath = path.join(parentPath, dirent.name);
+          if (
+            isHardDeniedSensitiveHostPath(path.join(canonicalParent, dirent.name), sensitiveOptions)
+          ) {
+            continue;
+          }
           entries.push({
             name: dirent.name,
-            fullPath: path.join(parentPath, dirent.name),
+            fullPath,
           });
         }
       }
 
       return {
         parentPath,
-        entries: entries.toSorted((left, right) => left.name.localeCompare(right.name)),
+        entries: entries
+          .toSorted((left, right) => left.name.localeCompare(right.name))
+          .slice(0, MAX_BROWSE_ENTRIES),
       };
     },
   );

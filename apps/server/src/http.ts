@@ -1663,20 +1663,29 @@ export const fileViewRouteLayer = HttpRouter.add(
       return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
     }
 
-    const shellSnapshot = yield* projectionSnapshotQuery
-      .getShellSnapshot()
-      .pipe(Effect.orElseSucceed(() => null));
-    const candidateRoots = new Set<string>();
-    if (shellSnapshot !== null) {
-      for (const project of shellSnapshot.projects) {
-        if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
+    let rawWorkspaceRoots: ReadonlyArray<string>;
+    if (projectionSnapshotQuery.listAuthorizedWorkspaceRoots) {
+      const loaded = yield* projectionSnapshotQuery
+        .listAuthorizedWorkspaceRoots()
+        .pipe(Effect.orElseSucceed(() => null));
+      rawWorkspaceRoots = loaded?.roots ?? [];
+    } else {
+      const shellSnapshot = yield* projectionSnapshotQuery
+        .getShellSnapshot()
+        .pipe(Effect.orElseSucceed(() => null));
+      const candidateRoots = new Set<string>();
+      if (shellSnapshot !== null) {
+        for (const project of shellSnapshot.projects) {
+          if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
+        }
+        for (const thread of shellSnapshot.threads) {
+          if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
+        }
       }
-      for (const thread of shellSnapshot.threads) {
-        if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
-      }
+      rawWorkspaceRoots = [...candidateRoots];
     }
     const canonicalRoots = yield* Effect.forEach(
-      [...candidateRoots],
+      rawWorkspaceRoots,
       (root) => fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
       { concurrency: 8 },
     );

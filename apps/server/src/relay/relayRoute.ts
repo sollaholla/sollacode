@@ -295,10 +295,24 @@ export function allowRelayMediaDial(
   if (seenRelayMediaTickets.has(ticketKey)) return false;
 
   const cutoff = now - RELAY_MEDIA_DIAL_WINDOW_MS;
-  const recent = (mediaDialTimestamps.get(clientSlot) ?? []).filter((t) => t > cutoff);
+  for (const [slot, timestamps] of mediaDialTimestamps) {
+    const activeTimestamps = timestamps.filter((t) => t > cutoff);
+    if (activeTimestamps.length === 0) {
+      mediaDialTimestamps.delete(slot);
+    } else if (activeTimestamps.length !== timestamps.length) {
+      mediaDialTimestamps.set(slot, activeTimestamps);
+    }
+  }
+  const recent = mediaDialTimestamps.get(clientSlot) ?? [];
   if (recent.length >= RELAY_MEDIA_MAX_DIALS_PER_WINDOW) {
-    mediaDialTimestamps.set(clientSlot, recent);
     return false;
+  }
+  if (!mediaDialTimestamps.has(clientSlot)) {
+    while (mediaDialTimestamps.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
+      const oldest = mediaDialTimestamps.keys().next().value;
+      if (oldest === undefined) break;
+      mediaDialTimestamps.delete(oldest);
+    }
   }
   recent.push(now);
   mediaDialTimestamps.set(clientSlot, recent);

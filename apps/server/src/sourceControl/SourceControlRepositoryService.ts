@@ -80,7 +80,7 @@ function selectRemoteUrl(
 }
 
 const ALLOWED_CLONE_URL_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
-const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$/u;
+const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s]+$/u;
 
 /**
  * Validates a Git clone remote URL against option injection (`-`-prefixed flags)

@@ -412,6 +412,8 @@ it.effect("rejects git option injection, dangerous schemes, and sensitive clone 
         "ext::sh -c id",
         "file:///etc/passwd",
         "/tmp/local-repo",
+        "git@-oProxyCommand=id:repo",
+        "-user@github.com:org/repo",
       ]) {
         const err = yield* Effect.flip(
           service.cloneRepository({

@@ -79,8 +79,39 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
   const isSensitiveHostPath = (canonicalPath: string): boolean =>
     isHardDeniedSensitiveHostPath(canonicalPath, sensitiveHostOptions);
 
+  let cachedDynamicRoots: {
+    readonly snapshotSequence: number;
+    readonly roots: ReadonlyArray<string>;
+  } | null = null;
+
   const loadAuthorizedWorkspaceRoots = () =>
     Effect.gen(function* () {
+      if (projectionSnapshotQuery.listAuthorizedWorkspaceRoots) {
+        const seqResult = yield* projectionSnapshotQuery
+          .getSnapshotSequence()
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          seqResult !== null &&
+          cachedDynamicRoots !== null &&
+          cachedDynamicRoots.snapshotSequence === seqResult.snapshotSequence
+        ) {
+          return [...cachedDynamicRoots.roots, ...canonicalReservedRoots];
+        }
+        const loaded = yield* projectionSnapshotQuery
+          .listAuthorizedWorkspaceRoots()
+          .pipe(Effect.orElseSucceed(() => null));
+        if (loaded !== null) {
+          const dynamicRoots = yield* Effect.forEach(loaded.roots, canonicalizePathBestEffort, {
+            concurrency: 8,
+          });
+          cachedDynamicRoots = {
+            snapshotSequence: loaded.snapshotSequence,
+            roots: dynamicRoots,
+          };
+          return [...dynamicRoots, ...canonicalReservedRoots];
+        }
+      }
+
       const snapshot = yield* projectionSnapshotQuery
         .getShellSnapshot()
         .pipe(Effect.orElseSucceed(() => null));

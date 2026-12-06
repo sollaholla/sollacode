@@ -449,6 +449,19 @@ export interface ProjectionSnapshotQueryShape {
     threadId: ThreadId,
     activityId: EventId,
   ) => Effect.Effect<Option.Option<OrchestrationThreadActivityContent>, ProjectionRepositoryError>;
+
+  /**
+   * Lightweight query returning the active registered project roots and thread
+   * worktree paths along with the current projection sequence, avoiding the
+   * full 6-table shell snapshot and repository-identity resolution.
+   */
+  readonly listAuthorizedWorkspaceRoots?: () => Effect.Effect<
+    {
+      readonly snapshotSequence: number;
+      readonly roots: ReadonlyArray<string>;
+    },
+    ProjectionRepositoryError
+  >;
 }
 
 /**

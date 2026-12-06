@@ -5320,6 +5320,64 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     },
   );
 
+  const listAuthorizedRootRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ root: Schema.String }),
+    execute: () =>
+      sql`
+        SELECT DISTINCT workspace_root AS "root"
+        FROM projection_projects
+        WHERE deleted_at IS NULL
+          AND workspace_root IS NOT NULL
+          AND workspace_root != ''
+        UNION
+        SELECT DISTINCT worktree_path AS "root"
+        FROM projection_threads
+        WHERE deleted_at IS NULL
+          AND worktree_path IS NOT NULL
+          AND worktree_path != ''
+      `,
+  });
+
+  const listAuthorizedWorkspaceRoots: NonNullable<
+    ProjectionSnapshotQueryShape["listAuthorizedWorkspaceRoots"]
+  > = () =>
+    sql
+      .withTransaction(
+        Effect.all([
+          listAuthorizedRootRows(undefined).pipe(
+            Effect.mapError(
+              toPersistenceSqlOrDecodeError(
+                "ProjectionSnapshotQuery.listAuthorizedWorkspaceRoots:listRoots:query",
+                "ProjectionSnapshotQuery.listAuthorizedWorkspaceRoots:listRoots:decodeRows",
+              ),
+            ),
+          ),
+          listProjectionStateRows(undefined).pipe(
+            Effect.mapError(
+              toPersistenceSqlOrDecodeError(
+                "ProjectionSnapshotQuery.listAuthorizedWorkspaceRoots:listState:query",
+                "ProjectionSnapshotQuery.listAuthorizedWorkspaceRoots:listState:decodeRows",
+              ),
+            ),
+          ),
+        ]),
+      )
+      .pipe(
+        Effect.map(([rootRows, stateRows]) => ({
+          snapshotSequence: computeSnapshotSequence(stateRows),
+          roots: rootRows.map((row) => row.root),
+        })),
+        Effect.mapError((error) => {
+          if (isPersistenceError(error)) {
+            return error;
+          }
+          return toPersistenceSqlError(
+            "ProjectionSnapshotQuery.listAuthorizedWorkspaceRoots:query",
+          )(error);
+        }),
+      );
+
   return {
     getCommandReadModel,
     getSnapshot,
@@ -5327,6 +5385,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getArchivedShellSnapshot,
     searchThreads,
     getSnapshotSequence,
+    listAuthorizedWorkspaceRoots,
     getCounts,
     getActiveProjectByWorkspaceRoot,
     getProjectShellById,

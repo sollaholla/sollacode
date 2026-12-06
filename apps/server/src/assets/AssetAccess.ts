@@ -53,7 +53,7 @@ import {
   timingSafeEqualBase64Url,
 } from "../auth/utils.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
-import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
@@ -366,6 +366,35 @@ const resolveCanonicalWorkspaceFileForRequest = (input: {
     Effect.orElseSucceed(() => null),
   );
 
+const WORKSPACE_RASTER_SNIFF_BYTES = 64;
+
+const readFilePrefix = Effect.fn("AssetAccess.readFilePrefix")(function* (
+  filePath: string,
+  maxBytes: number,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* fileSystem.open(filePath, { flag: "r" });
+      const chunk = yield* file.readAlloc(maxBytes);
+      return Option.isNone(chunk) ? new Uint8Array(0) : chunk.value;
+    }),
+  );
+});
+
+const resolveSensitiveHostOptions = Effect.fn("AssetAccess.resolveSensitiveHostOptions")(
+  function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const [stateDir, baseDir, homeDir] = yield* Effect.all([
+      fileSystem.realPath(config.stateDir).pipe(Effect.orElseSucceed(() => config.stateDir)),
+      fileSystem.realPath(config.baseDir).pipe(Effect.orElseSucceed(() => config.baseDir)),
+      fileSystem.realPath(NodeOS.homedir()).pipe(Effect.orElseSucceed(() => NodeOS.homedir())),
+    ]);
+    return { stateDir, baseDir, homeDir };
+  },
+);
+
 const validateWorkspaceRasterImage = Effect.fn("AssetAccess.validateWorkspaceRasterImage")(
   function* (input: {
     readonly resource: AssetResource;
@@ -390,7 +419,7 @@ const validateWorkspaceRasterImage = Effect.fn("AssetAccess.validateWorkspaceRas
         maxByteLength: WORKSPACE_RASTER_IMAGE_MAX_BYTES,
       });
     }
-    const bytes = yield* fileSystem.readFile(input.canonicalFile).pipe(
+    const bytes = yield* readFilePrefix(input.canonicalFile, WORKSPACE_RASTER_SNIFF_BYTES).pipe(
       Effect.mapError(
         (cause) =>
           new AssetWorkspaceAssetInspectionError({
@@ -415,7 +444,7 @@ const workspaceRasterImageValidity = Effect.fn("AssetAccess.workspaceRasterImage
     if (Option.isNone(info) || info.value.size > WORKSPACE_RASTER_IMAGE_MAX_BYTES) {
       return { valid: false };
     }
-    const bytes = yield* fileSystem.readFile(canonicalFile);
+    const bytes = yield* readFilePrefix(canonicalFile, WORKSPACE_RASTER_SNIFF_BYTES);
     const mimeType = detectWorkspaceRasterMimeType(bytes);
     return mimeType === null ? { valid: false } : { valid: true, contentType: mimeType };
   },
@@ -795,7 +824,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
     }
     case "attachment": {
       const config = yield* ServerConfig.ServerConfig;
-      const attachmentPath = resolveAttachmentPathById({
+      const attachmentPath = yield* resolveAttachmentPathByIdEffect({
         attachmentsDir: config.attachmentsDir,
         attachmentId: input.resource.attachmentId,
       });
@@ -1018,7 +1047,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;
-    const attachmentPath = resolveAttachmentPathById({
+    const attachmentPath = yield* resolveAttachmentPathByIdEffect({
       attachmentsDir: config.attachmentsDir,
       attachmentId: claims.attachmentId,
     });
@@ -1127,22 +1156,18 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const path = yield* Path.Path;
   if (claims.kind === "thread-file-exact") {
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
-    const config = yield* ServerConfig.ServerConfig;
-    if (
-      isHardDeniedSensitiveHostPath(claims.canonicalFile, {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir: NodeOS.homedir(),
-      })
-    ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const liveCanonicalFile = yield* fileSystem
+      .realPath(claims.canonicalFile)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (liveCanonicalFile === null) return null;
+    const sensitiveOptions = yield* resolveSensitiveHostOptions();
+    if (isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)) {
       return null;
     }
-    const fileSystem = yield* FileSystem.FileSystem;
-    const info = yield* fileSystem
-      .stat(claims.canonicalFile)
-      .pipe(Effect.orElseSucceed(() => null));
+    const info = yield* fileSystem.stat(liveCanonicalFile).pipe(Effect.orElseSucceed(() => null));
     return info?.type === "File"
-      ? ({ kind: "file", path: claims.canonicalFile, fileViewer: true } satisfies ResolvedAsset)
+      ? ({ kind: "file", path: liveCanonicalFile, fileViewer: true } satisfies ResolvedAsset)
       : null;
   }
   if (claims.kind === "thread-dir-tree") {
@@ -1199,21 +1224,20 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
   if (claims.kind === "external-image-exact") {
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
-    const config = yield* ServerConfig.ServerConfig;
-    if (
-      isHardDeniedSensitiveHostPath(claims.canonicalFile, {
-        stateDir: config.stateDir,
-        baseDir: config.baseDir,
-        homeDir: NodeOS.homedir(),
-      })
-    ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const liveCanonicalFile = yield* fileSystem
+      .realPath(claims.canonicalFile)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (liveCanonicalFile === null) return null;
+    const sensitiveOptions = yield* resolveSensitiveHostOptions();
+    if (isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)) {
       return null;
     }
-    const extension = path.extname(claims.canonicalFile).toLowerCase();
-    const validity = yield* workspaceRasterImageValidity(claims.canonicalFile, extension).pipe(
+    const extension = path.extname(liveCanonicalFile).toLowerCase();
+    const validity = yield* workspaceRasterImageValidity(liveCanonicalFile, extension).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to revalidate external image asset.", {
-          path: claims.canonicalFile,
+          path: liveCanonicalFile,
           cause,
         }),
       ),
@@ -1222,7 +1246,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     return validity.valid
       ? ({
           kind: "file",
-          path: claims.canonicalFile,
+          path: liveCanonicalFile,
           ...(validity.contentType ? { contentType: validity.contentType } : {}),
         } satisfies ResolvedAsset)
       : null;

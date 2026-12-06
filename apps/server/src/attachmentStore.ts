@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 
 import type { ChatAttachment } from "@t3tools/contracts";
 
@@ -88,6 +90,28 @@ export function resolveAttachmentPath(input: {
     relativePath: attachmentRelativePath(input.attachment),
   });
 }
+
+export const resolveAttachmentPathByIdEffect = Effect.fn(
+  "attachmentStore.resolveAttachmentPathByIdEffect",
+)(function* (input: { readonly attachmentsDir: string; readonly attachmentId: string }) {
+  const normalizedId = normalizeAttachmentRelativePath(input.attachmentId);
+  if (!normalizedId || normalizedId.includes("/") || normalizedId.includes(".")) {
+    return null;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  for (const extension of ATTACHMENT_FILENAME_EXTENSIONS) {
+    const maybePath = resolveAttachmentRelativePath({
+      attachmentsDir: input.attachmentsDir,
+      relativePath: `${normalizedId}${extension}`,
+    });
+    if (!maybePath) continue;
+    const exists = yield* fileSystem.exists(maybePath).pipe(Effect.orElseSucceed(() => false));
+    if (exists) {
+      return maybePath;
+    }
+  }
+  return null;
+});
 
 export function resolveAttachmentPathById(input: {
   readonly attachmentsDir: string;

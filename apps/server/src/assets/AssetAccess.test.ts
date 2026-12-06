@@ -972,4 +972,83 @@ describe("AssetAccess", () => {
       expect(error.cause).toBe(resolutionCause);
     }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "sniffs raster image headers via bounded prefix reads instead of reading the whole file",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-prefix-sniff-",
+        });
+        const imagePath = path.join(root, "large.png");
+        const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+        yield* fileSystem.writeFile(imagePath, pngHeader);
+
+        let readFileCalls = 0;
+        const instrumentedFs = FileSystem.make({
+          ...fileSystem,
+          readFile: (target) => {
+            if (target.endsWith("large.png")) {
+              readFileCalls += 1;
+            }
+            return fileSystem.readFile(target);
+          },
+        });
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-prefix"),
+            path: "large.png",
+          },
+          workspaceRoot: root,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, instrumentedFs));
+
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const sep = suffix.indexOf("/");
+        const resolved = yield* resolveAsset(suffix.slice(0, sep), suffix.slice(sep + 1)).pipe(
+          Effect.provideService(FileSystem.FileSystem, instrumentedFs),
+        );
+
+        expect(resolved).not.toBeNull();
+        expect(readFileCalls).toBe(0);
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("re-resolves symlinks at serve time and rejects TOCTOU swaps to sensitive files", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-toctou-",
+      });
+      const filePath = path.join(dir, "report.txt");
+      yield* fileSystem.writeFileString(filePath, "harmless");
+
+      const issued = yield* issueAssetUrl({
+        resource: {
+          _tag: "thread-file",
+          threadId: ThreadId.make("thread-toctou"),
+          path: filePath,
+        },
+        threadNamesFile: true,
+      });
+
+      // Swap the previously harmless file for a symlink to a Solla state file.
+      const secretPath = path.join(config.stateDir, "settings.json");
+      yield* fileSystem.makeDirectory(config.stateDir, { recursive: true });
+      yield* fileSystem.writeFileString(secretPath, '{"secret":true}');
+      yield* fileSystem.remove(filePath);
+      yield* fileSystem.symlink(secretPath, filePath);
+
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const resolved = yield* resolveAsset(suffix.slice(0, sep), suffix.slice(sep + 1));
+
+      expect(resolved).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
 });
