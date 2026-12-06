@@ -1554,65 +1554,78 @@ function SavedBackendAddressEditor({
     }
   };
 
+  const handleEditClick = () => {
+    void confirmSensitiveReveal(
+      "Reveal and edit this server's network address? Make sure nobody else can see your screen.",
+    ).then((confirmed) => {
+      if (!confirmed) return;
+      setAddress(httpBaseUrl);
+      setError(null);
+      setOpen(true);
+    });
+  };
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (saving) return;
-        if (nextOpen) {
-          setAddress(httpBaseUrl);
-          setError(null);
-        }
-        setOpen(nextOpen);
-      }}
-    >
-      <DialogTrigger render={<Button size="xs" variant="outline" />}>Edit address</DialogTrigger>
-      <DialogPopup>
-        <DialogHeader>
-          <DialogTitle>Edit {environment.label} connection</DialogTitle>
-          <DialogDescription>
-            Enter this server's address. For Tailscale, use its HTTPS name or Tailscale IP. Your
-            existing pairing is kept.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <form
-            id={`connection-address-${environment.environmentId}`}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!saving) void save();
-            }}
-          >
-            <label className="text-sm" htmlFor={`connection-url-${environment.environmentId}`}>
-              Server address
-            </label>
-            <Input
-              id={`connection-url-${environment.environmentId}`}
-              value={address}
-              onChange={(event) => setAddress(event.target.value)}
-              disabled={saving}
-              autoComplete="off"
-              placeholder="https://computer.example.ts.net"
-            />
-            {error ? (
-              <p role="alert" className="mt-2 text-xs text-destructive">
-                {error}
-              </p>
-            ) : null}
-          </form>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" disabled={saving} />}>Cancel</DialogClose>
-          <Button
-            type="submit"
-            form={`connection-address-${environment.environmentId}`}
-            disabled={saving || !address.trim()}
-          >
-            {saving ? "Saving…" : "Save address"}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+    <>
+      <Button size="xs" variant="outline" onClick={handleEditClick}>
+        Edit address
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (saving) return;
+          setOpen(nextOpen);
+        }}
+      >
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>Edit {environment.label} connection</DialogTitle>
+            <DialogDescription>
+              Enter this server's address. For Tailscale, use its HTTPS name or Tailscale IP. Your
+              existing pairing is kept.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <form
+              id={`connection-address-${environment.environmentId}`}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!saving) void save();
+              }}
+            >
+              <label className="text-sm" htmlFor={`connection-url-${environment.environmentId}`}>
+                Server address
+              </label>
+              <Input
+                id={`connection-url-${environment.environmentId}`}
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+                disabled={saving}
+                autoComplete="off"
+                placeholder="https://computer.example.ts.net"
+              />
+              {error ? (
+                <p role="alert" className="mt-2 text-xs text-destructive">
+                  {error}
+                </p>
+              ) : null}
+            </form>
+          </DialogPanel>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={saving} />}>
+              Cancel
+            </DialogClose>
+            <Button
+              type="submit"
+              form={`connection-address-${environment.environmentId}`}
+              disabled={saving || !address.trim()}
+            >
+              {saving ? "Saving…" : "Save address"}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+    </>
   );
 }
 

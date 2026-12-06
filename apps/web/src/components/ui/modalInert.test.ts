@@ -85,4 +85,80 @@ describe("syncAriaHiddenInert", () => {
     expect(alertDialog.inert).toBe(false);
     expect(confirmBtn.inert).toBe(false);
   });
+
+  it("marks #root inert and aria-hidden when an initially-open modal sheet lacks Base UI aria-hidden, and restores on close", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const bgBtn = document.createElement("button");
+    appRoot.append(bgBtn);
+
+    const sheetPortal = document.createElement("div");
+    const sheetDialog = document.createElement("div");
+    sheetDialog.setAttribute("role", "dialog");
+    sheetDialog.setAttribute("aria-modal", "true");
+    const sheetBtn = document.createElement("button");
+    sheetDialog.append(sheetBtn);
+    sheetPortal.append(sheetDialog);
+    makeVisible(sheetDialog);
+
+    // A later portal (e.g. Select/Popover opened from inside the sheet) must remain interactive.
+    const selectPortal = document.createElement("div");
+    const selectBtn = document.createElement("button");
+    selectPortal.append(selectBtn);
+
+    document.body.append(appRoot, sheetPortal, selectPortal);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+    expect(sheetPortal.inert).toBe(false);
+    expect(selectPortal.inert).toBe(false);
+    expect(selectPortal.getAttribute("aria-hidden")).toBeNull();
+
+    // Closing the sheet restores #root cleanly.
+    sheetPortal.remove();
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(false);
+    expect(appRoot.getAttribute("aria-hidden")).toBeNull();
+  });
+
+  it("keeps #root inert and restores the lower modal when a stacked top modal closes", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const lowerPortal = document.createElement("div");
+    const lowerDialog = document.createElement("div");
+    lowerDialog.setAttribute("role", "dialog");
+    lowerDialog.setAttribute("aria-modal", "true");
+    lowerDialog.append(document.createElement("button"));
+    lowerPortal.append(lowerDialog);
+    makeVisible(lowerDialog);
+
+    const upperPortal = document.createElement("div");
+    const upperDialog = document.createElement("div");
+    upperDialog.setAttribute("role", "alertdialog");
+    upperDialog.setAttribute("aria-modal", "true");
+    upperDialog.append(document.createElement("button"));
+    upperPortal.append(upperDialog);
+    makeVisible(upperDialog);
+
+    document.body.append(appRoot, lowerPortal, upperPortal);
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+    expect(lowerPortal.inert).toBe(true);
+    expect(lowerPortal.getAttribute("aria-hidden")).toBe("true");
+    expect(upperPortal.inert).toBe(false);
+
+    upperPortal.remove();
+    syncAriaHiddenInert();
+
+    expect(appRoot.inert).toBe(true);
+    expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+    expect(lowerPortal.inert).toBe(false);
+    expect(lowerPortal.getAttribute("aria-hidden")).toBeNull();
+  });
 });

@@ -265,6 +265,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     readonly hash?: string;
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const sidebarContentRef = useRef<HTMLDivElement>(null);
   const messagesHost = useMessagesHostIsMac();
   const results = useMemo(
     () =>
@@ -372,9 +373,20 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     });
   }, [closeSettings, isMobile, setOpenMobile]);
 
+  // Keep the active section item visible when deep-linking to lower settings
+  // routes (e.g. /settings/storage) on shorter desktop viewports.
+  useEffect(() => {
+    if (query.trim().length > 0) return;
+    const activeItem =
+      sidebarContentRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (typeof activeItem?.scrollIntoView === "function") {
+      activeItem.scrollIntoView({ block: "nearest" });
+    }
+  }, [pathname, query]);
+
   return (
     <>
-      <SidebarContent className="overflow-x-hidden">
+      <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden">
         <SidebarGroup className="px-2.5 pt-2.5 pb-1">
           <label className="flex h-8 items-center gap-2 rounded-lg border border-zinc-500 bg-surface-row/80 px-2.5 text-[13px] text-foreground transition-colors focus-within:border-[var(--gold-line)] focus-within:bg-card">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -460,6 +472,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
                       isActive={active}
+                      aria-current={active ? "page" : undefined}
                       className={cn("settings-nav-item h-8 text-[13px]", active && "font-medium")}
                       onClick={() => handleSectionClick(item.to)}
                     >

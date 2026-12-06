@@ -10,6 +10,7 @@ let portalObserver: MutationObserver | null = null;
 let attrObserver: MutationObserver | null = null;
 let scheduledRafId: number | null = null;
 const inertManagedElements = new Set<HTMLElement>();
+const ariaHiddenManagedElements = new Map<HTMLElement, string | null>();
 
 function isVisibleElement(el: HTMLElement): boolean {
   const style = getComputedStyle(el);
@@ -20,17 +21,40 @@ function isVisibleElement(el: HTMLElement): boolean {
   );
 }
 
+function isExternallyAriaHidden(el: HTMLElement): boolean {
+  let current: HTMLElement | null = el;
+  while (current) {
+    if (current.getAttribute("aria-hidden") === "true" && !ariaHiddenManagedElements.has(current)) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function directBodyChildContaining(el: HTMLElement): HTMLElement | null {
+  let current: HTMLElement | null = el;
+  while (current && current.parentElement !== document.body) {
+    current = current.parentElement;
+  }
+  return current?.parentElement === document.body ? current : null;
+}
+
+function hasFocusableDescendant(el: HTMLElement): boolean {
+  return el.matches(FOCUSABLE_SELECTOR) || el.querySelector(FOCUSABLE_SELECTOR) !== null;
+}
+
 /**
- * Mirrors `inert` onto subtrees (and leaf interactive nodes) that Base UI marks
- * `aria-hidden="true"` while a modal dialog/sheet is open, preventing hidden
- * background controls — including lower stacked dialogs — from remaining
- * keyboard-focusable or leaking into assistive-tech focus trees.
+ * Mirrors `inert` onto subtrees (and leaf interactive nodes) behind an open
+ * modal dialog/sheet, and enforces `aria-hidden="true"` + `inert` on preceding
+ * `document.body` siblings (such as `#root` or lower stacked portals) when a
+ * modal mounts already open before Base UI applies `aria-hidden`.
  */
 export function syncAriaHiddenInert(): void {
   if (typeof document === "undefined" || !document.body) return;
   const openDialogs = Array.from(
     document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR),
-  ).filter((dialog) => dialog.closest('[aria-hidden="true"]') === null && isVisibleElement(dialog));
+  ).filter((dialog) => !isExternallyAriaHidden(dialog) && isVisibleElement(dialog));
   if (openDialogs.length === 0) {
     clearManagedInert();
     return;
@@ -40,8 +64,40 @@ export function syncAriaHiddenInert(): void {
   // (e.g., a sheet behind a mobile drawer) can be made inert cleanly.
   const activeDialog = openDialogs[openDialogs.length - 1]!;
   const nextTargets = new Set<HTMLElement>();
+  const nextAriaHiddenTargets = new Set<HTMLElement>();
+
+  // When a true modal dialog (`aria-modal="true"`) mounts already open (e.g.,
+  // a persisted mobile sheet on initial render), Base UI can skip marking
+  // `#root` aria-hidden. Mark every preceding direct `document.body` sibling
+  // (leaving later portals such as selects/menus/toasts opened from inside the
+  // modal interactive).
+  const modalDialogs = openDialogs.filter((dialog) => dialog.getAttribute("aria-modal") === "true");
+  const activeModal = modalDialogs[modalDialogs.length - 1] ?? null;
+  const activeBodyChild = activeModal ? directBodyChildContaining(activeModal) : null;
+  if (activeModal && activeBodyChild) {
+    for (const child of Array.from(document.body.children)) {
+      if (child === activeBodyChild) {
+        break;
+      }
+      if (!(child instanceof HTMLElement)) {
+        continue;
+      }
+      if (child.tagName === "SCRIPT" || child.tagName === "STYLE" || child.tagName === "TEMPLATE") {
+        continue;
+      }
+      if (hasFocusableDescendant(child)) {
+        nextTargets.add(child);
+        if (child.getAttribute("aria-hidden") !== "true" || ariaHiddenManagedElements.has(child)) {
+          nextAriaHiddenTargets.add(child);
+        }
+      }
+    }
+  }
 
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))) {
+    if (ariaHiddenManagedElements.has(el)) {
+      continue;
+    }
     if (activeDialog.contains(el) || el.contains(activeDialog)) {
       continue;
     }
@@ -50,12 +106,32 @@ export function syncAriaHiddenInert(): void {
     if (
       hiddenParent !== null &&
       hiddenParent !== undefined &&
+      !ariaHiddenManagedElements.has(hiddenParent) &&
       !hiddenParent.contains(activeDialog)
     ) {
       continue;
     }
-    if (el.matches(FOCUSABLE_SELECTOR) || el.querySelector(FOCUSABLE_SELECTOR) !== null) {
+    if (hasFocusableDescendant(el)) {
       nextTargets.add(el);
+    }
+  }
+
+  for (const el of nextAriaHiddenTargets) {
+    if (!ariaHiddenManagedElements.has(el)) {
+      ariaHiddenManagedElements.set(el, el.getAttribute("aria-hidden"));
+    }
+    if (el.getAttribute("aria-hidden") !== "true") {
+      el.setAttribute("aria-hidden", "true");
+    }
+  }
+  for (const [el, prevValue] of Array.from(ariaHiddenManagedElements.entries())) {
+    if (!nextAriaHiddenTargets.has(el)) {
+      ariaHiddenManagedElements.delete(el);
+      if (prevValue === null) {
+        el.removeAttribute("aria-hidden");
+      } else {
+        el.setAttribute("aria-hidden", prevValue);
+      }
     }
   }
 
@@ -94,6 +170,14 @@ function clearManagedInert(): void {
     element.inert = false;
   }
   inertManagedElements.clear();
+  for (const [element, prevValue] of ariaHiddenManagedElements) {
+    if (prevValue === null) {
+      element.removeAttribute("aria-hidden");
+    } else {
+      element.setAttribute("aria-hidden", prevValue);
+    }
+  }
+  ariaHiddenManagedElements.clear();
 }
 
 export function useModalInertBackground(): void {
@@ -118,13 +202,24 @@ export function useModalInertBackground(): void {
         childList: true,
       });
 
-      attrObserver = new MutationObserver(() => {
-        scheduleSyncAriaHiddenInert();
+      attrObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (
+            mutation.attributeName === "aria-hidden" &&
+            mutation.target instanceof HTMLElement &&
+            ariaHiddenManagedElements.has(mutation.target) &&
+            mutation.target.getAttribute("aria-hidden") === "true"
+          ) {
+            continue;
+          }
+          scheduleSyncAriaHiddenInert();
+          return;
+        }
       });
       attrObserver.observe(document.body, {
         subtree: true,
         attributes: true,
-        attributeFilter: ["aria-hidden", "role"],
+        attributeFilter: ["aria-hidden", "role", "aria-modal"],
       });
     }
 

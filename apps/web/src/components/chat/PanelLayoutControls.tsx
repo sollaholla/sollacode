@@ -37,7 +37,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
               size="icon-xs"
               className={cn(
                 "shrink-0 [-webkit-app-region:no-drag]",
-                rightPanelOpen && "border-gold-500",
+                rightPanelOpen &&
+                  "border-gold-600 bg-[var(--gold-tint-strong)] dark:border-gold-500",
               )}
               aria-pressed={rightPanelOpen}
               onClick={onToggleRightPanel}

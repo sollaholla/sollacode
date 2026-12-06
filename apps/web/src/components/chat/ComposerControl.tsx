@@ -9,7 +9,7 @@ import { SelectTrigger } from "../ui/select";
 // row surface with the shared 1px edge — the same shape family as the header's
 // action buttons, so the two rows of controls read as one system.
 const composerControlClassName =
-  "h-8 min-h-8 min-w-8 gap-1.5 rounded-full sm:h-8 sm:min-h-8 border border-[var(--line)] bg-surface-row px-2 text-foreground/80 transition-colors hover:bg-surface-hover hover:text-foreground [&_svg[data-composer-control-icon]]:mx-0 [&_svg[data-composer-control-chevron]]:-mx-0.5";
+  "h-8 min-h-8 min-w-8 gap-1.5 rounded-full sm:h-8 sm:min-h-8 border border-zinc-500 bg-surface-row px-2 text-foreground/80 transition-colors hover:bg-surface-hover hover:text-foreground [&_svg[data-composer-control-icon]]:mx-0 [&_svg[data-composer-control-chevron]]:-mx-0.5";
 
 export function ComposerControl({
   className,
