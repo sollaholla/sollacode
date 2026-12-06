@@ -1,0 +1,375 @@
+import type {
+  EditorId,
+  EnvironmentId,
+  ResolvedKeybindingsConfig,
+  ScopedThreadRef,
+  TimestampFormat,
+} from "@t3tools/contracts";
+import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import { ArrowUpRightIcon } from "lucide-react";
+import { lazy, Suspense, type ReactNode, type RefObject } from "react";
+
+import type { DraftId } from "../../composerDraftStore";
+import type { TerminalContextSelection } from "../../lib/terminalContext";
+import { RightPanelOwnerContext } from "../../rightPanelOwner";
+import type { RightPanelSurface } from "../../rightPanelStore";
+import type { PanelProposedPlan, TaskListState } from "../../session-logic";
+import type { Project } from "../../types";
+import { ThreadArtifactSurface } from "../artifacts/ThreadArtifactSurface";
+import PlanSidebar from "../PlanSidebar";
+import { RenderErrorBoundary } from "../RenderErrorBoundary";
+import { PersistentThreadTerminalPanel } from "./PersistentThreadTerminal";
+
+const PreviewPanel = lazy(() =>
+  import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
+);
+const DiffPanel = lazy(() => import("../DiffPanel"));
+const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const HostFilePreview = lazy(() => import("../files/HostFilePreview"));
+const CodeSurface = lazy(() => import("../code/CodeSurface"));
+const SimulatorSurface = lazy(() => import("../simulator/SimulatorSurface"));
+
+export interface ChatRightPanelSurfaceContentProps {
+  readonly surface: RightPanelSurface | null;
+  readonly pane: "primary" | "secondary";
+  readonly activeThreadRef: ScopedThreadRef | null;
+  readonly activeThreadKey: string | null;
+  readonly activeProject: Project | null;
+  readonly activeWorkspaceRoot: string | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
+  readonly keybindings: ResolvedKeybindingsConfig;
+  readonly availableEditors: ReadonlyArray<EditorId>;
+  readonly configuredPreviewUrls: ReadonlyArray<string>;
+  readonly promotingSideChatThreadId: string | null;
+  readonly activeTerminalLaunchContext: {
+    readonly threadId: ScopedThreadRef["threadId"];
+    readonly cwd: string;
+    readonly worktreePath: string | null;
+  } | null;
+  readonly terminalFocusRequestId: number;
+  readonly newTerminalShortcutLabel: string | null;
+  readonly closeTerminalShortcutLabel: string | null;
+  readonly diffPanelGitStatusResolutionKey: string;
+  readonly initialDiffPanelGitScope: "unstaged" | "branch";
+  readonly taskList: TaskListState | null;
+  readonly panelProposedPlan: PanelProposedPlan | null;
+  readonly planSidebarLabel: string;
+  readonly gitCwd: string | null;
+  readonly timestampFormat: TimestampFormat;
+  readonly shouldUsePlanSidebarSheet: boolean;
+  readonly planSidebarOpen: boolean;
+  readonly codeSurfaceSaveControlRef: RefObject<{
+    readonly pauseAutoSave: () => void;
+    readonly resumeAutoSave: () => void;
+    readonly discard: () => void;
+  } | null>;
+  readonly onCloseSurface: (surface: RightPanelSurface) => void;
+  readonly onPromoteSideChat: (surface: Extract<RightPanelSurface, { kind: "side-chat" }>) => void;
+  readonly renderEmbeddedSideChat: (
+    surface: Extract<RightPanelSurface, { kind: "side-chat" }>,
+  ) => ReactNode;
+  readonly onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  readonly onNewTerminal: () => void;
+  readonly onActiveTerminalChange: (terminalId: string) => void;
+  readonly onCloseTerminal: (terminalId: string) => void;
+  readonly onCodePendingChange: (relativePath: string, pending: boolean) => void;
+  readonly onClosePlanSidebar: () => void;
+  readonly onClosePreviewPanel: () => void;
+  readonly onOpenFileSurface: (relativePath: string) => void;
+  readonly onOpenFileInCodeSurface: (relativePath: string, line?: number) => void;
+  readonly onFilePendingChange: (relativePath: string, pending: boolean) => void;
+}
+
+const FILE_SURFACE_LOADING_FALLBACK = (
+  <div
+    role="status"
+    aria-label="Loading file"
+    className="flex min-h-0 flex-1 flex-col gap-3 bg-background p-5"
+  >
+    <div className="h-3.5 w-2/5 rounded bg-muted" />
+    <div className="h-3 w-4/5 rounded bg-muted/80" />
+    <div className="h-3 w-3/4 rounded bg-muted/80" />
+    <div className="h-3 w-1/2 rounded bg-muted/60" />
+  </div>
+);
+
+/**
+ * Renders an individual right-panel surface (artifact, side chat, preview,
+ * simulator, terminal, diff, plan, code IDE, or file viewer) behind lazy
+ * boundaries and error isolation.
+ */
+export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContentProps) {
+  const {
+    surface,
+    pane,
+    activeThreadRef,
+    activeThreadKey,
+    activeProject,
+    activeWorkspaceRoot,
+    environmentId,
+    composerDraftTarget,
+    keybindings,
+    availableEditors,
+    configuredPreviewUrls,
+    promotingSideChatThreadId,
+    activeTerminalLaunchContext,
+    terminalFocusRequestId,
+    newTerminalShortcutLabel,
+    closeTerminalShortcutLabel,
+    diffPanelGitStatusResolutionKey,
+    initialDiffPanelGitScope,
+    taskList,
+    panelProposedPlan,
+    planSidebarLabel,
+    gitCwd,
+    timestampFormat,
+    shouldUsePlanSidebarSheet,
+    planSidebarOpen,
+    codeSurfaceSaveControlRef,
+    onCloseSurface,
+    onPromoteSideChat,
+    renderEmbeddedSideChat,
+    onAddTerminalContext,
+    onNewTerminal,
+    onActiveTerminalChange,
+    onCloseTerminal,
+    onCodePendingChange,
+    onClosePlanSidebar,
+    onClosePreviewPanel,
+    onOpenFileSurface,
+    onOpenFileInCodeSurface,
+    onFilePendingChange,
+  } = props;
+
+  if (!activeThreadRef || !surface) return null;
+
+  if (surface.kind === "artifact") {
+    return (
+      <ThreadArtifactSurface
+        threadRef={activeThreadRef}
+        surface={surface}
+        onCloseSurface={() => onCloseSurface(surface)}
+      />
+    );
+  }
+
+  if (surface.kind === "side-chat") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-side-chat-surface>
+        <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
+          <span className="truncate text-xs text-muted-foreground">
+            Interactive sub-agent · isolated from the main chat
+          </span>
+          {activeProject && !isAgentsProjectId(activeProject.id) && (
+            <button
+              type="button"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+              disabled={promotingSideChatThreadId === surface.resourceId}
+              onClick={() => onPromoteSideChat(surface)}
+            >
+              <ArrowUpRightIcon className="size-3.5" aria-hidden />
+              {promotingSideChatThreadId === surface.resourceId
+                ? "Promoting…"
+                : "Promote to thread"}
+            </button>
+          )}
+        </div>
+        <RightPanelOwnerContext.Provider value={activeThreadRef}>
+          {renderEmbeddedSideChat(surface)}
+        </RightPanelOwnerContext.Provider>
+      </div>
+    );
+  }
+
+  if (surface.kind === "preview") {
+    return (
+      <Suspense fallback={null}>
+        <PreviewPanel
+          mode="embedded"
+          threadRef={activeThreadRef}
+          tabId={surface.resourceId}
+          configuredUrls={configuredPreviewUrls}
+          visible
+          isPrimaryActionTarget={pane === "primary"}
+        />
+      </Suspense>
+    );
+  }
+
+  if (surface.kind === "simulator") {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+            Loading Simulator…
+          </div>
+        }
+      >
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t load the Simulator surface. Close the tab and open it again.
+            </div>
+          }
+        >
+          <SimulatorSurface
+            key={`${pane}:${activeThreadKey}:${surface.id}`}
+            surfaceId={surface.id}
+            threadRef={activeThreadRef}
+            tabId={surface.resourceId}
+            simulator={surface.resourceId !== null ? surface.simulator : null}
+            visible
+          />
+        </RenderErrorBoundary>
+      </Suspense>
+    );
+  }
+
+  if (surface.kind === "terminal") {
+    return (
+      <PersistentThreadTerminalPanel
+        threadRef={activeThreadRef}
+        surface={surface}
+        launchContext={activeTerminalLaunchContext}
+        focusRequestId={terminalFocusRequestId}
+        keybindings={keybindings}
+        onAddTerminalContext={onAddTerminalContext}
+        onNewTerminal={onNewTerminal}
+        onActiveTerminalChange={onActiveTerminalChange}
+        onCloseTerminal={onCloseTerminal}
+        newShortcutLabel={newTerminalShortcutLabel ?? undefined}
+        closeShortcutLabel={closeTerminalShortcutLabel ?? undefined}
+      />
+    );
+  }
+
+  if (surface.kind === "diff") {
+    return (
+      <Suspense fallback={null}>
+        <DiffPanel
+          key={`${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`}
+          mode="embedded"
+          threadRef={activeThreadRef}
+          composerDraftTarget={composerDraftTarget}
+          initialGitScope={initialDiffPanelGitScope}
+        />
+      </Suspense>
+    );
+  }
+
+  if (surface.kind === "plan") {
+    return (
+      <PlanSidebar
+        taskList={taskList}
+        proposedPlan={panelProposedPlan}
+        label={planSidebarLabel}
+        environmentId={environmentId}
+        threadRef={activeThreadRef}
+        markdownCwd={gitCwd ?? undefined}
+        workspaceRoot={activeWorkspaceRoot}
+        timestampFormat={timestampFormat}
+        mode="embedded"
+      />
+    );
+  }
+
+  if (surface.kind === "code" && activeProject && activeWorkspaceRoot) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+            Loading Code IDE…
+          </div>
+        }
+      >
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t load the Code IDE. Close the Code panel and open it again.
+            </div>
+          }
+        >
+          <CodeSurface
+            key={`${pane}:${activeThreadKey}:${activeWorkspaceRoot}`}
+            environmentId={activeProject.environmentId}
+            cwd={activeWorkspaceRoot}
+            projectName={activeProject.title}
+            threadRef={activeThreadRef}
+            composerDraftTarget={composerDraftTarget}
+            keybindings={keybindings}
+            availableEditors={availableEditors}
+            onPendingChange={onCodePendingChange}
+            saveControlRef={codeSurfaceSaveControlRef}
+            onReturnToChat={
+              shouldUsePlanSidebarSheet
+                ? planSidebarOpen
+                  ? onClosePlanSidebar
+                  : onClosePreviewPanel
+                : undefined
+            }
+          />
+        </RenderErrorBoundary>
+      </Suspense>
+    );
+  }
+
+  if (surface.kind === "host-file") {
+    return (
+      <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t show this file. Close the tab and open it again.
+            </div>
+          }
+        >
+          <HostFilePreview
+            key={`${pane}:${surface.id}`}
+            threadRef={activeThreadRef}
+            path={surface.path}
+            sourceThreadId={surface.sourceThreadId}
+            sourceActivityId={surface.sourceActivityId}
+          />
+        </RenderErrorBoundary>
+      </Suspense>
+    );
+  }
+
+  if (
+    (surface.kind === "files" || surface.kind === "file") &&
+    activeProject &&
+    activeWorkspaceRoot
+  ) {
+    return (
+      <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t load the file preview. Close the Files panel and open it again.
+            </div>
+          }
+        >
+          <FilePreviewPanel
+            key={`${pane}:${activeProject.environmentId}:${activeWorkspaceRoot}`}
+            environmentId={activeProject.environmentId}
+            cwd={activeWorkspaceRoot}
+            projectName={activeProject.title}
+            threadRef={activeThreadRef}
+            composerDraftTarget={composerDraftTarget}
+            keybindings={keybindings}
+            availableEditors={availableEditors}
+            relativePath={surface.kind === "file" ? surface.relativePath : null}
+            revealLine={surface.kind === "file" ? surface.revealLine : null}
+            revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
+            onOpenFile={onOpenFileSurface}
+            onOpenInCode={onOpenFileInCodeSurface}
+            onPendingChange={onFilePendingChange}
+          />
+        </RenderErrorBoundary>
+      </Suspense>
+    );
+  }
+
+  return null;
+}

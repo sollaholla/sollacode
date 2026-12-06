@@ -2,11 +2,8 @@ import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
 import { IMAGE_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/userMessagePresentation";
-import { callReplyDraft } from "@t3tools/shared/agentCallReply";
 import { ChatNotificationHighlight } from "./chat/ChatNotificationHighlight";
-import { usePreparedConnection } from "~/state/session";
 import { markStartupChatMounted } from "~/startupSplash";
-import { isLoopbackHostname } from "~/environments/primary/target";
 import {
   acknowledgeableSendCommandIds,
   composerDraftMatchesSend,
@@ -19,11 +16,6 @@ import type { ImageMarkupAction } from "./chat/ChatImageMarkup";
 import { collectThreadFileReferencesByTurnId } from "@t3tools/client-runtime/state/turn-file-references";
 import {
   canResumeFailedThreadSession,
-  findUsageLockedSwitchTargets,
-  isUsageLockedPauseReason,
-  otherThreadsPausedOn,
-  classifyThreadPause,
-  describeThreadPause,
   describeRunningBackgroundTasks,
 } from "@t3tools/client-runtime/state/thread-activity";
 import {
@@ -46,12 +38,8 @@ import {
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
 import { truncateReplyQuote, useComposerQuoteStore } from "../composerQuote";
+import { isSideChatSessionPreparing } from "@t3tools/client-runtime/state/thread-activity";
 import {
-  isSideChatSessionPreparing,
-  liveBackgroundTasks,
-} from "@t3tools/client-runtime/state/thread-activity";
-import {
-  type ApprovalRequestId,
   CommandId,
   DEFAULT_MODEL,
   type DiscoveredLocalServer,
@@ -60,20 +48,14 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   MessageId,
-  type OrchestrationMessage,
-  type OrchestrationThreadHistoryWindow,
   type ModelSelection,
-  type ProjectScript,
   type ProjectId,
-  type ProviderAccountSwitchState,
-  type ProviderApprovalDecision,
   ProviderInstanceId,
   type ServerProvider,
   type ScopedThreadRef,
   type ThreadArtifactSummary,
   ThreadId,
   type TurnId,
-  type KeybindingCommand,
   OrchestrationThreadActivity,
   type OrchestrationMessageInputOrigin,
   ProviderInteractionMode,
@@ -87,20 +69,11 @@ import {
   type EnvironmentConnectionPresentation,
 } from "@t3tools/client-runtime/connection";
 import {
-  effectiveSettled,
-  effectiveSnoozed,
-  threadWokeAt,
-} from "@t3tools/client-runtime/state/thread-settled";
-import {
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import {
-  applyClaudePromptEffortPrefix,
-  createModelSelection,
-  resolvePromptInjectedEffort,
-} from "@t3tools/shared/model";
+import { createModelSelection } from "@t3tools/shared/model";
 import {
   scriptsForThread,
   projectScriptCwd,
@@ -110,14 +83,11 @@ import { truncate } from "@t3tools/shared/String";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { buildSettingsUpdatePrompt, isSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import { nextTerminalId, resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabels";
-import { useProviderSignInRequestStore } from "../providerSignInRequestStore";
 import { Debouncer } from "@tanstack/react-pacer";
 import { useAtomValue } from "@effect/atom-react";
 import {
-  lazy,
   type DragEvent as ReactDragEvent,
   type ReactNode,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -129,15 +99,11 @@ import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
-  mapAtomCommandResult,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/unstable/reactivity";
 import { isElectron } from "../env";
-import * as Option from "effect/Option";
 import { readLocalApi } from "../localApi";
 import { useDiffPanelStore } from "../diffPanelStore";
 import {
@@ -150,19 +116,9 @@ import {
   sideChatRequestMessage,
 } from "@t3tools/shared/sollaFeatureMentions";
 import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
-import { useProjectActionReadyNotice } from "./useProjectActionReadyNotice";
-import { shouldTranscribeStoppedRecording } from "../pushToTalkTranscription";
 import { takePendingTranscriptionToast } from "../voiceTranscriptionHandoff";
+import { dismissVoiceTranscriptionResult } from "../backgroundTasks";
 import {
-  dismissVoiceTranscriptionResult,
-  finishVoiceTranscriptionBackgroundTask,
-  isBackgroundTaskActive,
-  startVoiceTranscriptionBackgroundTask,
-  useBackgroundTaskStore,
-} from "../backgroundTasks";
-import {
-  derivePendingApprovals,
-  derivePendingUserInputs,
   derivePhase,
   deriveTimelineEntries,
   deriveActiveWorkStartedAt,
@@ -174,7 +130,6 @@ import {
 } from "../session-logic";
 import { type LegendListRef } from "@legendapp/list/react";
 import { proposedPlanStatus } from "@t3tools/shared/proposedPlans";
-import type { ProposedPlanImplementTarget } from "./chat/ProposedPlanCard";
 import {
   rememberTimelineThreadScroll,
   resolveTimelineScrollSnapshotFollowEnd,
@@ -186,31 +141,9 @@ import {
 import { useTimelineInitialScroll } from "./chat/useTimelineInitialScroll";
 import { withTimelineScrollWriter } from "./chat/timelineScrollDiagnostics";
 import { TimelineScrollToEndButton } from "./chat/TimelineScrollToEndButton";
-import {
-  buildPendingUserInputAnswers,
-  derivePendingUserInputProgress,
-  findFirstUnansweredPendingUserInputQuestionIndex,
-  setPendingUserInputCustomAnswer,
-  togglePendingUserInputOptionSelection,
-  withAskFewerQuestionsNote,
-  type PendingUserInputDraftAnswer,
-} from "../pendingUserInput";
-import { isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
-import { isResponseApprovalQuestion } from "@t3tools/shared/responseApprovalPrompt";
-import {
-  buildAgentAnswers,
-  isAgentMode,
-  isAutoResumePendingWork,
-  shouldAnnounceAgentAutoResume,
-} from "../agentMode";
+import { isAutoResumePendingWork, shouldAnnounceAgentAutoResume } from "../agentMode";
 import { isGitInitRequestReady, useGitInitRequestStore } from "../gitInitRequest";
-import {
-  applyProviderTaskDismissals,
-  deriveProviderTasks,
-  describeSendOverRunningTasks,
-  isProviderTaskActive,
-} from "../providerTasks";
-import { useProviderTaskDismissalStore } from "../providerTaskDismissalStore";
+import { describeSendOverRunningTasks, isProviderTaskActive } from "../providerTasks";
 import {
   deriveDeliveredMessageIds,
   derivePromotedQueuedMessageIds,
@@ -220,14 +153,11 @@ import {
 } from "../messageDelivery";
 import { ProviderTasksChip } from "./ProviderTasksChip";
 import { useUiStateStore } from "../uiStateStore";
-import { buildPlanImplementationThreadTitle, buildPlanImplementationPrompt } from "../proposedPlan";
 import {
   DEFAULT_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
-  DEFAULT_THREAD_TERMINAL_ID,
   MAX_TERMINALS_PER_GROUP,
   type ChatMessage,
-  type ProposedPlan,
   type Thread,
   type ThreadShell,
   type TurnDiffSummary,
@@ -261,7 +191,7 @@ import {
   type RightPanelSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
-import { RightPanelOwnerContext, useRightPanelOwnerRef } from "../rightPanelOwner";
+import { useRightPanelOwnerRef } from "../rightPanelOwner";
 import {
   isPreviewSupportedInRuntime,
   setActivePreviewTab,
@@ -302,21 +232,13 @@ import {
 } from "./RightPanelTabs";
 import { RightPanelSplitLayout } from "./RightPanelSplitLayout";
 import { ThreadArtifactDeepLinkOpener, ThreadArtifactMenu } from "./artifacts/ThreadArtifactShelf";
-import { ThreadArtifactBulkDeleteDialog } from "./artifacts/ThreadArtifactBulkDelete";
-import { ThreadArtifactRequestDialog } from "./artifacts/ThreadArtifactRequestDialog";
 import { VoiceNoteRecordingOverlay } from "./chat/VoiceNoteRecordingOverlay";
 import { ClaudeAccountsPanel } from "./chat/ProviderAccountSwitcher";
-import { ThreadArtifactSurface } from "./artifacts/ThreadArtifactSurface";
 import { DiffWorkerPoolProvider } from "./DiffWorkerPoolProvider";
 import { BranchToolbar } from "./BranchToolbar";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import PlanSidebar from "./PlanSidebar";
 import {
-  AlarmClockIcon,
-  ArrowUpRightIcon,
-  CheckCircle2Icon,
   DownloadIcon,
-  GitBranchIcon,
   LoaderCircleIcon,
   LogInIcon,
   MessageSquareIcon,
@@ -327,12 +249,6 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn, randomHex, randomUUID } from "~/lib/utils";
-import {
-  getSpeechRecognitionConstructor,
-  shouldPreferNativeSpeechDictation,
-  startNativeSpeechDictation,
-  type NativeSpeechDictationSession,
-} from "~/speechDictation";
 
 import {
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
@@ -340,55 +256,37 @@ import {
 } from "~/workspaceTitlebar";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { prependWaitingOnYouReply } from "@t3tools/shared/agentAttentionFollowUp";
-import { prioritizeNotificationRequest } from "@t3tools/client-runtime/state/thread-notifications";
-import { useNotificationHighlight } from "../state/threadNotifications";
-import {
-  advanceAutoShipCelebrationTracker,
-  createAutoShipCelebrationTracker,
-  deriveActiveShipItCta,
-  makeShipItMessageId,
-  type ShipItCtaItem,
-} from "@t3tools/shared/shipIt";
 import { resolveBlockedSend, resolveSendDisabledReason } from "./ChatView.logic";
 import { takenOverPreviewTabs } from "@t3tools/client-runtime/preview/tab-control";
 import { ShipItCtaBar } from "./chat/ShipItCtaBar";
 import { PreviewHandBackBar } from "./chat/PreviewHandBackBar";
-import { ShipItRocketOverlay, type ShipItRocketLaunch } from "./chat/ShipItRocketOverlay";
+import { ShipItRocketOverlay } from "./chat/ShipItRocketOverlay";
+import { ChatAuxDialogs, type ChatAuxDialogsHandle } from "./chat/ChatAuxDialogs";
+import { ChatRightPanelSurfaceContent } from "./chat/ChatRightPanelSurfaceContent";
+import { useChatParkedAndBranchBanners } from "./chat/useChatParkedAndBranchBanners";
+import {
+  useChatPausedThreadCard,
+  useChatUsageLockedBulkResume,
+} from "./chat/useChatPausedThreadRecovery";
+import { useChatPendingRequests } from "./chat/useChatPendingRequests";
+import { useChatPlanActions } from "./chat/useChatPlanActions";
+import { useChatProjectScripts } from "./chat/useChatProjectScripts";
+import { useChatProviderAccountSwitch } from "./chat/useChatProviderAccountSwitch";
+import { useChatPushToTalk, type PushToTalkTerminalTarget } from "./chat/useChatPushToTalk";
+import { useChatShipIt } from "./chat/useChatShipIt";
+import { useChatThreadHistory } from "./chat/useChatThreadHistory";
 import { WaitingOnYouComposerTag } from "./agents/WaitingOnYouComposerTag";
 import {
   detachWaitingOnYou,
   getWaitingOnYouAttachment,
   useWaitingOnYouAttachment,
 } from "./agents/waitingOnYouAttachment";
-import { decodeProjectScriptKeybindingRule } from "~/lib/projectScriptKeybindings";
-import {
-  ProjectScriptsControlForProject,
-  type NewProjectScriptInput,
-  type ProjectActionAgentRequest,
-} from "./ProjectScriptsControl";
-import {
-  buildProjectScript,
-  commandForProjectScript,
-  nextProjectScriptId,
-  projectScriptIdFromCommand,
-  resolveProjectScriptTerminalTarget,
-  withoutExclusiveScriptFlags,
-} from "~/projectScripts";
+import { ProjectScriptsControlForProject } from "./ProjectScriptsControl";
+import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newCommandId, newDraftId, newMessageId, newThreadId } from "~/lib/utils";
-import {
-  formatProviderDriverKindLabel,
-  getProviderModelCapabilities,
-  resolveSelectableProvider,
-} from "../providerModels";
+import { formatProviderDriverKindLabel, resolveSelectableProvider } from "../providerModels";
 import { nextClaudeAccountInstance, NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
-import {
-  getClientSettings,
-  useClientSettings,
-  useEnvironmentSettings,
-  useUpdateEnvironmentSettings,
-} from "../hooks/useSettings";
-import { useNowMinuteValue } from "../hooks/useNowMinute";
-import { useThreadVisitWatermark } from "../hooks/useThreadVisitWatermark";
+import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../hooks/useSettings";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import {
   resolveAppModelSelectionForInstance,
@@ -414,7 +312,6 @@ import {
   useComposerDraftStore,
   type DraftId,
 } from "../composerDraftStore";
-import { microphoneConstraints } from "../orchestrator/voiceIsolation";
 import {
   appendTerminalContextsToPrompt,
   formatTerminalContextLabel,
@@ -437,29 +334,24 @@ import {
 } from "../terminalModeLayout";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
-import { orchestrationEnvironment } from "../state/orchestration";
-import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import {
-  environmentServerConfigsAtom,
   primaryServerAvailableEditorsAtom,
   primaryServerKeybindingsAtom,
   primaryServerSettingsAtom,
   serverEnvironment,
 } from "../state/server";
 import { terminalEnvironment } from "../state/terminal";
-import { loadThreadHistory, threadEnvironment, useEnvironmentThread } from "../state/threads";
+import { threadEnvironment, useEnvironmentThread } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useEnvironments, usePrimaryEnvironment } from "../state/environments";
 import {
-  readThreadShells,
   useProject,
   useProjects,
   useThread,
   useThreadDetail,
   useThreadProposedPlans,
   useThreadShell,
-  useThreadShellsWhen,
   useThreadStatus,
   readEnvironmentSupportsSideChats,
 } from "../state/entities";
@@ -468,7 +360,6 @@ import { scopeThreadShell } from "@t3tools/client-runtime/state/models";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { ComposerAgentCall } from "./agentCall/ComposerAgentCall";
 import { retainBackgroundScope } from "../lib/backgroundActivityReporter";
-import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { ComposerStatusRail } from "./chat/ComposerStatusRail";
 import { ComposerConnectionChip, useConnectionChipShown } from "./chat/ComposerConnectionChip";
 import { useConnectionLossShown } from "../hooks/useConnectionLossShown";
@@ -490,13 +381,8 @@ import {
 import { useProviderTasks } from "./chat/useProviderTasks";
 import { ProviderAccountSwitchConfirmation } from "./chat/ProviderAccountSwitchConfirmation";
 import { ProviderApiKeyAccountDialog } from "./settings/ProviderApiKeyAccounts";
-import {
-  isProviderAccountSwitchActive,
-  reconcileProviderAccountSwitch,
-} from "./chat/providerAccountSwitchState";
 import { ProviderAccountSwitchOverlay } from "./chat/ProviderAccountSwitchOverlay";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
-import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
 import { PullRequestThreadDialog } from "./PullRequestThreadDialog";
 import { MessagesTimeline } from "./chat/MessagesTimeline";
 import {
@@ -521,7 +407,6 @@ import { requestTerminalGeometryActivation } from "../terminalGeometryActivation
 import { PanelLayoutControls, RightPanelMaximizeControl } from "./chat/PanelLayoutControls";
 import {
   ExpandedImagePreviewProvider,
-  expandedImagePreviewKey,
   type ExpandedImagePreview,
 } from "./chat/ExpandedImagePreview";
 import { THIN_PORTRAIT_MOBILE_MEDIA_QUERY } from "./chat/mobileImageViewer";
@@ -533,22 +418,10 @@ import {
   shouldShowProviderStatusBanner,
 } from "./chat/ProviderStatusBanner";
 import { isHostRepairEligibleThreadError, ThreadErrorBanner } from "./chat/ThreadErrorBanner";
-import { resolveThreadPr } from "./ThreadStatusIndicators";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { ProjectFolderMissingBanner } from "./chat/ProjectFolderMissingBanner";
-import {
-  SwitchUsageLockedThreadsDialog,
-  type UsageLockedThreadChoice,
-} from "./chat/SwitchUsageLockedThreadsDialog";
+import { SwitchUsageLockedThreadsDialog } from "./chat/SwitchUsageLockedThreadsDialog";
 import { ThreadPausedCard } from "./chat/ThreadPausedCard";
-import {
-  pauseAccountChoices,
-  pauseModelChoices,
-  formatThreadPauseReset,
-  pauseResetAt,
-  type ThreadPauseAccountChoice,
-  type ThreadPauseModelChoice,
-} from "./chat/threadPauseChoices";
 import {
   isProviderAuthenticationPauseActive,
   resolveThreadProviderAuthStatus,
@@ -570,9 +443,7 @@ import {
 import { ThreadSyncOverlay } from "./chat/ThreadSyncStatusPill";
 import {
   deriveProviderUsageReports,
-  deriveProviderUsageSummaries,
   ProviderUsageBar,
-  providerUsageName,
   ProviderUsagePlacementRow,
   providerUsageDetailsSide,
   resolveProviderUsagePlacement,
@@ -585,7 +456,6 @@ import {
 } from "./chat/draftHeroTransition";
 import {
   authoritativeThreadSettingsFingerprint,
-  branchMismatchKey,
   buildExpiredTerminalContextToastCopy,
   buildLocalDraftThread,
   buildLoadingThreadFromShell,
@@ -602,12 +472,9 @@ import {
   nextQueuedMessageToPromote,
   queuedMessageAutoPromoteDelayMs,
   QUEUED_MESSAGE_PROMOTION_STALE_MS,
-  dismissBranchMismatchForSession,
-  isBranchMismatchDismissedForSession,
   isThreadAlreadyExistsError,
   describePendingTurnStart,
   isThreadWorkInterruptible,
-  shouldShowBranchMismatchBanner,
   shouldCreateServerThreadForTerminalStart,
   shouldPersistComposerModelDefaults,
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
@@ -630,8 +497,7 @@ import {
   resolveVisibleServerThreadError,
   startNewThreadForProject,
 } from "./ChatView.logic";
-import { createVoiceNoteDraft, prepareComposerAttachmentsForSend } from "../voiceNote";
-import { microphoneLabel, watchForSilentMicrophone } from "../microphoneSilenceWatch";
+import { prepareComposerAttachmentsForSend } from "../voiceNote";
 import { runCompactAndContinue } from "../lib/lowContextWarning";
 import { resolveThreadSyncPhase, threadSyncBlocksSend, type ThreadSyncPhase } from "../threadSync";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -641,18 +507,7 @@ import { createProviderUsageRefreshCoordinator } from "./settings/providerUsageR
 import { RightPanelSheet } from "./RightPanelSheet";
 import { previewEnvironment } from "../state/preview";
 import { useAtomCommand } from "../state/use-atom-command";
-import { DeleteMessageDialog } from "./chat/DeleteMessageDialog";
 import { Button } from "./ui/button";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "./ui/alert-dialog";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { ServerUpdateAction } from "./ServerUpdateAction";
 import {
   buildVersionMismatchDismissalKey,
@@ -664,28 +519,9 @@ import {
   versionSkewGuidance,
 } from "../versionSkew";
 import { displayAssetThumbnailUrl, useAssetUrlStates } from "../assets/assetUrls";
-import {
-  cueThenMuteSystemAudio,
-  isPushToTalkReleaseEvent,
-  isPushToTalkShortcut,
-  isTranscriptionCancellationError,
-  playRecordingStartCue,
-  restorePushToTalkFocus,
-  resolveVisiblePushToTalkStatus,
-  shouldHandlePushToTalkForSurface,
-  shouldRouteTranscriptToTerminal,
-  startRecorderWithCue,
-  transcribeRecordedAudio,
-} from "../pushToTalk";
-import {
-  buildVoiceTranscriptConversationContext,
-  correctVoiceTranscriptWithFallback,
-} from "../voiceTranscriptCorrection";
-import { resolveVoiceCuePolicy } from "../orchestrator/voiceCues";
-import {
-  PersistentThreadTerminalDrawer,
-  PersistentThreadTerminalPanel,
-} from "./chat/PersistentThreadTerminal";
+import { shouldRouteTranscriptToTerminal } from "../pushToTalk";
+import { buildVoiceTranscriptConversationContext } from "../voiceTranscriptCorrection";
+import { PersistentThreadTerminalDrawer } from "./chat/PersistentThreadTerminal";
 import {
   pasteTextToFocusComposer,
   shouldTypeToFocusComposer,
@@ -695,20 +531,11 @@ import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransitio
 import { useLocalDispatchState } from "./chat/useLocalDispatchState";
 import { VoiceTranscriptionStatusChip } from "./chat/VoiceTranscriptionStatusChip";
 
-interface PushToTalkTerminalTarget {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly terminalId: string;
-}
-
 const EMPTY_ACTIVITIES: OrchestrationThreadActivity[] = [];
 const NO_PENDING_MESSAGE_IDS: ReadonlySet<string> = new Set();
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
-const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
-// Leave encoder finalization headroom below the host's strict two-minute limit.
-const PUSH_TO_TALK_MAX_RECORDING_MS = 119_000;
 
 type SideChatSurface = Extract<RightPanelSurface, { kind: "side-chat" }>;
 
@@ -717,14 +544,6 @@ const SIDE_CHAT_ARCHIVE_CONCURRENCY = 4;
 
 const observedAuthoritativeThreadSettings = new Map<string, string>();
 const timelineThreadScrollMemory = new Map<string, TimelineThreadScrollMemory>();
-const PreviewPanel = lazy(() =>
-  import("./preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
-);
-const DiffPanel = lazy(() => import("./DiffPanel"));
-const FilePreviewPanel = lazy(() => import("./files/FilePreviewPanel"));
-const HostFilePreview = lazy(() => import("./files/HostFilePreview"));
-const CodeSurface = lazy(() => import("./code/CodeSurface"));
-const SimulatorSurface = lazy(() => import("./simulator/SimulatorSurface"));
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 
 type EnvironmentUnavailableState = {
@@ -736,8 +555,6 @@ type EnvironmentUnavailableState = {
 type ThreadPlanCatalogEntry = Pick<Thread, "id" | "proposedPlans">;
 const EMPTY_OVERVIEW_SIDE_CHATS: ReadonlyArray<ThreadShell> = [];
 const EMPTY_OVERVIEW_TERMINALS: ReadonlyArray<ChatOverviewTerminalEntry> = [];
-const SCRIPT_TERMINAL_COLS = 120;
-const SCRIPT_TERMINAL_ROWS = 30;
 
 type ChatViewProps =
   | {
@@ -800,16 +617,6 @@ type LocalThreadErrorEntry = {
   readonly message: string | null;
   readonly at: number;
 };
-
-type LoadedThreadHistory = {
-  readonly routeThreadKey: string;
-  readonly messages: ReadonlyArray<OrchestrationMessage>;
-  readonly activities: ReadonlyArray<OrchestrationThreadActivity>;
-  readonly window: OrchestrationThreadHistoryWindow | null;
-};
-
-const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
-  settings.askFewerQuestions;
 
 type ChatViewContentProps = ChatViewProps & {
   readonly chatTransitionPhase: ChatLoadTransitionPhase;
@@ -886,50 +693,20 @@ function ChatViewContent(props: ChatViewContentProps) {
     environments.find((candidate) => candidate.environmentId === environmentId)?.connection,
   );
   const primaryEnvironment = usePrimaryEnvironment();
-  const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
-
-  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
-    reportFailure: false,
-  });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
-  const correctVoiceTranscript = useAtomCommand(serverEnvironment.correctVoiceTranscript, {
     reportFailure: false,
   });
   const consumeProviderUsageReset = useAtomCommand(serverEnvironment.consumeProviderUsageReset, {
     reportFailure: false,
   });
-  const startProviderAccountSwitch = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
-    reportFailure: false,
-  });
-  const getProviderAccountSwitch = useAtomCommand(serverEnvironment.getProviderAccountSwitch, {
-    reportFailure: false,
-  });
-  const openProviderAccountSwitchAuthLink = useAtomCommand(
-    serverEnvironment.openProviderAccountSwitchAuthLink,
-    { reportFailure: false },
-  );
-  const submitProviderAccountSwitchCode = useAtomCommand(
-    serverEnvironment.submitProviderAccountSwitchCode,
-    { reportFailure: false },
-  );
-  const cancelProviderAccountSwitch = useAtomCommand(
-    serverEnvironment.cancelProviderAccountSwitch,
-    { reportFailure: false },
-  );
   const startHostRepair = useAtomCommand(serverEnvironment.startHostRepair, {
     reportFailure: false,
   });
-  const [providerAccountSwitch, setProviderAccountSwitch] =
-    useState<ProviderAccountSwitchState | null>(null);
-  const [providerAccountSwitchCancelling, setProviderAccountSwitchCancelling] = useState(false);
-  const [providerAccountSwitchHidden, setProviderAccountSwitchHidden] = useState(false);
-  const [providerAccountSwitchSubmittingCode, setProviderAccountSwitchSubmittingCode] =
-    useState(false);
-  const [pendingProviderAccountSwitchInstanceId, setPendingProviderAccountSwitchInstanceId] =
-    useState<ProviderInstanceId | null>(null);
-  const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
+  /** An account added from the composer whose first sign-in is still open. */
+  const newClaudeAccountLoginRef = useRef<ProviderInstanceId | null>(null);
+  const requestProviderAccountSwitchRef = useRef<(instanceId: ProviderInstanceId) => void>(
+    () => undefined,
+  );
   const providerUsageRefreshRpcRef = useRef<(instanceId: ProviderInstanceId) => Promise<void>>(
     async () => undefined,
   );
@@ -938,267 +715,15 @@ function ChatViewContent(props: ChatViewContentProps) {
       refresh: (instanceId) => providerUsageRefreshRpcRef.current(instanceId),
     }),
   );
-
-  const beginProviderAccountSwitch = useCallback(
-    async (instanceId: ProviderInstanceId) => {
-      dismissedProviderAccountSwitchIdRef.current = null;
-      setProviderAccountSwitchHidden(false);
-      setProviderAccountSwitchCancelling(false);
-      setProviderAccountSwitchSubmittingCode(false);
-      const result = await startProviderAccountSwitch({
-        environmentId,
-        input: { instanceId },
-      });
-      if (result._tag === "Failure") {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not switch provider account",
-          description: chatActionErrorMessage(error),
-        });
-        return;
-      }
-      setProviderAccountSwitch(result.value);
-    },
-    [environmentId, startProviderAccountSwitch],
-  );
-
-  const requestProviderAccountSwitch = useCallback((instanceId: ProviderInstanceId) => {
-    setPendingProviderAccountSwitchInstanceId(instanceId);
-  }, []);
-
-  /**
-   * Service a sign-in asked for from the provider settings route.
-   *
-   * Settings is a route of its own with no thread mounted, so its button parks
-   * the request and navigates here. This half handles providers that can sign
-   * in inside the app; the terminal fallback is serviced by the terminal
-   * panel, which is the component that owns a `cwd`.
-   */
-  const pendingSignIn = useProviderSignInRequestStore((state) => state.pending);
-  const consumeSignInRequest = useProviderSignInRequestStore((state) => state.consumeIf);
-  useEffect(() => {
-    if (
-      pendingSignIn === null ||
-      !pendingSignIn.supportsAccountSwitch ||
-      pendingSignIn.environmentId !== environmentId
-    )
-      return;
-    const request = consumeSignInRequest(
-      (candidate) => candidate.supportsAccountSwitch && candidate.environmentId === environmentId,
-    );
-    if (request === null) return;
-    requestProviderAccountSwitch(request.instanceId);
-  }, [consumeSignInRequest, environmentId, pendingSignIn, requestProviderAccountSwitch]);
-
-  const dismissProviderAccountSwitch = useCallback(() => {
-    // Close only hides a sign-in that is still running on the host: the
-    // account list keeps showing it as signing in and can bring it back.
-    if (providerAccountSwitch && isProviderAccountSwitchActive(providerAccountSwitch)) {
-      setProviderAccountSwitchHidden(true);
-      return;
-    }
-    dismissedProviderAccountSwitchIdRef.current = providerAccountSwitch?.id ?? null;
-    setProviderAccountSwitch(null);
-    setProviderAccountSwitchHidden(false);
-    setProviderAccountSwitchCancelling(false);
-    setProviderAccountSwitchSubmittingCode(false);
-  }, [providerAccountSwitch]);
-  const showProviderAccountSwitch = useCallback(() => setProviderAccountSwitchHidden(false), []);
-
-  const cancelActiveProviderAccountSwitch = useCallback(async () => {
-    if (!providerAccountSwitch || !isProviderAccountSwitchActive(providerAccountSwitch)) return;
-    setProviderAccountSwitchCancelling(true);
-    const result = await cancelProviderAccountSwitch({
-      environmentId,
-      input: {
-        instanceId: providerAccountSwitch.instanceId,
-        switchId: providerAccountSwitch.id,
-      },
-    });
-    if (result._tag === "Failure") {
-      // A restarted host or a newer login can retire this flow before Cancel arrives.
-      // Read its exact identity before deciding whether cancellation really failed.
-      const refreshed = await getProviderAccountSwitch({
-        environmentId,
-        input: {
-          instanceId: providerAccountSwitch.instanceId,
-          switchId: providerAccountSwitch.id,
-        },
-      });
-      setProviderAccountSwitchCancelling(false);
-      if (refreshed._tag !== "Failure") {
-        setProviderAccountSwitch((current) =>
-          reconcileProviderAccountSwitch(current, providerAccountSwitch.id, refreshed.value),
-        );
-        if (refreshed.value === null || !isProviderAccountSwitchActive(refreshed.value)) return;
-      }
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: "Could not cancel account switch",
-        description: chatActionErrorMessage(error),
-      });
-      return;
-    }
-    setProviderAccountSwitchCancelling(false);
-    setProviderAccountSwitch((current) =>
-      reconcileProviderAccountSwitch(current, providerAccountSwitch.id, result.value),
-    );
-  }, [cancelProviderAccountSwitch, environmentId, getProviderAccountSwitch, providerAccountSwitch]);
-
-  const submitActiveProviderAuthenticationCode = useCallback(
-    async (code: string): Promise<boolean> => {
-      if (!providerAccountSwitch || providerAccountSwitch.status !== "waiting_for_code") {
-        return false;
-      }
-      setProviderAccountSwitchSubmittingCode(true);
-      const result = await submitProviderAccountSwitchCode({
-        environmentId,
-        input: {
-          instanceId: providerAccountSwitch.instanceId,
-          switchId: providerAccountSwitch.id,
-          code,
-        },
-      });
-      setProviderAccountSwitchSubmittingCode(false);
-      if (result._tag === "Failure") {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add({
-          type: "error",
-          title: "Could not submit authentication code",
-          description: chatActionErrorMessage(error),
-        });
-        return false;
-      }
-      setProviderAccountSwitch((current) =>
-        reconcileProviderAccountSwitch(current, providerAccountSwitch.id, result.value),
-      );
-      return true;
-    },
-    [environmentId, providerAccountSwitch, submitProviderAccountSwitchCode],
-  );
-
-  const openProviderAuthenticationLink = useCallback(() => {
-    if (!providerAccountSwitch?.authUrl) return;
-    void openProviderAccountSwitchAuthLink({
-      environmentId,
-      input: {
-        instanceId: providerAccountSwitch.instanceId,
-        switchId: providerAccountSwitch.id,
-      },
-    }).then((result) => {
-      if (result._tag !== "Failure") return;
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "warning",
-        title: "Could not open the provider login on the host",
-        description: chatActionErrorMessage(error),
-      });
-    });
-  }, [environmentId, openProviderAccountSwitchAuthLink, providerAccountSwitch]);
-
-  // A login whose page shows a code to paste can finish on whichever device
-  // started it. Off the host (a phone, another computer) the page opens here.
-  const preparedConnectionForAuth = usePreparedConnection(environmentId);
-  const providerAuthOpensHere = useMemo(() => {
-    if (preparedConnectionForAuth._tag === "None") return false;
-    try {
-      return !isLoopbackHostname(new URL(preparedConnectionForAuth.value.httpBaseUrl).hostname);
-    } catch {
-      return false;
-    }
-  }, [preparedConnectionForAuth]);
-  const openProviderAuthenticationLinkHere = useCallback(() => {
-    const authUrl = providerAccountSwitch?.authUrl;
-    if (!authUrl?.startsWith("https://")) return;
-    window.open(authUrl, "_blank", "noopener,noreferrer");
-  }, [providerAccountSwitch?.authUrl]);
-
-  const activeProviderAccountSwitchId =
-    providerAccountSwitch && isProviderAccountSwitchActive(providerAccountSwitch)
-      ? providerAccountSwitch.id
-      : null;
-  const activeProviderAccountSwitchInstanceId =
-    providerAccountSwitch && isProviderAccountSwitchActive(providerAccountSwitch)
-      ? providerAccountSwitch.instanceId
-      : null;
-  useEffect(() => {
-    if (!activeProviderAccountSwitchId || !activeProviderAccountSwitchInstanceId) return;
-    let disposed = false;
-    let polling = false;
-    let timeout: number | null = null;
-    const schedule = () => {
-      if (disposed || document.visibilityState !== "visible") return;
-      timeout = window.setTimeout(() => void poll(), 750);
-    };
-    const poll = async () => {
-      if (polling || disposed || document.visibilityState !== "visible") return;
-      polling = true;
-      const result = await getProviderAccountSwitch({
-        environmentId,
-        input: {
-          instanceId: activeProviderAccountSwitchInstanceId,
-          switchId: activeProviderAccountSwitchId,
-        },
-      });
-      polling = false;
-      if (!disposed && result._tag !== "Failure") {
-        setProviderAccountSwitch((current) =>
-          reconcileProviderAccountSwitch(current, activeProviderAccountSwitchId, result.value),
-        );
-      }
-      schedule();
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void poll();
-      } else if (timeout !== null) {
-        window.clearTimeout(timeout);
-        timeout = null;
-      }
-    };
-    void poll();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      disposed = true;
-      if (timeout !== null) window.clearTimeout(timeout);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [
-    activeProviderAccountSwitchId,
-    activeProviderAccountSwitchInstanceId,
-    environmentId,
-    getProviderAccountSwitch,
-  ]);
-
-  useEffect(() => {
-    if (!providerAccountSwitch) return;
-    if (
-      providerAccountSwitch.status !== "succeeded" &&
-      providerAccountSwitch.status !== "cancelled"
-    ) {
-      return;
-    }
-    const timeout = window.setTimeout(
-      dismissProviderAccountSwitch,
-      providerAccountSwitch.status === "succeeded" ? 1_200 : 350,
-    );
-    return () => window.clearTimeout(timeout);
-  }, [dismissProviderAccountSwitch, providerAccountSwitch]);
   const openTerminal = useAtomCommand(terminalEnvironment.open, "terminal open");
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
   const closeTerminalMutation = useAtomCommand(terminalEnvironment.close, "terminal close");
   const refreshThreadPlanCommand = useAtomCommand(threadEnvironment.refreshPlan, "plan refresh");
-  const loadThreadHistoryCommand = useAtomCommand(loadThreadHistory, {
-    reportFailure: false,
-  });
   const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const switchGitRef = useAtomCommand(vcsEnvironment.switchRef, { reportFailure: false });
   const removeQueuedMessage = useAtomCommand(threadEnvironment.removeQueuedMessage, {
     reportFailure: false,
   });
@@ -1224,12 +749,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     reportFailure: false,
   });
   const stopThreadTask = useAtomCommand(threadEnvironment.stopTask, { reportFailure: false });
-  const respondToThreadApproval = useAtomCommand(threadEnvironment.respondToApproval, {
-    reportFailure: false,
-  });
-  const respondToThreadUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
-    reportFailure: false,
-  });
   const revertThreadCheckpoint = useAtomCommand(threadEnvironment.revertCheckpoint, {
     reportFailure: false,
   });
@@ -1257,136 +776,20 @@ function ChatViewContent(props: ChatViewContentProps) {
         : null,
   );
   const recentServerThread = useThread(routeThreadRef, { waitForShell: draftThread !== null });
-  const [loadedThreadHistory, setLoadedThreadHistory] = useState<LoadedThreadHistory>(() => ({
-    routeThreadKey,
-    messages: [],
-    activities: [],
-    window: routeEnvironmentThreadState.history ?? null,
-  }));
-  const historyLoadInFlightRef = useRef(false);
-  const historyRouteKeyRef = useRef(routeThreadKey);
-  historyRouteKeyRef.current = routeThreadKey;
-  useEffect(() => {
-    historyLoadInFlightRef.current = false;
-    setLoadedThreadHistory((current) => {
-      if (current.routeThreadKey !== routeThreadKey) {
-        return {
-          routeThreadKey,
-          messages: [],
-          activities: [],
-          window: routeEnvironmentThreadState.history ?? null,
-        };
-      }
-      if (current.messages.length === 0 && current.activities.length === 0) {
-        return { ...current, window: routeEnvironmentThreadState.history ?? null };
-      }
-      return current;
-    });
-  }, [routeEnvironmentThreadState.history, routeThreadKey]);
-  const serverThread = useMemo(() => {
-    if (recentServerThread === null || loadedThreadHistory.routeThreadKey !== routeThreadKey) {
-      return recentServerThread;
-    }
-    if (loadedThreadHistory.messages.length === 0 && loadedThreadHistory.activities.length === 0) {
-      return recentServerThread;
-    }
-    const recentMessageIds = new Set(recentServerThread.messages.map((message) => message.id));
-    const recentActivityIds = new Set(recentServerThread.activities.map((activity) => activity.id));
-    return {
-      ...recentServerThread,
-      messages: [
-        ...loadedThreadHistory.messages.filter((message) => !recentMessageIds.has(message.id)),
-        ...recentServerThread.messages,
-      ],
-      activities: [
-        ...loadedThreadHistory.activities.filter((activity) => !recentActivityIds.has(activity.id)),
-        ...recentServerThread.activities,
-      ],
-    };
-  }, [loadedThreadHistory, recentServerThread, routeThreadKey]);
-  const olderHistoryWindow =
-    loadedThreadHistory.routeThreadKey === routeThreadKey
-      ? loadedThreadHistory.window
-      : (routeEnvironmentThreadState.history ?? null);
-  const hasOlderThreadHistory =
-    olderHistoryWindow !== null &&
-    (olderHistoryWindow.messageCursor !== null || olderHistoryWindow.activityCursor !== null);
-  const olderHistoryMessageCount = Math.max(
-    0,
-    (olderHistoryWindow?.totalMessages ?? 0) -
-      (recentServerThread?.messages.length ?? 0) -
-      loadedThreadHistory.messages.length,
-  );
-  const [olderHistoryLoading, setOlderHistoryLoading] = useState(false);
-  const loadOlderThreadHistory = useCallback(async () => {
-    if (
-      routeKind !== "server" ||
-      olderHistoryWindow === null ||
-      historyLoadInFlightRef.current ||
-      (olderHistoryWindow.messageCursor === null && olderHistoryWindow.activityCursor === null)
-    ) {
-      return;
-    }
-    historyLoadInFlightRef.current = true;
-    setOlderHistoryLoading(true);
-    const requestedRouteKey = routeThreadKey;
-    try {
-      const result = await loadThreadHistoryCommand({
-        environmentId,
-        input: {
-          threadId,
-          page: {
-            ...(olderHistoryWindow.messageCursor === null
-              ? {}
-              : {
-                  beforeMessageCreatedAt: olderHistoryWindow.messageCursor.createdAt,
-                  beforeMessageId: olderHistoryWindow.messageCursor.messageId,
-                }),
-            ...(olderHistoryWindow.activityCursor === null
-              ? {}
-              : {
-                  beforeActivityCreatedAt: olderHistoryWindow.activityCursor.createdAt,
-                  beforeActivityId: olderHistoryWindow.activityCursor.activityId,
-                }),
-            limit: 150,
-          },
-        },
-      });
-      const commandValue = AsyncResult.value(result);
-      if (Option.isNone(commandValue) || Option.isNone(commandValue.value)) return;
-      const page = commandValue.value.value;
-      if (historyRouteKeyRef.current !== requestedRouteKey) return;
-      setLoadedThreadHistory((current) => {
-        if (current.routeThreadKey !== requestedRouteKey) return current;
-        const knownMessageIds = new Set(current.messages.map((message) => message.id));
-        const knownActivityIds = new Set(current.activities.map((activity) => activity.id));
-        return {
-          ...current,
-          messages: [
-            ...page.messages.filter((message) => !knownMessageIds.has(message.id)),
-            ...current.messages,
-          ],
-          activities: [
-            ...page.activities.filter((activity) => !knownActivityIds.has(activity.id)),
-            ...current.activities,
-          ],
-          window: page.history,
-        };
-      });
-    } finally {
-      historyLoadInFlightRef.current = false;
-      if (historyRouteKeyRef.current === requestedRouteKey) {
-        setOlderHistoryLoading(false);
-      }
-    }
-  }, [
-    environmentId,
-    loadThreadHistoryCommand,
-    olderHistoryWindow,
+  const {
+    serverThread,
+    hasOlderThreadHistory,
+    olderHistoryMessageCount,
+    olderHistoryLoading,
+    loadOlderThreadHistory,
+  } = useChatThreadHistory({
     routeKind,
-    routeThreadKey,
+    environmentId,
     threadId,
-  ]);
+    routeThreadKey,
+    recentServerThread,
+    initialHistoryWindow: routeEnvironmentThreadState.history ?? null,
+  });
   const loadingServerThread = useMemo(
     () =>
       threadDetailLoading && routeServerThreadShell
@@ -1454,7 +857,7 @@ function ChatViewContent(props: ChatViewContentProps) {
   const composerRef = embeddedSideChat ? localComposerRef : (sharedComposerRef ?? localComposerRef);
   const [isFileDragOverTimeline, setIsFileDragOverTimeline] = useState(false);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const chatAuxDialogsRef = useRef<ChatAuxDialogsHandle | null>(null);
   const expandedImageDraftTarget = useRef<ScopedThreadRef | DraftId | null>(null);
   const currentImageDraftTarget = useRef(composerDraftTarget);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
@@ -1473,82 +876,15 @@ function ChatViewContent(props: ChatViewContentProps) {
   const [isRevertingCheckpoint, setIsRevertingCheckpoint] = useState(false);
   const [hostRepairStartingErrorKey, setHostRepairStartingErrorKey] = useState<string | null>(null);
   const [hostRepairStartedErrorKey, setHostRepairStartedErrorKey] = useState<string | null>(null);
-  const [pushToTalkStatus, setPushToTalkStatus] = useState<
-    "recording" | "loading" | "transcribing" | "refining" | null
-  >(null);
-  // Every transcription phase must read as busy, not just the two the worker
-  // reports progress for. The composer gates submission on this value, so a
-  // phase that resolved to `null` here let Enter land a message mid-turn.
-  const backgroundPushToTalkStatus = useBackgroundTaskStore((store) => {
-    const task = store.tasks.find(
-      (candidate) =>
-        candidate.kind === "voice-transcription" &&
-        candidate.ownerKey === transcriptionOwnerKey &&
-        isBackgroundTaskActive(candidate.status),
-    );
-    return task?.status === "loading" ||
-      task?.status === "transcribing" ||
-      task?.status === "refining"
-      ? task.status
-      : null;
-  });
-  const readyVoiceTranscriptionTask = useBackgroundTaskStore(
-    (store) =>
-      store.tasks.find(
-        (candidate) =>
-          candidate.kind === "voice-transcription" &&
-          candidate.ownerKey === transcriptionOwnerKey &&
-          candidate.status === "ready" &&
-          candidate.transcript !== null,
-      ) ?? null,
-  );
-  const anyBackgroundVoiceTranscriptionActive = useBackgroundTaskStore((store) =>
-    store.tasks.some(
-      (candidate) =>
-        candidate.kind === "voice-transcription" && isBackgroundTaskActive(candidate.status),
-    ),
-  );
-  const visiblePushToTalkStatus = resolveVisiblePushToTalkStatus(
-    pushToTalkStatus,
-    backgroundPushToTalkStatus,
-  );
-  const visiblePushToTalkLabel =
-    visiblePushToTalkStatus === "recording"
-      ? "Recording voice note… release to attach"
-      : visiblePushToTalkStatus === "loading"
-        ? "Loading local transcription model…"
-        : visiblePushToTalkStatus === "transcribing"
-          ? "Transcribing…"
-          : visiblePushToTalkStatus === "refining"
-            ? "Refining transcription…"
-            : null;
-  const pushToTalkStatusRef = useRef(pushToTalkStatus);
-  pushToTalkStatusRef.current = pushToTalkStatus;
-  const pushToTalkEnabledRef = useRef(false);
-  /** A tap on the microphone: starts a voice note, or ends the one being recorded. */
-  const pushToTalkToggleRef = useRef<() => void>(() => undefined);
-  /** Ends the voice note being recorded without attaching it. */
-  const pushToTalkCancelRef = useRef<() => void>(() => undefined);
-  // The microphone while a voice note records, for the phone's full-screen waveform.
-  const [voiceNoteStream, setVoiceNoteStream] = useState<MediaStream | null>(null);
-  // Captured when the chord goes down so the transcript lands where the user
-  // was dictating, even if focus moves while the recording transcribes.
-  const pushToTalkTerminalTargetRef = useRef<PushToTalkTerminalTarget | null>(null);
   const resolvePushToTalkTerminalTargetRef = useRef<
     (eventTarget: EventTarget | null) => PushToTalkTerminalTarget | null
   >(() => null);
   const writePushToTalkTranscriptRef = useRef<
     (target: PushToTalkTerminalTarget, transcript: string) => Promise<void>
   >(() => Promise.resolve());
-  const [respondingRequestIds, setRespondingRequestIds] = useState<ApprovalRequestId[]>([]);
-  const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
-    ApprovalRequestId[]
-  >([]);
-  const [pendingUserInputAnswersByRequestId, setPendingUserInputAnswersByRequestId] = useState<
-    Record<string, Record<string, PendingUserInputDraftAnswer>>
-  >({});
-  const [pendingUserInputQuestionIndexByRequestId, setPendingUserInputQuestionIndexByRequestId] =
-    useState<Record<string, number>>({});
+  const setThreadErrorRef = useRef<(targetThreadId: ThreadId | null, error: string | null) => void>(
+    () => undefined,
+  );
   const shouldUsePlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
   const hasCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const isPhonePortraitViewport = useMediaQuery(THIN_PORTRAIT_MOBILE_MEDIA_QUERY);
@@ -2992,7 +2328,7 @@ function ChatViewContent(props: ChatViewContentProps) {
             size="xs"
             disabled={instanceId === null}
             onClick={() => {
-              if (instanceId !== null) requestProviderAccountSwitch(instanceId);
+              if (instanceId !== null) requestProviderAccountSwitchRef.current(instanceId);
             }}
           >
             Sign in
@@ -3062,7 +2398,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     activeProviderAuthenticationPaused,
     activeThread?.modelSelection.instanceId,
     activeThread?.session?.providerInstanceId,
-    requestProviderAccountSwitch,
     setDismissedVersionMismatchKey,
     showVersionMismatchBanner,
     versionMismatch,
@@ -3299,39 +2634,36 @@ function ChatViewContent(props: ChatViewContentProps) {
         driver === "opencode",
     };
   }, [activeProviderInstanceId, providerStatuses, requestedProviderInstanceId, selectedProvider]);
-  const pendingApprovals = useMemo(
-    () => derivePendingApprovals(threadActivities),
-    [threadActivities],
-  );
-  const targetedInputId = useNotificationHighlight(({ selected }) =>
-    selected?.kind === "input" &&
-    selected.environmentId === environmentId &&
-    selected.threadId === activeThreadId
-      ? (selected.requestId ?? null)
-      : null,
-  );
-  const pendingUserInputs = useMemo(
-    () =>
-      prioritizeNotificationRequest(
-        derivePendingUserInputs(threadActivities, activeLatestTurn?.turnId ?? null),
-        targetedInputId,
-      ),
-    [activeLatestTurn?.turnId, targetedInputId, threadActivities],
-  );
-  useEffect(() => {
-    const pendingRequestIds = new Set(pendingApprovals.map((request) => request.requestId));
-    setRespondingRequestIds((existing) => {
-      const retained = existing.filter((requestId) => pendingRequestIds.has(requestId));
-      return retained.length === existing.length ? existing : retained;
-    });
-  }, [pendingApprovals]);
-  useEffect(() => {
-    const pendingRequestIds = new Set(pendingUserInputs.map((request) => request.requestId));
-    setRespondingUserInputRequestIds((existing) => {
-      const retained = existing.filter((requestId) => pendingRequestIds.has(requestId));
-      return retained.length === existing.length ? existing : retained;
-    });
-  }, [pendingUserInputs]);
+  const {
+    pendingApprovals,
+    pendingUserInputs,
+    respondingRequestIds,
+    respondingUserInputRequestIds,
+    activePendingUserInput,
+    activePendingDraftAnswers,
+    activePendingQuestionIndex,
+    activePendingProgress,
+    activePendingResolvedAnswers,
+    activePendingIsResponding,
+    onRespondToApproval,
+    onRespondToUserInput,
+    onSelectActivePendingUserInputOption,
+    onChangeActivePendingUserInputCustomAnswer,
+    onAdvanceActivePendingUserInput,
+    onPreviousActivePendingUserInputQuestion,
+  } = useChatPendingRequests({
+    environmentId,
+    activeThreadId,
+    activeLatestTurnId: activeLatestTurn?.turnId ?? null,
+    threadActivities,
+    interactionMode,
+    askFewerQuestionsAvailable,
+    serverAnswersForAgentMode: serverConfig?.environment.capabilities.agentModeAnswers === true,
+    activeEnvironmentConnectionPhase,
+    promptRef,
+    composerRef,
+    setThreadErrorRef,
+  });
   const { providerTasks, dismissProviderTasks } = useProviderTasks({
     activities: threadActivities,
     sessionStatus: activeThread?.session?.status,
@@ -3351,51 +2683,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     providerTasks.length === 0 ? null : (
       <ProviderTasksChip onStopTask={onStopProviderTask} tasks={providerTasks} />
     );
-  const activePendingUserInput = pendingUserInputs[0] ?? null;
-  const callDraft = useMemo(
-    () =>
-      activePendingUserInput
-        ? callReplyDraft(threadActivities, activePendingUserInput.requestId)
-        : EMPTY_PENDING_USER_INPUT_ANSWERS,
-    [activePendingUserInput, threadActivities],
-  );
-  const activePendingDraftAnswers = useMemo(
-    () =>
-      activePendingUserInput
-        ? { ...callDraft, ...pendingUserInputAnswersByRequestId[activePendingUserInput.requestId] }
-        : EMPTY_PENDING_USER_INPUT_ANSWERS,
-    [activePendingUserInput, callDraft, pendingUserInputAnswersByRequestId],
-  );
-  const activePendingQuestionIndex = activePendingUserInput
-    ? (pendingUserInputQuestionIndexByRequestId[activePendingUserInput.requestId] ??
-      (Object.keys(callDraft).length > 0
-        ? findFirstUnansweredPendingUserInputQuestionIndex(
-            activePendingUserInput.questions,
-            activePendingDraftAnswers,
-          )
-        : 0))
-    : 0;
-  const activePendingProgress = useMemo(
-    () =>
-      activePendingUserInput
-        ? derivePendingUserInputProgress(
-            activePendingUserInput.questions,
-            activePendingDraftAnswers,
-            activePendingQuestionIndex,
-          )
-        : null,
-    [activePendingDraftAnswers, activePendingQuestionIndex, activePendingUserInput],
-  );
-  const activePendingResolvedAnswers = useMemo(
-    () =>
-      activePendingUserInput
-        ? buildPendingUserInputAnswers(activePendingUserInput.questions, activePendingDraftAnswers)
-        : null,
-    [activePendingDraftAnswers, activePendingUserInput],
-  );
-  const activePendingIsResponding = activePendingUserInput
-    ? respondingUserInputRequestIds.includes(activePendingUserInput.requestId)
-    : false;
   // The plan this thread is waiting on: its newest plan while still open, in
   // any mode (an agent can propose one outside Plan mode). Older plans are
   // history and never come back here. Rule: @t3tools/shared/proposedPlans.
@@ -3714,6 +3001,40 @@ function ChatViewContent(props: ChatViewContentProps) {
     () => buildVoiceTranscriptConversationContext(serverMessages ?? []),
     [serverMessages],
   );
+  const {
+    visiblePushToTalkStatus,
+    visiblePushToTalkLabel,
+    readyVoiceTranscriptionTask,
+    pushToTalkEnabledRef,
+    pushToTalkToggleRef,
+    pushToTalkCancelRef,
+    voiceNoteStream,
+  } = useChatPushToTalk({
+    environmentId,
+    transcriptionOwnerKey,
+    composerDraftTarget,
+    embeddedSideChat,
+    appVoiceCaptureEnabled,
+    activeProject,
+    activeThread,
+    activeProviderAuthenticationPaused,
+    isRevertingCheckpoint,
+    isSendBusy,
+    isConnecting,
+    threadDetailLoading,
+    activeEnvironmentUnavailable,
+    canQueueLocalMessage,
+    pendingUserInputCount: pendingUserInputs.length,
+    sendInFlightRef,
+    chatViewRootRef,
+    composerRef,
+    voiceTranscriptCorrectionEnabled: settings.voiceTranscriptionCorrectionEnabled,
+    voiceTranscriptCorrectionModelSelection:
+      settings.voiceTranscriptionCorrectionModelSelection ?? settings.textGenerationModelSelection,
+    voiceTranscriptConversationContext,
+    resolveTerminalTargetRef: resolvePushToTalkTerminalTargetRef,
+    writeTranscriptToTerminalRef: writePushToTalkTranscriptRef,
+  });
   useEffect(() => {
     if (typeof Image === "undefined" || displayServerMessages.length === 0) {
       return;
@@ -4492,67 +3813,31 @@ function ChatViewContent(props: ChatViewContentProps) {
     const defaultInstanceId = defaultInstanceIdForDriver(selectedProvider);
     return providerStatuses.find((status) => status.instanceId === defaultInstanceId) ?? null;
   }, [activeProviderInstanceId, providerStatuses, selectedProvider]);
-  // The chat's own provider, then every Claude login still signing in: one
-  // added from here keeps signing in on the host across a reload, and a new
-  // draft does not know its provider instance yet.
-  const accountSwitchDiscoveryIds = useMemo(() => {
-    const ids = activeProviderStatus ? [activeProviderStatus.instanceId] : [];
-    for (const provider of providerStatuses) {
-      if (
-        provider.enabled &&
-        provider.driver === "claudeAgent" &&
-        provider.auth.status !== "authenticated" &&
-        !ids.includes(provider.instanceId)
-      ) {
-        ids.push(provider.instanceId);
-      }
-    }
-    return ids;
-  }, [activeProviderStatus, providerStatuses]);
-  const accountSwitchDiscoveryKey = accountSwitchDiscoveryIds.join("\0");
-  const accountSwitchOwnInstanceId = activeProviderStatus?.instanceId ?? null;
-  useEffect(() => {
-    if (providerAccountSwitch || accountSwitchDiscoveryKey.length === 0) return;
-    const instanceIds = accountSwitchDiscoveryKey.split("\0") as ProviderInstanceId[];
-    let disposed = false;
-    let polling = false;
-    const discoverHostAccountSwitch = async () => {
-      if (disposed || polling) return;
-      polling = true;
-      for (const instanceId of instanceIds) {
-        const result = await getProviderAccountSwitch({ environmentId, input: { instanceId } });
-        if (disposed) break;
-        if (result._tag === "Failure" || result.value === null) continue;
-        if (result.value.id === dismissedProviderAccountSwitchIdRef.current) continue;
-        // Another login's finished flow is history, not something to show.
-        if (
-          instanceId !== accountSwitchOwnInstanceId &&
-          !isProviderAccountSwitchActive(result.value)
-        )
-          continue;
-        setProviderAccountSwitch(result.value);
-        break;
-      }
-      polling = false;
-    };
-    void discoverHostAccountSwitch();
-    const discoverWhenVisible = () => {
-      if (document.visibilityState === "visible") void discoverHostAccountSwitch();
-    };
-    window.addEventListener("focus", discoverWhenVisible);
-    document.addEventListener("visibilitychange", discoverWhenVisible);
-    return () => {
-      disposed = true;
-      window.removeEventListener("focus", discoverWhenVisible);
-      document.removeEventListener("visibilitychange", discoverWhenVisible);
-    };
-  }, [
-    accountSwitchDiscoveryKey,
-    accountSwitchOwnInstanceId,
-    environmentId,
-    getProviderAccountSwitch,
+  const {
     providerAccountSwitch,
-  ]);
+    providerAccountSwitchCancelling,
+    providerAccountSwitchHidden,
+    providerAccountSwitchSubmittingCode,
+    pendingProviderAccountSwitchInstanceId,
+    providerAuthOpensHere,
+    beginProviderAccountSwitch,
+    requestProviderAccountSwitch,
+    clearPendingProviderAccountSwitch,
+    dismissProviderAccountSwitch,
+    clearProviderAccountSwitchState,
+    retryProviderAccountSwitch,
+    showProviderAccountSwitch,
+    cancelActiveProviderAccountSwitch,
+    submitActiveProviderAuthenticationCode,
+    openProviderAuthenticationLink,
+    openProviderAuthenticationLinkHere,
+  } = useChatProviderAccountSwitch({
+    environmentId,
+    providerStatuses,
+    activeProviderStatus,
+    newClaudeAccountLoginRef,
+  });
+  requestProviderAccountSwitchRef.current = requestProviderAccountSwitch;
   const providerStatusBannerKey = getProviderStatusBannerKey(activeProviderStatus);
   const providerStatusScopeKey = activeProviderStatus
     ? `${environmentId}:${activeProviderStatus.instanceId}`
@@ -4731,6 +4016,7 @@ function ChatViewContent(props: ChatViewContentProps) {
     },
     [activeServerThread, draftId, routeThreadKey, routeThreadRef],
   );
+  setThreadErrorRef.current = setThreadError;
   useEffect(() => {
     if (activeThreadKey === null || serverMessages === undefined) return;
     const stillPendingIds = new Set<string>();
@@ -5091,402 +4377,45 @@ function ChatViewContent(props: ChatViewContentProps) {
       writeTerminal,
     ],
   );
-  const runProjectScript = useCallback(
-    async (
-      script: ProjectScript,
-      options?: {
-        cwd?: string;
-        env?: Record<string, string>;
-        worktreePath?: string | null;
-        preferNewTerminal?: boolean;
-        rememberAsLastInvoked?: boolean;
-      },
-    ) => {
-      if (!activeThreadId || !activeProject || !activeThread) return;
-      if (!scriptsForThread([script], activeProject.id, activeThreadId).length) return;
-      if (options?.rememberAsLastInvoked !== false) {
-        setLastInvokedScriptByProjectId((current) => {
-          if (current[activeProject.id] === script.id) return current;
-          return { ...current, [activeProject.id]: script.id };
-        });
-      }
-      const targetCwd = options?.cwd ?? gitCwd ?? activeProject.workspaceRoot;
-      const panelTerminalSurface = rightPanelState.surfaces.find(
-        (surface): surface is Extract<RightPanelSurface, { kind: "terminal" }> =>
-          surface.kind === "terminal",
-      );
-      const { terminalId: targetTerminalId, shouldCreateNewTerminal } =
-        resolveProjectScriptTerminalTarget({
-          panelActiveTerminalId: panelTerminalSurface?.activeTerminalId ?? null,
-          fallbackActiveTerminalId: terminalUiState.activeTerminalId || null,
-          knownTerminalIds: activeKnownTerminalIds,
-          panelTerminalIds: [...panelTerminalIds],
-          runningTerminalIds,
-          defaultTerminalId: DEFAULT_THREAD_TERMINAL_ID,
-          ...(options?.preferNewTerminal !== undefined
-            ? { preferNewTerminal: options.preferNewTerminal }
-            : {}),
-        });
-      const targetWorktreePath = options?.worktreePath ?? activeThread.worktreePath ?? null;
-
-      setTerminalUiLaunchContext({
-        threadId: activeThreadId,
-        cwd: targetCwd,
-        worktreePath: targetWorktreePath,
-      });
-      if (!activeThreadRef) {
-        return;
-      }
-      if (terminalMainSurfaceActive) {
-        storeSetMainSurface(activeThreadRef, "chat");
-      }
-      setTerminalFocusRequestId((value) => value + 1);
-
-      const runtimeEnv = projectScriptRuntimeEnv({
-        project: {
-          cwd: activeProject.workspaceRoot,
-        },
-        worktreePath: targetWorktreePath,
-        ...(options?.env ? { extraEnv: options.env } : {}),
-      });
-      const openTerminalInput: TerminalOpenInput = shouldCreateNewTerminal
-        ? {
-            threadId: activeThreadId,
-            terminalId: targetTerminalId,
-            cwd: targetCwd,
-            ...(targetWorktreePath !== null ? { worktreePath: targetWorktreePath } : {}),
-            env: runtimeEnv,
-            cols: SCRIPT_TERMINAL_COLS,
-            rows: SCRIPT_TERMINAL_ROWS,
-          }
-        : {
-            threadId: activeThreadId,
-            terminalId: targetTerminalId,
-            cwd: targetCwd,
-            ...(targetWorktreePath !== null ? { worktreePath: targetWorktreePath } : {}),
-            env: runtimeEnv,
-          };
-
-      requestTerminalGeometryActivation(activeThreadRef, targetTerminalId, "right-panel");
-      useTerminalUiStateStore.getState().ensureTerminal(activeThreadRef, targetTerminalId);
-      useRightPanelStore.getState().openTerminal(activeThreadRef, targetTerminalId);
-      void persistLocalDraftThread();
-
-      const openResult = await openTerminalWithRollback(
-        activeThreadRef,
-        targetTerminalId,
-        openTerminalInput,
-        shouldCreateNewTerminal
-          ? () =>
-              useRightPanelStore
-                .getState()
-                .closeTerminal(activeThreadRef, THREAD_TERMINAL_SURFACE_ID, targetTerminalId)
-          : undefined,
-      );
-      if (openResult._tag === "Failure") {
-        if (!isAtomCommandInterrupted(openResult)) {
-          const error = squashAtomCommandFailure(openResult);
-          setThreadError(
-            activeThreadId,
-            error instanceof Error ? error.message : `Failed to run script "${script.name}".`,
-          );
-        }
-        return;
-      }
-
-      const writeResult = await writeTerminal({
-        environmentId,
-        input: {
-          threadId: activeThreadId,
-          terminalId: targetTerminalId,
-          data: `${script.command}\r`,
-        },
-      });
-      if (writeResult._tag === "Failure" && !isAtomCommandInterrupted(writeResult)) {
-        const error = squashAtomCommandFailure(writeResult);
-        setThreadError(
-          activeThreadId,
-          error instanceof Error ? error.message : `Failed to run script "${script.name}".`,
-        );
-      }
-    },
-    [
-      activeProject,
-      activeThread,
-      activeThreadId,
-      activeThreadRef,
-      gitCwd,
-      persistLocalDraftThread,
-      rightPanelState.surfaces,
-      setThreadError,
-      storeSetMainSurface,
-      setLastInvokedScriptByProjectId,
-      environmentId,
-      openTerminalWithRollback,
-      activeKnownTerminalIds,
-      panelTerminalIds,
-      runningTerminalIds,
-      terminalMainSurfaceActive,
-      terminalUiState.activeTerminalId,
-      writeTerminal,
-    ],
-  );
-
-  const persistProjectScripts = useCallback(
-    async (input: {
-      projectId: ProjectId;
-      projectCwd: string;
-      previousScripts: ReadonlyArray<ProjectScript>;
-      nextScripts: ReadonlyArray<ProjectScript>;
-      keybinding?: string | null;
-      keybindingCommand: KeybindingCommand;
-    }): Promise<AtomCommandResult<void, unknown>> => {
-      const updateResult = mapAtomCommandResult(
-        await updateProject({
-          environmentId,
-          input: {
-            projectId: input.projectId,
-            scripts: input.nextScripts,
-          },
-        }),
-        () => undefined,
-      );
-      if (updateResult._tag === "Failure") {
-        return updateResult;
-      }
-
-      const keybindingRule = decodeProjectScriptKeybindingRule({
-        keybinding: input.keybinding,
-        command: input.keybindingCommand,
-      });
-
-      if (isElectron && keybindingRule) {
-        return mapAtomCommandResult(
-          await upsertKeybinding({
-            environmentId,
-            input: keybindingRule,
-          }),
-          () => undefined,
-        );
-      }
-      return updateResult;
-    },
-    [environmentId, updateProject, upsertKeybinding],
-  );
-  const saveProjectScript = useCallback(
-    async (input: NewProjectScriptInput): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      const nextId = nextProjectScriptId(
-        input.name,
-        activeProject.scripts.map((script) => script.id),
-      );
-      const nextScript = {
-        ...buildProjectScript(nextId, input),
-        ...(isAgentsProjectId(activeProject.id) && activeThreadId
-          ? { ownerThreadId: activeThreadId }
-          : {}),
-      };
-      const nextScripts = [
-        ...activeProject.scripts.map((script) =>
-          script.ownerThreadId === nextScript.ownerThreadId
-            ? withoutExclusiveScriptFlags(script, input)
-            : script,
-        ),
-        nextScript,
-      ];
-
-      return persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: input.keybinding,
-        keybindingCommand: commandForProjectScript(nextId),
-      });
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
-  );
-  const updateProjectScript = useCallback(
-    async (
-      scriptId: string,
-      input: NewProjectScriptInput,
-    ): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      const existingScript = scriptsForThread(
-        activeProject.scripts,
-        activeProject.id,
-        activeThreadId,
-      ).find((script) => script.id === scriptId);
-      if (!existingScript) {
-        return AsyncResult.failure(Cause.fail(new Error("Script not found.")));
-      }
-
-      const updatedScript = {
-        ...buildProjectScript(existingScript.id, input),
-        ...(existingScript.ownerThreadId ? { ownerThreadId: existingScript.ownerThreadId } : {}),
-      };
-      const nextScripts = activeProject.scripts.map((script) =>
-        script.id === scriptId
-          ? updatedScript
-          : script.ownerThreadId === existingScript.ownerThreadId
-            ? withoutExclusiveScriptFlags(script, input)
-            : script,
-      );
-
-      return persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: input.keybinding,
-        keybindingCommand: commandForProjectScript(scriptId),
-      });
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
-  );
-  const deleteProjectScript = useCallback(
-    async (scriptId: string): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      if (
-        !scriptsForThread(activeProject.scripts, activeProject.id, activeThreadId).some(
-          (script) => script.id === scriptId,
-        )
-      )
-        return AsyncResult.success(undefined);
-      const nextScripts = activeProject.scripts.filter((script) => script.id !== scriptId);
-
-      const deletedName = activeProject.scripts.find((s) => s.id === scriptId)?.name;
-
-      const result = await persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: null,
-        keybindingCommand: commandForProjectScript(scriptId),
-      });
-      if (result._tag === "Success") {
-        toastManager.add({
-          type: "success",
-          title: `Deleted action "${deletedName ?? "Unknown"}"`,
-        });
-      } else if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not delete action",
-            description: error instanceof Error ? error.message : "An unexpected error occurred.",
-          }),
-        );
-      }
-      return result;
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
-  );
-
-  useProjectActionReadyNotice({
+  const {
+    runProjectScript,
+    saveProjectScript,
+    updateProjectScript,
+    deleteProjectScript,
+    projectActionAgentRequest,
+  } = useChatProjectScripts({
     environmentId,
-    threadKey: routeThreadKey,
-    // The transcript also contains loading placeholders and older history
-    // pages. Only the live detail can report an action that was just saved.
-    activities:
-      routeServerThreadStatus === "live" ? routeServerThreadDetail?.activities : undefined,
-  });
-  // The Add Action dialog's AI tab asks an agent here or in a side chat to save the action.
-  const projectActionAgentRequest = useMemo<ProjectActionAgentRequest | undefined>(() => {
-    if (!activeThread || !isServerThread) return undefined;
-    return {
-      chats: [{ threadId: activeThread.id, title: "This chat" }, ...sideChatChildren],
-      onAsk: async ({ request, threadId }) => {
-        const target = readThreadShells().find(
-          (thread) => thread.environmentId === activeThread.environmentId && thread.id === threadId,
-        );
-        if (!target) return false;
-        const text = projectActionRequestMessage(request);
-        // This chat sends with the composer's model, effort and mode, like a typed
-        // message; a side chat keeps its own.
-        const sendCtx =
-          target.id === activeThread.id ? composerRef.current?.getSendContext() : null;
-        const composerSettings =
-          sendCtx?.providerAvailable === true
-            ? {
-                text: formatOutgoingPrompt({
-                  provider: sendCtx.selectedProvider,
-                  model: sendCtx.selectedModel,
-                  models: sendCtx.selectedProviderModels,
-                  effort: sendCtx.selectedPromptEffort,
-                  text,
-                }),
-                modelSelection: sendCtx.selectedModelSelection,
-                runtimeMode,
-                interactionMode,
-              }
-            : null;
-        const outgoingText = composerSettings?.text ?? text;
-        const session = target.session;
-        const targetProvider = providerStatuses.find(
-          (provider) =>
-            provider.instanceId ===
-            (session?.providerInstanceId ?? target.modelSelection.instanceId),
-        );
-        const interruption = composerSettings
-          ? backgroundInterruptionFor(composerSettings.modelSelection, outgoingText)
-          : backgroundSendInterruption({
-              hasRunningBackgroundTask: liveBackgroundTasks(target, Date.now()) !== null,
-              turnRunning: session?.status === "running" && session.activeTurnId !== null,
-              providerDriver: targetProvider?.driver ?? session?.providerName ?? null,
-              supportsLiveSteering: targetProvider?.supportsLiveSteering,
-            });
-        const messageId = MessageId.make(
-          interruption ? backgroundHeldMessageId(newMessageId(), interruption) : newMessageId(),
-        );
-        const result = await startThreadTurn({
-          environmentId: activeThread.environmentId,
-          input: {
-            ...(interruption ? { commandId: CommandId.make(`queue:${messageId}`) } : {}),
-            threadId: target.id,
-            message: {
-              messageId,
-              role: "user",
-              text: outgoingText,
-              attachments: [],
-            },
-            ...(composerSettings ? { modelSelection: composerSettings.modelSelection } : {}),
-            runtimeMode: composerSettings?.runtimeMode ?? target.runtimeMode,
-            interactionMode: composerSettings?.interactionMode ?? target.interactionMode,
-            createdAt: new Date().toISOString(),
-          },
-        });
-        if (result._tag === "Failure") return false;
-        if (target.id !== activeThread.id) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "success",
-              title: "Asked the side chat to set up the action",
-              description: target.title,
-            }),
-          );
-        }
-        return true;
-      },
-    };
-  }, [
+    routeThreadKey,
+    activeProject,
     activeThread,
-    backgroundInterruptionFor,
-    interactionMode,
+    activeThreadId,
+    activeThreadRef,
     isServerThread,
-    providerStatuses,
+    gitCwd,
+    liveThreadActivities:
+      routeServerThreadStatus === "live" ? routeServerThreadDetail?.activities : undefined,
+    rightPanelSurfaces: rightPanelState.surfaces,
+    activeKnownTerminalIds,
+    panelTerminalIds,
+    runningTerminalIds,
+    activeTerminalId: terminalUiState.activeTerminalId,
+    terminalMainSurfaceActive,
     runtimeMode,
+    interactionMode,
+    providerStatuses,
     sideChatChildren,
+    composerRef,
+    setLastInvokedScriptByProjectId,
+    setTerminalUiLaunchContext,
+    setTerminalFocusRequestId,
+    storeSetMainSurface,
+    persistLocalDraftThread,
+    openTerminalWithRollback,
+    writeTerminal,
+    setThreadError,
+    backgroundInterruptionFor,
     startThreadTurn,
-  ]);
+  });
 
   const handleRuntimeModeChange = useCallback(
     (mode: RuntimeMode) => {
@@ -5656,12 +4585,6 @@ function ChatViewContent(props: ChatViewContentProps) {
       routeThreadRef,
     ],
   );
-  const [bulkDeleteArtifactsOpen, setBulkDeleteArtifactsOpen] = useState(false);
-  const [requestArtifactOpen, setRequestArtifactOpen] = useState(false);
-  useEffect(() => {
-    setBulkDeleteArtifactsOpen(false);
-    setRequestArtifactOpen(false);
-  }, [activeThreadKey]);
   const openArtifactSurface = useCallback(
     (target: { readonly summary: ThreadArtifactSummary }) => {
       if (!activeThreadRef) return;
@@ -6931,12 +5854,8 @@ function ChatViewContent(props: ChatViewContentProps) {
       return [];
     });
     resetLocalDispatch();
-    setExpandedImage(null);
+    chatAuxDialogsRef.current?.closeExpandedImage();
   }, [activeThreadKey, draftId, resetLocalDispatch, threadId]);
-
-  const closeExpandedImage = useCallback(() => {
-    setExpandedImage(null);
-  }, []);
 
   const activeWorktreePath = activeThread?.worktreePath ?? null;
   const derivedEnvMode: DraftThreadEnvMode = resolveEffectiveEnvMode({
@@ -6980,331 +5899,28 @@ function ChatViewContent(props: ChatViewContentProps) {
         : null,
     [activeThreadBranch, activeWorktreePath, envMode, gitStatusQuery.data?.refName, isServerThread],
   );
-  // Settled state of the open thread, resolved exactly like the sidebar
-  // partition (same shell, same capability gate, same PR auto-settle input)
-  // so the banner and the sidebar row never disagree.
-  const activeThreadShell = useThreadShell(isServerThread ? activeThreadRef : null);
-  const autoSettleAfterDays = useClientSettings((settings) => settings.sidebarAutoSettleAfterDays);
-  const askFewerQuestions = useClientSettings(selectAskFewerQuestions);
-  const activeThreadPr = resolveThreadPr({
-    threadBranch: activeThread?.branch ?? null,
-    gitStatus: gitStatusQuery.data ?? null,
-  });
-  const supportsSettlement = serverConfig?.environment.capabilities.threadSettlement === true;
-  const supportsSnooze = serverConfig?.environment.capabilities.threadSnooze === true;
-  const activeThreadSnoozed =
-    activeThreadShell !== null &&
-    supportsSnooze &&
-    effectiveSnoozed(activeThreadShell, { now: new Date().toISOString() });
-  const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
-  useEffect(() => {
-    void snoozeWakeTick;
-    if (!activeThreadSnoozed) return;
-    const wakeAtMs = Date.parse(activeThreadShell?.snoozedUntil ?? "");
-    if (!Number.isFinite(wakeAtMs)) return;
-    const id = window.setTimeout(
-      () => bumpSnoozeWakeTick((tick) => tick + 1),
-      Math.min(Math.max(0, wakeAtMs - Date.now()) + 50, 2_147_483_647),
-    );
-    return () => window.clearTimeout(id);
-  }, [activeThreadShell?.snoozedUntil, activeThreadSnoozed, snoozeWakeTick]);
-  useThreadVisitWatermark({
-    threadKey: serverThread
-      ? scopedThreadKey(scopeThreadRef(serverThread.environmentId, serverThread.id))
-      : null,
-    updatedAt: serverThread?.updatedAt,
-    completedAt: serverThread?.latestTurn?.completedAt,
-    wokeAt:
-      serverThread && activeThreadShell && supportsSnooze
-        ? threadWokeAt(activeThreadShell, { now: new Date().toISOString() })
-        : null,
-  });
-  // Read off the minute clock without re-rendering the whole view each
-  // minute: only a change in the answer does.
-  const activeThreadSettled = useNowMinuteValue((nowMinute) =>
-    activeThreadShell === null || !supportsSettlement
-      ? false
-      : effectiveSettled(activeThreadShell, {
-          now: `${nowMinute}:00.000Z`,
-          autoSettleAfterDays,
-          changeRequestState: activeThreadPr?.state ?? null,
-        }),
-  );
-  const unsettleThreadMutation = useAtomCommand(threadEnvironment.unsettle, {
-    reportFailure: false,
-  });
-  // Keyed by thread, not a boolean: the pending state must follow the thread
-  // it belongs to across navigation, and a request resolving for thread A
-  // must never clear (or re-enable) thread B's button.
-  const [unsettlingThreadKey, setUnsettlingThreadKey] = useState<string | null>(null);
-  const isUnsettling = unsettlingThreadKey !== null && unsettlingThreadKey === activeThreadKey;
-  const handleUnsettleActiveThread = useCallback(async () => {
-    if (!activeThreadRef) return;
-    const threadKey = scopedThreadKey(activeThreadRef);
-    setUnsettlingThreadKey(threadKey);
-    try {
-      const result = await unsettleThreadMutation({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, reason: "user" },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to un-settle thread",
-            description: error instanceof Error ? error.message : "An error occurred.",
-          }),
-        );
-      }
-    } finally {
-      setUnsettlingThreadKey((current) => (current === threadKey ? null : current));
-    }
-  }, [activeThreadRef, unsettleThreadMutation]);
-  const unsnoozeThreadMutation = useAtomCommand(threadEnvironment.unsnooze, {
-    reportFailure: false,
-  });
-  const [unsnoozingThreadKey, setUnsnoozingThreadKey] = useState<string | null>(null);
-  const isUnsnoozing = unsnoozingThreadKey !== null && unsnoozingThreadKey === activeThreadKey;
-  const handleUnsnoozeActiveThread = useCallback(async () => {
-    if (!activeThreadRef) return;
-    const threadKey = scopedThreadKey(activeThreadRef);
-    setUnsnoozingThreadKey(threadKey);
-    try {
-      const result = await unsnoozeThreadMutation({
-        environmentId: activeThreadRef.environmentId,
-        input: { threadId: activeThreadRef.threadId, reason: "user" },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to wake thread",
-            description: error instanceof Error ? error.message : "An error occurred.",
-          }),
-        );
-      }
-    } finally {
-      setUnsnoozingThreadKey((current) => (current === threadKey ? null : current));
-    }
-  }, [activeThreadRef, unsnoozeThreadMutation]);
-  const [isRestoringThreadBranch, setIsRestoringThreadBranch] = useState(false);
-  const [branchRestoreConfirmOpen, setBranchRestoreConfirmOpen] = useState(false);
-  // Once revealed for a given mismatch, the banner stays mounted until the
-  // mismatch changes or resolves, so clearing the draft doesn't flicker it.
-  const [revealedBranchMismatchKey, setRevealedBranchMismatchKey] = useState<string | null>(null);
-  // Dismissal lives in a module-level set (survives remounts); this tick just
-  // forces a re-render so the banner leaves immediately.
-  const [, setBranchMismatchDismissTick] = useState(0);
-  const composerHasDraftContent = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return Boolean(
-      draft &&
-      (draft.prompt.trim().length > 0 ||
-        draft.images.length > 0 ||
-        draft.terminalContexts.length > 0 ||
-        draft.elementContexts.length > 0 ||
-        draft.previewAnnotations.length > 0 ||
-        draft.reviewComments.length > 0),
-    );
-  });
-  const activeBranchMismatchKey = branchMismatchKey(
-    activeThread?.id ?? null,
-    localCheckoutBranchMismatch,
-  );
-  const showBranchMismatchBanner = shouldShowBranchMismatchBanner({
-    hasMismatch: localCheckoutBranchMismatch !== null,
-    isDismissed: isBranchMismatchDismissedForSession(activeBranchMismatchKey),
-    composerHasContent: composerHasDraftContent,
-    wasShownForCurrentMismatch:
-      revealedBranchMismatchKey !== null && revealedBranchMismatchKey === activeBranchMismatchKey,
-  });
-  useEffect(() => {
-    setRevealedBranchMismatchKey((revealed) => {
-      if (showBranchMismatchBanner) {
-        return activeBranchMismatchKey;
-      }
-      // Hysteresis is scoped to an uninterrupted mismatch: reset when the
-      // mismatch resolves or changes so a recurrence re-gates on intent.
-      return revealed !== null && revealed !== activeBranchMismatchKey ? null : revealed;
-    });
-  }, [activeBranchMismatchKey, showBranchMismatchBanner]);
-  const handleSwitchCheckoutToThread = useCallback(async () => {
-    if (
-      !activeProjectCwd ||
-      !activeThread ||
-      !localCheckoutBranchMismatch ||
-      isRestoringThreadBranch
-    ) {
-      return;
-    }
-    setIsRestoringThreadBranch(true);
-    const checkoutResult = await switchGitRef({
-      environmentId,
-      input: {
-        cwd: activeProjectCwd,
-        refName: localCheckoutBranchMismatch.threadBranch,
-      },
-    });
-    if (checkoutResult._tag === "Failure") {
-      setIsRestoringThreadBranch(false);
-      if (!isAtomCommandInterrupted(checkoutResult)) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Failed to switch checkout",
-            description: chatActionErrorMessage(squashAtomCommandFailure(checkoutResult)),
-          }),
-        );
-      }
-      return;
-    }
-
-    const nextBranch = checkoutResult.value.refName ?? localCheckoutBranchMismatch.threadBranch;
-    if (nextBranch !== activeThread.branch) {
-      const updateResult = await updateThreadMetadata({
-        environmentId,
-        input: { threadId: activeThread.id, branch: nextBranch, worktreePath: null },
-      });
-      if (updateResult._tag === "Failure") {
-        setIsRestoringThreadBranch(false);
-        if (!isAtomCommandInterrupted(updateResult)) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Checkout switched, but the thread could not be updated",
-              description: chatActionErrorMessage(squashAtomCommandFailure(updateResult)),
-            }),
-          );
-        }
-        gitStatusQuery.refresh();
-        return;
-      }
-    }
-    gitStatusQuery.refresh();
-    setIsRestoringThreadBranch(false);
-    scheduleComposerFocus();
-  }, [
-    activeProjectCwd,
-    activeThread,
+  const openBranchRestoreConfirm = useCallback(() => {
+    chatAuxDialogsRef.current?.openBranchRestoreConfirm();
+  }, []);
+  const { composerBannerItems, handleSwitchCheckoutToThread } = useChatParkedAndBranchBanners({
     environmentId,
-    gitStatusQuery,
-    isRestoringThreadBranch,
+    activeThread,
+    serverThread,
+    activeThreadRef,
+    activeThreadKey,
+    activeProjectCwd,
+    isServerThread,
+    composerDraftTarget,
+    supportsSettlement: serverConfig?.environment.capabilities.threadSettlement === true,
+    supportsSnooze: serverConfig?.environment.capabilities.threadSnooze === true,
+    gitStatusData: gitStatusQuery.data,
+    refreshGitStatus: gitStatusQuery.refresh,
     localCheckoutBranchMismatch,
-    scheduleComposerFocus,
-    switchGitRef,
-    updateThreadMetadata,
-  ]);
-  // The stack renders items[0] front-most and tucks the rest behind hover, so
-  // ordering is priority: system banners, then the branch-mismatch notice,
-  // and the informational parked-thread banner last — it must never cover another.
-  const parkedThreadBannerItem = useMemo<ComposerBannerStackItem | null>(() => {
-    if (!activeThreadSnoozed && !activeThreadSettled) {
-      return null;
-    }
-    const isSnoozed = activeThreadSnoozed;
-    return {
-      id: `thread-${isSnoozed ? "snoozed" : "settled"}:${activeThread?.id ?? "unknown"}`,
-      variant: "info",
-      icon: isSnoozed ? <AlarmClockIcon /> : <CheckCircle2Icon />,
-      title: `This thread is ${isSnoozed ? "snoozed" : "settled"}`,
-      description: isSnoozed
-        ? "Sending a message wakes it and moves it back to Active in the sidebar."
-        : "Sending a message moves it back to Active in the sidebar.",
-      actions: (
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={isSnoozed ? isUnsnoozing : isUnsettling}
-          onClick={() =>
-            void (isSnoozed ? handleUnsnoozeActiveThread() : handleUnsettleActiveThread())
-          }
-        >
-          {isSnoozed
-            ? isUnsnoozing
-              ? "Waking..."
-              : "Wake now"
-            : isUnsettling
-              ? "Un-settling..."
-              : "Un-settle"}
-        </Button>
-      ),
-    };
-  }, [
-    activeThread?.id,
-    activeThreadSettled,
-    activeThreadSnoozed,
-    handleUnsnoozeActiveThread,
-    handleUnsettleActiveThread,
-    isUnsnoozing,
-    isUnsettling,
-  ]);
-  const handleRestoreThreadBranch = useCallback(() => {
-    if (gitStatusQuery.data?.hasWorkingTreeChanges) {
-      setBranchRestoreConfirmOpen(true);
-      return;
-    }
-    void handleSwitchCheckoutToThread();
-  }, [gitStatusQuery.data?.hasWorkingTreeChanges, handleSwitchCheckoutToThread]);
-  const composerBannerItems = useMemo<ComposerBannerStackItem[]>(() => {
-    const parkedThreadItems = parkedThreadBannerItem === null ? [] : [parkedThreadBannerItem];
-    if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
-      return [...systemComposerBannerItems, ...parkedThreadItems];
-    }
-    return [
-      ...systemComposerBannerItems,
-      {
-        id: `branch-mismatch:${activeBranchMismatchKey}`,
-        variant: "info",
-        compact: true,
-        icon: <GitBranchIcon />,
-        title: (
-          <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="shrink-0 font-normal text-muted-foreground">Branch changed — was</span>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <code className="min-w-0 truncate font-medium text-foreground">
-                    {localCheckoutBranchMismatch.threadBranch}
-                  </code>
-                }
-              />
-              <TooltipPopup side="top" className="max-w-80">
-                This thread last ran on {localCheckoutBranchMismatch.threadBranch}. Sending will
-                continue on {localCheckoutBranchMismatch.currentBranch}.
-              </TooltipPopup>
-            </Tooltip>
-          </span>
-        ),
-        className: "dark:shadow-none",
-        actions: (
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={isRestoringThreadBranch}
-            onClick={handleRestoreThreadBranch}
-          >
-            {isRestoringThreadBranch ? "Restoring..." : "Restore branch"}
-          </Button>
-        ),
-        dismissLabel: "Dismiss branch change notice",
-        onDismiss: () => {
-          dismissBranchMismatchForSession(activeBranchMismatchKey);
-          setBranchMismatchDismissTick((tick) => tick + 1);
-        },
-      },
-      ...parkedThreadItems,
-    ];
-  }, [
-    activeBranchMismatchKey,
-    handleRestoreThreadBranch,
-    isRestoringThreadBranch,
-    localCheckoutBranchMismatch,
-    parkedThreadBannerItem,
-    showBranchMismatchBanner,
     systemComposerBannerItems,
-  ]);
+    openBranchRestoreConfirm,
+    scheduleComposerFocus,
+    updateThreadMetadata,
+  });
 
   useEffect(() => {
     setPendingServerThreadEnvMode(null);
@@ -7737,228 +6353,20 @@ function ChatViewContent(props: ChatViewContentProps) {
   ]);
 
   const canResumeTogether = serverConfig?.environment.capabilities.pausedThreadBulkResume === true;
-  const resumePausedThreadsOnServer = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
-    reportFailure: false,
+  const {
+    pendingUsageLockedSwitch,
+    setPendingUsageLockedSwitch,
+    describeModelSelectionName,
+    findUsageLockedSwitchCandidates,
+    resumeOthersBehindThisChat,
+    resumeUsageLockedChoices,
+  } = useChatUsageLockedBulkResume({
+    environmentId,
+    activeThreadKey,
+    activeServerThread,
+    providerStatuses,
+    setComposerDraftModelSelection,
   });
-  const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
-    reportFailure: false,
-  });
-  const allServerConfigs = useAtomValue(environmentServerConfigsAtom);
-  type PendingUsageLockedChoice = UsageLockedThreadChoice & {
-    readonly environmentId: EnvironmentId;
-    readonly threadId: ThreadId;
-    readonly targetSelection: ModelSelection;
-  };
-  const [pendingUsageLockedSwitch, setPendingUsageLockedSwitch] = useState<{
-    readonly targetModelName: string;
-    readonly threads: ReadonlyArray<PendingUsageLockedChoice>;
-    readonly mode: "before-switch" | "after-switch";
-    readonly applyThisChat?: () => void;
-  } | null>(null);
-  useEffect(() => {
-    setPendingUsageLockedSwitch(null);
-  }, [activeThreadKey]);
-  const describeModelSelectionName = useCallback(
-    (selection: ModelSelection) => {
-      const provider = providerStatuses.find((entry) => entry.instanceId === selection.instanceId);
-      return (
-        provider?.models.find((entry) => entry.slug === selection.model)?.name ?? selection.model
-      );
-    },
-    [providerStatuses],
-  );
-  const findUsageLockedSwitchCandidates = useCallback(
-    (
-      sourceThread:
-        | {
-            readonly id: ThreadId;
-            readonly modelSelection: ModelSelection;
-            readonly session?:
-              | {
-                  readonly providerInstanceId?: string | null | undefined;
-                }
-              | null
-              | undefined;
-          }
-        | null
-        | undefined,
-      nextSelection: ModelSelection,
-      excludeKeys?: ReadonlySet<string>,
-    ): ReadonlyArray<PendingUsageLockedChoice> => {
-      if (!sourceThread) return [];
-      const sourceInstanceId =
-        sourceThread.session?.providerInstanceId ?? sourceThread.modelSelection.instanceId;
-      const targets = findUsageLockedSwitchTargets({
-        sourceEnvironmentId: environmentId,
-        excludeThreadId: sourceThread.id,
-        preferredInstanceId: sourceInstanceId,
-        targetSelection: nextSelection,
-        threads: readThreadShells(),
-        configsByEnvironment: allServerConfigs,
-        ...(excludeKeys ? { excludeKeys } : {}),
-      });
-      return targets.map((target) => {
-        const envProviders =
-          allServerConfigs.get(target.environmentId)?.providers ?? providerStatuses;
-        const instanceId =
-          target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
-        const provider = envProviders.find((entry) => entry.instanceId === instanceId);
-        const providerLabel = provider ? providerUsageName(provider) : String(instanceId);
-        const modelLabel =
-          provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)
-            ?.name ?? target.thread.modelSelection.model;
-        const baseLabel = `${providerLabel} · ${modelLabel}`;
-        return {
-          id: `${target.environmentId}:${target.thread.id}`,
-          environmentId: target.environmentId,
-          threadId: target.thread.id,
-          targetSelection: target.targetSelection,
-          title: target.thread.title,
-          currentModelLabel: target.environmentLabel
-            ? `${target.environmentLabel} · ${baseLabel}`
-            : baseLabel,
-        };
-      });
-    },
-    [allServerConfigs, environmentId, providerStatuses],
-  );
-  /** Queues other chats behind this one: they start once it has actually replied. */
-  const resumeOthersBehindThisChat = useCallback(
-    async (threadIds: ReadonlyArray<ThreadId>, modelSelection?: ModelSelection) => {
-      if (threadIds.length === 0 || !activeServerThread) return;
-      if (modelSelection !== undefined) {
-        for (const threadId of threadIds) {
-          setComposerDraftModelSelection({ environmentId, threadId }, modelSelection, {
-            replaceOptions: true,
-          });
-        }
-      }
-      const result = await resumePausedThreadsOnServer({
-        environmentId,
-        input: {
-          threadIds: [...threadIds],
-          afterThreadId: activeServerThread.id,
-          ...(modelSelection === undefined ? {} : { modelSelection }),
-        },
-      });
-      if (result._tag === "Failure") {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title:
-              modelSelection === undefined
-                ? "The other chats did not resume"
-                : "The other chats did not switch",
-            description: "This chat is continuing. Open the others to update them.",
-          }),
-        );
-        return;
-      }
-      const switching = modelSelection !== undefined;
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title:
-            threadIds.length === 1
-              ? switching
-                ? "1 other chat switches next"
-                : "1 other chat resumes next"
-              : switching
-                ? `${threadIds.length} other chats switch next`
-                : `${threadIds.length} other chats resume next`,
-          description: "One at a time, once this chat replies.",
-          actionProps: {
-            children: "Stop",
-            onClick: () => void stopResumingThreads({ environmentId, input: {} }),
-          },
-        }),
-      );
-    },
-    [
-      activeServerThread,
-      environmentId,
-      resumePausedThreadsOnServer,
-      setComposerDraftModelSelection,
-      stopResumingThreads,
-    ],
-  );
-  const resumeUsageLockedChoices = useCallback(
-    async (choices: ReadonlyArray<PendingUsageLockedChoice>) => {
-      if (choices.length === 0) return;
-      const byEnvironment = new Map<
-        EnvironmentId,
-        { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
-      >();
-      for (const choice of choices) {
-        setComposerDraftModelSelection(
-          { environmentId: choice.environmentId, threadId: choice.threadId },
-          choice.targetSelection,
-          { replaceOptions: true },
-        );
-        const existing = byEnvironment.get(choice.environmentId);
-        if (existing) {
-          existing.threadIds.push(choice.threadId);
-        } else {
-          byEnvironment.set(choice.environmentId, {
-            targetSelection: choice.targetSelection,
-            threadIds: [choice.threadId],
-          });
-        }
-      }
-      const envEntries = [...byEnvironment.entries()];
-      const results = await Promise.all(
-        envEntries.map(([targetEnvId, group]) =>
-          resumePausedThreadsOnServer({
-            environmentId: targetEnvId,
-            input: {
-              threadIds: group.threadIds,
-              ...(targetEnvId === environmentId && activeServerThread
-                ? { afterThreadId: activeServerThread.id }
-                : {}),
-              modelSelection: group.targetSelection,
-            },
-          }),
-        ),
-      );
-      const anyFailed = results.some((result) => result._tag === "Failure");
-      if (anyFailed) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Some other chats did not switch",
-            description: "This chat is continuing. Open the others to update them.",
-          }),
-        );
-        return;
-      }
-      const targetEnvs = envEntries.map(([targetEnvId]) => targetEnvId);
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title:
-            choices.length === 1
-              ? "1 other chat switches next"
-              : `${choices.length} other chats switch next`,
-          description: "One at a time, stopping if a provider refuses again.",
-          actionProps: {
-            children: "Stop",
-            onClick: () => {
-              for (const targetEnvId of targetEnvs) {
-                void stopResumingThreads({ environmentId: targetEnvId, input: {} });
-              }
-            },
-          },
-        }),
-      );
-    },
-    [
-      activeServerThread,
-      environmentId,
-      resumePausedThreadsOnServer,
-      setComposerDraftModelSelection,
-      stopResumingThreads,
-    ],
-  );
 
   const onSend = async (
     e?: { preventDefault: () => void },
@@ -8958,277 +7366,40 @@ function ChatViewContent(props: ChatViewContentProps) {
     ],
   );
 
-  // A provider failure pauses the thread. Nothing moves until the person picks:
-  // the card's choices are read only while it is on screen.
-  const pausedFailure =
-    isServerThread &&
-    resumableSessionFailure &&
-    !activeProviderAuthenticationPaused &&
-    activeThread?.session?.lastError !== (dismissedServerErrorsByThreadKey[routeThreadKey] ?? null)
-      ? (activeThread?.session?.lastError ?? null)
-      : null;
-  const signInResumeRef = useRef<{ instanceId: string; account: string | null } | null>(null);
-  const usageByAccountKey = useProviderUsageStore((store) => store.byAccountKey);
-  const pausedInstanceId =
-    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null;
-  const pausedModel = activeThread?.modelSelection.model ?? null;
-  const threadPause = useMemo(() => {
-    if (pausedFailure === null) return null;
-    const nowMs = Date.now();
-    const summaries = deriveProviderUsageSummaries(
-      providerStatuses,
-      threadActivities,
-      usageByAccountKey,
-      nowMs,
-      environmentId,
-    );
-    const current = providerStatuses.find((entry) => entry.instanceId === pausedInstanceId);
-    const reason = classifyThreadPause(pausedFailure);
-    const resetAt = isUsageLockedPauseReason(reason)
-      ? pauseResetAt(
-          summaries.find((summary) => summary.provider === current)?.windows ?? [],
-          nowMs,
-        )
-      : null;
-    const choices = {
-      providers: providerStatuses,
-      summaries,
-      currentModel: pausedModel,
-      labelOf: providerUsageName,
-      nowMs,
-    };
-    return {
-      title: describeThreadPause(reason, current ? providerUsageName(current) : "The provider"),
-      note:
-        resetAt === null
-          ? null
-          : `This chat is paused. Usage comes back ${formatThreadPauseReset(resetAt, nowMs)}.`,
-      detail: pausedFailure,
-      modelGroups: pauseModelChoices({ ...choices, currentInstanceId: pausedInstanceId }),
-      accounts: pauseAccountChoices({ ...choices, current }),
-      ...(current?.supportsAccountSwitch === true
-        ? {
-            onSignInAnother: () => {
-              signInResumeRef.current = {
-                instanceId: current.instanceId,
-                account: current.auth.email ?? current.auth.label ?? null,
-              };
-              requestProviderAccountSwitch(current.instanceId);
-            },
-          }
-        : {}),
-    };
-  }, [
-    environmentId,
-    pausedFailure,
+  const {
+    threadPause,
     pausedInstanceId,
     pausedModel,
-    providerStatuses,
-    requestProviderAccountSwitch,
+    pausedProviderIsClaude,
+    onResumePausedClicked,
+    switchPausedThreadModel,
+    switchPausedThreadAccount,
+  } = useChatPausedThreadCard({
+    environmentId,
+    routeThreadKey,
+    isServerThread,
+    activeThread,
+    activeServerThread,
+    composerDraftTarget,
     threadActivities,
-    usageByAccountKey,
-  ]);
-  const resumePausedThread = useCallback(
-    (modelSelection?: ModelSelection) => {
-      // A message that never reached the provider has to go itself: a resume
-      // only tells the provider to carry on with what it already has.
-      if (unsentMessage === null) {
-        onResumeIncompleteTurn(modelSelection);
-        return;
-      }
-      void (async () => {
-        if (modelSelection !== undefined && activeServerThread) {
-          const moved = await updateThreadMetadata({
-            environmentId,
-            input: { threadId: activeServerThread.id, modelSelection },
-          });
-          if (moved._tag === "Failure") return;
-        }
-        sendUnsentMessageAgain(MessageId.make(unsentMessage.messageId));
-      })();
-    },
-    [
-      activeServerThread,
-      environmentId,
-      onResumeIncompleteTurn,
-      sendUnsentMessageAgain,
-      unsentMessage,
-      updateThreadMetadata,
-    ],
-  );
-  const pausedThreadShells = useThreadShellsWhen(
-    canResumeTogether && activeServerThread !== null && pausedInstanceId !== null,
-  );
-  const otherPausedThreads = useMemo(() => {
-    if (!canResumeTogether || !activeServerThread || !pausedInstanceId || !pausedModel) return [];
-    return otherThreadsPausedOn(
-      pausedThreadShells.filter((thread) => thread.environmentId === environmentId),
-      { threadId: activeServerThread.id, instanceId: pausedInstanceId, model: pausedModel },
-    );
-  }, [
-    activeServerThread,
+    providerStatuses,
+    settings,
     canResumeTogether,
-    environmentId,
-    pausedInstanceId,
-    pausedModel,
-    pausedThreadShells,
-  ]);
-  const otherAccountPausedThreads = useMemo(() => {
-    if (!canResumeTogether || !activeServerThread || !pausedInstanceId) return [];
-    return otherThreadsPausedOn(
-      pausedThreadShells.filter((thread) => thread.environmentId === environmentId),
-      { threadId: activeServerThread.id, instanceId: pausedInstanceId },
-    );
-  }, [activeServerThread, canResumeTogether, environmentId, pausedInstanceId, pausedThreadShells]);
-  const resolvePausedSwitchSelection = useCallback(
-    (choice: ThreadPauseModelChoice | ThreadPauseAccountChoice): ModelSelection | null => {
-      if (!activeThread) return null;
-      const model = resolveAppModelSelectionForInstance(
-        choice.instanceId,
-        settings,
-        providerStatuses,
-        choice.model,
-      );
-      if (!model) return null;
-      return selectAppModelWithHighEffort(
-        activeThread.modelSelection,
-        { instanceId: choice.instanceId, model },
-        providerStatuses,
-      );
-    },
-    [activeThread, providerStatuses, settings],
-  );
-  const applyPausedModelSelection = useCallback(
-    (selection: ModelSelection) => {
-      setComposerDraftModelSelection(composerDraftTarget, selection, { replaceOptions: true });
-      resumePausedThread(selection);
-    },
-    [composerDraftTarget, resumePausedThread, setComposerDraftModelSelection],
-  );
-  // Resume brings back every chat stopped on the same model, as switching
-  // account does. If the user already picked a different model in the composer,
-  // treat Resume as a model switch so other usage-locked chats can follow onto
-  // the new model instead of failing again on the old one.
-  const onResumePausedClicked = useCallback(() => {
-    const composerSelection = composerRef.current?.getSendContext().selectedModelSelection;
-    if (
-      activeServerThread &&
-      composerSelection &&
-      (composerSelection.instanceId !== activeServerThread.modelSelection.instanceId ||
-        composerSelection.model !== activeServerThread.modelSelection.model ||
-        (activeServerThread.session?.providerInstanceId != null &&
-          composerSelection.instanceId !== activeServerThread.session.providerInstanceId))
-    ) {
-      const candidates = findUsageLockedSwitchCandidates(activeServerThread, composerSelection);
-      if (candidates.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: describeModelSelectionName(composerSelection),
-          threads: candidates,
-          mode: "before-switch",
-          applyThisChat: () => resumePausedThread(composerSelection),
-        });
-        return;
-      }
-      resumePausedThread(composerSelection);
-      return;
-    }
-    resumePausedThread();
-    void resumeOthersBehindThisChat(otherPausedThreads.map((thread) => thread.id));
-  }, [
-    activeServerThread,
+    resumableSessionFailure,
+    activeProviderAuthenticationPaused,
+    dismissedServerError: dismissedServerErrorsByThreadKey[routeThreadKey] ?? null,
+    unsentMessageId: unsentMessage?.messageId ?? null,
+    composerRef,
+    requestProviderAccountSwitch,
+    onResumeIncompleteTurn,
+    sendUnsentMessageAgain,
+    updateThreadMetadata,
+    setComposerDraftModelSelection,
+    setPendingUsageLockedSwitch,
     describeModelSelectionName,
     findUsageLockedSwitchCandidates,
-    otherPausedThreads,
     resumeOthersBehindThisChat,
-    resumePausedThread,
-  ]);
-  const switchPausedThreadModel = useCallback(
-    (choice: ThreadPauseModelChoice) => {
-      const selection = resolvePausedSwitchSelection(choice);
-      if (selection === null) return;
-      const candidates = findUsageLockedSwitchCandidates(activeServerThread, selection);
-      if (candidates.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: choice.name || describeModelSelectionName(selection),
-          threads: candidates,
-          mode: "before-switch",
-          applyThisChat: () => applyPausedModelSelection(selection),
-        });
-        return;
-      }
-      applyPausedModelSelection(selection);
-    },
-    [
-      activeServerThread,
-      applyPausedModelSelection,
-      describeModelSelectionName,
-      findUsageLockedSwitchCandidates,
-      resolvePausedSwitchSelection,
-    ],
-  );
-
-  /**
-   * A new account fixes every chat stopped on the old one, so those follow
-   * automatically. If other chats are usage-locked on different providers or
-   * computers, offer to move them onto the chosen model too.
-   */
-  const switchPausedThreadAccount = useCallback(
-    (choice: ThreadPauseAccountChoice) => {
-      const selection = resolvePausedSwitchSelection(choice);
-      if (selection === null) return;
-      applyPausedModelSelection(selection);
-      void resumeOthersBehindThisChat(
-        otherAccountPausedThreads.map((thread) => thread.id),
-        selection,
-      );
-      const excludeKeys = new Set(
-        otherAccountPausedThreads.map((thread) => `${environmentId}:${thread.id}`),
-      );
-      const remaining = findUsageLockedSwitchCandidates(activeServerThread, selection, excludeKeys);
-      if (remaining.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: describeModelSelectionName(selection),
-          threads: remaining,
-          mode: "after-switch",
-        });
-      }
-    },
-    [
-      activeServerThread,
-      applyPausedModelSelection,
-      describeModelSelectionName,
-      environmentId,
-      findUsageLockedSwitchCandidates,
-      otherAccountPausedThreads,
-      resolvePausedSwitchSelection,
-      resumeOthersBehindThisChat,
-    ],
-  );
-
-  // Signing the same provider in to a different account changes no chat's
-  // model, so this chat and the others simply resume once the new account shows.
-  const pausedProvider = providerStatuses.find((entry) => entry.instanceId === pausedInstanceId);
-  const pausedProviderIsClaude = pausedProvider?.driver === "claudeAgent";
-  const pausedAccount = pausedProvider?.auth.email ?? pausedProvider?.auth.label ?? null;
-  useEffect(() => {
-    const waiting = signInResumeRef.current;
-    if (waiting === null) return;
-    if (threadPause === null || waiting.instanceId !== pausedInstanceId) {
-      signInResumeRef.current = null;
-      return;
-    }
-    if (pausedAccount === null || pausedAccount === waiting.account) return;
-    signInResumeRef.current = null;
-    resumePausedThread();
-    void resumeOthersBehindThisChat(otherAccountPausedThreads.map((thread) => thread.id));
-  }, [
-    otherAccountPausedThreads,
-    pausedAccount,
-    pausedInstanceId,
-    resumeOthersBehindThisChat,
-    resumePausedThread,
-    threadPause,
-  ]);
+  });
 
   useEffect(() => {
     const waiter = compactionCompletionWaiterRef.current;
@@ -9329,471 +7500,6 @@ function ChatViewContent(props: ChatViewContentProps) {
     setThreadError,
   ]);
 
-  const voiceTranscriptCorrectionConfig = {
-    enabled: settings.voiceTranscriptionCorrectionEnabled,
-    cwd:
-      activeProject === null
-        ? ""
-        : projectScriptCwd({
-            project: { cwd: activeProject.workspaceRoot },
-            worktreePath: activeThread?.worktreePath ?? null,
-          }),
-    conversationContext: voiceTranscriptConversationContext,
-    modelSelection:
-      settings.voiceTranscriptionCorrectionModelSelection ?? settings.textGenerationModelSelection,
-  };
-  const voiceTranscriptCorrectionRef = useRef(voiceTranscriptCorrectionConfig);
-  voiceTranscriptCorrectionRef.current = voiceTranscriptCorrectionConfig;
-
-  pushToTalkEnabledRef.current =
-    appVoiceCaptureEnabled &&
-    !anyBackgroundVoiceTranscriptionActive &&
-    (pushToTalkTerminalTargetRef.current !== null || pendingUserInputs.length === 0) &&
-    Boolean(activeThread) &&
-    !activeProviderAuthenticationPaused &&
-    !isRevertingCheckpoint &&
-    !isSendBusy &&
-    !isConnecting &&
-    !threadDetailLoading &&
-    (!activeEnvironmentUnavailable || canQueueLocalMessage) &&
-    !sendInFlightRef.current;
-  useEffect(() => {
-    if (!appVoiceCaptureEnabled) {
-      pushToTalkToggleRef.current = () => undefined;
-      pushToTalkCancelRef.current = () => undefined;
-      setPushToTalkStatus(null);
-      return;
-    }
-
-    let held = false;
-    let disposed = false;
-    let recorder: MediaRecorder | null = null;
-    let stream: MediaStream | null = null;
-    /** Set instead of `recorder` when the browser transcribes for us. */
-    let nativeDictation: NativeSpeechDictationSession | null = null;
-    let chunks: Blob[] = [];
-    let recordingTimeout: number | null = null;
-    let focusRestoreFrame: number | null = null;
-    let focusRestoreTarget: HTMLElement | null = null;
-    let focusRestoreToComposer = false;
-    let recordingTimedOut = false;
-    let recordingStartedAt = 0;
-    let systemAudioMuteRequested = false;
-    /** Set by Cancel: the recording stops and is thrown away. */
-    let discardRecording = false;
-    /** Stops the check that warns when the microphone sends only silence. */
-    let stopSilenceWatch: (() => void) | null = null;
-    const endSilenceWatch = () => {
-      stopSilenceWatch?.();
-      stopSilenceWatch = null;
-    };
-
-    const clearRecordingTimeout = () => {
-      if (recordingTimeout === null) return;
-      window.clearTimeout(recordingTimeout);
-      recordingTimeout = null;
-    };
-
-    const restoreHeldFocus = () => {
-      const target = focusRestoreTarget;
-      const shouldFallbackToComposer = focusRestoreToComposer;
-      focusRestoreTarget = null;
-      focusRestoreToComposer = false;
-      if (focusRestoreFrame !== null) window.cancelAnimationFrame(focusRestoreFrame);
-      focusRestoreFrame = window.requestAnimationFrame(() => {
-        focusRestoreFrame = null;
-        if (disposed) return;
-        restorePushToTalkFocus(target, () => {
-          if (shouldFallbackToComposer) composerRef.current?.focusAtEnd();
-        });
-      });
-    };
-
-    const reportError = (title: string, description: string) => {
-      if (!disposed) setPushToTalkStatus(null);
-      toastManager.add(stackedThreadToast({ type: "error", title, description }));
-    };
-
-    const restoreSystemAudio = () => {
-      if (!systemAudioMuteRequested) return;
-      systemAudioMuteRequested = false;
-      void window.desktopBridge
-        ?.setVoiceCaptureSystemAudioMuted({ owner: "dictation", muted: false })
-        .catch(() => undefined);
-    };
-
-    const deliverVoiceTranscript = (transcript: string) => {
-      const terminalTarget = pushToTalkTerminalTargetRef.current;
-      pushToTalkTerminalTargetRef.current = null;
-      if (!transcript) {
-        reportError("No speech detected", "Hold the shortcut while speaking, then release it.");
-        return;
-      }
-      if (terminalTarget !== null) {
-        void writePushToTalkTranscriptRef.current(terminalTarget, transcript);
-      }
-    };
-
-    /**
-     * Dictate through the browser's own recogniser instead of recording audio.
-     *
-     * Only reached on a touch client with no desktop bridge, where the
-     * microphone was previously hidden altogether - so this adds a path rather
-     * than replacing one. The transcript arrives as a string and goes through
-     * the same delivery as recorded audio.
-     */
-    const startNativeDictation = (): boolean => {
-      const create = getSpeechRecognitionConstructor();
-      if (
-        create === undefined ||
-        !shouldPreferNativeSpeechDictation({
-          hasDesktopBridge: window.desktopBridge !== undefined,
-          hasCoarsePointer: window.matchMedia?.("(pointer: coarse)").matches === true,
-          hasRecognizer: true,
-        })
-      ) {
-        return false;
-      }
-      try {
-        nativeDictation = startNativeSpeechDictation({
-          create: () => new create(),
-          lang: navigator.language?.trim() || "en-US",
-        });
-      } catch {
-        nativeDictation = null;
-        return false;
-      }
-      if (!disposed) setPushToTalkStatus("recording");
-      return true;
-    };
-
-    const startRecording = async () => {
-      if (
-        !pushToTalkEnabledRef.current ||
-        // A terminal target types raw text into a PTY, so it does not need a
-        // provider the way a composer send does.
-        (pushToTalkTerminalTargetRef.current === null &&
-          !composerRef.current?.getSendContext().providerAvailable) ||
-        recorder ||
-        pushToTalkStatusRef.current !== null ||
-        typeof MediaRecorder === "undefined" ||
-        !navigator.mediaDevices?.getUserMedia
-      ) {
-        if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-          reportError(
-            "Push-to-talk is unavailable",
-            "This browser does not expose microphone recording APIs.",
-          );
-        }
-        // Nothing started, so the next tap starts again rather than stopping.
-        if (!recorder) held = false;
-        return;
-      }
-
-      if (pushToTalkTerminalTargetRef.current !== null && startNativeDictation()) return;
-
-      try {
-        const nextStream = await navigator.mediaDevices.getUserMedia({
-          // Shared with the realtime session: the two asked for the same three
-          // constraints independently, which is exactly how they drift.
-          audio: microphoneConstraints(),
-        });
-        if (disposed || !held) {
-          nextStream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        stream = nextStream;
-        chunks = [];
-        recorder = new MediaRecorder(nextStream);
-        recorder.addEventListener("dataavailable", (event) => {
-          if (event.data.size > 0) chunks.push(event.data);
-        });
-        recorder.addEventListener(
-          "stop",
-          () => {
-            clearRecordingTimeout();
-            endSilenceWatch();
-            restoreSystemAudio();
-            const audio = new Blob(chunks, { type: recorder?.mimeType || "audio/webm" });
-            recorder = null;
-            stream?.getTracks().forEach((track) => track.stop());
-            stream = null;
-            if (!disposed) {
-              setPushToTalkStatus(null);
-              setVoiceNoteStream(null);
-            }
-            const reachedRecordingLimit = recordingTimedOut;
-            recordingTimedOut = false;
-            if (discardRecording) {
-              discardRecording = false;
-              pushToTalkTerminalTargetRef.current = null;
-              return;
-            }
-            if (
-              !shouldTranscribeStoppedRecording({
-                audioByteLength: audio.size,
-                reachedRecordingLimit,
-              })
-            ) {
-              setPushToTalkStatus(null);
-              return;
-            }
-            if (reachedRecordingLimit) {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "info",
-                  title: "Two-minute recording limit reached",
-                  description: "Your recording is ready to attach.",
-                }),
-              );
-            }
-            if (pushToTalkTerminalTargetRef.current === null) {
-              const note = createVoiceNoteDraft(audio, Date.now() - recordingStartedAt);
-              useComposerDraftStore.getState().addImage(composerDraftTarget, note);
-              if (!disposed) composerRef.current?.focusAtEnd();
-              return;
-            }
-            const transcriptionTaskId =
-              startVoiceTranscriptionBackgroundTask(transcriptionOwnerKey);
-            if (transcriptionTaskId === null) {
-              reportError(
-                "Voice transcription already in progress",
-                "Finish or cancel the active transcription before recording in another chat.",
-              );
-              return;
-            }
-            void transcribeRecordedAudio(audio, (progress) => {
-              useBackgroundTaskStore.getState().updateTask(transcriptionTaskId, {
-                status: progress.status,
-                progress:
-                  progress.status === "loading"
-                    ? Math.max(5, progress.progress ?? 5)
-                    : Math.max(15, progress.progress ?? 50),
-              });
-            })
-              .then((transcript) => {
-                const correction = voiceTranscriptCorrectionRef.current;
-                return correctVoiceTranscriptWithFallback({
-                  ...correction,
-                  transcript,
-                  onRefining: () => {
-                    useBackgroundTaskStore.getState().updateTask(transcriptionTaskId, {
-                      status: "refining",
-                      progress: 90,
-                    });
-                  },
-                  request: async (input) => {
-                    const result = await correctVoiceTranscript({ environmentId, input });
-                    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                    return result.value.transcript;
-                  },
-                });
-              })
-              .then(deliverVoiceTranscript)
-              .catch((cause) => {
-                if (isTranscriptionCancellationError(cause)) return;
-                reportError(
-                  "Transcription failed",
-                  cause instanceof Error
-                    ? cause.message
-                    : "The local Whisper model could not transcribe this recording.",
-                );
-              })
-              .finally(() => {
-                finishVoiceTranscriptionBackgroundTask(transcriptionTaskId);
-              });
-          },
-          { once: true },
-        );
-        const desktopBridge = window.desktopBridge;
-        if (
-          !startRecorderWithCue(recorder, () => {
-            const clientSettings = getClientSettings();
-            return cueThenMuteSystemAudio({
-              playCue: () => playRecordingStartCue(resolveVoiceCuePolicy(clientSettings)),
-              muteSystemAudio:
-                desktopBridge !== undefined && clientSettings.pushToTalkMutesSystemAudio
-                  ? () =>
-                      desktopBridge
-                        .setVoiceCaptureSystemAudioMuted({ owner: "dictation", muted: true })
-                        .catch(() => false)
-                  : null,
-              recordingActive: () => !disposed && recorder?.state === "recording",
-              noteMuteRequested: () => {
-                systemAudioMuteRequested = true;
-              },
-              restoreSystemAudio,
-            });
-          })
-        ) {
-          throw new Error("The microphone recorder did not enter the recording state.");
-        }
-        recordingStartedAt = Date.now();
-        setPushToTalkStatus("recording");
-        stopSilenceWatch = watchForSilentMicrophone(nextStream, () => {
-          const label = microphoneLabel(nextStream);
-          toastManager.add(
-            stackedThreadToast({
-              type: "warning",
-              title: "Your microphone isn't sending any sound",
-              description: `${label ? `"${label}"` : "The microphone"} is recording silence. Check it is plugged in, unmuted and chosen as the input in your system sound settings, then record again.`,
-            }),
-          );
-        });
-        if (pushToTalkTerminalTargetRef.current === null) setVoiceNoteStream(nextStream);
-        recordingTimeout = window.setTimeout(() => {
-          if (recorder?.state !== "recording") return;
-          recordingTimedOut = true;
-          held = false;
-          restoreHeldFocus();
-          restoreSystemAudio();
-          recorder.stop();
-        }, PUSH_TO_TALK_MAX_RECORDING_MS);
-      } catch (cause) {
-        clearRecordingTimeout();
-        endSilenceWatch();
-        restoreSystemAudio();
-        if (recorder?.state !== "recording") {
-          recorder = null;
-          stream?.getTracks().forEach((track) => track.stop());
-          stream = null;
-          held = false;
-          setVoiceNoteStream(null);
-        }
-        reportError(
-          "Microphone access failed",
-          cause instanceof Error ? cause.message : "Solla Code could not access the microphone.",
-        );
-      }
-    };
-
-    const beginHolding = (terminalTarget: PushToTalkTerminalTarget | null = null) => {
-      if (held) return;
-      if (focusRestoreFrame !== null) {
-        window.cancelAnimationFrame(focusRestoreFrame);
-        focusRestoreFrame = null;
-      }
-      focusRestoreTarget =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      focusRestoreToComposer = terminalTarget === null;
-      pushToTalkTerminalTargetRef.current = terminalTarget;
-      held = true;
-      void startRecording();
-    };
-    const endHolding = () => {
-      const wasHeld = held;
-      held = false;
-      if (wasHeld) restoreHeldFocus();
-      restoreSystemAudio();
-      if (pushToTalkStatusRef.current === "recording" && !disposed) {
-        setPushToTalkStatus(null);
-      }
-      const dictation = nativeDictation;
-      if (dictation !== null) {
-        nativeDictation = null;
-        void dictation
-          .stop()
-          .then((transcript) => {
-            if (transcript.trim().length === 0) {
-              reportError(
-                "No speech detected",
-                "Hold the microphone while speaking, then release it to send.",
-              );
-              return;
-            }
-            deliverVoiceTranscript(transcript);
-          })
-          .catch((cause: unknown) => {
-            reportError(
-              "Dictation failed",
-              cause instanceof Error ? cause.message : "The browser could not transcribe speech.",
-            );
-          });
-        return;
-      }
-      if (recorder?.state === "recording") recorder.stop();
-    };
-    pushToTalkToggleRef.current = () => (held ? endHolding() : beginHolding());
-    pushToTalkCancelRef.current = () => {
-      // Only a running recorder delivers a stop to discard; one still waiting
-      // for the microphone is simply abandoned when `held` clears.
-      if (recorder?.state === "recording") discardRecording = true;
-      endHolding();
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target instanceof Node ? event.target : document.activeElement;
-      const targetElement = target instanceof Element ? target : document.activeElement;
-      if (
-        !shouldHandlePushToTalkForSurface({
-          embeddedSideChat,
-          targetWithinOwnSurface: Boolean(target && chatViewRootRef.current?.contains(target)),
-          targetWithinEmbeddedSideChat: Boolean(
-            targetElement?.closest('[data-embedded-side-chat="true"]'),
-          ),
-        })
-      ) {
-        return;
-      }
-      if (!isPushToTalkShortcut(event)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (event.repeat) return;
-      beginHolding(resolvePushToTalkTerminalTargetRef.current(event.target));
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (!held || !isPushToTalkReleaseEvent(event)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      endHolding();
-    };
-    const stopForPageDeparture = () => {
-      endHolding();
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") stopForPageDeparture();
-    };
-
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    // A held recording belongs to the physical chord, not DOM focus. React
-    // replacing the focused composer or a new message taking focus must not
-    // end it, so there is deliberately no `focusout` listener. A true window
-    // blur is different: Chromium may never deliver keyup after the app loses
-    // focus, so it is a deterministic stop boundary alongside page departure.
-    window.addEventListener("blur", stopForPageDeparture);
-    window.addEventListener("pagehide", stopForPageDeparture);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      disposed = true;
-      setPushToTalkStatus(null);
-      setVoiceNoteStream(null);
-      pushToTalkToggleRef.current = () => undefined;
-      pushToTalkCancelRef.current = () => undefined;
-      const recordingWasActive = recorder?.state === "recording";
-      endHolding();
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("blur", stopForPageDeparture);
-      window.removeEventListener("pagehide", stopForPageDeparture);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      clearRecordingTimeout();
-      endSilenceWatch();
-      if (focusRestoreFrame !== null) window.cancelAnimationFrame(focusRestoreFrame);
-      if (!recordingWasActive) stream?.getTracks().forEach((track) => track.stop());
-      restoreSystemAudio();
-    };
-  }, [
-    appVoiceCaptureEnabled,
-    composerDraftTarget,
-    composerRef,
-    correctVoiceTranscript,
-    embeddedSideChat,
-    environmentId,
-    setComposerDraftPrompt,
-    transcriptionOwnerKey,
-  ]);
-
   const onInterrupt = async () => {
     if (!activeThread || !activeThreadKey || isInterrupting) return;
     setInterruptRequestedThreadKey(activeThreadKey);
@@ -9815,576 +7521,51 @@ function ChatViewContent(props: ChatViewContentProps) {
     }
   };
 
-  const onRespondToApproval = useCallback(
-    async (requestId: ApprovalRequestId, decision: ProviderApprovalDecision) => {
-      if (!activeThreadId) return;
-
-      setRespondingRequestIds((existing) =>
-        existing.includes(requestId) ? existing : [...existing, requestId],
-      );
-      const result = await respondToThreadApproval({
-        environmentId,
-        input: {
-          threadId: activeThreadId,
-          requestId,
-          decision,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setThreadError(
-          activeThreadId,
-          error instanceof Error ? error.message : "Failed to submit approval decision.",
-        );
-      }
-      if (result._tag === "Failure") {
-        setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
-      }
-      return result;
-    },
-    [activeThreadId, environmentId, respondToThreadApproval, setThreadError],
+  const navigateToThread = useCallback(
+    (params: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }) =>
+      navigate({
+        to: "/$environmentId/$threadId",
+        params,
+      }),
+    [navigate],
   );
-
-  const onRespondToUserInput = useCallback(
-    async (requestId: ApprovalRequestId, answers: Record<string, unknown>) => {
-      if (!activeThreadId) return;
-
-      setRespondingUserInputRequestIds((existing) =>
-        existing.includes(requestId) ? existing : [...existing, requestId],
-      );
-      const result = await respondToThreadUserInput({
-        environmentId,
-        input: {
-          threadId: activeThreadId,
-          requestId,
-          answers,
-        },
-      });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setThreadError(
-          activeThreadId,
-          error instanceof Error ? error.message : "Failed to submit user input.",
-        );
-      }
-      if (result._tag === "Failure") {
-        setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
-      }
-      return result;
-    },
-    [activeThreadId, environmentId, respondToThreadUserInput, setThreadError],
-  );
-
-  const setActivePendingUserInputQuestionIndex = useCallback(
-    (nextQuestionIndex: number) => {
-      if (!activePendingUserInput) {
-        return;
-      }
-      setPendingUserInputQuestionIndexByRequestId((existing) => ({
-        ...existing,
-        [activePendingUserInput.requestId]: nextQuestionIndex,
-      }));
-    },
-    [activePendingUserInput],
-  );
-
-  const onSelectActivePendingUserInputOption = useCallback(
-    (questionId: string, optionLabel: string) => {
-      if (!activePendingUserInput) {
-        return;
-      }
-      setPendingUserInputAnswersByRequestId((existing) => {
-        const question =
-          (activePendingProgress?.activeQuestion?.id === questionId
-            ? activePendingProgress.activeQuestion
-            : undefined) ??
-          activePendingUserInput.questions.find((entry) => entry.id === questionId);
-        if (!question) {
-          return existing;
-        }
-
-        return {
-          ...existing,
-          [activePendingUserInput.requestId]: {
-            ...existing[activePendingUserInput.requestId],
-            [questionId]: togglePendingUserInputOptionSelection(
-              question,
-              existing[activePendingUserInput.requestId]?.[questionId],
-              optionLabel,
-            ),
-          },
-        };
-      });
-      promptRef.current = "";
-      composerRef.current?.resetCursorState({ cursor: 0 });
-    },
-    [activePendingProgress?.activeQuestion, activePendingUserInput, composerRef],
-  );
-
-  const onChangeActivePendingUserInputCustomAnswer = useCallback(
-    (
-      questionId: string,
-      value: string,
-      nextCursor: number,
-      expandedCursor: number,
-      _cursorAdjacentToMention: boolean,
-    ) => {
-      if (!activePendingUserInput) {
-        return;
-      }
-      promptRef.current = value;
-      setPendingUserInputAnswersByRequestId((existing) => ({
-        ...existing,
-        [activePendingUserInput.requestId]: {
-          ...existing[activePendingUserInput.requestId],
-          [questionId]: setPendingUserInputCustomAnswer(
-            existing[activePendingUserInput.requestId]?.[questionId],
-            value,
-          ),
-        },
-      }));
-      const snapshot = composerRef.current?.readSnapshot();
-      if (
-        snapshot?.value !== value ||
-        snapshot.cursor !== nextCursor ||
-        snapshot.expandedCursor !== expandedCursor
-      ) {
-        composerRef.current?.focusAt(nextCursor);
-      }
-    },
-    [activePendingUserInput, composerRef],
-  );
-
-  const onAdvanceActivePendingUserInput = useCallback(() => {
-    if (!activePendingUserInput || !activePendingProgress) {
-      return;
-    }
-    if (activePendingProgress.isLastQuestion) {
-      if (activePendingResolvedAnswers) {
-        // "Ask fewer questions" rides along with ordinary answers only: never
-        // with a sign-in or an action approval, which have fixed answers.
-        const nudge =
-          askFewerQuestions &&
-          askFewerQuestionsAvailable &&
-          !activePendingUserInput.credentialRequest &&
-          !activePendingUserInput.responseApproval &&
-          !activePendingUserInput.questions.some(
-            (question) =>
-              isActionApprovalQuestion(question) || isResponseApprovalQuestion(question),
-          );
-        void onRespondToUserInput(
-          activePendingUserInput.requestId,
-          nudge
-            ? withAskFewerQuestionsNote(
-                activePendingUserInput.questions,
-                activePendingResolvedAnswers,
-              )
-            : activePendingResolvedAnswers,
-        );
-      }
-      return;
-    }
-    setActivePendingUserInputQuestionIndex(activePendingProgress.questionIndex + 1);
-  }, [
-    activePendingProgress,
-    activePendingResolvedAnswers,
-    activePendingUserInput,
-    askFewerQuestions,
-    askFewerQuestionsAvailable,
-    onRespondToUserInput,
-    setActivePendingUserInputQuestionIndex,
-  ]);
-
-  const onPreviousActivePendingUserInputQuestion = useCallback(() => {
-    if (!activePendingProgress) {
-      return;
-    }
-    setActivePendingUserInputQuestionIndex(Math.max(activePendingProgress.questionIndex - 1, 0));
-  }, [activePendingProgress, setActivePendingUserInputQuestionIndex]);
-
-  // Agent mode answers questions on the user's behalf — an unanswered prompt
-  // would otherwise park the loop indefinitely, which is the one thing the mode
-  // exists to avoid. Current servers answer themselves, so this only covers an
-  // older server, where the answer depends on this chat being open. Keyed by
-  // requestId so a request is only ever answered once, and skipped while
-  // offline because the response cannot be delivered.
-  const serverAnswersForAgentMode =
-    serverConfig?.environment.capabilities.agentModeAnswers === true;
-  const agentAnsweredRequestIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!isAgentMode(interactionMode) || serverAnswersForAgentMode) return;
-    if (!activePendingUserInput) {
-      agentAnsweredRequestIdRef.current = null;
-      return;
-    }
-    // Only the person can sign in or answer a response-approval card directed at them.
-    if (activePendingUserInput.credentialRequest || activePendingUserInput.responseApproval) return;
-    if (activeEnvironmentConnectionPhase !== "connected") return;
-    const requestId = String(activePendingUserInput.requestId);
-    if (agentAnsweredRequestIdRef.current === requestId) return;
-    if (respondingUserInputRequestIds.includes(activePendingUserInput.requestId)) return;
-
-    agentAnsweredRequestIdRef.current = requestId;
-    void onRespondToUserInput(
-      activePendingUserInput.requestId,
-      buildAgentAnswers(activePendingUserInput.questions),
-    ).catch(() => {
-      // A failed submit is retried once the link is back, same as the nudge.
-      agentAnsweredRequestIdRef.current = null;
-    });
-  }, [
-    activeEnvironmentConnectionPhase,
-    activePendingUserInput,
-    interactionMode,
-    onRespondToUserInput,
-    respondingUserInputRequestIds,
-    serverAnswersForAgentMode,
-  ]);
-
-  /**
-   * Implements one specific plan in this thread: the waiting plan from the
-   * composer, or any earlier plan from its card. Agent mode stays Agent so the
-   * loop carries the work through; Plan and Build implement in Build.
-   */
-  const onImplementProposedPlan = useCallback(
-    async (plan: ProposedPlan) => {
-      if (
-        !activeThread ||
-        !isServerThread ||
-        isSendBusy ||
-        isConnecting ||
-        sendInFlightRef.current
-      ) {
-        return false;
-      }
-
-      const nextInteractionMode = interactionMode === "agent" ? "agent" : "default";
-      const trimmed = buildPlanImplementationPrompt(plan.planMarkdown);
-
-      const sendCtx = composerRef.current?.getSendContext();
-      if (!sendCtx?.providerAvailable) {
-        return false;
-      }
-      const {
-        selectedProvider: ctxSelectedProvider,
-        selectedModel: ctxSelectedModel,
-        selectedProviderModels: ctxSelectedProviderModels,
-        selectedPromptEffort: ctxSelectedPromptEffort,
-        selectedModelSelection: ctxSelectedModelSelection,
-      } = sendCtx;
-
-      const threadIdForSend = activeThread.id;
-      const messageIdForSend = newMessageId();
-      const messageCreatedAt = new Date().toISOString();
-      const outgoingMessageText = formatOutgoingPrompt({
-        provider: ctxSelectedProvider,
-        model: ctxSelectedModel,
-        models: ctxSelectedProviderModels,
-        effort: ctxSelectedPromptEffort,
-        text: trimmed,
-      });
-
-      const sendScope = composerSendScopeRef.current;
-      const ownsComposer = () =>
-        chatViewMountedRef.current &&
-        activeThreadKeyRef.current === activeThreadKey &&
-        composerSendScopeRef.current === sendScope;
-      sendInFlightRef.current = true;
-      beginLocalDispatch({ preparingWorktree: false });
-      setThreadError(threadIdForSend, null);
-
-      prepareTimelineForSend(messageIdForSend);
-
-      setOptimisticUserMessages((existing) => [
-        ...existing,
-        {
-          id: messageIdForSend,
-          role: "user",
-          text: outgoingMessageText,
-          turnId: null,
-          createdAt: messageCreatedAt,
-          updatedAt: messageCreatedAt,
-          streaming: false,
-        },
-      ]);
-
-      let failure: AtomCommandResult<unknown, unknown> | null = null;
-
-      if (failure === null) {
-        // Keep the mode toggle and plan-follow-up banner in sync immediately
-        // while the same-thread implementation turn is starting.
-        setComposerDraftInteractionMode(
-          scopeThreadRef(activeThread.environmentId, threadIdForSend),
-          nextInteractionMode,
-        );
-
-        const startResult = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: threadIdForSend,
-            message: {
-              messageId: messageIdForSend,
-              role: "user",
-              text: outgoingMessageText,
-              attachments: [],
-            },
-            modelSelection: ctxSelectedModelSelection,
-            titleSeed: activeThread.title,
-            runtimeMode,
-            interactionMode: nextInteractionMode,
-            sourceProposedPlan: {
-              threadId: activeThread.id,
-              planId: plan.id,
-            },
-            createdAt: messageCreatedAt,
-          },
-        });
-        failure = startResult._tag === "Failure" ? startResult : null;
-      }
-
-      if (failure === null) {
-        // Optimistically open the plan sidebar: the agent is executing the plan,
-        // which produces the task activities the sidebar displays.
-        if (autoOpenPlanSidebar) {
-          planSidebarDismissedForTurnRef.current = null;
-          if (activeThreadRef) {
-            useRightPanelStore.getState().open(activeThreadRef, "plan");
-          }
-        }
-        if (ownsComposer()) {
-          sendInFlightRef.current = false;
-          resetLocalDispatch();
-        }
-        return true;
-      }
-
-      setOptimisticUserMessages((existing) =>
-        existing.filter((message) => message.id !== messageIdForSend),
-      );
-      if (!isAtomCommandInterrupted(failure)) {
-        const error = squashAtomCommandFailure(failure);
-        setThreadError(
-          threadIdForSend,
-          error instanceof Error ? error.message : "Failed to send plan follow-up.",
-        );
-      }
-      if (ownsComposer()) {
-        sendInFlightRef.current = false;
-        resetLocalDispatch();
-      }
-      return false;
-    },
-    [
-      activeThread,
-      activeThreadKey,
-      beginLocalDispatch,
-      interactionMode,
-      isConnecting,
-      isSendBusy,
-      isServerThread,
-      localCheckoutBranchMismatch,
-      resetLocalDispatch,
-      runtimeMode,
-      setComposerDraftInteractionMode,
-      setThreadError,
-      startThreadTurn,
-      autoOpenPlanSidebar,
+  const { onImplementProposedPlan, onImplementPlanInNewThread, onImplementTimelinePlan } =
+    useChatPlanActions({
       environmentId,
-      composerRef,
-    ],
-  );
-
-  const onImplementProposedPlanInNewThread = useCallback(
-    async (plan: ProposedPlan) => {
-      if (
-        !activeThread ||
-        !activeProject ||
-        !isServerThread ||
-        isSendBusy ||
-        isConnecting ||
-        activeEnvironmentUnavailable ||
-        sendInFlightRef.current
-      ) {
-        return;
-      }
-
-      const sendCtx = composerRef.current?.getSendContext();
-      if (!sendCtx?.providerAvailable) {
-        return;
-      }
-      const {
-        selectedProvider: ctxSelectedProvider,
-        selectedModel: ctxSelectedModel,
-        selectedProviderModels: ctxSelectedProviderModels,
-        selectedPromptEffort: ctxSelectedPromptEffort,
-        selectedModelSelection: ctxSelectedModelSelection,
-      } = sendCtx;
-
-      const createdAt = new Date().toISOString();
-      const nextThreadId = newThreadId();
-      const planMarkdown = plan.planMarkdown;
-      const implementationInteractionMode = interactionMode === "agent" ? "agent" : "default";
-      const implementationPrompt = buildPlanImplementationPrompt(planMarkdown);
-      const outgoingImplementationPrompt = formatOutgoingPrompt({
-        provider: ctxSelectedProvider,
-        model: ctxSelectedModel,
-        models: ctxSelectedProviderModels,
-        effort: ctxSelectedPromptEffort,
-        text: implementationPrompt,
-      });
-      const nextThreadTitle = truncate(buildPlanImplementationThreadTitle(planMarkdown));
-      const nextThreadModelSelection: ModelSelection = ctxSelectedModelSelection;
-
-      const sendScope = composerSendScopeRef.current;
-      const ownsComposer = () =>
-        chatViewMountedRef.current &&
-        activeThreadKeyRef.current === activeThreadKey &&
-        composerSendScopeRef.current === sendScope;
-      sendInFlightRef.current = true;
-      beginLocalDispatch({ preparingWorktree: false });
-      const finish = () => {
-        if (ownsComposer()) {
-          sendInFlightRef.current = false;
-          resetLocalDispatch();
-        }
-      };
-
-      const createResult = await createThread({
-        environmentId,
-        input: {
-          threadId: nextThreadId,
-          projectId: activeProject.id,
-          title: nextThreadTitle,
-          modelSelection: nextThreadModelSelection,
-          runtimeMode,
-          interactionMode: implementationInteractionMode,
-          branch: activeThreadBranch,
-          worktreePath: activeThread.worktreePath,
-          createdAt,
-        },
-      });
-      let failure: AtomCommandResult<unknown, unknown> | null =
-        createResult._tag === "Failure" ? createResult : null;
-
-      let saved = false;
-      if (failure === null) {
-        const startResult = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: nextThreadId,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: outgoingImplementationPrompt,
-              attachments: [],
-            },
-            modelSelection: ctxSelectedModelSelection,
-            titleSeed: nextThreadTitle,
-            runtimeMode,
-            interactionMode: implementationInteractionMode,
-            sourceProposedPlan: {
-              threadId: activeThread.id,
-              planId: plan.id,
-            },
-            createdAt,
-          },
-        });
-        failure = startResult._tag === "Failure" ? startResult : null;
-        saved = failure === null;
-      }
-
-      if (failure === null) {
-        // Signal that the plan sidebar should open on the new thread when enabled.
-        planSidebarOpenOnNextThreadRef.current = autoOpenPlanSidebar;
-        const navigateResult = await settlePromise(() =>
-          navigate({
-            to: "/$environmentId/$threadId",
-            params: {
-              environmentId: activeThread.environmentId,
-              threadId: nextThreadId,
-            },
-          }),
-        );
-        failure = navigateResult._tag === "Failure" ? navigateResult : null;
-      }
-
-      if (failure !== null && !saved) {
-        const cleanupResult = await deleteThread({
-          environmentId,
-          input: {
-            threadId: nextThreadId,
-          },
-        });
-        if (cleanupResult._tag === "Failure" && !isAtomCommandInterrupted(cleanupResult)) {
-          console.warn(
-            "Failed to clean up implementation thread after start failure.",
-            squashAtomCommandFailure(cleanupResult),
-          );
-        }
-        if (!isAtomCommandInterrupted(failure)) {
-          const error = squashAtomCommandFailure(failure);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: "Could not start implementation thread",
-              description:
-                error instanceof Error
-                  ? error.message
-                  : "An error occurred while creating the new thread.",
-            }),
-          );
-        }
-      }
-      finish();
-    },
-    [
-      activeThreadKey,
-      activeProject,
-      activeThreadBranch,
       activeThread,
-      beginLocalDispatch,
+      activeThreadRef,
+      activeThreadKey,
+      activeThreadKeyRef,
+      activeThreadBranch,
+      activeProject,
+      activeProposedPlan,
+      isServerThread,
+      isSendBusy,
+      isConnecting,
       activeEnvironmentUnavailable,
+      runtimeMode,
+      interactionMode,
+      autoOpenPlanSidebar,
+      chatViewMountedRef,
+      composerSendScopeRef,
+      sendInFlightRef,
+      composerRef,
+      planSidebarDismissedForTurnRef,
+      planSidebarOpenOnNextThreadRef,
+      beginLocalDispatch,
+      resetLocalDispatch,
+      setThreadError,
+      prepareTimelineForSend,
+      setOptimisticUserMessages,
+      setComposerDraftInteractionMode,
+      startThreadTurn,
       createThread,
       deleteThread,
-      interactionMode,
-      isConnecting,
-      isSendBusy,
-      isServerThread,
-      navigate,
-      resetLocalDispatch,
-      runtimeMode,
-      startThreadTurn,
-      autoOpenPlanSidebar,
-      environmentId,
-      composerRef,
-    ],
-  );
-
-  const onImplementPlanInNewThread = useCallback(async () => {
-    if (activeProposedPlan) await onImplementProposedPlanInNewThread(activeProposedPlan);
-  }, [activeProposedPlan, onImplementProposedPlanInNewThread]);
-  // A plan card's Implement acts on that card's plan, which may be one a newer
-  // plan superseded. Read through a ref so the timeline's shared row state
-  // keeps one identity instead of rebuilding every row on each thread event.
-  const implementTimelinePlanRef = useRef<
-    (planId: string, target: ProposedPlanImplementTarget) => void
-  >(() => {});
-  implementTimelinePlanRef.current = (planId, target) => {
-    const plan = activeThread?.proposedPlans.find((entry) => entry.id === planId);
-    if (!plan) return;
-    if (target === "new-thread") void onImplementProposedPlanInNewThread(plan);
-    else void onImplementProposedPlan(plan);
-  };
-  const onImplementTimelinePlan = useCallback(
-    (planId: string, target: ProposedPlanImplementTarget) =>
-      implementTimelinePlanRef.current(planId, target),
-    [],
-  );
+      navigateToThread,
+    });
 
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
   const [addedClaudeAccountId, setAddedClaudeAccountId] = useState<ProviderInstanceId | null>(null);
-  /** An account added from the composer whose first sign-in is still open. */
-  const newClaudeAccountLoginRef = useRef<ProviderInstanceId | null>(null);
   const addClaudeAccount = useCallback(() => {
     if (addedClaudeAccountId !== null) return;
     const { instanceId, config } = nextClaudeAccountInstance([
@@ -10583,9 +7764,7 @@ function ChatViewContent(props: ChatViewContentProps) {
       newClaudeAccountLoginRef.current = null;
       removeClaudeAccount(instanceId);
       // Its panel would only describe a login that no longer exists.
-      dismissedProviderAccountSwitchIdRef.current = providerAccountSwitch.id;
-      setProviderAccountSwitch(null);
-      setProviderAccountSwitchHidden(false);
+      clearProviderAccountSwitchState(providerAccountSwitch.id);
       return;
     }
     if (providerAccountSwitch.status !== "succeeded") return;
@@ -10599,47 +7778,13 @@ function ChatViewContent(props: ChatViewContentProps) {
       account.models[0]?.slug;
     if (model !== undefined) onProviderModelSelect(instanceId, model);
   }, [
+    clearProviderAccountSwitchState,
     onProviderModelSelect,
     providerAccountSwitch,
     providerStatuses,
     providerUsageModelSelection?.model,
     removeClaudeAccount,
   ]);
-
-  // A hidden sign-in that finished says so once, then leaves.
-  useEffect(() => {
-    if (
-      !providerAccountSwitchHidden ||
-      !providerAccountSwitch ||
-      isProviderAccountSwitchActive(providerAccountSwitch)
-    ) {
-      return;
-    }
-    const finished = providerAccountSwitch;
-    // A just-added login is still waiting for its models before this chat
-    // switches to it (the effect above); leave it until that happened.
-    if (
-      newClaudeAccountLoginRef.current === finished.instanceId &&
-      finished.status === "succeeded"
-    ) {
-      return;
-    }
-    const name =
-      providerStatuses.find((provider) => provider.instanceId === finished.instanceId)
-        ?.displayName ?? "The provider";
-    if (finished.status === "succeeded") {
-      toastManager.add({ type: "success", title: `${name} is signed in` });
-    } else if (finished.status === "failed") {
-      toastManager.add({
-        type: "error",
-        title: `${name} could not sign in`,
-        ...(finished.message ? { description: finished.message } : {}),
-      });
-    }
-    dismissedProviderAccountSwitchIdRef.current = finished.id;
-    setProviderAccountSwitchHidden(false);
-    setProviderAccountSwitch(null);
-  }, [providerAccountSwitch, providerAccountSwitchHidden, providerStatuses]);
 
   // Assisted "Initialize Git" is raised from the chat header, which cannot send
   // a turn itself. It queues the prompt plus the provider the user picked; this
@@ -10740,7 +7885,7 @@ function ChatViewContent(props: ChatViewContentProps) {
   }, [composerDraftTarget]);
   const onExpandTimelineImage = useCallback((preview: ExpandedImagePreview) => {
     expandedImageDraftTarget.current = currentImageDraftTarget.current;
-    setExpandedImage(preview);
+    chatAuxDialogsRef.current?.openExpandedImage(preview);
   }, []);
   const applyImageMarkup = useCallback(
     async (file: File, feedback: string, action: ImageMarkupAction) => {
@@ -10839,9 +7984,8 @@ function ChatViewContent(props: ChatViewContentProps) {
     }
     void onRevertToTurnCountRef.current(targetTurnCount);
   }, []);
-  const [deletingMessageId, setDeletingMessageId] = useState<MessageId | null>(null);
   const onDeleteMessage = useCallback((messageId: MessageId) => {
-    setDeletingMessageId(messageId);
+    chatAuxDialogsRef.current?.openDeleteMessage(messageId);
   }, []);
   const onEditUserMessageImpl = async (input: {
     readonly messageId: MessageId;
@@ -10944,178 +8088,35 @@ function ChatViewContent(props: ChatViewContentProps) {
     [],
   );
 
-  // Dismissed "Ship it" CTA ids persisted in localStorage (bounded to 100 entries)
-  // so dismissing a deploy CTA survives reload without resurfacing.
-  const [dismissedShipItCtaIds, setDismissedShipItCtaIds] = useState<ReadonlySet<string>>(() => {
-    try {
-      const raw = window.localStorage.getItem("t3code:dismissed-ship-it-ctas:v1");
-      if (!raw) return new Set<string>();
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? new Set(parsed.filter((entry): entry is string => typeof entry === "string").slice(-100))
-        : new Set<string>();
-    } catch {
-      return new Set<string>();
-    }
+  const {
+    activeShipItCta,
+    shipItRocketLaunch,
+    dismissShipItCta,
+    onConfirmShipIt,
+    handleShipItRocketComplete,
+  } = useChatShipIt({
+    environmentId,
+    activeThread,
+    activeThreadKey,
+    activeThreadKeyRef,
+    isServerThread,
+    threadSyncPhase,
+    threadActivities,
+    recoveredSendMessages,
+    activeProviderAuthenticationPaused,
+    isSendBusy,
+    isConnecting,
+    activeEnvironmentUnavailable,
+    canQueueLocalMessage,
+    runtimeMode,
+    interactionMode,
+    sendInFlightRef,
+    composerRef,
+    backgroundInterruptionFor,
+    prepareTimelineForSend,
+    setThreadError,
+    startThreadTurn,
   });
-  const [shipItRocketLaunch, setShipItRocketLaunch] = useState<ShipItRocketLaunch | null>(null);
-  const shipItLaunchSeqRef = useRef(0);
-  const autoShipTrackerRef = useRef(createAutoShipCelebrationTracker(null));
-
-  useEffect(() => {
-    setShipItRocketLaunch(null);
-    autoShipTrackerRef.current = createAutoShipCelebrationTracker(activeThreadKey);
-  }, [activeThreadKey]);
-
-  useEffect(() => {
-    const result = advanceAutoShipCelebrationTracker(autoShipTrackerRef.current, {
-      threadKey: activeThreadKey,
-      ready: Boolean(activeThread) && threadSyncPhase === null,
-      activities: threadActivities,
-    });
-    autoShipTrackerRef.current = result.tracker;
-    if (result.triggerCta !== null) {
-      shipItLaunchSeqRef.current += 1;
-      setShipItRocketLaunch({ id: shipItLaunchSeqRef.current, originX: null });
-    }
-  }, [activeThread, activeThreadKey, threadActivities, threadSyncPhase]);
-
-  const dismissShipItCta = useCallback((ctaId: string) => {
-    setDismissedShipItCtaIds((current) => {
-      if (current.has(ctaId)) return current;
-      let storedIds: string[] = [];
-      try {
-        const raw = window.localStorage.getItem("t3code:dismissed-ship-it-ctas:v1");
-        if (raw) {
-          const parsed: unknown = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            storedIds = parsed.filter((entry): entry is string => typeof entry === "string");
-          }
-        }
-      } catch {
-        // Ignore storage read errors.
-      }
-      const nextList = Array.from(new Set([...storedIds, ...current, ctaId])).slice(-100);
-      try {
-        window.localStorage.setItem("t3code:dismissed-ship-it-ctas:v1", JSON.stringify(nextList));
-      } catch {
-        // Best-effort persistence.
-      }
-      return new Set(nextList);
-    });
-  }, []);
-
-  const activeShipItCta = useMemo(() => {
-    if (!activeThread) return null;
-    const serverMessageIds = new Set<string>(activeThread.messages.map((message) => message.id));
-    const combinedMessages = [
-      ...activeThread.messages,
-      ...recoveredSendMessages.filter((message) => !serverMessageIds.has(message.id)),
-    ];
-    return deriveActiveShipItCta({
-      activities: threadActivities,
-      messages: combinedMessages,
-      dismissedCtaIds: dismissedShipItCtaIds,
-    });
-  }, [activeThread, dismissedShipItCtaIds, recoveredSendMessages, threadActivities]);
-
-  const onConfirmShipItImpl = async (
-    cta: ShipItCtaItem,
-    originX: number | null,
-  ): Promise<boolean> => {
-    const targetThreadKey = activeThreadKey;
-    if (
-      !activeThread ||
-      !isServerThread ||
-      activeProviderAuthenticationPaused ||
-      isSendBusy ||
-      isConnecting ||
-      (activeEnvironmentUnavailable && !canQueueLocalMessage) ||
-      sendInFlightRef.current
-    ) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: "Could not ship yet",
-          description: "Wait for the current send or connection state to settle, then try again.",
-        }),
-      );
-      return false;
-    }
-    const sendCtx = composerRef.current?.getSendContext();
-    const shipModelSelection = sendCtx?.selectedModelSelection ?? activeThread.modelSelection;
-    const outgoingText = sendCtx
-      ? formatOutgoingPrompt({
-          provider: sendCtx.selectedProvider,
-          model: sendCtx.selectedModel,
-          models: sendCtx.selectedProviderModels,
-          effort: sendCtx.selectedPromptEffort,
-          text: cta.prompt,
-        })
-      : cta.prompt;
-
-    const shipInterruption = backgroundInterruptionFor(shipModelSelection, outgoingText);
-    const holdShip = shipInterruption !== null;
-    const baseShipMessageId = makeShipItMessageId(cta.ctaId, newMessageId());
-    const shipMessageId = MessageId.make(
-      shipInterruption
-        ? backgroundHeldMessageId(baseShipMessageId, shipInterruption)
-        : baseShipMessageId,
-    );
-    const createdAt = new Date().toISOString();
-    sendInFlightRef.current = true;
-    try {
-      if (!holdShip) {
-        prepareTimelineForSend(shipMessageId);
-      }
-      setThreadError(activeThread.id, null);
-      const result = await startThreadTurn({
-        environmentId,
-        input: {
-          ...(holdShip ? { commandId: CommandId.make(`queue:${shipMessageId}`) } : {}),
-          threadId: activeThread.id,
-          message: {
-            messageId: shipMessageId,
-            role: "user",
-            text: outgoingText,
-            attachments: [],
-          },
-          modelSelection: shipModelSelection,
-          runtimeMode,
-          interactionMode,
-          createdAt,
-        },
-      });
-      if (result._tag === "Failure") {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not send Ship it",
-            description: error instanceof Error ? error.message : "Try again.",
-          }),
-        );
-        return false;
-      }
-      dismissShipItCta(cta.ctaId);
-      if (activeThreadKeyRef.current === targetThreadKey) {
-        shipItLaunchSeqRef.current += 1;
-        setShipItRocketLaunch({ id: shipItLaunchSeqRef.current, originX });
-      }
-      return true;
-    } finally {
-      sendInFlightRef.current = false;
-    }
-  };
-  const onConfirmShipItImplRef = useRef(onConfirmShipItImpl);
-  onConfirmShipItImplRef.current = onConfirmShipItImpl;
-  const onConfirmShipIt = useCallback(
-    (cta: ShipItCtaItem, originX: number | null) => onConfirmShipItImplRef.current(cta, originX),
-    [],
-  );
-  const handleShipItRocketComplete = useCallback((launchId: number) => {
-    setShipItRocketLaunch((current) => (current?.id === launchId ? null : current));
-  }, []);
   const transcriptionOwnerKeyRef = useRef(transcriptionOwnerKey);
   transcriptionOwnerKeyRef.current = transcriptionOwnerKey;
   const onReplyToMessage = useCallback((text: string) => {
@@ -11256,256 +8257,72 @@ function ChatViewContent(props: ChatViewContentProps) {
           activeRightPanelSurface?.kind === "artifact" ? activeRightPanelSurface.resourceId : null
         }
         onOpen={openArtifactSurface}
-        onRequestNew={() => setRequestArtifactOpen(true)}
-        onDeleteMany={() => setBulkDeleteArtifactsOpen(true)}
+        onRequestNew={() => chatAuxDialogsRef.current?.openRequestArtifact()}
+        onDeleteMany={() => chatAuxDialogsRef.current?.openBulkDeleteArtifacts()}
       />
     ) : null;
   const renderRightPanelSurface = (
     surface: RightPanelSurface | null,
     pane: "primary" | "secondary",
-  ) => {
-    if (!activeThreadRef || !surface) return null;
-    if (surface.kind === "artifact") {
-      return (
-        <ThreadArtifactSurface
-          threadRef={activeThreadRef}
-          surface={surface}
-          onCloseSurface={() => {
-            void closeRightPanelSurface(surface);
-          }}
-        />
-      );
-    }
-    if (surface.kind === "side-chat") {
-      return (
-        <div className="flex min-h-0 flex-1 flex-col" data-side-chat-surface>
-          <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
-            <span className="truncate text-xs text-muted-foreground">
-              Interactive sub-agent · isolated from the main chat
-            </span>
-            {activeProject && !isAgentsProjectId(activeProject.id) && (
-              <button
-                type="button"
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-                disabled={promotingSideChatThreadId === surface.resourceId}
-                onClick={() => void promoteSideChatSurface(surface)}
-              >
-                <ArrowUpRightIcon className="size-3.5" />
-                {promotingSideChatThreadId === surface.resourceId
-                  ? "Promoting…"
-                  : "Promote to thread"}
-              </button>
-            )}
-          </div>
-          <RightPanelOwnerContext.Provider value={activeThreadRef}>
-            <ChatViewWithTransition
-              key={surface.resourceId}
-              environmentId={activeThreadRef.environmentId}
-              threadId={ThreadId.make(surface.resourceId)}
-              routeKind="server"
-              reserveTitleBarControlInset={false}
-              embeddedSideChat
-              embeddedPanelMaximized={rightPanelMaximized}
-            />
-          </RightPanelOwnerContext.Provider>
-        </div>
-      );
-    }
-    if (surface.kind === "preview") {
-      return (
-        <Suspense fallback={null}>
-          <PreviewPanel
-            mode="embedded"
-            threadRef={activeThreadRef}
-            tabId={surface.resourceId}
-            configuredUrls={configuredPreviewUrls}
-            visible
-            isPrimaryActionTarget={pane === "primary"}
+  ) => (
+    <ChatRightPanelSurfaceContent
+      surface={surface}
+      pane={pane}
+      activeThreadRef={activeThreadRef}
+      activeThreadKey={activeThreadKey}
+      activeProject={activeProject}
+      activeWorkspaceRoot={activeWorkspaceRoot}
+      environmentId={environmentId}
+      composerDraftTarget={composerDraftTarget}
+      keybindings={keybindings}
+      availableEditors={availableEditors}
+      configuredPreviewUrls={configuredPreviewUrls}
+      promotingSideChatThreadId={promotingSideChatThreadId}
+      activeTerminalLaunchContext={activeTerminalLaunchContext ?? null}
+      terminalFocusRequestId={terminalFocusRequestId}
+      newTerminalShortcutLabel={newTerminalShortcutLabel}
+      closeTerminalShortcutLabel={closeTerminalShortcutLabel}
+      diffPanelGitStatusResolutionKey={diffPanelGitStatusResolutionKey}
+      initialDiffPanelGitScope={initialDiffPanelGitScope}
+      taskList={taskList}
+      panelProposedPlan={panelProposedPlan}
+      planSidebarLabel={planSidebarLabel}
+      gitCwd={gitCwd}
+      timestampFormat={timestampFormat}
+      shouldUsePlanSidebarSheet={shouldUsePlanSidebarSheet}
+      planSidebarOpen={planSidebarOpen}
+      codeSurfaceSaveControlRef={codeSurfaceSaveControlRef}
+      onCloseSurface={(targetSurface) => {
+        void closeRightPanelSurface(targetSurface);
+      }}
+      onPromoteSideChat={(targetSurface) => {
+        void promoteSideChatSurface(targetSurface);
+      }}
+      renderEmbeddedSideChat={(targetSurface) =>
+        activeThreadRef ? (
+          <ChatViewWithTransition
+            key={targetSurface.resourceId}
+            environmentId={activeThreadRef.environmentId}
+            threadId={ThreadId.make(targetSurface.resourceId)}
+            routeKind="server"
+            reserveTitleBarControlInset={false}
+            embeddedSideChat
+            embeddedPanelMaximized={rightPanelMaximized}
           />
-        </Suspense>
-      );
-    }
-    if (surface.kind === "simulator") {
-      return (
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-              Loading Simulator…
-            </div>
-          }
-        >
-          <RenderErrorBoundary
-            fallback={
-              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-                Couldn’t load the Simulator surface. Close the tab and open it again.
-              </div>
-            }
-          >
-            <SimulatorSurface
-              key={`${pane}:${activeThreadKey}:${surface.id}`}
-              surfaceId={surface.id}
-              threadRef={activeThreadRef}
-              tabId={surface.resourceId}
-              simulator={surface.resourceId !== null ? surface.simulator : null}
-              visible
-            />
-          </RenderErrorBoundary>
-        </Suspense>
-      );
-    }
-    if (surface.kind === "terminal") {
-      return (
-        <PersistentThreadTerminalPanel
-          threadRef={activeThreadRef}
-          surface={surface}
-          launchContext={activeTerminalLaunchContext ?? null}
-          focusRequestId={terminalFocusRequestId}
-          keybindings={keybindings}
-          onAddTerminalContext={addTerminalContextToDraft}
-          onNewTerminal={addTerminalSurface}
-          onActiveTerminalChange={activatePanelTerminal}
-          onCloseTerminal={closePanelTerminal}
-          newShortcutLabel={newTerminalShortcutLabel ?? undefined}
-          closeShortcutLabel={closeTerminalShortcutLabel ?? undefined}
-        />
-      );
-    }
-    if (surface.kind === "diff") {
-      return (
-        <Suspense fallback={null}>
-          <DiffPanel
-            key={`${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`}
-            mode="embedded"
-            threadRef={activeThreadRef}
-            composerDraftTarget={composerDraftTarget}
-            initialGitScope={initialDiffPanelGitScope}
-          />
-        </Suspense>
-      );
-    }
-    if (surface.kind === "plan") {
-      return (
-        <PlanSidebar
-          taskList={taskList}
-          proposedPlan={panelProposedPlan}
-          label={planSidebarLabel}
-          environmentId={environmentId}
-          threadRef={activeThreadRef}
-          markdownCwd={gitCwd ?? undefined}
-          workspaceRoot={activeWorkspaceRoot}
-          timestampFormat={timestampFormat}
-          mode="embedded"
-        />
-      );
-    }
-    if (surface.kind === "code" && activeProject && activeWorkspaceRoot) {
-      return (
-        <Suspense
-          fallback={
-            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-              Loading Code IDE…
-            </div>
-          }
-        >
-          <RenderErrorBoundary
-            fallback={
-              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-                Couldn’t load the Code IDE. Close the Code panel and open it again.
-              </div>
-            }
-          >
-            <CodeSurface
-              key={`${pane}:${activeThreadKey}:${activeWorkspaceRoot}`}
-              environmentId={activeProject.environmentId}
-              cwd={activeWorkspaceRoot}
-              projectName={activeProject.title}
-              threadRef={activeThreadRef}
-              composerDraftTarget={composerDraftTarget}
-              keybindings={keybindings}
-              availableEditors={availableEditors}
-              onPendingChange={handleCodePendingChange}
-              saveControlRef={codeSurfaceSaveControlRef}
-              onReturnToChat={
-                shouldUsePlanSidebarSheet
-                  ? planSidebarOpen
-                    ? closePlanSidebar
-                    : closePreviewPanel
-                  : undefined
-              }
-            />
-          </RenderErrorBoundary>
-        </Suspense>
-      );
-    }
-    const fileSurfaceLoadingFallback = (
-      <div
-        role="status"
-        aria-label="Loading file"
-        className="flex min-h-0 flex-1 flex-col gap-3 bg-background p-5"
-      >
-        <div className="h-3.5 w-2/5 rounded bg-muted" />
-        <div className="h-3 w-4/5 rounded bg-muted/80" />
-        <div className="h-3 w-3/4 rounded bg-muted/80" />
-        <div className="h-3 w-1/2 rounded bg-muted/60" />
-      </div>
-    );
-    if (surface.kind === "host-file") {
-      return (
-        <Suspense fallback={fileSurfaceLoadingFallback}>
-          <RenderErrorBoundary
-            fallback={
-              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-                Couldn’t show this file. Close the tab and open it again.
-              </div>
-            }
-          >
-            <HostFilePreview
-              key={`${pane}:${surface.id}`}
-              threadRef={activeThreadRef}
-              path={surface.path}
-              sourceThreadId={surface.sourceThreadId}
-              sourceActivityId={surface.sourceActivityId}
-            />
-          </RenderErrorBoundary>
-        </Suspense>
-      );
-    }
-    if (
-      (surface.kind === "files" || surface.kind === "file") &&
-      activeProject &&
-      activeWorkspaceRoot
-    ) {
-      return (
-        <Suspense fallback={fileSurfaceLoadingFallback}>
-          <RenderErrorBoundary
-            fallback={
-              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-                Couldn’t load the file preview. Close the Files panel and open it again.
-              </div>
-            }
-          >
-            <FilePreviewPanel
-              key={`${pane}:${activeProject.environmentId}:${activeWorkspaceRoot}`}
-              environmentId={activeProject.environmentId}
-              cwd={activeWorkspaceRoot}
-              projectName={activeProject.title}
-              threadRef={activeThreadRef}
-              composerDraftTarget={composerDraftTarget}
-              keybindings={keybindings}
-              availableEditors={availableEditors}
-              relativePath={surface.kind === "file" ? surface.relativePath : null}
-              revealLine={surface.kind === "file" ? surface.revealLine : null}
-              revealRequestId={surface.kind === "file" ? surface.revealRequestId : 0}
-              onOpenFile={openFileSurface}
-              onOpenInCode={openFileInCodeSurface}
-              onPendingChange={handleFilePendingChange}
-            />
-          </RenderErrorBoundary>
-        </Suspense>
-      );
-    }
-    return null;
-  };
+        ) : null
+      }
+      onAddTerminalContext={addTerminalContextToDraft}
+      onNewTerminal={addTerminalSurface}
+      onActiveTerminalChange={activatePanelTerminal}
+      onCloseTerminal={closePanelTerminal}
+      onCodePendingChange={handleCodePendingChange}
+      onClosePlanSidebar={closePlanSidebar}
+      onClosePreviewPanel={closePreviewPanel}
+      onOpenFileSurface={openFileSurface}
+      onOpenFileInCodeSurface={openFileInCodeSurface}
+      onFilePendingChange={handleFilePendingChange}
+    />
+  );
   const primaryRightPanelContent = renderRightPanelSurface(activeRightPanelSurface, "primary");
   const splitAvailableSurfaces = rightPanelState.surfaces.map((surface) => ({
     id: surface.id,
@@ -11668,9 +8485,7 @@ function ChatViewContent(props: ChatViewContentProps) {
                     providerAuthOpensHere ? openProviderAuthenticationLinkHere : undefined
                   }
                   onRetry={() => {
-                    const instanceId = providerAccountSwitch.instanceId;
-                    setProviderAccountSwitch(null);
-                    requestProviderAccountSwitch(instanceId);
+                    retryProviderAccountSwitch(providerAccountSwitch.instanceId);
                   }}
                   onSubmitAuthCode={submitActiveProviderAuthenticationCode}
                 />
@@ -12422,7 +9237,9 @@ function ChatViewContent(props: ChatViewContentProps) {
                       embeddedSideChat ? openEmbeddedOverviewArtifact : openArtifactSurface
                     }
                     {...(isServerThread
-                      ? { onRequestArtifact: () => setRequestArtifactOpen(true) }
+                      ? {
+                          onRequestArtifact: () => chatAuxDialogsRef.current?.openRequestArtifact(),
+                        }
                       : {})}
                     onOpenTerminal={openOverviewTerminal}
                     {...(activeProject !== null && !embeddedSideChat
@@ -12441,28 +9258,21 @@ function ChatViewContent(props: ChatViewContentProps) {
                 <ProviderApiKeyAccountDialog
                   environmentId={environmentId}
                   instanceId={pendingProviderAccountSwitchInstanceId}
-                  onClose={() => setPendingProviderAccountSwitchInstanceId(null)}
+                  onClose={clearPendingProviderAccountSwitch}
                 />
               ) : (
                 <ProviderAccountSwitchConfirmation
                   open={pendingProviderAccountSwitchInstanceId !== null}
                   environmentLabel={activeEnvironment?.label ?? null}
                   authenticationPaused={activeProviderAuthenticationPaused}
-                  onClose={() => setPendingProviderAccountSwitchInstanceId(null)}
+                  onClose={clearPendingProviderAccountSwitch}
                   onConfirm={() => {
                     const instanceId = pendingProviderAccountSwitchInstanceId;
-                    setPendingProviderAccountSwitchInstanceId(null);
+                    clearPendingProviderAccountSwitch();
                     if (instanceId) void beginProviderAccountSwitch(instanceId);
                   }}
                 />
               )}
-
-              <DeleteMessageDialog
-                messageId={deletingMessageId}
-                environmentId={activeThread.environmentId}
-                threadId={activeThread.id}
-                onClose={() => setDeletingMessageId(null)}
-              />
 
               <SwitchUsageLockedThreadsDialog
                 open={
@@ -12484,41 +9294,6 @@ function ChatViewContent(props: ChatViewContentProps) {
                   }
                 }}
               />
-
-              <AlertDialog
-                open={branchRestoreConfirmOpen}
-                onOpenChange={setBranchRestoreConfirmOpen}
-              >
-                <AlertDialogPopup>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>
-                      Switch to{" "}
-                      <code className="font-medium">
-                        {localCheckoutBranchMismatch?.threadBranch ?? ""}
-                      </code>
-                      ?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      You have uncommitted changes. They'll carry over to the other branch, or block
-                      the switch if they conflict.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogClose render={<Button variant="outline" />}>
-                      Cancel
-                    </AlertDialogClose>
-                    <Button
-                      variant="default"
-                      onClick={() => {
-                        setBranchRestoreConfirmOpen(false);
-                        void handleSwitchCheckoutToThread();
-                      }}
-                    >
-                      Switch branch
-                    </Button>
-                  </AlertDialogFooter>
-                </AlertDialogPopup>
-              </AlertDialog>
 
               {pullRequestDialogState ? (
                 <PullRequestThreadDialog
@@ -12649,32 +9424,21 @@ function ChatViewContent(props: ChatViewContentProps) {
           onCancel={() => pushToTalkCancelRef.current()}
         />
       ) : null}
-      {/* Mounted only while open: its list is a live subscription. */}
-      {activeThreadRef && isServerThread && bulkDeleteArtifactsOpen ? (
-        <ThreadArtifactBulkDeleteDialog
-          threadRef={activeThreadRef}
-          open={bulkDeleteArtifactsOpen}
-          onOpenChange={setBulkDeleteArtifactsOpen}
-        />
-      ) : null}
-      {activeThreadRef && isServerThread ? (
-        <ThreadArtifactRequestDialog
-          mode="create"
-          threadRef={activeThreadRef}
-          open={requestArtifactOpen}
-          onOpenChange={setRequestArtifactOpen}
-          onRequested={(detail) => openArtifactSurface({ summary: detail })}
-        />
-      ) : null}
-      {expandedImage && (
-        <ExpandedImageDialog
-          key={expandedImagePreviewKey(expandedImage)}
-          preview={expandedImage}
-          onClose={closeExpandedImage}
-          onApplyMarkup={applyImageMarkup}
-          fullScreenMobile={isPhonePortraitViewport}
-        />
-      )}
+      <ChatAuxDialogs
+        dialogsRef={chatAuxDialogsRef}
+        activeThreadKey={activeThreadKey}
+        activeThreadRef={activeThreadRef}
+        activeThreadEnvironmentId={activeThread.environmentId}
+        activeThreadId={activeThread.id}
+        isServerThread={isServerThread}
+        isPhonePortraitViewport={isPhonePortraitViewport}
+        branchRestoreTargetName={localCheckoutBranchMismatch?.threadBranch ?? null}
+        onConfirmBranchRestore={() => {
+          void handleSwitchCheckoutToThread();
+        }}
+        onApplyImageMarkup={applyImageMarkup}
+        onArtifactRequested={(detail) => openArtifactSurface({ summary: detail })}
+      />
     </div>
   );
 
