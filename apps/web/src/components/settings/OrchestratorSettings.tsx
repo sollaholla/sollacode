@@ -298,7 +298,12 @@ export function OrchestratorSettingsPanel() {
                   if (event.key === "Enter") saveApiKey("openai");
                 }}
               />
-              <Button type="button" variant="outline" onClick={() => saveApiKey("openai")}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => saveApiKey("openai")}
+              >
                 {apiKeySaved === "openai" ? <CheckIcon className="size-4" /> : "Save"}
               </Button>
             </div>
@@ -310,7 +315,7 @@ export function OrchestratorSettingsPanel() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="text-muted-foreground"
+                className="text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={() => {
                   void confirmInApp("Remove the stored OpenAI API key?", {
                     confirmLabel: "Remove",
@@ -346,7 +351,12 @@ export function OrchestratorSettingsPanel() {
                   if (event.key === "Enter") saveApiKey("xai");
                 }}
               />
-              <Button type="button" variant="outline" onClick={() => saveApiKey("xai")}>
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => saveApiKey("xai")}
+              >
                 {apiKeySaved === "xai" ? <CheckIcon className="size-4" /> : "Save"}
               </Button>
             </div>
@@ -358,7 +368,7 @@ export function OrchestratorSettingsPanel() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="text-muted-foreground"
+                className="text-muted-foreground max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={() => {
                   void confirmInApp("Remove the stored Grok Voice API key?", {
                     confirmLabel: "Remove",

@@ -42,7 +42,12 @@ function LiveUsageSummary() {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>GPT-Live · {(seconds / 60).toFixed(1)} minutes</strong>
-        <Button size="xs" variant="ghost" onClick={clear}>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
+          onClick={clear}
+        >
           Clear Live history
         </Button>
       </div>
@@ -165,6 +170,7 @@ export function OrchestratorUsageView({
           type="button"
           variant={showDaily ? "secondary" : "ghost"}
           size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           onClick={() => setShowDaily(true)}
         >
           Daily
@@ -173,12 +179,19 @@ export function OrchestratorUsageView({
           type="button"
           variant={showDaily ? "ghost" : "secondary"}
           size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           onClick={() => setShowDaily(false)}
         >
           Monthly
         </Button>
         <div className="grow" />
-        <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
+          onClick={onClear}
+        >
           Clear history
         </Button>
       </div>

@@ -88,6 +88,7 @@ export function UnsupportedFilePreview(props: {
         <Button
           size="sm"
           variant="outline"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           onClick={() => {
             void openPathInDefaultApp(absolutePath);
           }}
@@ -128,6 +129,7 @@ export function MediaLinkActions(props: {
             <Button
               size="icon-sm"
               variant="ghost"
+              className="max-md:size-11 pointer-coarse:size-11"
               aria-label="Copy media link"
               onClick={() => {
                 void writeTextToClipboard(url, "media link").then(
@@ -157,6 +159,7 @@ export function MediaLinkActions(props: {
             <Button
               size="icon-sm"
               variant="ghost"
+              className="max-md:size-11 pointer-coarse:size-11"
               aria-label="Open media in a new tab"
               onClick={() => window.open(url, "_blank", "noopener,noreferrer")}
             >

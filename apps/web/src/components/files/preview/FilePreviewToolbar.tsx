@@ -48,7 +48,7 @@ function SaveStatusPill({
               type="button"
               onClick={onSaveNow}
               data-file-save-status="dirty"
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/12 dark:text-amber-300"
+              className="inline-flex h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/12 dark:text-amber-300"
             >
               <span className="size-1.5 rounded-full bg-amber-500" />
               Unsaved
@@ -103,7 +103,7 @@ function SaveStatusPill({
       <button
         type="button"
         onClick={onRetry}
-        className="ml-0.5 rounded px-1 font-medium underline underline-offset-2 hover:bg-destructive/15"
+        className="ml-0.5 inline-flex items-center rounded px-1 max-md:min-h-11 max-md:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2 font-medium underline underline-offset-2 hover:bg-destructive/15"
       >
         Retry
       </button>
@@ -121,6 +121,7 @@ export interface FilePreviewToolbarProps {
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly availableEditors: ReadonlyArray<EditorId>;
   readonly explorerOpen: boolean;
+  readonly explorerCoversViewer?: boolean;
   readonly onToggleExplorer: () => void;
   readonly saveStatus: FileSaveStatus;
   readonly onSaveNow: () => void;
@@ -148,6 +149,7 @@ export function FilePreviewToolbar({
   keybindings,
   availableEditors,
   explorerOpen,
+  explorerCoversViewer = false,
   onToggleExplorer,
   saveStatus,
   onSaveNow,
@@ -177,16 +179,18 @@ export function FilePreviewToolbar({
     currentCrumb?.scrollIntoView({ block: "nearest", inline: "end" });
   }, [relativePath]);
 
+  const showViewerActions = !explorerCoversViewer;
+
   return (
     <div
-      className="surface-subheader @container/file-toolbar gap-2 max-md:gap-3 pointer-coarse:gap-3 px-3"
+      className="surface-subheader @container/file-toolbar gap-2 max-md:gap-1.5 pointer-coarse:gap-1.5 px-3"
       data-surface-subheader
     >
       <Tooltip>
         <TooltipTrigger
           render={
             <Toggle
-              className="shrink-0"
+              className="shrink-0 max-md:size-11 pointer-coarse:size-11"
               pressed={explorerOpen}
               onPressedChange={onToggleExplorer}
               aria-label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
@@ -260,100 +264,109 @@ export function FilePreviewToolbar({
           })}
         </div>
       </ScrollArea>
-      <SaveStatusPill status={saveStatus} onSaveNow={onSaveNow} onRetry={onRetrySave} />
-      {canSearchFile ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Toggle
-                className="shrink-0"
-                pressed={findOpen}
-                onPressedChange={onToggleFind}
-                aria-label={findOpen ? "Close find in file" : "Find in file"}
-                variant="ghost"
-                size="sm"
-              >
-                <Search className="size-3.5" />
-              </Toggle>
-            }
-          />
-          <TooltipPopup>Find in file (⌘F)</TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {canOpenInCode ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Open file in Code IDE"
-                onClick={onOpenInCode}
+      {showViewerActions ? (
+        <>
+          <SaveStatusPill status={saveStatus} onSaveNow={onSaveNow} onRetry={onRetrySave} />
+          {canSearchFile ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    className="shrink-0 max-md:size-11 pointer-coarse:size-11"
+                    pressed={findOpen}
+                    onPressedChange={onToggleFind}
+                    aria-label={findOpen ? "Close find in file" : "Find in file"}
+                    variant="ghost"
+                    size="sm"
+                  >
+                    <Search className="size-3.5" />
+                  </Toggle>
+                }
               />
-            }
-          >
-            <Code2 className="size-3.5" />
-          </TooltipTrigger>
-          <TooltipPopup>Open in Code IDE</TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {absolutePath && isPrimaryEnvironment ? (
-        <OpenInPicker
-          environmentId={environmentId}
-          keybindings={keybindings}
-          availableEditors={availableEditors}
-          openInCwd={absolutePath}
-          compact
-          enableShortcut={false}
-        />
-      ) : null}
-      {isMarkdown ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Toggle
-                className="shrink-0"
-                pressed={renderMarkdown}
-                onPressedChange={onToggleRenderMarkdown}
-                aria-label={renderMarkdown ? "Show markdown source" : "Show rendered markdown"}
-                variant="ghost"
-                size="sm"
+              <TooltipPopup>Find in file (⌘F)</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {canOpenInCode ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="max-md:size-11 pointer-coarse:size-11"
+                    aria-label="Open file in Code IDE"
+                    onClick={onOpenInCode}
+                  />
+                }
               >
-                {renderMarkdown ? <FileCode2 className="size-3.5" /> : <Eye className="size-3.5" />}
-              </Toggle>
-            }
-          />
-          <TooltipPopup>
-            {renderMarkdown ? "Show markdown source" : "Show rendered markdown"}
-          </TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {isMedia && absolutePath ? (
-        <MediaLinkActions
-          environmentId={environmentId}
-          threadRef={threadRef}
-          absolutePath={absolutePath}
-        />
-      ) : null}
-      {canOpenInBrowser ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Toggle
-                className="shrink-0"
-                pressed={false}
-                onPressedChange={onOpenInBrowser}
-                aria-label="Open file in preview browser"
-                variant="ghost"
-                size="sm"
-              >
-                <Globe2 className="size-3.5" />
-              </Toggle>
-            }
-          />
-          <TooltipPopup>Open file in preview browser</TooltipPopup>
-        </Tooltip>
+                <Code2 className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup>Open in Code IDE</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {absolutePath && isPrimaryEnvironment ? (
+            <OpenInPicker
+              environmentId={environmentId}
+              keybindings={keybindings}
+              availableEditors={availableEditors}
+              openInCwd={absolutePath}
+              compact
+              enableShortcut={false}
+            />
+          ) : null}
+          {isMarkdown ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    className="shrink-0 max-md:size-11 pointer-coarse:size-11"
+                    pressed={renderMarkdown}
+                    onPressedChange={onToggleRenderMarkdown}
+                    aria-label={renderMarkdown ? "Show markdown source" : "Show rendered markdown"}
+                    variant="ghost"
+                    size="sm"
+                  >
+                    {renderMarkdown ? (
+                      <FileCode2 className="size-3.5" />
+                    ) : (
+                      <Eye className="size-3.5" />
+                    )}
+                  </Toggle>
+                }
+              />
+              <TooltipPopup>
+                {renderMarkdown ? "Show markdown source" : "Show rendered markdown"}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {isMedia && absolutePath ? (
+            <MediaLinkActions
+              environmentId={environmentId}
+              threadRef={threadRef}
+              absolutePath={absolutePath}
+            />
+          ) : null}
+          {canOpenInBrowser ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Toggle
+                    className="shrink-0 max-md:size-11 pointer-coarse:size-11"
+                    pressed={false}
+                    onPressedChange={onOpenInBrowser}
+                    aria-label="Open file in preview browser"
+                    variant="ghost"
+                    size="sm"
+                  >
+                    <Globe2 className="size-3.5" />
+                  </Toggle>
+                }
+              />
+              <TooltipPopup>Open file in preview browser</TooltipPopup>
+            </Tooltip>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -387,10 +400,22 @@ export function FilePreviewBanners({
             <span className="truncate">{saveStatus.message}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button type="button" variant="outline" size="xs" onClick={onReloadFromDisk}>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={onReloadFromDisk}
+            >
               Reload from disk
             </Button>
-            <Button type="button" variant="destructive" size="xs" onClick={onOverwriteDisk}>
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              onClick={onOverwriteDisk}
+            >
               Overwrite disk
             </Button>
           </div>

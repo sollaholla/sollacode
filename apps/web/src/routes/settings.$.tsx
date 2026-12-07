@@ -10,7 +10,11 @@ export function SettingsNotFound() {
         <p className="text-sm text-muted-foreground">
           This settings page doesn&apos;t exist or may have moved.
         </p>
-        <Button render={<Link to="/settings/general" />} size="sm">
+        <Button
+          render={<Link to="/settings/general" />}
+          size="sm"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
+        >
           Go to General settings
         </Button>
       </div>

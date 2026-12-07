@@ -183,8 +183,19 @@ export default function FilePreviewPanel({
     onPendingChange,
   });
 
-  const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
   const isCompactViewport = useMediaQuery("max-md");
+  // Desktop persists explorer visibility across sessions, while compact viewports
+  // keep the explorer ephemeral so a desktop preference never hides an open file.
+  const [desktopExplorerOpen, setDesktopExplorerOpen] = useState(initialExplorerOpen);
+  const [compactExplorerOpen, setCompactExplorerOpen] = useState(false);
+  const explorerOpen = isCompactViewport ? compactExplorerOpen : desktopExplorerOpen;
+  const explorerCoversViewer = isCompactViewport && explorerOpen;
+
+  useEffect(() => {
+    if (relativePath !== null) {
+      setCompactExplorerOpen(false);
+    }
+  }, [relativePath, revealRequestId]);
   // Reading markdown rendered is a preference, not a property of one file. Keeping
   // it on the panel meant a thread switch dropped it and forced source back.
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
@@ -303,7 +314,11 @@ export default function FilePreviewPanel({
   );
 
   const toggleExplorer = () => {
-    setExplorerOpen((current) => {
+    if (isCompactViewport) {
+      setCompactExplorerOpen((current) => !current);
+      return;
+    }
+    setDesktopExplorerOpen((current) => {
       const next = !current;
       try {
         setLocalStorageItem(FILE_EXPLORER_STORAGE_KEY, next, Schema.Boolean);
@@ -318,7 +333,7 @@ export default function FilePreviewPanel({
     (nextPath: string) => {
       onOpenFile(nextPath);
       if (isCompactViewport) {
-        setExplorerOpen(false);
+        setCompactExplorerOpen(false);
       }
     },
     [isCompactViewport, onOpenFile],
@@ -365,6 +380,7 @@ export default function FilePreviewPanel({
           keybindings={keybindings}
           availableEditors={availableEditors}
           explorerOpen={explorerOpen}
+          explorerCoversViewer={explorerCoversViewer}
           onToggleExplorer={toggleExplorer}
           saveStatus={activeSaveStatus}
           onSaveNow={handleSaveNow}
@@ -391,13 +407,15 @@ export default function FilePreviewPanel({
           onOpenInBrowser={handleOpenInBrowser}
         />
       ) : null}
-      <FilePreviewBanners
-        relativePath={relativePath}
-        saveStatus={activeSaveStatus}
-        truncatedByteLength={file.data?.truncated ? file.data.byteLength : null}
-        onReloadFromDisk={handleReloadFromDisk}
-        onOverwriteDisk={handleOverwriteDisk}
-      />
+      {!explorerCoversViewer ? (
+        <FilePreviewBanners
+          relativePath={relativePath}
+          saveStatus={activeSaveStatus}
+          truncatedByteLength={file.data?.truncated ? file.data.byteLength : null}
+          onReloadFromDisk={handleReloadFromDisk}
+          onOverwriteDisk={handleOverwriteDisk}
+        />
+      ) : null}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {explorerOpen || relativePath === null ? (
           <aside

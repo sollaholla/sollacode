@@ -118,6 +118,7 @@ export function SparkSettingsPanel() {
                 <Button
                   size="sm"
                   variant="outline"
+                  className="max-md:min-h-11 pointer-coarse:min-h-11"
                   disabled={busy !== null}
                   onClick={() =>
                     void run(`remove:${device.id}`, async () => {
@@ -236,6 +237,7 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
         <Button
           size="sm"
           variant="ghost"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           onClick={() => {
             // Revoke the pairing credential if unused; already-consumed tokens ignore errors.
             release();
@@ -252,6 +254,7 @@ function SparkPairingButton(props: { readonly disabled: boolean; readonly onPair
     <div className="flex flex-col items-end gap-1">
       <Button
         size="sm"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         disabled={props.disabled || state.status === "creating"}
         onClick={() => void show()}
       >

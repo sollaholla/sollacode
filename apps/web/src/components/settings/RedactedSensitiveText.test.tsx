@@ -45,6 +45,8 @@ describe("RedactedSensitiveText", () => {
     expect(trigger).not.toBeNull();
     expect(trigger.className).toContain("focus-visible:ring-2");
     expect(trigger.className).toContain("overflow-visible");
+    expect(trigger.className).toContain("max-md:min-h-11");
+    expect(trigger.className).toContain("pointer-coarse:min-h-11");
     expect(trigger.className).toContain("pointer-coarse:after:inset-1/2");
     expect(trigger.className).toContain("pointer-coarse:after:-translate-1/2");
     expect(trigger.querySelector("span")?.className).toContain("truncate");

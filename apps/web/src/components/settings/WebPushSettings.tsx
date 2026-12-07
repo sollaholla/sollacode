@@ -94,6 +94,7 @@ export function WebPushSettings() {
         }
         control={
           <Button
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
             disabled={(!status?.subscribed && !!unavailable) || !connected || !status || busy}
             onClick={() =>
               void run(async () => {
@@ -166,6 +167,7 @@ export function WebPushSettings() {
           ))}
           <Button
             variant="outline"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
             disabled={busy || !connected}
             onClick={() =>
               void run(async () => {

@@ -93,6 +93,7 @@ export function AppearanceSettingsSections({ view }: { readonly view: "appearanc
                 type="button"
                 variant="outline"
                 size="xs"
+                className="max-md:min-h-11 max-md:px-3 pointer-coarse:min-h-11 pointer-coarse:px-3"
                 onClick={() =>
                   playTaskCompletionChime(
                     settings.taskCompletionSoundVolume > 0
