@@ -9,7 +9,12 @@ import type {
   ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import type { EditorState } from "lexical";
-import type { ClipboardEventHandler, ReactNode, RefObject } from "react";
+import type {
+  ClipboardEvent as ReactClipboardEvent,
+  ClipboardEventHandler,
+  ReactNode,
+  RefObject,
+} from "react";
 
 import {
   formatTerminalContextLabel,
@@ -33,6 +38,7 @@ import {
   ComposerInlineTokenBackspacePlugin,
   ComposerInlineTokenPastePlugin,
   ComposerInlineTokenSelectionNormalizePlugin,
+  ComposerPasteInterceptPlugin,
   ComposerSurroundSelectionPlugin,
 } from "./ComposerLexicalPlugins";
 import { ComposerTerminalContextActionsContext } from "./composerNodes";
@@ -57,9 +63,13 @@ export interface ComposerPromptEditorHandle {
     value: string;
     cursor: number;
     expandedCursor: number;
+    expandedSelectionStart?: number;
+    expandedSelectionEnd?: number;
     terminalContextIds: string[];
   };
 }
+
+export type ComposerPromptPasteEvent = ClipboardEvent | ReactClipboardEvent<HTMLElement>;
 
 export interface ComposerPromptEditorProps {
   value: string;
@@ -88,7 +98,7 @@ export interface ComposerPromptEditorProps {
     key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
     event: KeyboardEvent,
   ) => boolean;
-  onPaste: ClipboardEventHandler<HTMLElement>;
+  onPaste: (event: ComposerPromptPasteEvent) => boolean | void;
   editorRef: RefObject<ComposerPromptEditorHandle | null>;
 }
 
@@ -336,7 +346,7 @@ export function LexicalComposerView({
   readonly ariaDescribedBy: string | undefined;
   readonly ariaInvalid: boolean | undefined;
   readonly onVisibleEditorInput: (element: HTMLElement) => void;
-  readonly onPaste: ClipboardEventHandler<HTMLElement>;
+  readonly onPaste: (event: ClipboardEvent) => boolean | void;
   readonly onEditorChange: (editorState: EditorState) => void;
   readonly onCommandKeyDown:
     | ((key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab", event: KeyboardEvent) => boolean)
@@ -363,7 +373,6 @@ export function LexicalComposerView({
                 onCompositionEnd={(event) => onVisibleEditorInput(event.currentTarget)}
                 onCompositionUpdate={(event) => onVisibleEditorInput(event.currentTarget)}
                 onInput={(event) => onVisibleEditorInput(event.currentTarget)}
-                onPaste={onPaste}
               />
             }
             placeholder={
@@ -387,6 +396,7 @@ export function LexicalComposerView({
           />
         </ComposerEditorViewport>
         <OnChangePlugin onChange={onEditorChange} />
+        <ComposerPasteInterceptPlugin onPaste={onPaste} />
         <ComposerCommandKeyPlugin {...(onCommandKeyDown ? { onCommandKeyDown } : {})} />
         <ComposerSurroundSelectionPlugin terminalContexts={terminalContexts} skills={skills} />
         <ComposerHomeEndKeyPlugin />

@@ -11,6 +11,19 @@ function normalizeClipboardText(value: string): string {
   return value.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
+function extractComposerTransferToken(html: string): string | null {
+  const match = /data-solla-composer-transfer\s*=\s*["']([^"']+)["']/iu.exec(html);
+  const token = match?.[1]?.trim() ?? "";
+  return token.length > 0 ? token : null;
+}
+
+function clipboardHtmlPreservesTransfer(readHtml: string, writtenHtml: string): boolean {
+  if (readHtml.includes(writtenHtml)) return true;
+  const writtenToken = extractComposerTransferToken(writtenHtml);
+  if (writtenToken === null) return false;
+  return extractComposerTransferToken(readHtml) === writtenToken;
+}
+
 export function parseSafeExternalUrl(rawUrl: unknown): Option.Option<string> {
   if (typeof rawUrl !== "string") {
     return Option.none();
@@ -87,7 +100,7 @@ export const make = ElectronShell.of({
         return (
           normalizeClipboardText(Electron.clipboard.readText()) ===
             normalizeClipboardText(input.text) &&
-          Electron.clipboard.readHTML().includes(input.html) &&
+          clipboardHtmlPreservesTransfer(Electron.clipboard.readHTML(), input.html) &&
           !Electron.clipboard.readImage().isEmpty()
         );
       } catch {

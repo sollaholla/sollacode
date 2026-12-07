@@ -32,6 +32,15 @@ vi.mock("expo-file-system", () => ({
   },
 }));
 
+const clipboardMock = {
+  hasImageAsync: vi.fn(),
+  hasStringAsync: vi.fn(),
+  getImageAsync: vi.fn(),
+  getStringAsync: vi.fn(),
+};
+
+vi.mock("expo-clipboard", () => clipboardMock);
+
 vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
@@ -39,6 +48,7 @@ vi.mock("./uuid", () => ({
 import {
   convertPastedImagesToAttachments,
   isOwnedPastedImageUri,
+  pasteComposerClipboard,
   toUploadChatImageAttachments,
 } from "./composerImages";
 
@@ -120,5 +130,28 @@ describe("native pasted image cleanup", () => {
     expect(files.get(rejected)?.deleted).toBe(true);
     expect(files.get(overflow)?.deleted).toBe(true);
     expect(files.get(userOwned)?.deleted).toBe(false);
+  });
+});
+
+describe("pasteComposerClipboard", () => {
+  beforeEach(() => {
+    clipboardMock.hasImageAsync.mockReset();
+    clipboardMock.hasStringAsync.mockReset();
+    clipboardMock.getImageAsync.mockReset();
+    clipboardMock.getStringAsync.mockReset();
+  });
+
+  it("returns both the image and text when the clipboard carries both representations", async () => {
+    clipboardMock.hasImageAsync.mockResolvedValue(true);
+    clipboardMock.hasStringAsync.mockResolvedValue(true);
+    clipboardMock.getImageAsync.mockResolvedValue({ data: "data:image/png;base64,aGVsbG8=" });
+    clipboardMock.getStringAsync.mockResolvedValue("move this draft");
+
+    const result = await pasteComposerClipboard({ existingCount: 0 });
+
+    expect(result.error).toBeNull();
+    expect(result.text).toBe("move this draft");
+    expect(result.images).toHaveLength(1);
+    expect(result.images[0]?.dataUrl).toBe("data:image/png;base64,aGVsbG8=");
   });
 });

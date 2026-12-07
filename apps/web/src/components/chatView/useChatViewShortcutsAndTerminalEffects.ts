@@ -5,7 +5,7 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveShortcutCommand } from "../../keybindings";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
 import { projectScriptIdFromCommand } from "~/projectScripts";
-import { pasteTextToFocusComposer, shouldTypeToFocusComposer } from "../chat/typeToFocus";
+import { shouldRedirectPasteToComposer, shouldTypeToFocusComposer } from "../chat/typeToFocus";
 import type { ChatViewRightPanel } from "./useChatViewRightPanel";
 import type { ChatViewThreadState } from "./useChatViewThreadState";
 import type { ChatViewTimelineState } from "./useChatViewTimelineState";
@@ -322,22 +322,28 @@ export function useChatViewShortcutsAndTerminalEffects(
 
   // Paste-to-focus: the resting composer blurs on a click into the timeline,
   // so a paste that follows has no editable target and would be dropped.
-  // Route it to the composer like a typed key, which also expands it.
+  // Route the full ClipboardEvent through the composer's paste pipeline so
+  // staged Cut transfers, clipboard images/files, and plain text all land.
   useEffect(() => {
     const handler = (event: ClipboardEvent) => {
+      if (
+        embeddedSideChat &&
+        (!document.activeElement || !chatViewRootRef.current?.contains(document.activeElement))
+      ) {
+        return;
+      }
       if (!activeThreadId || isCommandPaletteOpen()) return;
       if (getTerminalFocusOwner() !== null) return;
       if (composerRef.current?.isModelPickerOpen()) return;
-      const text = pasteTextToFocusComposer(event);
-      if (text === null) return;
-      if (composerRef.current?.insertTextAtEnd(text)) {
+      if (!shouldRedirectPasteToComposer(event)) return;
+      if (composerRef.current?.handleClipboardPaste(event)) {
         event.preventDefault();
         event.stopPropagation();
       }
     };
     window.addEventListener("paste", handler, true);
     return () => window.removeEventListener("paste", handler, true);
-  }, [activeThreadId, composerRef]);
+  }, [activeThreadId, chatViewRootRef, composerRef, embeddedSideChat]);
 
   return { rightPanelTerminalOpen };
 }

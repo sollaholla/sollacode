@@ -36,7 +36,10 @@ import {
 import { resolveOsFilePath } from "../../../lib/terminalFileDrop";
 import { type PromptStashEntry, usePromptStashStore } from "../../../promptStashStore";
 import { readFileAsDataUrl } from "../../ChatView.logic";
-import type { ComposerPromptEditorHandle } from "../../ComposerPromptEditor";
+import type {
+  ComposerPromptEditorHandle,
+  ComposerPromptPasteEvent,
+} from "../../ComposerPromptEditor";
 import { toastManager } from "../../ui/toast";
 import type { ActiveComposerTextTarget } from "../composerInputTarget";
 import {
@@ -102,7 +105,10 @@ export interface UseComposerAttachmentsAndTransferResult {
   removePendingImageDrop: (id: string) => void;
   removeComposerImage: (imageId: string) => void;
   cutComposerContents: () => Promise<void>;
-  onComposerPaste: (event: React.ClipboardEvent<HTMLElement>) => void;
+  onComposerPaste: (
+    event: ComposerPromptPasteEvent,
+    options?: { readonly fallbackToPlainTextAtEnd?: boolean },
+  ) => boolean;
   onComposerDragEnter: (event: React.DragEvent<HTMLDivElement>) => void;
   onComposerDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
   onComposerDragLeave: (event: React.DragEvent<HTMLDivElement>) => void;
@@ -490,21 +496,23 @@ export function useComposerAttachmentsAndTransfer(
     if (isCuttingComposerContents) return;
     const cutTarget = composerDraftTarget;
     const cutPrompt = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
-    const cutImages = [...composerImagesRef.current];
+    const cutImages = composerImagesRef.current.filter((image) => image.type === "image");
     if (!hasTransferableComposerContent(cutPrompt, cutImages.length)) return;
 
-    const transfer = stageComposerTransfer(
-      cutPrompt,
-      cutImages.map((image) => image.file),
+    const cutFiles = cutImages.map((image) =>
+      image.file.type.length > 0 || image.mimeType.length === 0
+        ? image.file
+        : new File([image.file], image.file.name || image.name, {
+            type: image.mimeType,
+            lastModified: image.file.lastModified,
+          }),
     );
+    const transfer = stageComposerTransfer(cutPrompt, cutFiles);
     // The clipboard write starts before anything is awaited, while the tap is
     // still being handled; browsers refuse a later one. Saving the images runs
     // alongside, and the draft is cleared only once both have succeeded.
-    const copying = writeComposerTransferToClipboard(
-      transfer,
-      cutImages.map((image) => image.file),
-    );
-    const persisting = cutImages.length > 0 ? persistComposerTransfer(transfer) : true;
+    const copying = writeComposerTransferToClipboard(transfer, cutFiles);
+    const persisting = cutFiles.length > 0 ? persistComposerTransfer(transfer) : true;
     setIsCuttingComposerContents(true);
     try {
       const [copied, persisted] = await Promise.all([copying, persisting]);
@@ -530,7 +538,7 @@ export function useComposerAttachmentsAndTransfer(
         return;
       }
 
-      const currentImages = composerImagesRef.current;
+      const currentImages = composerImagesRef.current.filter((image) => image.type === "image");
       const currentPrompt = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
       const sourceIsUnchanged =
         currentPrompt === cutPrompt &&
@@ -566,28 +574,47 @@ export function useComposerAttachmentsAndTransfer(
   // ------------------------------------------------------------------
   // Callbacks: paste / drag
   // ------------------------------------------------------------------
-  const onComposerPaste = (event: React.ClipboardEvent<HTMLElement>) => {
-    if (hasPendingComposerCard) return;
-    const clipboardText = event.clipboardData.getData("text/plain");
-    const clipboardFiles = readClipboardFiles(event.clipboardData);
-    const immediateTransfer = readComposerTransferFromClipboard(event.clipboardData);
+  const onComposerPaste = (
+    event: ComposerPromptPasteEvent,
+    options?: { readonly fallbackToPlainTextAtEnd?: boolean },
+  ): boolean => {
+    if (hasPendingComposerCard) return false;
+    const clipboardData = event.clipboardData;
+    if (!clipboardData) return false;
+    const clipboardText = clipboardData.getData("text/plain");
+    const clipboardFiles = readClipboardFiles(clipboardData);
+    const immediateTransfer = readComposerTransferFromClipboard(clipboardData);
     const needsDurableRestore =
-      immediateTransfer === null && hasPersistedComposerTransfer(event.clipboardData);
-    const applyPastePlan = (plan: ReturnType<typeof planComposerPaste>) => {
-      if (!plan.handled) return;
+      immediateTransfer === null && hasPersistedComposerTransfer(clipboardData, clipboardFiles);
+    const applyPastePlan = (plan: ReturnType<typeof planComposerPaste>): boolean => {
+      if (!plan.handled) return false;
       if (plan.prompt !== null) {
-        // Preventing the default paste also suppresses the browser's own text
-        // insertion, so text arriving beside an image has to be inserted here.
-        const snapshot = composerEditorRef.current?.readSnapshot();
-        if (snapshot && snapshot.value !== promptRef.current) {
-          promptRef.current = snapshot.value;
+        if (options?.fallbackToPlainTextAtEnd) {
+          insertComposerTextAtEnd(plan.prompt);
+        } else {
+          // Preventing the default paste also suppresses the browser's own text
+          // insertion, so text arriving beside an image has to be inserted here.
+          const snapshot = composerEditorRef.current?.readSnapshot();
+          if (snapshot && snapshot.value !== promptRef.current) {
+            promptRef.current = snapshot.value;
+          }
+          const cursor = snapshot?.expandedCursor ?? promptRef.current.length;
+          const rangeStart = snapshot?.expandedSelectionStart ?? cursor;
+          const rangeEnd = snapshot?.expandedSelectionEnd ?? cursor;
+          applyPromptReplacement(rangeStart, rangeEnd, plan.prompt);
         }
-        const cursor = snapshot?.expandedCursor ?? promptRef.current.length;
-        applyPromptReplacement(cursor, cursor, plan.prompt);
       }
       if (plan.files.length > 0) {
         addComposerFiles(plan.files);
+        if (plan.prompt === null && options?.fallbackToPlainTextAtEnd) {
+          if (isComposerCollapsedMobile) {
+            expandMobileComposerRef.current();
+          } else {
+            scheduleComposerFocus();
+          }
+        }
       }
+      return true;
     };
 
     if (!needsDurableRestore) {
@@ -596,17 +623,26 @@ export function useComposerAttachmentsAndTransfer(
         clipboardText,
         clipboardFiles,
       });
-      if (!plan.handled) return;
-      event.preventDefault();
-      applyPastePlan(plan);
-      return;
+      if (plan.handled) {
+        event.preventDefault();
+        applyPastePlan(plan);
+        return true;
+      }
+      if (options?.fallbackToPlainTextAtEnd && clipboardText.length > 0) {
+        if (insertComposerTextAtEnd(clipboardText)) {
+          event.preventDefault();
+          return true;
+        }
+      }
+      return false;
     }
 
-    // Hold the browser's default text insertion while IndexedDB returns every
-    // staged image. If storage unexpectedly fails, insert the text ourselves
-    // and report the missing images rather than silently delivering half a cut.
+    // Hold the browser's default text insertion while IndexedDB or PNG
+    // fingerprint matching resolves every staged image. If storage unexpectedly
+    // fails, insert the text ourselves and report the missing images rather
+    // than silently delivering half a cut.
     event.preventDefault();
-    void resolveComposerTransferFromClipboard(event.clipboardData).then((transfer) => {
+    void resolveComposerTransferFromClipboard(clipboardData, clipboardFiles).then((transfer) => {
       const plan = planComposerPaste({ transfer, clipboardText, clipboardFiles });
       if (plan.handled) {
         applyPastePlan(plan);
@@ -623,6 +659,7 @@ export function useComposerAttachmentsAndTransfer(
         data: { hideCopyButton: true },
       });
     });
+    return true;
   };
 
   const onComposerDragEnter = (event: React.DragEvent<HTMLDivElement>) => {

@@ -102,6 +102,7 @@ export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   insertTextAtEnd: (text: string, options?: { ensureLeadingBoundary?: boolean }) => boolean;
+  handleClipboardPaste: (event: ClipboardEvent) => boolean;
   addFiles: (files: readonly File[]) => void;
   applyVoiceTranscript: (transcript: string) => {
     readonly prompt: string;

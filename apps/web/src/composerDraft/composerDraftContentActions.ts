@@ -939,15 +939,23 @@ export function createComposerDraftContentActions(
         if (!current) {
           return state;
         }
+        const retainedAudio = current.images.filter((image) => image.type === "audio");
+        const retainedAudioIds = new Set(retainedAudio.map((image) => image.id));
         for (const image of current.images) {
-          revokeObjectPreviewUrl(image.previewUrl);
+          if (!retainedAudioIds.has(image.id)) {
+            revokeObjectPreviewUrl(image.previewUrl);
+          }
         }
         const nextDraft: ComposerThreadDraftState = {
           ...current,
           prompt: ensureInlineTerminalContextPlaceholders("", current.terminalContexts.length),
-          images: [],
-          nonPersistedImageIds: [],
-          persistedAttachments: [],
+          images: retainedAudio,
+          nonPersistedImageIds: current.nonPersistedImageIds.filter((id) =>
+            retainedAudioIds.has(id),
+          ),
+          persistedAttachments: current.persistedAttachments.filter((attachment) =>
+            retainedAudioIds.has(attachment.id),
+          ),
         };
         const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
         if (shouldRemoveDraft(nextDraft)) {

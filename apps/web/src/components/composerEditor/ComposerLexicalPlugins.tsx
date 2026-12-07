@@ -9,6 +9,7 @@ import {
   $isTextNode,
   $setSelection,
   BLUR_COMMAND,
+  COMMAND_PRIORITY_CRITICAL,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
   DecoratorNode,
@@ -22,6 +23,7 @@ import {
   KEY_DOWN_COMMAND,
   KEY_ENTER_COMMAND,
   KEY_TAB_COMMAND,
+  PASTE_COMMAND,
 } from "lexical";
 import { use, useEffect, useEffectEvent, useRef } from "react";
 
@@ -410,6 +412,34 @@ export function ComposerChipSelectionPlugin() {
       unregisterFocus();
       unregisterBlur();
     };
+  }, [editor]);
+
+  return null;
+}
+
+/**
+ * Intercepts native paste events inside Lexical ahead of PlainTextPlugin and
+ * inline-token paste so composer transfers and pasted files/images take
+ * ownership before Lexical inserts duplicate plain text.
+ */
+export function ComposerPasteInterceptPlugin(props: {
+  readonly onPaste: (event: ClipboardEvent) => boolean | void;
+}) {
+  const [editor] = useLexicalComposerContext();
+  const onPasteEvent = useEffectEvent(props.onPaste);
+
+  useEffect(() => {
+    return editor.registerCommand(
+      PASTE_COMMAND,
+      (event) => {
+        if (!(event instanceof ClipboardEvent) || event.clipboardData === null) {
+          return false;
+        }
+        const handled = onPasteEvent(event);
+        return handled === true || event.defaultPrevented;
+      },
+      COMMAND_PRIORITY_CRITICAL,
+    );
   }, [editor]);
 
   return null;

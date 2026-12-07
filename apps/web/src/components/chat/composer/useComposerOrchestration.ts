@@ -315,6 +315,8 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     syncEditorTextPresence: draft.syncEditorTextPresence,
     hasPendingImageDropsForDraft: attachments.hasPendingImageDropsForDraft,
     addComposerFiles: attachments.addComposerFiles,
+    handleClipboardPaste: (event: ClipboardEvent) =>
+      attachments.onComposerPaste(event, { fallbackToPlainTextAtEnd: true }),
     resetDragState: attachments.resetDragState,
     noProviderAvailable: model.noProviderAvailable,
     isSendDisabled: model.isSendDisabled,

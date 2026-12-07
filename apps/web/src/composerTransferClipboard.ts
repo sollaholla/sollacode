@@ -16,6 +16,7 @@ type StagedComposerTransfer = {
   readonly prompt: string;
   readonly files: ReadonlyArray<File>;
   readonly stagedAt: number;
+  firstImagePngFingerprint?: string | undefined;
 };
 
 export type ComposerTransfer = {
@@ -29,6 +30,7 @@ type ComposerTransferMetadata = {
   readonly promptFingerprint: string;
   readonly fileCount: number;
   readonly stagedAt: number;
+  readonly firstImagePngFingerprint?: string | undefined;
 };
 
 type ComposerTransferMetadataDocument = {
@@ -92,6 +94,71 @@ function clipboardTextFingerprint(value: string): string {
     .padStart(8, "0")}`;
 }
 
+const FULL_BYTE_FINGERPRINT_LIMIT = 256 * 1024;
+const SAMPLE_EDGE_BYTES = 64 * 1024;
+const SAMPLE_INTERIOR_POINTS = 16 * 1024;
+
+function clipboardBytesFingerprint(bytes: Uint8Array): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  const mix = (byte: number) => {
+    first = Math.imul(first ^ byte, 0x01000193) >>> 0;
+    second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0;
+    second = ((second << 13) | (second >>> 19)) >>> 0;
+  };
+  if (bytes.length <= FULL_BYTE_FINGERPRINT_LIMIT) {
+    for (let index = 0; index < bytes.length; index += 1) {
+      mix(bytes[index] ?? 0);
+    }
+  } else {
+    for (let index = 0; index < SAMPLE_EDGE_BYTES; index += 1) {
+      mix(bytes[index] ?? 0);
+    }
+    const middleStart = SAMPLE_EDGE_BYTES;
+    const middleEnd = bytes.length - SAMPLE_EDGE_BYTES;
+    const stride = Math.max(1, Math.floor((middleEnd - middleStart) / SAMPLE_INTERIOR_POINTS));
+    for (let index = middleStart; index < middleEnd; index += stride) {
+      mix(bytes[index] ?? 0);
+    }
+    for (let index = middleEnd; index < bytes.length; index += 1) {
+      mix(bytes[index] ?? 0);
+    }
+  }
+  return `png:${bytes.length}:${first.toString(16).padStart(8, "0")}:${second
+    .toString(16)
+    .padStart(8, "0")}`;
+}
+
+async function blobFingerprint(blob: Blob): Promise<string | null> {
+  if (blob.size <= 0) return null;
+  try {
+    const buffer = await blob.arrayBuffer();
+    if (buffer.byteLength <= 0) return null;
+    return clipboardBytesFingerprint(new Uint8Array(buffer));
+  } catch {
+    return null;
+  }
+}
+
+function recordTransferImageFingerprint(token: string, fingerprint: string): void {
+  const staged = stagedTransfers.get(token);
+  if (staged) {
+    staged.firstImagePngFingerprint = fingerprint;
+  }
+  const metadata = readTransferMetadata();
+  let updated = false;
+  const next = metadata.map((entry) => {
+    if (entry.token !== token || entry.firstImagePngFingerprint === fingerprint) {
+      return entry;
+    }
+    updated = true;
+    return { ...entry, firstImagePngFingerprint: fingerprint };
+  });
+  if (updated) {
+    writeTransferMetadata(next);
+  }
+}
+
 function resolveMetadataStorage(): ComposerTransferMetadataStorage | null {
   if (metadataStorageOverride) return metadataStorageOverride;
   try {
@@ -135,6 +202,10 @@ function normalizeTransferMetadata(value: unknown, now = Date.now()): ComposerTr
         promptFingerprint: transfer.promptFingerprint,
         fileCount: transfer.fileCount,
         stagedAt: transfer.stagedAt,
+        ...(typeof transfer.firstImagePngFingerprint === "string" &&
+        transfer.firstImagePngFingerprint.length > 0
+          ? { firstImagePngFingerprint: transfer.firstImagePngFingerprint }
+          : {}),
       },
     ];
   });
@@ -317,6 +388,9 @@ export async function persistComposerTransfer(transfer: StagedComposerTransfer):
   };
   try {
     await currentPersistence().write(persisted);
+    const currentStaged = stagedTransfers.get(transfer.token);
+    const firstImagePngFingerprint =
+      currentStaged?.firstImagePngFingerprint ?? transfer.firstImagePngFingerprint;
     const existing = readTransferMetadata().filter((entry) => entry.token !== transfer.token);
     const next = [
       ...existing,
@@ -325,6 +399,7 @@ export async function persistComposerTransfer(transfer: StagedComposerTransfer):
         promptFingerprint: clipboardTextFingerprint(transfer.prompt),
         fileCount: transfer.files.length,
         stagedAt: transfer.stagedAt,
+        ...(firstImagePngFingerprint ? { firstImagePngFingerprint } : {}),
       },
     ].slice(-MAX_STAGED_TRANSFERS);
     if (!writeTransferMetadata(next)) {
@@ -357,23 +432,33 @@ export function composerTransferHtml(transfer: Pick<StagedComposerTransfer, "tok
  * the system clipboard. Returns null when the image cannot be decoded.
  */
 async function toPngBlob(file: File): Promise<Blob | null> {
-  if (file.type === "image/png") return file;
+  if (file.type.toLowerCase() === "image/png") return file;
   if (typeof createImageBitmap !== "function" || typeof document === "undefined") return null;
+  let bitmap: ImageBitmap | null = null;
   try {
-    const bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(file);
     const canvas = document.createElement("canvas");
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
     const context = canvas.getContext("2d");
     if (!context) return null;
     context.drawImage(bitmap, 0, 0);
-    bitmap.close();
     return await new Promise<Blob | null>((resolve) => {
       canvas.toBlob((blob) => resolve(blob), "image/png");
     });
   } catch {
     return null;
+  } finally {
+    bitmap?.close();
   }
+}
+
+async function firstConvertiblePngBlob(imageFiles: ReadonlyArray<File>): Promise<Blob | null> {
+  for (const file of imageFiles) {
+    const png = await toPngBlob(file);
+    if (png) return png;
+  }
+  return null;
 }
 
 /**
@@ -387,7 +472,8 @@ async function toPngBlob(file: File): Promise<Blob | null> {
  *    surface strips those markers, which is what left cut pasting text only.
  *
  * Only the first image can ride along as bytes: the clipboard holds a single
- * image, so multi-image fidelity still depends on the token surviving.
+ * image, so multi-image fidelity still depends on the token or PNG fingerprint
+ * surviving.
  */
 export async function writeComposerTransferToClipboard(
   transfer: Pick<StagedComposerTransfer, "token" | "prompt">,
@@ -396,7 +482,8 @@ export async function writeComposerTransferToClipboard(
   const html = composerTransferHtml(transfer);
   const clipboard = globalThis.navigator?.clipboard;
   const ClipboardItemConstructor = globalThis.ClipboardItem;
-  const firstImage = images.find((file) => file.type.startsWith("image/"));
+  const imageFiles = images.filter((file) => file.type.toLowerCase().startsWith("image/"));
+  const firstImage = imageFiles[0];
 
   // The desktop bridge uses Electron's atomic clipboard.write({ text, html,
   // image }). Chromium's async ClipboardItem route can report success on macOS
@@ -408,13 +495,17 @@ export async function writeComposerTransferToClipboard(
     if (desktopWrite) {
       // A non-PNG source that cannot be decoded cannot be represented safely on
       // the system clipboard. Keep the draft intact instead of copying only text.
-      const png = await toPngBlob(firstImage);
+      const png = await firstConvertiblePngBlob(imageFiles);
       if (!png) return false;
       try {
+        const bytes = new Uint8Array(await png.arrayBuffer());
+        if (bytes.byteLength > 0) {
+          recordTransferImageFingerprint(transfer.token, clipboardBytesFingerprint(bytes));
+        }
         return await desktopWrite({
           text: transfer.prompt,
           html,
-          imagePng: new Uint8Array(await png.arrayBuffer()),
+          imagePng: bytes,
         });
       } catch {
         // Never clear an image draft after a failed native write. Unlike the
@@ -428,24 +519,33 @@ export async function writeComposerTransferToClipboard(
     // anything is awaited: Safari and Chrome allow the write only while the tap
     // that asked for it is still being handled, and converting the image first
     // used up that moment. The PNG follows as a promise, which both accept.
-    if (!clipboard || typeof clipboard.write !== "function" || !ClipboardItemConstructor) {
-      return false;
-    }
-    const png = toPngBlob(firstImage).then((blob) => {
-      if (blob === null) throw new Error("The image could not be converted for the clipboard.");
-      return blob;
-    });
-    try {
-      await clipboard.write([
-        new ClipboardItemConstructor({
-          "text/plain": new Blob([transfer.prompt], { type: "text/plain" }),
-          "text/html": new Blob([html], { type: "text/html" }),
-          "image/png": png,
-        }),
-      ]);
-      return true;
-    } catch {
-      return false;
+    if (clipboard && typeof clipboard.write === "function" && ClipboardItemConstructor) {
+      const png = firstConvertiblePngBlob(imageFiles).then(async (blob) => {
+        if (blob === null) throw new Error("The image could not be converted for the clipboard.");
+        const fingerprint = await blobFingerprint(blob);
+        if (fingerprint) {
+          recordTransferImageFingerprint(transfer.token, fingerprint);
+        }
+        return blob;
+      });
+      // Prevent an unhandled rejection if clipboard.write rejects before awaiting `png`.
+      void png.catch(() => undefined);
+      const itemParts: Record<string, Blob | Promise<Blob>> = {
+        ...(transfer.prompt.length > 0
+          ? { "text/plain": new Blob([transfer.prompt], { type: "text/plain" }) }
+          : {}),
+        "text/html": new Blob([html], { type: "text/html" }),
+        "image/png": png,
+      };
+      try {
+        await clipboard.write([new ClipboardItemConstructor(itemParts)]);
+        return true;
+      } catch {
+        // Safari/iOS/Firefox can reject a ClipboardItem that mixes text/html
+        // and image/png (or an image that cannot decode to PNG). Fall through
+        // to the text+HTML marker routes below; every image is already persisted
+        // in IndexedDB so pasting inside Solla still restores every attachment.
+      }
     }
   }
 
@@ -527,47 +627,73 @@ export function readComposerTransferFromClipboard(
   };
 }
 
-/** True when paste must be held while an IndexedDB transfer is restored. */
-export function hasPersistedComposerTransfer(
-  clipboardData: Pick<DataTransfer, "getData">,
-): boolean {
-  return (
-    persistedTransferCandidate({
-      directToken: safeClipboardData(clipboardData, COMPOSER_TRANSFER_MIME).trim(),
-      html: safeClipboardData(clipboardData, "text/html"),
-      plainText: safeClipboardData(clipboardData, "text/plain"),
-    }) !== null
-  );
+function singleClipboardPngFile(files: ReadonlyArray<File>): File | null {
+  if (files.length !== 1) return null;
+  const candidate = files[0];
+  if (!candidate || candidate.type.toLowerCase() !== "image/png" || candidate.size <= 0) {
+    return null;
+  }
+  return candidate;
+}
+
+function hasAnyRecordedImageFingerprint(): boolean {
+  trimStagedTransfers();
+  for (const transfer of stagedTransfers.values()) {
+    if (transfer.firstImagePngFingerprint) return true;
+  }
+  return readTransferMetadata().some((entry) => Boolean(entry.firstImagePngFingerprint));
+}
+
+function latestTransferMatchingImageFingerprint(
+  fingerprint: string,
+): StagedComposerTransfer | null {
+  trimStagedTransfers();
+  const transfers = Array.from(stagedTransfers.values());
+  for (let index = transfers.length - 1; index >= 0; index -= 1) {
+    const transfer = transfers[index];
+    if (!transfer || transfer.files.length === 0) continue;
+    if (transfer.firstImagePngFingerprint === fingerprint) return transfer;
+  }
+  return null;
 }
 
 /**
- * Restores a transfer after a renderer reload or from another same-origin
- * Solla window. Clipboard strings are captured before the first await because
- * browser clipboard event objects are only guaranteed during the event turn.
+ * True when paste should be held for async composer-transfer recovery:
+ * either an IndexedDB transfer matches the clipboard marker/text, OR a single
+ * pasted PNG may match a staged/persisted cut whose text/HTML was stripped by
+ * Chromium or the OS pasteboard.
  */
-export async function resolveComposerTransferFromClipboard(
+export function hasPersistedComposerTransfer(
   clipboardData: Pick<DataTransfer, "getData">,
-): Promise<ComposerTransfer | null> {
-  const inMemory = readComposerTransferFromClipboard(clipboardData);
-  if (inMemory) return inMemory;
-
+  clipboardFiles: ReadonlyArray<File> = [],
+): boolean {
+  const directToken = safeClipboardData(clipboardData, COMPOSER_TRANSFER_MIME).trim();
+  const html = safeClipboardData(clipboardData, "text/html");
   const plainText = safeClipboardData(clipboardData, "text/plain");
-  const candidate = persistedTransferCandidate({
-    directToken: safeClipboardData(clipboardData, COMPOSER_TRANSFER_MIME).trim(),
-    html: safeClipboardData(clipboardData, "text/html"),
-    plainText,
-  });
-  if (!candidate) return null;
+  if (persistedTransferCandidate({ directToken, html, plainText }) !== null) {
+    return true;
+  }
+  const hasMarker =
+    TRANSFER_TOKEN_PATTERN.test(directToken) || transferTokenFromHtml(html) !== null;
+  if (hasMarker || canMatchByPlainText(plainText)) {
+    return false;
+  }
+  return singleClipboardPngFile(clipboardFiles) !== null && hasAnyRecordedImageFingerprint();
+}
 
+async function hydratePersistedTransfer(
+  candidate: ComposerTransferMetadata,
+  options?: { readonly expectedPlainText?: string },
+): Promise<ComposerTransfer | null> {
   try {
-    const persisted = await currentPersistence().read(candidate.metadata.token);
+    const persisted = await currentPersistence().read(candidate.token);
     if (!persisted || Date.now() - persisted.stagedAt > STAGED_TRANSFER_TTL_MS) {
-      discardComposerTransfer(candidate.metadata.token);
+      discardComposerTransfer(candidate.token);
       return null;
     }
     if (
-      candidate.matchedByPlainText &&
-      normalizeClipboardText(persisted.prompt) !== normalizeClipboardText(plainText)
+      options?.expectedPlainText !== undefined &&
+      normalizeClipboardText(persisted.prompt) !== normalizeClipboardText(options.expectedPlainText)
     ) {
       return null;
     }
@@ -575,6 +701,9 @@ export async function resolveComposerTransferFromClipboard(
       token: persisted.token,
       prompt: persisted.prompt,
       stagedAt: persisted.stagedAt,
+      ...(candidate.firstImagePngFingerprint
+        ? { firstImagePngFingerprint: candidate.firstImagePngFingerprint }
+        : {}),
       files: persisted.files.map(
         (file) =>
           new File([file.blob], file.name, {
@@ -583,7 +712,7 @@ export async function resolveComposerTransferFromClipboard(
           }),
       ),
     };
-    if (transfer.files.length !== candidate.metadata.fileCount) return null;
+    if (transfer.files.length !== candidate.fileCount) return null;
     stagedTransfers.set(transfer.token, transfer);
     trimStagedTransfers();
     return {
@@ -593,6 +722,65 @@ export async function resolveComposerTransferFromClipboard(
   } catch {
     return null;
   }
+}
+
+/**
+ * Restores a transfer after a renderer reload, from another same-origin Solla
+ * window, or when macOS Chromium/OS stripped text+HTML leaving only the cut's
+ * PNG bytes. Clipboard strings are captured before the first await because
+ * browser clipboard event objects are only guaranteed during the event turn.
+ */
+export async function resolveComposerTransferFromClipboard(
+  clipboardData: Pick<DataTransfer, "getData">,
+  clipboardFiles: ReadonlyArray<File> = [],
+): Promise<ComposerTransfer | null> {
+  const inMemory = readComposerTransferFromClipboard(clipboardData);
+  if (inMemory) return inMemory;
+
+  const directToken = safeClipboardData(clipboardData, COMPOSER_TRANSFER_MIME).trim();
+  const html = safeClipboardData(clipboardData, "text/html");
+  const plainText = safeClipboardData(clipboardData, "text/plain");
+  const candidate = persistedTransferCandidate({
+    directToken,
+    html,
+    plainText,
+  });
+  if (candidate) {
+    return await hydratePersistedTransfer(
+      candidate.metadata,
+      candidate.matchedByPlainText ? { expectedPlainText: plainText } : undefined,
+    );
+  }
+
+  const hasMarker =
+    TRANSFER_TOKEN_PATTERN.test(directToken) || transferTokenFromHtml(html) !== null;
+  if (hasMarker || canMatchByPlainText(plainText)) {
+    return null;
+  }
+
+  const singlePng = singleClipboardPngFile(clipboardFiles);
+  if (!singlePng || !hasAnyRecordedImageFingerprint()) {
+    return null;
+  }
+  const fingerprint = await blobFingerprint(singlePng);
+  if (!fingerprint) return null;
+
+  const inMemoryByImage = latestTransferMatchingImageFingerprint(fingerprint);
+  if (inMemoryByImage) {
+    return {
+      prompt: inMemoryByImage.prompt,
+      files: inMemoryByImage.files.map(cloneFile),
+    };
+  }
+
+  const metadata = readTransferMetadata();
+  for (let index = metadata.length - 1; index >= 0; index -= 1) {
+    const entry = metadata[index];
+    if (entry?.firstImagePngFingerprint === fingerprint) {
+      return await hydratePersistedTransfer(entry);
+    }
+  }
+  return null;
 }
 
 /** Test seam for simulating a fresh renderer without depending on real IndexedDB. */

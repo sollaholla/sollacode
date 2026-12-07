@@ -11,6 +11,7 @@ import {
   type LexicalEditor,
   type LexicalNode,
 } from "lexical";
+import { readClipboardFiles } from "../composerTransferClipboard";
 
 interface ComposerInlineTokenPasteOptions {
   /** The chat mention for clipboard text that is exactly one known chat id. */
@@ -35,7 +36,7 @@ export function registerComposerInlineTokenPaste(
       if (!(event instanceof ClipboardEvent) || event.clipboardData === null) {
         return false;
       }
-      if (event.clipboardData.files.length > 0) {
+      if (readClipboardFiles(event.clipboardData).length > 0) {
         return false;
       }
       const plain = event.clipboardData.getData("text/plain");

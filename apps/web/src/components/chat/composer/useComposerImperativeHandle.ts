@@ -54,6 +54,7 @@ export interface UseComposerImperativeHandleParams {
     text: string,
     options?: { ensureLeadingBoundary?: boolean },
   ) => boolean;
+  readonly handleClipboardPaste: (event: ClipboardEvent) => boolean;
   readonly addComposerFiles: (files: readonly File[], droppedImageId?: string) => void;
   readonly scheduleComposerFocus: () => void;
   readonly onChangeActivePendingUserInputCustomAnswer: ChatComposerProps["onChangeActivePendingUserInputCustomAnswer"];
@@ -104,6 +105,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
     selectedModel,
     selectedProviderModels,
     insertComposerTextAtEnd,
+    handleClipboardPaste,
     addComposerFiles,
     scheduleComposerFocus,
     onChangeActivePendingUserInputCustomAnswer,
@@ -129,6 +131,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
         composerEditorRef.current?.focusAt(cursor);
       },
       insertTextAtEnd: insertComposerTextAtEnd,
+      handleClipboardPaste,
       addFiles: (files: readonly File[]) => {
         addComposerFiles(files);
         scheduleComposerFocus();
@@ -264,6 +267,7 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
       hasPendingImageDropsForDraft,
       insertComposerDraftTerminalContext,
       insertComposerTextAtEnd,
+      handleClipboardPaste,
       isComposerModelPickerOpen,
       noProviderAvailable,
       onChangeActivePendingUserInputCustomAnswer,

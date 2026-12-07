@@ -123,6 +123,7 @@ export interface UseComposerSubmitAndHandleParams {
   syncEditorTextPresence: (nextPrompt: string) => void;
   hasPendingImageDropsForDraft: () => boolean;
   addComposerFiles: (files: readonly File[], droppedImageId?: string) => void;
+  handleClipboardPaste: (event: ClipboardEvent) => boolean;
   resetDragState: () => void;
   noProviderAvailable: boolean;
   isSendDisabled: boolean;
@@ -265,6 +266,7 @@ export function useComposerSubmitAndHandle(
     syncEditorTextPresence,
     hasPendingImageDropsForDraft,
     addComposerFiles,
+    handleClipboardPaste,
     resetDragState,
     noProviderAvailable,
     isSendDisabled,
@@ -454,7 +456,7 @@ export function useComposerSubmitAndHandle(
     activePendingApproval,
     pendingPrimaryAction,
     prompt,
-    composerImageCount: composerImages.length,
+    composerImageCount: composerImages.filter((image) => image.type === "image").length,
   });
 
   // ------------------------------------------------------------------
@@ -749,6 +751,7 @@ export function useComposerSubmitAndHandle(
     selectedModel,
     selectedProviderModels,
     insertComposerTextAtEnd,
+    handleClipboardPaste,
     addComposerFiles,
     scheduleComposerFocus,
     onChangeActivePendingUserInputCustomAnswer,

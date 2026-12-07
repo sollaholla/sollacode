@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { pasteTextToFocusComposer, shouldTypeToFocusComposer } from "./typeToFocus";
+import {
+  pasteTextToFocusComposer,
+  shouldRedirectPasteToComposer,
+  shouldTypeToFocusComposer,
+} from "./typeToFocus";
 
 function keydownOn(target: Element, init: KeyboardEventInit): KeyboardEvent {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
@@ -93,5 +97,25 @@ describe("pasteTextToFocusComposer", () => {
     if (paragraph === null || textarea === null) throw new Error("missing fixture");
     expect(pasteTextToFocusComposer(pasteOn(paragraph, ""))).toBeNull();
     expect(pasteTextToFocusComposer(pasteOn(textarea, "hello"))).toBeNull();
+  });
+
+  it("redirects non-editable pastes with images or transfer markers to the full composer handler", () => {
+    const root = mount("<p>Transcript</p><textarea></textarea>");
+    const paragraph = root.querySelector("p");
+    const textarea = root.querySelector("textarea");
+    if (paragraph === null || textarea === null) throw new Error("missing fixture");
+
+    const image = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "cut with image");
+    clipboardData.items.add(image);
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+    paragraph.dispatchEvent(event);
+
+    expect(shouldRedirectPasteToComposer(event)).toBe(true);
+    expect(pasteTextToFocusComposer(event)).toBeNull();
+
+    const textareaEvent = pasteOn(textarea, "inside editor");
+    expect(shouldRedirectPasteToComposer(textareaEvent)).toBe(false);
   });
 });

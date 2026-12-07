@@ -17,6 +17,7 @@ import {
   expandCollapsedComposerCursor,
   isCollapsedCursorAdjacentToInlineToken,
 } from "~/composer-logic";
+import { readClipboardFiles } from "../composerTransferClipboard";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadShells } from "../state/threads";
 import {
@@ -66,6 +67,7 @@ import { useNativeComposerSlashCommandOverlay } from "./ComposerProviderSlashCom
 export {
   ComposerFollowUpSuggestion,
   type ComposerPromptEditorHandle,
+  type ComposerPromptPasteEvent,
 } from "./composerEditor/ComposerPromptEditorChrome";
 
 const COMPOSER_EDITOR_HMR_KEY = `composer-editor-${Math.random().toString(36).slice(2)}`;
@@ -282,10 +284,18 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
     const expandedCursor = edit.correction
       ? nativeComposerOffsetToPromptOffset(nextValue, edit.correction.cursor)
       : readSelectionExpandedOffset(element, nextValue);
+    const expandedSelectionStart = edit.correction
+      ? expandedCursor
+      : nativeComposerOffsetToPromptOffset(nextValue, element.selectionStart ?? 0);
+    const expandedSelectionEnd = edit.correction
+      ? expandedCursor
+      : nativeComposerOffsetToPromptOffset(nextValue, element.selectionEnd ?? element.value.length);
     const nextSnapshot = {
       value: nextValue,
       cursor: collapseExpandedComposerCursor(nextValue, expandedCursor),
       expandedCursor,
+      expandedSelectionStart: Math.min(expandedSelectionStart, expandedSelectionEnd),
+      expandedSelectionEnd: Math.max(expandedSelectionStart, expandedSelectionEnd),
       terminalContextIds: terminalContexts.map((context) => context.id),
     };
     snapshotRef.current = nextSnapshot;
@@ -309,8 +319,13 @@ function NativeIOSComposerPromptEditor(props: ComposerPromptEditorProps) {
 
   const handleNativePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      onPaste(event);
-      if (event.defaultPrevented || event.clipboardData.files.length > 0 || !props.environmentId) {
+      const handled = onPaste(event);
+      if (
+        handled === true ||
+        event.defaultPrevented ||
+        readClipboardFiles(event.clipboardData).length > 0 ||
+        !props.environmentId
+      ) {
         return;
       }
       // A copied chat id pastes as that chat's mention, as in the
@@ -597,6 +612,8 @@ function ComposerPromptEditorInner({
     value: string;
     cursor: number;
     expandedCursor: number;
+    expandedSelectionStart?: number;
+    expandedSelectionEnd?: number;
     terminalContextIds: string[];
   } => {
     let snapshot = snapshotRef.current;

@@ -144,12 +144,18 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
   }
 
   const remainingSlots = PROVIDER_SEND_TURN_MAX_ATTACHMENTS - input.existingCount;
+  const [hasImage, hasString] = await Promise.all([
+    clipboard.hasImageAsync(),
+    clipboard.hasStringAsync(),
+  ]);
+  const rawText = hasString ? await clipboard.getStringAsync() : "";
+  const text = rawText.length > 0 ? rawText : null;
 
-  if (await clipboard.hasImageAsync()) {
+  if (hasImage) {
     if (remainingSlots <= 0) {
       return {
         images: [],
-        text: null,
+        text,
         error: `You can attach up to ${PROVIDER_SEND_TURN_MAX_ATTACHMENTS} images per message.`,
       };
     }
@@ -157,8 +163,8 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
     if (!image) {
       return {
         images: [],
-        text: null,
-        error: "Clipboard image is unavailable.",
+        text,
+        error: text ? null : "Clipboard image is unavailable.",
       };
     }
 
@@ -167,7 +173,7 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
     if (sizeBytes <= 0 || sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
       return {
         images: [],
-        text: null,
+        text,
         error: "Clipboard image exceeds the 2 MiB attachment limit.",
       };
     }
@@ -184,17 +190,16 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
           previewUri: image.data,
         },
       ],
-      text: null,
+      text,
       error: null,
     };
   }
 
-  if (await clipboard.hasStringAsync()) {
-    const text = await clipboard.getStringAsync();
+  if (hasString) {
     return {
       images: [],
-      text: text.length > 0 ? text : null,
-      error: text.length > 0 ? null : "Clipboard is empty.",
+      text,
+      error: text ? null : "Clipboard is empty.",
     };
   }
 

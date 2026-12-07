@@ -405,7 +405,7 @@ export function classifyComposerFileIntake(
   let error: string | null = null;
   let slots = options.imageSlotsUsed;
   for (const file of files) {
-    if (!file.type.startsWith("image/")) {
+    if (!file.type.toLowerCase().startsWith("image/")) {
       const path = options.resolvePath(file);
       if (path !== null) {
         referencedPaths.push(path);

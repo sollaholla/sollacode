@@ -28,6 +28,7 @@ import {
   ComposerFollowUpSuggestion,
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
+  type ComposerPromptPasteEvent,
 } from "../../ComposerPromptEditor";
 import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
@@ -636,7 +637,7 @@ export interface ComposerEditorSectionProps {
     key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
     event: KeyboardEvent,
   ) => boolean;
-  onComposerPaste: (event: React.ClipboardEvent<HTMLElement>) => void;
+  onComposerPaste: (event: ComposerPromptPasteEvent) => boolean | void;
   showPlanFollowUpPrompt: boolean;
   activeProposedPlan: Thread["proposedPlans"][number] | null;
   interactionMode: ProviderInteractionMode;

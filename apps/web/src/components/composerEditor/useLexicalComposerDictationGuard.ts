@@ -12,12 +12,15 @@ import {
   $readSelectionOffsetFromEditorState,
   clampExpandedCursor,
   collectTerminalContextIds,
+  getSelectionRangeForExpandedComposerOffsets,
 } from "./composerLexicalUtils";
 
 export interface ComposerEditorSnapshot {
   value: string;
   cursor: number;
   expandedCursor: number;
+  expandedSelectionStart?: number;
+  expandedSelectionEnd?: number;
   terminalContextIds: string[];
 }
 
@@ -35,11 +38,22 @@ export function $readLexicalComposerSnapshot(
     nextValue,
     $readExpandedSelectionOffsetFromEditorState(fallbackExpandedCursor),
   );
+  const selectionRange = getSelectionRangeForExpandedComposerOffsets($getSelection());
+  const expandedSelectionStart = clampExpandedCursor(
+    nextValue,
+    selectionRange?.start ?? nextExpandedCursor,
+  );
+  const expandedSelectionEnd = clampExpandedCursor(
+    nextValue,
+    selectionRange?.end ?? nextExpandedCursor,
+  );
   const terminalContextIds = collectTerminalContextIds($getRoot());
   return {
     value: nextValue,
     cursor: nextCursor,
     expandedCursor: nextExpandedCursor,
+    expandedSelectionStart,
+    expandedSelectionEnd,
     terminalContextIds,
   };
 }
