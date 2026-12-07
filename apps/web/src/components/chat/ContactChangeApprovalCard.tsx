@@ -196,7 +196,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
         onChange={(event) => setCorrection(event.target.value)}
         placeholder="Optional note or correction for the agent…"
         aria-label="Optional note or correction for the agent"
-        className="h-8 text-xs"
+        className="text-base sm:h-8 sm:text-xs"
       />
 
       <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">

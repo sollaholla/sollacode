@@ -70,7 +70,7 @@ function TabTitleEditor(props: {
       ref={inputRef}
       value={draftTitle}
       aria-label={`Rename ${props.title} tab`}
-      className="h-5 min-w-0 flex-1 rounded-sm border border-primary/50 bg-background px-1 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary/40"
+      className="h-7 min-w-0 flex-1 rounded-sm border border-primary/50 bg-background px-1 text-base text-foreground outline-none focus:ring-1 focus:ring-primary/40 sm:h-5 sm:text-xs"
       onChange={(event) => setDraftTitle(event.currentTarget.value)}
       onBlur={commit}
       onClick={(event) => event.stopPropagation()}

@@ -70,7 +70,7 @@ export function DiffFindBar({
         }}
         placeholder="Find in diff…"
         aria-label="Find in diff"
-        className="h-6 min-w-0 flex-1 rounded-md border border-input bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-ring"
+        className="h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-2 font-mono text-base text-foreground outline-none focus:border-ring sm:h-6 sm:text-xs"
       />
       <button
         type="button"

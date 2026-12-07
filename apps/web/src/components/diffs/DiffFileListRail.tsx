@@ -85,7 +85,7 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
           onChange={(event) => setFilter(event.target.value)}
           placeholder={`Filter ${files.length} ${files.length === 1 ? "file" : "files"}…`}
           aria-label="Filter changed files"
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-xs"
         />
         {filter.length > 0 ? (
           <button

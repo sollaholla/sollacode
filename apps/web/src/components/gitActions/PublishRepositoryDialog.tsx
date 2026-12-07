@@ -473,7 +473,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                       }}
                       placeholder={publishPathPlaceholder}
                       disabled={publishRepositoryAction.isPending}
-                      className="w-full bg-transparent px-3 py-2 font-mono text-sm placeholder:text-muted-foreground focus:outline-none"
+                      className="w-full bg-transparent px-3 py-2 font-mono text-base placeholder:text-muted-foreground focus:outline-none sm:text-sm"
                     />
                   </div>
                 </div>

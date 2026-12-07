@@ -257,7 +257,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
       onBlur={handleRenameBlur}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      className="pointer-events-auto relative z-10 min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-sm font-medium text-card-foreground outline-none focus:border-foreground"
+      className="pointer-events-auto relative z-10 min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-base font-medium text-card-foreground outline-none focus:border-foreground sm:text-sm"
     />
   ) : (
     <span

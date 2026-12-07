@@ -137,7 +137,7 @@ export function FileFindReplaceBar({
           placeholder="Find in file…"
           aria-label="Find in file"
           spellCheck={false}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring"
+          className="h-11 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-base text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring sm:h-7 sm:text-xs"
         />
         <Tooltip>
           <TooltipTrigger
@@ -215,7 +215,7 @@ export function FileFindReplaceBar({
             placeholder="Replace with…"
             aria-label="Replace with"
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-xs text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring"
+            className="h-11 min-w-0 flex-1 rounded-md border border-border/80 bg-background px-2 text-base text-foreground outline-none placeholder:text-muted-foreground/70 focus:border-ring sm:h-7 sm:text-xs"
           />
           <Tooltip>
             <TooltipTrigger

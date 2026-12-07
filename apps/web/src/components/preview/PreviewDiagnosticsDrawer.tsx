@@ -295,7 +295,7 @@ export function PreviewDiagnosticsDrawer({
                 placeholder="Filter…"
                 aria-label={`Filter ${activeTab} entries`}
                 spellCheck={false}
-                className="h-6 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="h-11 w-full rounded-md border border-border/70 bg-background pl-6 pr-2 text-base text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:h-6 sm:text-[11px]"
               />
             </label>
 

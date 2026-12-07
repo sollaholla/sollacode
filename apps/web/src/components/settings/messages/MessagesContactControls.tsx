@@ -262,7 +262,7 @@ export function PeoplePicker(props: {
           </DialogDescription>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3">
-          <label className="flex h-9 items-center gap-2 rounded-lg border border-[var(--line)] px-2.5 focus-within:border-[var(--gold-line)]">
+          <label className="flex h-11 items-center gap-2 rounded-lg border border-[var(--line)] px-2.5 focus-within:border-[var(--gold-line)] sm:h-9">
             <SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
             <input
               ref={searchRef}
@@ -273,7 +273,7 @@ export function PeoplePicker(props: {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search names or numbers"
               aria-label="Search names or numbers"
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:text-sm"
             />
           </label>
           <ul className="-mx-1 flex max-h-80 flex-col overflow-y-auto" aria-label="People">

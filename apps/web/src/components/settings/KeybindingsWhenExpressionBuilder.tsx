@@ -143,7 +143,7 @@ function WhenVariableSelect({
     <Select value={value} onValueChange={(nextValue) => nextValue && onChange(nextValue)}>
       <SelectTrigger
         size="xs"
-        className="h-7 min-h-7 min-w-0 flex-1 rounded-md font-mono text-xs sm:h-7"
+        className="h-11 min-h-11 min-w-0 flex-1 rounded-md font-mono text-base sm:h-7 sm:min-h-7 sm:text-xs pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:text-base"
       >
         <SelectValue placeholder="Condition" className="leading-7" />
         {unknownIdentifiers && unknownIdentifiers.length > 0 ? (
@@ -198,7 +198,7 @@ function WhenExpressionNodeEditor({
           aria-label={`Negate ${condition.identifier}`}
           variant="outline"
           size="xs"
-          className="h-7 min-w-10 px-2 text-[11px] sm:h-7"
+          className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
         >
           Not
         </Toggle>
@@ -213,7 +213,7 @@ function WhenExpressionNodeEditor({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-7 sm:size-7"
+            className="size-11 sm:size-7 pointer-coarse:size-11"
             aria-label="Remove condition"
             onClick={onRemove}
           >
@@ -239,7 +239,7 @@ function WhenExpressionNodeEditor({
             aria-label="Negate group"
             variant="outline"
             size="xs"
-            className="h-7 min-w-10 px-2 text-[11px] sm:h-7"
+            className="h-11 min-w-10 px-2 text-xs sm:h-7 sm:text-[11px] pointer-coarse:h-11"
           >
             Not
           </Toggle>
@@ -248,7 +248,7 @@ function WhenExpressionNodeEditor({
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="ml-auto size-7 sm:size-7"
+              className="ml-auto size-11 sm:size-7 pointer-coarse:size-11"
               aria-label="Remove negated group"
               onClick={onRemove}
             >
@@ -341,7 +341,10 @@ function WhenExpressionNodeEditor({
     >
       <div className="flex flex-wrap items-center gap-2">
         <Select value={operator} onValueChange={(value) => setOperator(value as BooleanOperator)}>
-          <SelectTrigger size="xs" className="h-7 min-h-7 w-24 rounded-md text-xs sm:h-7">
+          <SelectTrigger
+            size="xs"
+            className="h-11 min-h-11 w-24 rounded-md text-base sm:h-7 sm:min-h-7 sm:text-xs pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:text-base"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent
@@ -362,13 +365,19 @@ function WhenExpressionNodeEditor({
           type="button"
           variant="outline"
           size="xs"
-          className="h-7 sm:h-7"
+          className="h-11 sm:h-7 pointer-coarse:h-11"
           onClick={addCondition}
         >
           <PlusIcon className="size-3.5" />
           Condition
         </Button>
-        <Button type="button" variant="outline" size="xs" className="h-7 sm:h-7" onClick={addGroup}>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-11 sm:h-7 pointer-coarse:h-11"
+          onClick={addGroup}
+        >
           <PlusIcon className="size-3.5" />
           Group
         </Button>
@@ -476,7 +485,7 @@ export function WhenExpressionBuilder({
             type="button"
             variant="outline"
             size="xs"
-            className="h-7 sm:h-7"
+            className="h-11 sm:h-7 pointer-coarse:h-11"
             onClick={addRootCondition}
           >
             <PlusIcon className="size-3.5" />
@@ -486,7 +495,7 @@ export function WhenExpressionBuilder({
             type="button"
             variant="outline"
             size="xs"
-            className="h-7 sm:h-7"
+            className="h-11 sm:h-7 pointer-coarse:h-11"
             onClick={addRootGroup}
           >
             <PlusIcon className="size-3.5" />
@@ -504,7 +513,7 @@ export function WhenExpressionBuilder({
             aria-invalid={Boolean(parseError)}
             aria-label="When expression"
             className={cn(
-              "h-7 rounded-md font-mono text-[12px] leading-7 sm:h-7 sm:leading-7",
+              "min-h-11 rounded-md font-mono text-base leading-11 sm:min-h-0 sm:h-7 sm:text-[12px] sm:leading-7 pointer-coarse:min-h-11 pointer-coarse:text-base",
               unknownIdentifiers.length > 0 && "pr-9",
               parseError && "border-destructive/70 focus-visible:border-destructive",
             )}
@@ -534,7 +543,12 @@ export function WhenExpressionBuilder({
         ) : (
           <div className="rounded-md border border-dashed border-border/80 bg-muted/15 p-3">
             <div className="flex flex-wrap gap-2">
-              <Button type="button" size="xs" className="h-7 sm:h-7" onClick={addRootCondition}>
+              <Button
+                type="button"
+                size="xs"
+                className="h-11 sm:h-7 pointer-coarse:h-11"
+                onClick={addRootCondition}
+              >
                 <PlusIcon className="size-3.5" />
                 Condition
               </Button>
@@ -542,7 +556,7 @@ export function WhenExpressionBuilder({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="h-7 sm:h-7"
+                className="h-11 sm:h-7 pointer-coarse:h-11"
                 onClick={addRootGroup}
               >
                 <PlusIcon className="size-3.5" />

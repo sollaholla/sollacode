@@ -229,7 +229,7 @@ export function KeybindingTableRow({
         {isDirty ? (
           <Button
             size="xs"
-            className="h-7 sm:h-7"
+            className="h-11 sm:h-7 pointer-coarse:h-11"
             disabled={isSaving || keyDraft.trim().length === 0 || !isWhenDraftValid}
             onClick={save}
           >
@@ -393,7 +393,7 @@ export function NewKeybindingTableRow({
           value={isRecording ? "" : keyDraft}
           placeholder={isRecording ? "Press shortcut" : "Unassigned"}
           className={cn(
-            "h-7 w-44 rounded-md font-mono text-[12px] sm:h-7",
+            "min-h-11 w-44 rounded-md font-mono text-base sm:min-h-0 sm:h-7 sm:text-[12px] pointer-coarse:min-h-11 pointer-coarse:text-base [&_[data-slot=input]]:max-sm:h-11 [&_[data-slot=input]]:max-sm:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11",
             isRecording && "border-primary/70 bg-primary/5",
           )}
           onFocus={() => setDraft({ isRecording: true })}
@@ -403,7 +403,7 @@ export function NewKeybindingTableRow({
         />
         <Button
           size="xs"
-          className="h-7 sm:h-7"
+          className="h-11 sm:h-7 pointer-coarse:h-11"
           disabled={isSaving || !commandDraft || keyDraft.trim().length === 0 || !isWhenDraftValid}
           onClick={save}
         >

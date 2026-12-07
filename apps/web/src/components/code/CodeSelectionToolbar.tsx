@@ -310,7 +310,7 @@ export function CodeSelectionToolbar({
             value={noteText}
             onChange={(event) => onNoteTextChange(event.target.value)}
             placeholder={`Ask or request change on ${selectionRangeLabel}…`}
-            className="h-6 w-60 rounded border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
+            className="h-11 w-60 rounded border border-border bg-background px-2 text-base text-foreground outline-none focus:border-primary sm:h-6 sm:text-xs"
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();

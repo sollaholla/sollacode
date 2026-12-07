@@ -188,7 +188,7 @@ export function CodeBreakpointConditionDialog({
             value={dialog?.value ?? ""}
             onChange={(event) => onChangeValue(event.target.value)}
             placeholder="e.g. count > 10"
-            className="font-mono text-xs"
+            className="font-mono text-base sm:text-xs"
           />
           <DialogFooter className="mt-4">
             <DialogClose render={<Button type="button" variant="ghost" size="sm" />}>

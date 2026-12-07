@@ -210,7 +210,7 @@ export function ComposerEmojiPicker(props: {
                   }}
                   placeholder="Search emoji"
                   aria-label="Search emoji"
-                  className="h-9 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  className="h-11 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-base outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm"
                 />
               </div>
               <div

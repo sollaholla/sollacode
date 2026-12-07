@@ -518,7 +518,7 @@ export function RemoteControlViewerDialog(props: {
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground [-webkit-app-region:no-drag]">
                 <span className="sr-only">Monitor</span>
                 <select
-                  className="h-8 max-w-28 rounded-md border border-input bg-background px-2 text-xs text-foreground [-webkit-app-region:no-drag] sm:max-w-none"
+                  className="h-11 max-w-28 rounded-md border border-input bg-background px-2 text-base text-foreground [-webkit-app-region:no-drag] sm:h-8 sm:max-w-none sm:text-xs"
                   value={activeDisplayId ?? ""}
                   aria-label="Monitor to view"
                   onChange={(event) => {

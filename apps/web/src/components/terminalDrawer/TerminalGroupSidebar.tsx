@@ -251,7 +251,7 @@ export function TerminalGroupSidebar({
                     autoFocus
                     value={groupRenameDraft.name}
                     aria-label="Group name"
-                    className="w-full rounded-md border border-[var(--gold-line)] bg-background px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em] text-foreground outline-none"
+                    className="w-full rounded-md border border-[var(--gold-line)] bg-background px-1.5 py-0.5 text-base uppercase tracking-[0.08em] text-foreground outline-none sm:text-[10px]"
                     onChange={(event) =>
                       setGroupRenameDraft({
                         groupId: terminalGroup.id,
