@@ -407,13 +407,31 @@ export function createRelayGuardState(): RelayGuardState {
   const issuedRelayWsTickets = new Map<string, IssuedRelayTicketEntry>();
   const issuedRelayMediaTickets = new Map<string, IssuedRelayTicketEntry>();
 
+  const RELAY_MAX_TICKETS_PER_SESSION = 64;
+
   const pruneTicketMap = (
     store: Map<string, IssuedRelayTicketEntry>,
     now: number,
     maxEntries: number,
+    sessionId: AuthSessionId,
   ): void => {
+    let sessionCount = 0;
     for (const [key, entry] of store) {
-      if (entry.expiresAt <= now) store.delete(key);
+      if (entry.expiresAt <= now) {
+        store.delete(key);
+      } else if (entry.sessionId === sessionId) {
+        sessionCount += 1;
+      }
+    }
+    // Bound tickets per session first so one session cannot evict another session's tickets.
+    if (sessionCount >= RELAY_MAX_TICKETS_PER_SESSION) {
+      for (const [key, entry] of store) {
+        if (entry.sessionId === sessionId) {
+          store.delete(key);
+          sessionCount -= 1;
+          if (sessionCount < RELAY_MAX_TICKETS_PER_SESSION) break;
+        }
+      }
     }
     while (store.size >= maxEntries) {
       const oldest = store.keys().next().value;
@@ -442,7 +460,7 @@ export function createRelayGuardState(): RelayGuardState {
     sessionId: AuthSessionId,
   ): void => {
     if (ticket.length === 0) return;
-    pruneTicketMap(issuedRelayWsTickets, now, RELAY_WS_TICKET_MAX_ENTRIES);
+    pruneTicketMap(issuedRelayWsTickets, now, RELAY_WS_TICKET_MAX_ENTRIES, sessionId);
     issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, {
       expiresAt: now + RELAY_WS_TICKET_TTL_MS,
       sessionId,
@@ -470,7 +488,7 @@ export function createRelayGuardState(): RelayGuardState {
   ): boolean => {
     const key = `${environmentId}\0${ticket}`;
     const entry = issuedRelayWsTickets.get(key);
-    if (entry === undefined) return true;
+    if (entry === undefined) return false;
     if (entry.sessionId !== callerSessionId) return false;
     issuedRelayWsTickets.delete(key);
     return entry.expiresAt > now;
@@ -484,7 +502,7 @@ export function createRelayGuardState(): RelayGuardState {
     expiresInMs?: number,
   ): void => {
     if (ticket.length < RELAY_MEDIA_TICKET_MIN_LENGTH) return;
-    pruneTicketMap(issuedRelayMediaTickets, now, RELAY_MEDIA_TICKET_MAX_ENTRIES);
+    pruneTicketMap(issuedRelayMediaTickets, now, RELAY_MEDIA_TICKET_MAX_ENTRIES, sessionId);
     const ttlMs =
       expiresInMs !== undefined && Number.isFinite(expiresInMs)
         ? Math.min(
@@ -520,7 +538,7 @@ export function createRelayGuardState(): RelayGuardState {
   ): boolean => {
     const key = `${environmentId}\0${ticket}`;
     const entry = issuedRelayMediaTickets.get(key);
-    if (entry === undefined) return true;
+    if (entry === undefined) return false;
     if (entry.sessionId !== callerSessionId) return false;
     issuedRelayMediaTickets.delete(key);
     return entry.expiresAt > now;
@@ -1096,6 +1114,12 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   const now = clock.currentTimeMillisUnsafe();
   let authorizedSessionId: AuthSessionId | null = null;
   if (Option.isSome(callerSession)) {
+    // Check shared environment existence first for authenticated callers so
+    // unshared environment IDs answer 404 before fail-closed ticket ownership.
+    const shared = yield* relays.get(environmentId);
+    if (Option.isNone(shared)) {
+      return HttpServerResponse.text("This machine is not shared here anymore.", { status: 404 });
+    }
     const ownsTicket =
       canonicalPath === "/ws"
         ? guardState.verifyWsTicketForSession(

@@ -530,10 +530,17 @@ async function proxyRequest(
       remoteArtifactUrl.toString(),
       request,
     );
-    return withContentSecurityPolicy(
+    const protectedResponse = withContentSecurityPolicy(
       response,
       makeDesktopArtifactContentSecurityPolicy(requestUrl),
     );
+    const artifactHeaders = new Headers(protectedResponse.headers);
+    artifactHeaders.set("X-Content-Type-Options", "nosniff");
+    return new Response(protectedResponse.body, {
+      status: protectedResponse.status,
+      statusText: protectedResponse.statusText,
+      headers: artifactHeaders,
+    });
   }
 
   const targetUrl = new URL(`${requestUrl.pathname}${requestUrl.search}`, targetOrigin);

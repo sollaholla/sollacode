@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "@effect/vitest";
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import {
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -247,5 +247,88 @@ describe("mobile composer drafts", () => {
       [`${retainedEnvironmentId}:thread-local`]: DRAFT,
       [`new-task:${retainedEnvironmentId}:project-local`]: DRAFT,
     });
+  });
+
+  it("waits for cold-start hydration before debounced writes and serializes environment clears through the persistence queue", async () => {
+    vi.useFakeTimers();
+    let resolveDiskRead!: (value: string) => void;
+    const diskReadPromise = new Promise<string>((resolve) => {
+      resolveDiskRead = resolve;
+    });
+    const writes: Array<string> = [];
+    let resolveFirstWrite!: () => void;
+    const firstWriteDone = new Promise<void>((resolve) => {
+      resolveFirstWrite = resolve;
+    });
+    const envToClear = EnvironmentId.make("environment-clear");
+    const envToKeep = EnvironmentId.make("environment-keep");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class {
+        exists = true;
+        create() {}
+        text() {
+          return diskReadPromise;
+        }
+        write(content: string) {
+          writes.push(content);
+          if (writes.length === 1) {
+            resolveFirstWrite();
+          }
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Edit draft B on cold start BEFORE disk hydration finishes.
+      mod.setComposerDraftText(`${envToKeep}:thread-b`, "typed before hydrate");
+
+      // Advance past the 200ms debounce while hydration is still pending.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(writes).toHaveLength(0);
+
+      // Now disk hydration finishes with existing drafts A and C.
+      resolveDiskRead(
+        JSON.stringify({
+          schemaVersion: 1,
+          drafts: {
+            [`${envToKeep}:thread-a`]: { text: "persisted A", attachments: [] },
+            [`${envToClear}:thread-c`]: { text: "persisted C", attachments: [] },
+          },
+        }),
+      );
+      await firstWriteDone;
+
+      // The debounced write must now persist ALL THREE merged drafts (A, B, C), never clobbering A or C.
+      expect(writes.length).toBeGreaterThanOrEqual(1);
+      const mergedDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(mergedDoc.drafts).sort()).toEqual([
+        `${envToClear}:thread-c`,
+        `${envToKeep}:thread-a`,
+        `${envToKeep}:thread-b`,
+      ]);
+      expect(mergedDoc.drafts[`${envToKeep}:thread-a`]?.text).toBe("persisted A");
+      expect(mergedDoc.drafts[`${envToKeep}:thread-b`]?.text).toBe("typed before hydrate");
+
+      // Clearing an environment must serialize through the queue and persist cleanly.
+      await mod.clearComposerDraftsEnvironment(envToClear);
+      const afterClearDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(afterClearDoc.drafts).sort()).toEqual([
+        `${envToKeep}:thread-a`,
+        `${envToKeep}:thread-b`,
+      ]);
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
   });
 });

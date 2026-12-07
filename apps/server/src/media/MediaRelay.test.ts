@@ -7,7 +7,11 @@ import * as TestClock from "effect/testing/TestClock";
 import { MediaSubscriberMessage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/unstable/socket/Socket";
-import { make, MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "./MediaRelay.ts";
+import {
+  make,
+  MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES,
+  MEDIA_RELAY_MAX_PENDING_TICKETS,
+} from "./MediaRelay.ts";
 
 const encodeMessage = Schema.encodeSync(Schema.fromJsonString(MediaSubscriberMessage));
 const relayEffect = make.pipe(Effect.provide(NodeServices.layer));
@@ -207,4 +211,21 @@ it.effect(
         yield* Fiber.interrupt(fiberB);
       }),
     ),
+);
+
+it.effect("caps retained unredeemed media tickets at MEDIA_RELAY_MAX_PENDING_TICKETS", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const relay = yield* relayEffect;
+      const grant = { topic: "flood", role: "subscribe" as const, isActive: () => true };
+      const first = yield* relay.issueTicket(grant);
+      let lastTicket = first.ticket;
+      for (let i = 0; i < MEDIA_RELAY_MAX_PENDING_TICKETS; i += 1) {
+        lastTicket = (yield* relay.issueTicket(grant)).ticket;
+      }
+      // Oldest ticket must have been evicted once the cap was exceeded; newest remains valid.
+      expect(yield* relay.redeemTicket(first.ticket)).toBeNull();
+      expect(yield* relay.redeemTicket(lastTicket)).not.toBeNull();
+    }),
+  ),
 );

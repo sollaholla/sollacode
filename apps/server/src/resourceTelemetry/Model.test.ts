@@ -684,4 +684,35 @@ describe("resource telemetry process model", () => {
     expect(second.groups.backend.currentRssBytes).toBe(6_000);
     expect(second.groups.backend.peakRssBytes).toBe(6_000);
   });
+
+  it("redacts inline secrets, URL credentials/query tokens, IPs, and emails from process command lines", () => {
+    const result = merge({
+      native: nativeSnapshot(BASE_TIME_MS, [
+        processSample({
+          pid: SERVER_PID,
+          ppid: 1,
+          startTimeMs: 1_000,
+          command: "node server.js --token=secret123 --host 100.64.0.1",
+        }),
+        processSample({
+          pid: 200,
+          ppid: SERVER_PID,
+          startTimeMs: 2_000,
+          command:
+            "curl -H Authorization: Bearer topsecret99 https://user:pass@100.64.0.5:8080/hook?api_key=xyz987 --email dev@example.com",
+        }),
+      ]),
+    });
+
+    const serverProc = result.processes.find((p) => p.identity.pid === SERVER_PID);
+    const childProc = result.processes.find((p) => p.identity.pid === 200);
+    expect(serverProc?.command).toBe("node server.js --token=••• --host •••");
+    expect(childProc?.command).toBe(
+      "curl -H Authorization: Bearer ••• https://•••@•••:8080/hook?api_key=••• --email •••@•••",
+    );
+    expect(childProc?.command).not.toContain("topsecret99");
+    expect(childProc?.command).not.toContain("xyz987");
+    expect(childProc?.command).not.toContain("100.64.0.5");
+    expect(childProc?.command).not.toContain("dev@example.com");
+  });
 });

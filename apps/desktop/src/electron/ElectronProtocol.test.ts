@@ -847,4 +847,41 @@ describe("ElectronProtocol", () => {
         assert.isFalse(ElectronProtocol.isUntrustedFileProxyPath("/api/orchestration/shell"));
       }).pipe(Effect.provide(ElectronProtocol.layer)),
   );
+
+  it.effect("sets X-Content-Type-Options: nosniff on /__solla/remote-artifact/* responses", () =>
+    Effect.gen(function* () {
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+      netFetchMock.mockResolvedValueOnce(
+        new Response("<html><body>artifact</body></html>", {
+          headers: { "content-type": "text/html" },
+        }),
+      );
+      const root = "https://environment.example/api/assets/payload.sig/";
+      const encodedRoot = Buffer.from(root).toString("base64url");
+
+      const artifactRes = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const protocol = yield* ElectronProtocol.ElectronProtocol;
+          yield* protocol.registerDesktopProtocol({
+            scheme: "sollacode",
+            targetOrigin: new URL("http://127.0.0.1:3773/"),
+            backendOrigin: new URL("http://127.0.0.1:3773/"),
+          });
+          return yield* Effect.promise(() =>
+            handler!(
+              new Request(
+                `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/index.html`,
+              ),
+            ),
+          );
+        }),
+      );
+
+      assert.equal(artifactRes.headers.get("x-content-type-options"), "nosniff");
+      assert.include(artifactRes.headers.get("content-security-policy") ?? "", "sandbox");
+    }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
 });

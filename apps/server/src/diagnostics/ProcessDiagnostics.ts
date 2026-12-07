@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { redactProcessCommandLine } from "../preview/localServerDetails.ts";
 import * as ResourceTelemetry from "../resourceTelemetry/ResourceTelemetry.ts";
 
 export class ProcessSignalFailed extends Schema.TaggedErrorClass<ProcessSignalFailed>()(
@@ -71,7 +72,7 @@ export const make = Effect.fn("makeProcessDiagnostics")(function* () {
             cpuPercent: entry.cpuPercent,
             rssBytes: entry.residentBytes,
             elapsed: formatElapsed(entry.runTimeMs),
-            command: entry.command || entry.name || "unknown",
+            command: redactProcessCommandLine(entry.command || entry.name || "unknown"),
             depth: Math.max(0, entry.depth - 1),
             childPids: entry.childPids,
           }),

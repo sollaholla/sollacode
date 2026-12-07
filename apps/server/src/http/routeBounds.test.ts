@@ -45,7 +45,7 @@ import {
   usageResetNoticeRouteLayer,
 } from "../provider/usageResetNotice.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { JSON_CONTROL_ROUTE_MAX_BODY_BYTES } from "./auth.ts";
+import { JSON_CONTROL_ROUTE_MAX_BODY_BYTES, readBoundedText } from "./auth.ts";
 import { AUTH_ROUTE_MAX_BODY_BYTES, httpRequestBodyLimitLayer } from "./corsAndCompression.ts";
 import { otlpTracesProxyRouteLayer, webPageLifecycleRouteLayer } from "./observabilityRoutes.ts";
 import { orchestratorRunCommandRouteLayer } from "./voiceRoutes.ts";
@@ -623,6 +623,54 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
           ),
         );
         expect(oversized.status).toBe(413);
+      }),
+  );
+
+  it.effect(
+    "aborts readBoundedText immediately on oversized Content-Length or Web stream chunks without reading remaining chunks",
+    () =>
+      Effect.gen(function* () {
+        let chunksPulled = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunksPulled += 1;
+            controller.enqueue(new Uint8Array(1_024).fill(65));
+          },
+        });
+        const reqWithDeclaredLength = HttpServerRequest.fromWeb(
+          new Request("http://studio.test/bounded", {
+            method: "POST",
+            headers: { "content-length": "4096" },
+            body: stream,
+            duplex: "half",
+          }),
+        );
+        const declaredErr = yield* Effect.flip(readBoundedText(reqWithDeclaredLength, 2_048));
+        expect(declaredErr).toBe("too_large");
+        expect(chunksPulled).toBe(0);
+
+        let streamChunksPulled = 0;
+        const chunkedStream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            streamChunksPulled += 1;
+            if (streamChunksPulled > 100) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(1_024).fill(66));
+          },
+        });
+        const chunkedReq = HttpServerRequest.fromWeb(
+          new Request("http://studio.test/bounded", {
+            method: "POST",
+            body: chunkedStream,
+            duplex: "half",
+          }),
+        );
+        const streamErr = yield* Effect.flip(readBoundedText(chunkedReq, 2_048));
+        expect(streamErr).toBe("too_large");
+        // Must abort as soon as cumulative bytes cross 2 KiB (~3-4 chunks), not read all 100 chunks.
+        expect(streamChunksPulled).toBeLessThanOrEqual(5);
       }),
   );
 });

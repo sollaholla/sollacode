@@ -17,10 +17,28 @@ describe("redactEndpointHost", () => {
     );
   });
 
-  it("keeps the query string, which carries no host information", () => {
+  it("strips query strings and hash fragments so tickets, tokens, and PII never leak", () => {
+    expect(
+      redactEndpointHost(
+        "https://workstation.example.ts.net:3773/ws?wsTicket=secret-ticket&token=abc&email=dev@example.com#frag",
+      ),
+    ).toBe(`https://${REDACTED_HOST}:3773/ws`);
     expect(redactEndpointHost("http://192.168.1.7:3773/probe?attempt=2")).toBe(
-      `http://${REDACTED_HOST}:3773/probe?attempt=2`,
+      `http://${REDACTED_HOST}:3773/probe`,
     );
+  });
+
+  it("masks signed /api/assets/<token> path segments", () => {
+    expect(
+      redactEndpointHost(
+        "https://studio.example.ts.net/api/assets/payload.secret-sig/report.png?download=1",
+      ),
+    ).toBe(`https://${REDACTED_HOST}/api/assets/${REDACTED_HOST}/report.png`);
+    expect(
+      redactEndpointHost(
+        "https://studio.example.ts.net/api/relay/env-1/api/assets/payload.secret-sig/index.html",
+      ),
+    ).toBe(`https://${REDACTED_HOST}/api/relay/env-1/api/assets/${REDACTED_HOST}/index.html`);
   });
 
   it("masks an IPv6 endpoint", () => {
@@ -29,9 +47,12 @@ describe("redactEndpointHost", () => {
     );
   });
 
-  it("falls back to masking literal addresses inside an unparseable value", () => {
+  it("falls back to masking literal addresses and stripping query strings in unparseable values", () => {
     expect(redactEndpointHost("192.0.2.44:3773")).toBe(`${REDACTED_HOST}:3773`);
     expect(redactEndpointHost("[fe80::1c2d:3e4f]:3773")).toBe(`${REDACTED_HOST}:3773`);
+    expect(redactEndpointHost("192.0.2.44:3773/ws?wsTicket=secret")).toBe(
+      `${REDACTED_HOST}:3773/ws`,
+    );
   });
 
   it("leaves an empty value alone", () => {

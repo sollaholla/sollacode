@@ -22,41 +22,61 @@ export const JSON_CONTROL_ROUTE_MAX_BODY_BYTES = 512 * 1024;
 
 export type BoundedJsonError = "too_large" | "invalid";
 
-/**
- * Reads an HTTP request body as UTF-8 text while enforcing `maxBytes` across
- * both Node streams (`MaxBodySize`) and Web `Request` adapters (`Buffer.byteLength`).
- */
-export const readBoundedText = (
-  request: HttpServerRequest.HttpServerRequest,
+function readWebRequestBoundedUtf8(
+  webRequest: Request,
   maxBytes: number,
-): Effect.Effect<string, "too_large"> =>
-  request.text.pipe(
-    Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBytes)),
-    Effect.mapError(() => "too_large" as const),
-    Effect.filterOrFail(
-      (text) => Buffer.byteLength(text, "utf8") <= maxBytes,
-      () => "too_large" as const,
-    ),
-  );
+): Effect.Effect<string, BoundedJsonError> {
+  if (!webRequest.body) {
+    return Effect.succeed("");
+  }
+  return Effect.tryPromise({
+    try: async () => {
+      const reader = webRequest.body!.getReader();
+      const chunks: Array<Uint8Array> = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error("maxBytes exceeded");
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return new TextDecoder().decode(merged);
+    },
+    catch: (error): BoundedJsonError =>
+      error instanceof Error && error.message.includes("maxBytes exceeded")
+        ? "too_large"
+        : "invalid",
+  });
+}
 
-/**
- * Reads and decodes a JSON request body while enforcing `maxBytes` across both
- * Node streams (`MaxBodySize`) and Web `Request` adapters (`Buffer.byteLength`),
- * keeping `"too_large"` (HTTP 413) distinct from malformed JSON or schema
- * errors (`"invalid"`, HTTP 400).
- */
-export const readBoundedJson = <A, I>(
+function readBoundedUtf8Text(
   request: HttpServerRequest.HttpServerRequest,
-  schema: Schema.Codec<A, I>,
   maxBytes: number,
-): Effect.Effect<A, BoundedJsonError> =>
-  Effect.gen(function* () {
+): Effect.Effect<string, BoundedJsonError> {
+  return Effect.gen(function* () {
     const declaredLength = request.headers["content-length"];
     if (declaredLength !== undefined) {
       const declaredBytes = Number(declaredLength);
       if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
         return yield* Effect.fail("too_large" as const);
       }
+    }
+    if (typeof Request !== "undefined" && request.source instanceof Request) {
+      return yield* readWebRequestBoundedUtf8(request.source, maxBytes);
     }
     const rawText = yield* request.text.pipe(
       Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBytes)),
@@ -67,10 +87,39 @@ export const readBoundedJson = <A, I>(
     if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
       return yield* Effect.fail("too_large" as const);
     }
-    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(rawText).pipe(
-      Effect.mapError(() => "invalid" as const),
-    );
+    return rawText;
   });
+}
+
+/**
+ * Reads an HTTP request body as UTF-8 text while enforcing `maxBytes` across
+ * both Node streams (`MaxBodySize`) and Web/Bun `Request` streams (incremental
+ * byte cutoff + `Content-Length` pre-check).
+ */
+export const readBoundedText = (
+  request: HttpServerRequest.HttpServerRequest,
+  maxBytes: number,
+): Effect.Effect<string, "too_large"> =>
+  readBoundedUtf8Text(request, maxBytes).pipe(Effect.mapError(() => "too_large" as const));
+
+/**
+ * Reads and decodes a JSON request body while enforcing `maxBytes` across both
+ * Node streams (`MaxBodySize`) and Web/Bun `Request` streams, keeping
+ * `"too_large"` (HTTP 413) distinct from malformed JSON or schema errors
+ * (`"invalid"`, HTTP 400).
+ */
+export const readBoundedJson = <A, I>(
+  request: HttpServerRequest.HttpServerRequest,
+  schema: Schema.Codec<A, I>,
+  maxBytes: number,
+): Effect.Effect<A, BoundedJsonError> =>
+  readBoundedUtf8Text(request, maxBytes).pipe(
+    Effect.flatMap((rawText) =>
+      Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(rawText).pipe(
+        Effect.mapError(() => "invalid" as const),
+      ),
+    ),
+  );
 
 export const authenticateRawRouteWithScope = (
   scope:

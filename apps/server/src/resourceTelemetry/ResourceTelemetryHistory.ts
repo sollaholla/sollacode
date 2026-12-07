@@ -10,6 +10,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
+import { redactProcessCommandLine } from "../preview/localServerDetails.ts";
 import {
   emptyTelemetryCounters,
   mergeProcesses,
@@ -89,7 +90,7 @@ function summarizeProcesses(
         ppid: latest.process.ppid,
         depth: latest.process.depth,
         name: latest.process.name,
-        command: latest.process.command,
+        command: redactProcessCommandLine(latest.process.command),
         category: latest.process.category,
         firstSeenAt: first.process.firstSeenAt,
         lastSeenAt: latest.process.lastSeenAt,

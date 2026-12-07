@@ -626,8 +626,25 @@ describe("relay route", () => {
     expect(guard.verifyWsTicketForSession(env, "ws-ticket-a", sessionA, now + 115)).toBe(true);
     // Single-use: already consumed by Session A's authenticated upgrade.
     expect(guard.consumeIssuedWsTicket(env, "ws-ticket-a", now + 120)).toBeNull();
-    // Re-issue for revocation test below.
+    // Fail-closed: unknown/unrecorded tickets are rejected even for authenticated sessions.
+    expect(guard.verifyWsTicketForSession(env, "unknown-ws-ticket", sessionA, now + 120)).toBe(
+      false,
+    );
+    expect(guard.verifyMediaTicketForSession(env, "u".repeat(32), sessionA, now + 120)).toBe(false);
+    // Per-session cap isolation: Session B flooding tickets evicts only Session B's
+    // oldest tickets and cannot evict Session A's issued ticket.
     guard.recordIssuedWsTicket(env, "ws-ticket-a", now + 125, sessionA);
+    for (let i = 0; i < 80; i += 1) {
+      guard.recordIssuedWsTicket(env, `flood-b-${i}`, now + 126, sessionB);
+    }
+    expect(guard.verifyWsTicketForSession(env, "ws-ticket-a", sessionA, now + 130)).toBe(true);
+    // Session B's earliest ticket ("ws-ticket-b") was evicted by its own per-session cap,
+    // while Session B's newest flood ticket remains valid.
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-b", now + 131)).toBeNull();
+    expect(guard.verifyWsTicketForSession(env, "flood-b-79", sessionB, now + 132)).toBe(true);
+    // Re-issue fresh tickets for revocation test below.
+    guard.recordIssuedWsTicket(env, "ws-ticket-a", now + 135, sessionA);
+    guard.recordIssuedWsTicket(env, "ws-ticket-b", now + 135, sessionB);
 
     // Revoking Session A evicts ONLY Session A's WS & media tickets; Session B stays intact.
     guard.revokeSession(sessionA);

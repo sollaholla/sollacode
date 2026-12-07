@@ -44,6 +44,8 @@ export interface MediaGrant {
 }
 
 export const MEDIA_TICKET_TTL_MS = 30_000;
+/** Hard cap on unredeemed pending `/ws/media` tickets retained in memory. */
+export const MEDIA_RELAY_MAX_PENDING_TICKETS = 1_024;
 const MEDIA_RELAY_TICK = "250 millis";
 
 interface StoredTicket {
@@ -109,7 +111,14 @@ export const make = Effect.gen(function* () {
       const now = clock.currentTimeMillisUnsafe();
       yield* Ref.update(tickets, (store) => {
         const next = pruneTickets(store, now);
-        if (grant.isActive()) next.set(ticket, { grant, expiresAt: now + MEDIA_TICKET_TTL_MS });
+        if (grant.isActive()) {
+          while (next.size >= MEDIA_RELAY_MAX_PENDING_TICKETS) {
+            const oldest = next.keys().next().value;
+            if (oldest === undefined) break;
+            next.delete(oldest);
+          }
+          next.set(ticket, { grant, expiresAt: now + MEDIA_TICKET_TTL_MS });
+        }
         return next;
       });
       return { ticket, expiresInMs: MEDIA_TICKET_TTL_MS };

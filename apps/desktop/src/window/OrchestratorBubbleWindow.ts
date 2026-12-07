@@ -312,24 +312,35 @@ export const make = Effect.gen(function* () {
     }
 
     let devLoadRetries = 0;
-    bubble.webContents.on("did-fail-load", () => {
-      // The dev server may still be compiling when the bubble races it up.
-      if (!environment.isDevelopment || devLoadRetries >= DEV_LOAD_RETRY_LIMIT) return;
-      devLoadRetries += 1;
-      runFork(
-        Effect.sleep(DEV_LOAD_RETRY_DELAY_MS).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              if (!bubble.isDestroyed()) {
-                void bubble
-                  .loadURL(`${getDesktopUrl(environment.isDevelopment)}#/orchestrator-bubble`)
-                  .catch(() => undefined);
-              }
-            }),
+    bubble.webContents.on(
+      "did-fail-load",
+      (_event, errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
+        // The dev server may still be compiling when the bubble races it up.
+        // Only retry main-frame failures (ignore subframe loads and user/nav aborts).
+        if (
+          !isMainFrame ||
+          errorCode === -3 ||
+          !environment.isDevelopment ||
+          devLoadRetries >= DEV_LOAD_RETRY_LIMIT
+        ) {
+          return;
+        }
+        devLoadRetries += 1;
+        runFork(
+          Effect.sleep(DEV_LOAD_RETRY_DELAY_MS).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                if (!bubble.isDestroyed()) {
+                  void bubble
+                    .loadURL(`${getDesktopUrl(environment.isDevelopment)}#/orchestrator-bubble`)
+                    .catch(() => undefined);
+                }
+              }),
+            ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
     bubble.webContents.once("did-finish-load", () => {
       if (!bubble.isDestroyed()) {
         bubble.showInactive();

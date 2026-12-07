@@ -10,10 +10,13 @@ export const REDACTED_HOST = "•••••";
 /** Literal addresses, for strings that are not parseable URLs. */
 const IPV4_PATTERN = /\b\d{1,3}(?:\.\d{1,3}){3}\b/gu;
 const BRACKETED_IPV6_PATTERN = /\[[0-9A-Fa-f:]+\]/gu;
+const SIGNED_ASSET_SEGMENT_PATTERN = /(\/api\/assets\/)[^/?#]+/giu;
 
 /**
- * Replaces the host of an endpoint with {@link REDACTED_HOST}, keeping the
- * scheme, port, and path intact.
+ * Replaces the host of an endpoint with {@link REDACTED_HOST}, strips query
+ * strings and hash fragments (which may carry tickets, tokens, or PII), and
+ * masks signed `/api/assets/<token>` path segments while keeping the scheme,
+ * port, and non-sensitive path intact.
  *
  * Deliberately a redaction rather than a visual blur: a blurred value still
  * ships the real host in the DOM and in anything copied out of it, and these
@@ -25,11 +28,14 @@ export function redactEndpointHost(value: string): string {
   try {
     const url = new URL(trimmed);
     const port = url.port === "" ? "" : `:${url.port}`;
-    return `${url.protocol}//${REDACTED_HOST}${port}${url.pathname}${url.search}`;
+    const pathname = url.pathname.replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`);
+    return `${url.protocol}//${REDACTED_HOST}${port}${pathname}`;
   } catch {
     // A bare `host:port`, or a string that was already truncated upstream.
-    // Mask literal addresses in place rather than handing it back untouched.
-    return trimmed
+    // Strip any trailing query/fragment and mask literal addresses + asset tokens.
+    const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
+    return withoutQueryOrHash
+      .replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`)
       .replace(BRACKETED_IPV6_PATTERN, REDACTED_HOST)
       .replace(IPV4_PATTERN, REDACTED_HOST);
   }

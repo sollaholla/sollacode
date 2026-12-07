@@ -129,22 +129,30 @@ async function writePersistedComposerDrafts(drafts: Record<string, ComposerDraft
   }
 }
 
-async function savePersistedComposerDrafts(drafts: Record<string, ComposerDraft>): Promise<void> {
+async function saveLatestPersistedComposerDrafts(): Promise<void> {
   try {
-    await persistenceQueue.run(() => writePersistedComposerDrafts(drafts));
+    // Wait for cold-start hydration before writing so an early edit merges
+    // with pre-existing disk drafts rather than overwriting them with a partial map.
+    ensureComposerDraftsLoaded();
+    if (loadPromise !== null) {
+      await loadPromise;
+    }
+    await persistenceQueue.run(() =>
+      writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
+    );
   } catch (error) {
     console.warn("[composer-drafts] failed to persist drafts", error);
     // Draft persistence is best-effort; in-memory drafts still keep working.
   }
 }
 
-function schedulePersistComposerDrafts(drafts: Record<string, ComposerDraft>): void {
+function schedulePersistComposerDrafts(): void {
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
   }
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    void savePersistedComposerDrafts(drafts);
+    void saveLatestPersistedComposerDrafts();
   }, PERSIST_DEBOUNCE_MS);
 }
 
@@ -177,9 +185,10 @@ export function ensureComposerDraftsLoaded(): void {
 function updateComposerDrafts(
   update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
 ): void {
+  ensureComposerDraftsLoaded();
   const next = update(appAtomRegistry.get(composerDraftsAtom));
   appAtomRegistry.set(composerDraftsAtom, next);
-  schedulePersistComposerDrafts(next);
+  schedulePersistComposerDrafts();
 }
 
 export function setComposerDraftText(draftKey: string, value: string): void {
@@ -290,7 +299,9 @@ export async function restoreComposerDraftSnapshot(
     snapshot,
   );
   appAtomRegistry.set(composerDraftsAtom, next);
-  await persistenceQueue.run(() => writePersistedComposerDrafts(next));
+  await persistenceQueue.run(() =>
+    writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
+  );
 }
 
 export function clearComposerDraftContent(draftKey: string): void {
@@ -317,13 +328,22 @@ export async function clearComposerDraftsEnvironment(environmentId: EnvironmentI
     persistTimer = null;
   }
   appAtomRegistry.set(composerDraftsAtom, next);
-  await writePersistedComposerDrafts(next);
+  await persistenceQueue.run(() =>
+    writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
+  );
 }
 
+const emptyComposerDraftAtom = Atom.make<ComposerDraft>(EMPTY_COMPOSER_DRAFT);
+const composerDraftByKeyFamily = Atom.family((draftKey: string) =>
+  Atom.map(composerDraftsAtom, (drafts) => drafts[draftKey] ?? EMPTY_COMPOSER_DRAFT),
+);
+
 export function useComposerDraft(draftKey: string | null): ComposerDraft {
-  const drafts = useAtomValue(composerDraftsAtom);
+  const draft = useAtomValue(
+    draftKey ? composerDraftByKeyFamily(draftKey) : emptyComposerDraftAtom,
+  );
   useEffect(() => {
     ensureComposerDraftsLoaded();
   }, []);
-  return draftKey ? normalizeComposerDraft(drafts[draftKey]) : EMPTY_COMPOSER_DRAFT;
+  return draft;
 }

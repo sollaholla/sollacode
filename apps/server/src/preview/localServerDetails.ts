@@ -352,6 +352,16 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
   return masked;
 }
 
+/**
+ * Redacts secrets, credentials, URL query tokens, IP addresses, and emails
+ * from a full process command line before it leaves the host or is persisted.
+ */
+export function redactProcessCommandLine(command: string): string {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return command;
+  return maskSecrets(splitCommandLine(trimmed)).join(" ");
+}
+
 function abbreviateHome(text: string, home: string | null): string {
   if (!home || home.length < 2) return text;
   return text.split(home).join("~");
