@@ -48,6 +48,9 @@ describe("decodeFileViewPath", () => {
     expect(decodeFileViewPath("/api/view/Users/%00")).toBeNull();
     expect(decodeFileViewPath("/api/view/Users/%E0%A4%A")).toBeNull();
     expect(decodeFileViewPath("/api/view/Users/a%5Cb")).toBeNull();
+    expect(decodeFileViewPath("/api/view//server/share/x")).toBeNull();
+    expect(decodeFileViewPath("/api/view/%2Fserver%2Fshare%2Fx")).toBeNull();
+    expect(decodeFileViewPath("/api/view/%2fserver/share/x")).toBeNull();
   });
 });
 

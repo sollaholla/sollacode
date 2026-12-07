@@ -255,7 +255,11 @@ export const fileViewRouteLayer = HttpRouter.add(
     yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
 
     const requestedPath = decodeFileViewPath(url.value.pathname);
-    if (requestedPath === null) {
+    if (
+      requestedPath === null ||
+      requestedPath.startsWith("//") ||
+      requestedPath.startsWith("\\\\")
+    ) {
       return HttpServerResponse.text("Invalid file path", {
         status: 400,
         headers: FILE_VIEW_PAGE_HEADERS,

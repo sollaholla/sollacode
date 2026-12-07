@@ -349,6 +349,9 @@ export function decodeFileViewPath(pathname: string): string | null {
     return null;
   }
   if (decoded.includes("\0") || decoded.includes("\\")) return null;
+  // Reject leading slashes so `/${decoded}` can never form a `//host/share`
+  // path that normalizes into a Windows UNC share (`\\host\share`).
+  if (decoded.startsWith("/")) return null;
   const segments = decoded.split("/");
   if (segments.some((segment) => segment === "." || segment === "..")) return null;
   const isWindowsDrive = /^[A-Za-z]:$/.test(segments[0] ?? "");

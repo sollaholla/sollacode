@@ -2,13 +2,15 @@ import { expect, it } from "@effect/vitest";
 import { describe } from "vite-plus/test";
 
 import * as DateTime from "effect/DateTime";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
-import { HttpServerRequest } from "effect/unstable/http";
+import { HttpRouter, HttpServerRequest } from "effect/unstable/http";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 
 import {
@@ -19,6 +21,7 @@ import {
   assetThumbnailSize,
   artifactResponseHeaders,
   fileViewFileResponse,
+  fileViewRouteLayer,
   heldAssetEtag,
   isAllowedCookieWebSocketOrigin,
   isCrossOriginRemoteApiPath,
@@ -32,6 +35,9 @@ import {
   resolveDevRedirectUrl,
   wantsAssetThumbnail,
 } from "./http.ts";
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as ServerConfig from "./config.ts";
+import * as ProjectionSnapshotQuery from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import { createAuthFailureRateLimiter, isSecureHttpRequest } from "./auth/http.ts";
 import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "./fileView.ts";
 import { enforceMutatingRouteSecurity, isLoopbackRemoteAddress } from "./httpSecurity.ts";
@@ -71,6 +77,65 @@ describe("direct file previews", () => {
         ).toBe(200);
       }),
     ).pipe(Effect.provide([NodeServices.layer, NodeHttpPlatform.layer])),
+  );
+
+  it.effect(
+    "rejects leading-slash UNC-shaped /api/view/* requests with 400 before calling stat",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let statCalls = 0;
+          const mockFsLayer = FileSystem.layerNoop({
+            stat: () =>
+              Effect.sync(() => {
+                statCalls += 1;
+              }).pipe(Effect.andThen(Effect.die("stat must not be called for invalid UNC paths"))),
+          });
+          const mockAuthLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+            authenticateHttpRequest: () =>
+              Effect.succeed({
+                sessionId: "sess-test" as never,
+                clientId: "client-test" as never,
+                method: "bearer-session-token" as const,
+                role: "client" as const,
+                scopes: [AuthOrchestrationReadScope],
+                issuedAt: "2026-12-06T00:00:00.000Z",
+                expiresAt: "2026-12-07T00:00:00.000Z",
+              } as never),
+          });
+          const mockProjectionLayer = Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)(
+            {},
+          );
+          const depsLayer = Layer.mergeAll(
+            mockAuthLayer,
+            mockFsLayer,
+            Path.layer,
+            ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-fileview-unc-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+            mockProjectionLayer,
+            NodeHttpPlatform.layer,
+          );
+          const handler = yield* HttpRouter.toHttpEffect(fileViewRouteLayer).pipe(
+            Effect.provide(depsLayer),
+          );
+
+          for (const pathUrl of [
+            "http://example.test/api/view//server/share/file.txt",
+            "http://example.test/api/view/%2Fserver%2Fshare%2Ffile.txt",
+          ]) {
+            const response = yield* handler.pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(new Request(pathUrl)),
+              ),
+              Effect.provide(depsLayer),
+            );
+            expect(response.status).toBe(400);
+          }
+          expect(statCalls).toBe(0);
+        }),
+      ),
   );
 });
 
