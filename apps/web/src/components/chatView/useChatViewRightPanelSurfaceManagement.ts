@@ -7,6 +7,7 @@ import {
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { useCallback } from "react";
 
+import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { setActivePreviewTab } from "../../previewStateStore";
 import {
   selectActiveRightPanelSurface,
@@ -428,19 +429,9 @@ export function useChatViewRightPanelSurfaceManagement(
   );
 
   const copyRightPanelFilePath = useCallback((relativePath: string) => {
-    if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Failed to copy path",
-          description: "Clipboard API unavailable.",
-        }),
-      );
-      return;
-    }
-
-    void navigator.clipboard.writeText(relativePath).then(
-      () => {
+    void writeTextToClipboard(relativePath, "path").then(
+      (didCopy) => {
+        if (!didCopy) return;
         toastManager.add({
           type: "success",
           title: "Path copied",
@@ -460,19 +451,9 @@ export function useChatViewRightPanelSurfaceManagement(
   }, []);
 
   const copySideChatId = useCallback((sideChatThreadId: string) => {
-    if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: "Failed to copy chat ID",
-          description: "Clipboard API unavailable.",
-        }),
-      );
-      return;
-    }
-
-    void navigator.clipboard.writeText(sideChatThreadId).then(
-      () => {
+    void writeTextToClipboard(sideChatThreadId, "chat ID").then(
+      (didCopy) => {
+        if (!didCopy) return;
         toastManager.add({
           type: "success",
           title: "Chat ID copied",

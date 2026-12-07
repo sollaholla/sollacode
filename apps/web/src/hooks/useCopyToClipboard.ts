@@ -61,12 +61,52 @@ export async function readTextFromClipboard(target = "text"): Promise<string> {
   }
 }
 
+function hasLegacyCopyCommand(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    typeof document.createElement === "function" &&
+    Boolean(document.body) &&
+    typeof document.execCommand === "function"
+  );
+}
+
+function tryLegacyCopyText(value: string): boolean {
+  if (!hasLegacyCopyCommand()) {
+    return false;
+  }
+  const activeElement =
+    typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.append(textarea);
+  textarea.focus({ preventScroll: true });
+  textarea.select();
+  textarea.setSelectionRange(0, value.length);
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    activeElement?.focus({ preventScroll: true });
+  }
+}
+
 export async function writeTextToClipboard(value: string, target = "text") {
-  if (
-    typeof window === "undefined" ||
-    typeof navigator === "undefined" ||
-    !navigator.clipboard?.writeText
-  ) {
+  const hasAsyncClipboard =
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.writeText === "function";
+  const hasLegacyClipboard = hasLegacyCopyCommand();
+
+  if (!hasAsyncClipboard && !hasLegacyClipboard) {
     throw new ClipboardApiUnavailableError({
       target,
     });
@@ -74,15 +114,28 @@ export async function writeTextToClipboard(value: string, target = "text") {
 
   if (!value) return false;
 
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch (cause) {
-    throw new ClipboardWriteError({
-      target,
-      cause,
-    });
+  if (hasAsyncClipboard) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch (cause) {
+      if (tryLegacyCopyText(value)) {
+        return true;
+      }
+      throw new ClipboardWriteError({
+        target,
+        cause,
+      });
+    }
   }
+
+  if (tryLegacyCopyText(value)) {
+    return true;
+  }
+
+  throw new ClipboardApiUnavailableError({
+    target,
+  });
 }
 
 export function useCopyToClipboard<TContext = void>({

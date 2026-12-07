@@ -57,6 +57,70 @@ describe("writeTextToClipboard", () => {
     await expect(writeTextToClipboard("", "plan")).resolves.toBe(false);
     expect(writeText).not.toHaveBeenCalled();
   });
+
+  it("falls back to document.execCommand('copy') on plain HTTP when navigator.clipboard is unavailable", async () => {
+    const removed = vi.fn();
+    const focused = vi.fn();
+    const selected = vi.fn();
+    const setSelectionRange = vi.fn();
+    const appended: unknown[] = [];
+    const fakeTextarea = {
+      value: "",
+      style: {} as Record<string, string>,
+      setAttribute: vi.fn(),
+      focus: focused,
+      select: selected,
+      setSelectionRange,
+      remove: removed,
+    };
+    const execCommand = vi.fn().mockReturnValue(true);
+
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("document", {
+      activeElement: null,
+      body: { append: (el: unknown) => appended.push(el) },
+      createElement: vi.fn().mockReturnValue(fakeTextarea),
+      execCommand,
+    });
+
+    await expect(writeTextToClipboard("plain-http text", "code block")).resolves.toBe(true);
+    expect(appended).toEqual([fakeTextarea]);
+    expect(fakeTextarea.value).toBe("plain-http text");
+    expect(focused).toHaveBeenCalledWith({ preventScroll: true });
+    expect(selected).toHaveBeenCalled();
+    expect(setSelectionRange).toHaveBeenCalledWith(0, "plain-http text".length);
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(removed).toHaveBeenCalled();
+  });
+
+  it("falls back to document.execCommand('copy') when navigator.clipboard.writeText rejects", async () => {
+    const fakeTextarea = {
+      value: "",
+      style: {} as Record<string, string>,
+      setAttribute: vi.fn(),
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+      remove: vi.fn(),
+    };
+    const execCommand = vi.fn().mockReturnValue(true);
+
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    vi.stubGlobal("document", {
+      activeElement: null,
+      body: { append: vi.fn() },
+      createElement: vi.fn().mockReturnValue(fakeTextarea),
+      execCommand,
+    });
+
+    await expect(writeTextToClipboard("fallback text", "table")).resolves.toBe(true);
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(fakeTextarea.remove).toHaveBeenCalled();
+  });
 });
 
 describe("readTextFromClipboard", () => {

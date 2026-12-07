@@ -463,7 +463,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                   readOnly
                   value={revealValue}
                   rows={shareablePairingUrl ? 4 : 3}
-                  className="text-xs leading-relaxed"
+                  className="text-base leading-relaxed sm:text-xs"
                   onFocus={(event) => event.currentTarget.select()}
                   onClick={(event) => event.currentTarget.select()}
                 />

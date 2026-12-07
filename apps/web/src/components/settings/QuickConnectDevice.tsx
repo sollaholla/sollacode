@@ -66,7 +66,7 @@ export function QuickConnectQrPanel({
           value={pairingUrl}
           rows={3}
           aria-label="Device connection link"
-          className="resize-none break-all text-xs leading-relaxed"
+          className="resize-none break-all text-base leading-relaxed sm:text-xs"
           onFocus={(event) => event.currentTarget.select()}
           onClick={(event) => event.currentTarget.select()}
         />

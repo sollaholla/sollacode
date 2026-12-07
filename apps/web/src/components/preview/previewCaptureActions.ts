@@ -4,6 +4,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { startBrowserRecording, stopBrowserRecording } from "~/browser/browserRecording";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 
 import { revealInFileExplorerLabel } from "./fileExplorerLabel";
 import type { previewBridge } from "./previewBridge";
@@ -39,21 +40,9 @@ function showRecordingSavedToast(bridge: PreviewBridge, artifactPath: string): v
   };
 
   const copyPath = () => {
-    if (!navigator.clipboard?.writeText) {
-      toastManager.update(
-        toastId,
-        stackedThreadToast({
-          type: "error",
-          title: "Unable to copy recording path",
-          description: "Clipboard API unavailable.",
-          actionProps: revealAction,
-        }),
-      );
-      return;
-    }
-
-    void navigator.clipboard.writeText(artifactPath).then(
-      () => {
+    void writeTextToClipboard(artifactPath, "recording path").then(
+      (didCopy) => {
+        if (!didCopy) return;
         pathCopied = true;
         updateRecordingToast();
         window.setTimeout(() => {
@@ -137,17 +126,9 @@ function showScreenshotSavedToast(bridge: PreviewBridge, artifactPath: string): 
   };
 
   const copyPath = () => {
-    if (!navigator.clipboard?.writeText) {
-      updateScreenshotToast(
-        "error",
-        "Unable to copy screenshot path",
-        "Clipboard API unavailable.",
-      );
-      return;
-    }
-
-    void navigator.clipboard.writeText(artifactPath).then(
-      () => {
+    void writeTextToClipboard(artifactPath, "screenshot path").then(
+      (didCopy) => {
+        if (!didCopy) return;
         pathCopied = true;
         updateScreenshotToast();
         window.setTimeout(() => {

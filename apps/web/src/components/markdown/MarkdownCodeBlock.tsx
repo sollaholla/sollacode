@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
 import { use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import type { DiffThemeName } from "../../lib/diffRendering";
 import { fnv1a32 } from "../../lib/diffRendering";
 import { adjustShikiHtmlContrast } from "../../lib/diffTokenContrast";
@@ -164,12 +165,9 @@ export function MarkdownCodeBlock({
   const copyLabel = copied ? "Copied" : "Copy code";
 
   const handleCopy = useCallback(() => {
-    if (typeof navigator === "undefined" || navigator.clipboard == null) {
-      return;
-    }
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => {
+    void writeTextToClipboard(code, "code block")
+      .then((didCopy) => {
+        if (!didCopy) return;
         if (copiedTimerRef.current != null) {
           clearTimeout(copiedTimerRef.current);
         }

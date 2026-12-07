@@ -68,7 +68,7 @@ function ExpandableHeaderSearch({
                 type="button"
                 size="icon-xs"
                 variant="ghost"
-                className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
+                className="size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6 pointer-coarse:size-11"
                 onClick={() => onOpenChange(true)}
                 aria-label="Search keybindings"
               >
@@ -277,7 +277,7 @@ export function KeybindingsSettingsPanel() {
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
+                    className="size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6 pointer-coarse:size-11"
                     onClick={() => setIsAddingBinding(true)}
                     aria-label="Add keybinding"
                   >
@@ -294,7 +294,7 @@ export function KeybindingsSettingsPanel() {
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    className="size-9 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
+                    className="size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6 pointer-coarse:size-11"
                     disabled={!keybindingsConfigPath}
                     onClick={openKeybindingsFile}
                     aria-label="Open keybindings.json"

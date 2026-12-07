@@ -506,7 +506,7 @@ export function ThreadProviderAssignments() {
           </div>
         ) : null}
         <Input
-          className="w-40 text-xs"
+          className="w-40 text-base sm:text-xs [&_[data-slot=input]]:max-md:h-11 [&_[data-slot=input]]:max-md:leading-11 [&_[data-slot=input]]:pointer-coarse:h-11 [&_[data-slot=input]]:pointer-coarse:leading-11"
           size="sm"
           type="search"
           aria-label="Filter chats"
