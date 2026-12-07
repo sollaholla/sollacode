@@ -439,7 +439,12 @@ function GeneralCoreSections() {
           title="Welcome tour"
           description="A short walk through the basics."
           control={
-            <Button size="xs" variant="outline" onClick={openWelcomeTourReplay}>
+            <Button
+              size="xs"
+              variant="outline"
+              className="max-md:min-h-11 max-md:px-3 pointer-coarse:min-h-11"
+              onClick={openWelcomeTourReplay}
+            >
               Replay
             </Button>
           }
@@ -448,7 +453,12 @@ function GeneralCoreSections() {
           title="Diagnostics"
           description={diagnosticsDescription}
           control={
-            <Button render={<Link to="/settings/diagnostics" />} size="xs" variant="outline">
+            <Button
+              render={<Link to="/settings/diagnostics" />}
+              size="xs"
+              variant="outline"
+              className="max-md:min-h-11 max-md:px-3 pointer-coarse:min-h-11"
+            >
               View diagnostics
             </Button>
           }

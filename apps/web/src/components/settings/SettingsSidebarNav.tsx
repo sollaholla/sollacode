@@ -383,16 +383,37 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     });
   }, [closeSettings, isMobile, setOpenMobile]);
 
-  // Keep the active section item visible when deep-linking to lower settings
-  // routes (e.g. /settings/storage) on shorter desktop viewports.
+  // Keep the active section item fully visible when deep-linking to lower
+  // settings routes (e.g. /settings/diagnostics) on shorter desktop viewports,
+  // including after dynamic nav items (like Messages) hydrate above it.
   useEffect(() => {
     if (query.trim().length > 0) return;
-    const activeItem =
-      sidebarContentRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (typeof activeItem?.scrollIntoView === "function") {
-      activeItem.scrollIntoView({ block: "nearest" });
-    }
-  }, [pathname, query]);
+    const alignActiveItem = () => {
+      const container = sidebarContentRef.current;
+      const activeItem = container?.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!container || !activeItem) return;
+      const viewport = container.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+      if (viewport) {
+        const viewportRect = viewport.getBoundingClientRect();
+        const itemRect = activeItem.getBoundingClientRect();
+        const bottomMarginPx = 24;
+        if (itemRect.bottom > viewportRect.bottom - bottomMarginPx) {
+          viewport.scrollTop += itemRect.bottom - (viewportRect.bottom - bottomMarginPx);
+          return;
+        }
+        if (itemRect.top < viewportRect.top + 64) {
+          viewport.scrollTop -= viewportRect.top + 64 - itemRect.top;
+          return;
+        }
+      }
+      if (typeof activeItem.scrollIntoView === "function") {
+        activeItem.scrollIntoView({ block: "nearest" });
+      }
+    };
+    alignActiveItem();
+    const frameId = requestAnimationFrame(alignActiveItem);
+    return () => cancelAnimationFrame(frameId);
+  }, [messagesHost, pathname, query]);
 
   return (
     <>
@@ -518,10 +539,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
             ))}
           </SidebarContent>
         </div>
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-sidebar to-transparent"
-        />
       </div>
       <SidebarFooter className="border-t border-sidebar-border/70 p-2.5">
         <div className="flex items-center gap-1">
