@@ -9,6 +9,7 @@ import {
   type CodeLspLocation,
 } from "@t3tools/contracts";
 
+import { processTreeSpawnOptions, terminateChildProcessTree } from "../../processTree.ts";
 import { type CanonicalSensitiveHostOptions } from "../../sensitiveHostOptions.ts";
 import { buildLspSpawnEnv, toRelativeWithinRootAsync } from "./executableDiscovery.ts";
 import {
@@ -64,6 +65,7 @@ export class StdioLspClient {
       cwd: root,
       env: buildLspSpawnEnv(process.env),
       stdio: ["pipe", "pipe", "pipe"],
+      ...processTreeSpawnOptions(),
     });
 
     this.proc.stderr.resume();
@@ -147,11 +149,7 @@ export class StdioLspClient {
     this.openDocVersions.clear();
     this.diagnosticsByUri.clear();
     this.resolveAllDiagnosticsWaiters();
-    try {
-      this.proc.kill();
-    } catch {
-      // ignore already exited
-    }
+    terminateChildProcessTree(this.proc);
   }
 
   private handleMessage(msg: JsonRpcMessage): void {

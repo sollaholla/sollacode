@@ -11,6 +11,7 @@
 import * as Cause from "effect/Cause";
 import * as Scope from "effect/Scope";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as TxQueue from "effect/TxQueue";
 import * as TxRef from "effect/TxRef";
 
@@ -91,4 +92,101 @@ export const makeDrainableWorker = <A, E, R>(
       );
 
     return { enqueue, drain } satisfies DrainableWorker<A>;
+  });
+
+export interface KeyedDrainableWorker<K, A> {
+  /** Enqueue work for `key`, creating a scoped per-key worker on demand. */
+  readonly enqueue: (key: K, item: A) => Effect.Effect<void>;
+  /** Immediately shut down and remove the worker for `key`, if active. */
+  readonly closeKey: (key: K) => Effect.Effect<void>;
+  /** Resolves once every currently active per-key worker has drained. */
+  readonly drain: Effect.Effect<void>;
+  /** Number of active per-key workers currently retained in memory. */
+  readonly activeKeyCount: Effect.Effect<number>;
+}
+
+/**
+ * Per-key serial drainable worker pool that forks each key's worker into a
+ * dedicated child scope and closes + evicts it once its queue goes idle (or
+ * immediately on `closeKey`), preventing unbounded fiber and TxQueue retention.
+ */
+export const makeKeyedDrainableWorker = <K, A, E, R>(
+  process: (item: A) => Effect.Effect<void, E, R>,
+): Effect.Effect<KeyedDrainableWorker<K, A>, never, Scope.Scope | R> =>
+  Effect.gen(function* () {
+    const parentScope = yield* Effect.scope;
+    const context = yield* Effect.context<R>();
+    const entries = new Map<
+      K,
+      {
+        readonly worker: DrainableWorker<A>;
+        readonly scope: Scope.Closeable;
+        readonly incrementPending: () => void;
+      }
+    >();
+
+    const getOrCreate = (key: K) =>
+      Effect.gen(function* () {
+        const existing = entries.get(key);
+        if (existing) return existing;
+        const childScope = yield* Scope.fork(parentScope);
+        let pending = 0;
+        const worker = yield* makeDrainableWorker((item: A) =>
+          Effect.suspend(() => process(item)).pipe(
+            // Any scoped work forked by `process` belongs to `parentScope`,
+            // not this ephemeral per-key worker's idle-evicted child scope.
+            Scope.provide(parentScope),
+            Effect.ensuring(
+              Effect.suspend(() => {
+                pending -= 1;
+                if (pending === 0 && entries.get(key) === entry) {
+                  entries.delete(key);
+                  return Scope.close(childScope, Exit.void).pipe(
+                    Effect.forkIn(parentScope),
+                    Effect.asVoid,
+                  );
+                }
+                return Effect.void;
+              }),
+            ),
+          ),
+        ).pipe(Scope.provide(childScope), Effect.provide(context));
+        const entry = {
+          worker,
+          scope: childScope,
+          incrementPending: () => {
+            pending += 1;
+          },
+        };
+        entries.set(key, entry);
+        return entry;
+      });
+
+    const enqueue = (key: K, item: A): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const entry = yield* getOrCreate(key);
+        entry.incrementPending();
+        yield* entry.worker.enqueue(item);
+      });
+
+    const closeKey = (key: K): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const existing = entries.get(key);
+        if (!existing) return Effect.void;
+        entries.delete(key);
+        return Scope.close(existing.scope, Exit.void);
+      });
+
+    const drain: Effect.Effect<void> = Effect.suspend(() => {
+      const active = [...entries.values()];
+      if (active.length === 0) return Effect.void;
+      return Effect.forEach(active, (entry) => entry.worker.drain, {
+        concurrency: "unbounded",
+        discard: true,
+      });
+    });
+
+    const activeKeyCount = Effect.sync(() => entries.size);
+
+    return { enqueue, closeKey, drain, activeKeyCount } satisfies KeyedDrainableWorker<K, A>;
   });

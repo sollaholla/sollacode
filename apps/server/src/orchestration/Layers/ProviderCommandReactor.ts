@@ -19,7 +19,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TxRef from "effect/TxRef";
-import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
+import {
+  makeDrainableWorker,
+  makeKeyedDrainableWorker,
+  type DrainableWorker,
+} from "@t3tools/shared/DrainableWorker";
 
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
 import * as SessionAgentContext from "../../provider/sessionAgentContext.ts";
@@ -486,45 +490,40 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }),
       );
 
+    const reactorScope = yield* Effect.scope;
     const worker = yield* makeDrainableWorker(processDomainEventSafely);
     // A human steering a live turn is a priority path. In particular, do not
     // queue it behind runtime-mode/session work that may itself be blocked in a
     // native thread/resume request. Initial turns and synthetic Agent/startup
     // turns stay on the ordinary FIFO worker; only input that can target an
     // already-running provider turn uses this lane.
-    const steerWorkers = new Map<string, DrainableWorker<TurnStartRequestedEvent>>();
     const steerTasksInFlight = yield* TxRef.make(0);
     const steerTasksDrain = TxRef.get(steerTasksInFlight).pipe(
       Effect.tap((count) => (count > 0 ? Effect.txRetry : Effect.void)),
       Effect.tx,
     );
-    const steerWorkerForThread = Effect.fn("steerWorkerForThread")(function* (threadId: ThreadId) {
-      const key = String(threadId);
-      const existing = steerWorkers.get(key);
-      if (existing) return existing;
-      const created = yield* makeDrainableWorker((event: TurnStartRequestedEvent) =>
-        Effect.gen(function* () {
-          const dispatchStarted = yield* Deferred.make<void>();
-          const task = yield* Effect.acquireUseRelease(
-            TxRef.update(steerTasksInFlight, (count) => count + 1).pipe(Effect.tx),
-            () => processDomainEventSafely(event, Deferred.succeed(dispatchStarted, undefined)),
-            () => TxRef.update(steerTasksInFlight, (count) => count - 1).pipe(Effect.tx),
-          ).pipe(Effect.forkScoped({ startImmediately: true }));
-          // Start same-thread steers in queue order, but do not await one
-          // provider response before beginning the next correction.
-          yield* Effect.raceFirst(
-            Deferred.await(dispatchStarted),
-            Fiber.await(task).pipe(Effect.asVoid),
-          );
-        }),
-      );
-      steerWorkers.set(key, created);
-      return created;
-    });
+    const steerWorkers = yield* makeKeyedDrainableWorker((event: TurnStartRequestedEvent) =>
+      Effect.gen(function* () {
+        const dispatchStarted = yield* Deferred.make<void>();
+        // Fork into the reactor scope rather than the per-thread worker's child
+        // scope so reclaiming an idle steer lane does not interrupt an active
+        // steer task before it finishes.
+        const task = yield* Effect.acquireUseRelease(
+          TxRef.update(steerTasksInFlight, (count) => count + 1).pipe(Effect.tx),
+          () => processDomainEventSafely(event, Deferred.succeed(dispatchStarted, undefined)),
+          () => TxRef.update(steerTasksInFlight, (count) => count - 1).pipe(Effect.tx),
+        ).pipe(Effect.forkIn(reactorScope, { startImmediately: true }));
+        // Start same-thread steers in queue order, but do not await one
+        // provider response before beginning the next correction.
+        yield* Effect.raceFirst(
+          Deferred.await(dispatchStarted),
+          Fiber.await(task).pipe(Effect.asVoid),
+        );
+      }),
+    );
     const steerDispatcher: DrainableWorker<TurnStartRequestedEvent> = yield* makeDrainableWorker(
       Effect.fn("dispatchSteerEvent")(function* (event: TurnStartRequestedEvent) {
-        const steerWorker = yield* steerWorkerForThread(event.payload.threadId);
-        yield* steerWorker.enqueue(event);
+        yield* steerWorkers.enqueue(String(event.payload.threadId), event);
       }),
     );
     const isLiveUserSteer = Effect.fn("isLiveUserSteer")(function* (
@@ -563,42 +562,24 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
     // and one provider/thread that ignores Stop must not block every other
     // thread's interrupt. A small serial lane per thread preserves local event
     // order while allowing independent threads to cancel concurrently.
-    const controlWorkers = new Map<string, DrainableWorker<ProviderIntentEvent>>();
-    const controlWorkerForThread = Effect.fn("controlWorkerForThread")(function* (
-      threadId: ThreadId,
-    ) {
-      const key = String(threadId);
-      const existing = controlWorkers.get(key);
-      if (existing) return existing;
-      const created = yield* makeDrainableWorker(processDomainEventSafely);
-      controlWorkers.set(key, created);
-      return created;
-    });
+    const controlWorkers = yield* makeKeyedDrainableWorker((event: ProviderIntentEvent) =>
+      processDomainEventSafely(event),
+    );
     const controlDispatcher = yield* makeDrainableWorker(
       Effect.fn("dispatchControlEvent")(function* (event: ProviderIntentEvent) {
-        const controlWorker = yield* controlWorkerForThread(event.payload.threadId);
-        yield* controlWorker.enqueue(event);
+        yield* controlWorkers.enqueue(String(event.payload.threadId), event);
       }),
     );
     // Promotion may wait for a queued prompt to reach Grok, so it cannot share
     // the cancellation lane (Stop must wake that wait) or the steer lane (the
     // target steer may be what creates the native queue row). Keep duplicate
     // promotions FIFO per thread while leaving both causal producers free.
-    const promotionWorkers = new Map<string, DrainableWorker<QueuedTurnPromoteRequestedEvent>>();
-    const promotionWorkerForThread = Effect.fn("promotionWorkerForThread")(function* (
-      threadId: ThreadId,
-    ) {
-      const key = String(threadId);
-      const existing = promotionWorkers.get(key);
-      if (existing) return existing;
-      const created = yield* makeDrainableWorker(processDomainEventSafely);
-      promotionWorkers.set(key, created);
-      return created;
-    });
+    const promotionWorkers = yield* makeKeyedDrainableWorker(
+      (event: QueuedTurnPromoteRequestedEvent) => processDomainEventSafely(event),
+    );
     const promotionDispatcher = yield* makeDrainableWorker(
       Effect.fn("dispatchPromotionEvent")(function* (event: QueuedTurnPromoteRequestedEvent) {
-        const promotionWorker = yield* promotionWorkerForThread(event.payload.threadId);
-        yield* promotionWorker.enqueue(event);
+        yield* promotionWorkers.enqueue(String(event.payload.threadId), event);
       }),
     );
     const domainEventsSeen = yield* TxRef.make(0);
@@ -849,6 +830,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           SessionAgentContext.clearSessionAgentContext(event.payload.threadId);
           sollaSkillsStore?.setEnabled(event.payload.threadId, false);
           projectCheckStore?.set(event.payload.threadId, null);
+          yield* Effect.all(
+            [
+              steerWorkers.closeKey(threadKey),
+              controlWorkers.closeKey(threadKey),
+              promotionWorkers.closeKey(threadKey),
+            ],
+            { concurrency: "unbounded", discard: true },
+          );
           return;
         }
         if (
@@ -975,11 +964,10 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         [worker.drain, controlDispatcher.drain, steerDispatcher.drain, promotionDispatcher.drain],
         { concurrency: "unbounded" },
       );
-      yield* Effect.forEach(
-        [...controlWorkers.values(), ...steerWorkers.values(), ...promotionWorkers.values()],
-        (threadWorker) => threadWorker.drain,
-        { concurrency: "unbounded", discard: true },
-      );
+      yield* Effect.all([controlWorkers.drain, steerWorkers.drain, promotionWorkers.drain], {
+        concurrency: "unbounded",
+        discard: true,
+      });
     });
 
     return {

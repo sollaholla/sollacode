@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
+import { processTreeSpawnOptions } from "../../processTree.ts";
 import {
   type ActiveDebugSession,
   buildNodeDebugSpawnEnv,
@@ -116,6 +117,7 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
       cwd: root,
       stdio: ["pipe", "pipe", "pipe"],
       env: buildNodeDebugSpawnEnv(process.env, nodeBin),
+      ...processTreeSpawnOptions(),
     });
     this.proc = proc;
 

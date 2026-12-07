@@ -34,9 +34,9 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import { ServerConfig } from "../../../config.ts";
+import { makeKeyedSemaphore } from "../../../keyedSemaphore.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import * as McpSessionRegistry from "../../../mcp/McpSessionRegistry.ts";
 import { createMcpShellBridge, removeMcpShellBridge } from "../../../mcp/McpShellBridge.ts";
@@ -94,47 +94,18 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
-  const contextRecoveryLocksRef = yield* SynchronizedRef.make(
-    new Map<ThreadId, Semaphore.Semaphore>(),
-  );
-  const liveSteerLocksRef = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
-  const sessionLifecycleLocksRef = yield* SynchronizedRef.make(
-    new Map<ThreadId, Semaphore.Semaphore>(),
-  );
-  const getThreadSemaphore = <Key>(
-    locksRef: SynchronizedRef.SynchronizedRef<Map<Key, Semaphore.Semaphore>>,
-    key: Key,
-  ) =>
-    SynchronizedRef.modifyEffect(locksRef, (current) => {
-      const existing = current.get(key);
-      if (existing !== undefined) {
-        return Effect.succeed([existing, current] as const);
-      }
-      return Semaphore.make(1).pipe(
-        Effect.map((semaphore) => {
-          const next = new Map(current);
-          next.set(key, semaphore);
-          return [semaphore, next] as const;
-        }),
-      );
-    });
+  const contextRecoveryLocks = yield* makeKeyedSemaphore<ThreadId>();
+  const liveSteerLocks = yield* makeKeyedSemaphore<string>();
+  const sessionLifecycleLocks = yield* makeKeyedSemaphore<ThreadId>();
   const withContextRecoveryLock = <A, E, R>(threadId: ThreadId, effect: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(getThreadSemaphore(contextRecoveryLocksRef, threadId), (semaphore) =>
-      semaphore.withPermit(effect),
-    );
+    contextRecoveryLocks.withPermit(threadId, effect);
   const withLiveSteerLock = <A, E, R>(
     threadId: ThreadId,
     providerInstanceId: ProviderInstanceId,
     effect: Effect.Effect<A, E, R>,
-  ) =>
-    Effect.flatMap(
-      getThreadSemaphore(liveSteerLocksRef, `${threadId}\u0000${providerInstanceId}`),
-      (semaphore) => semaphore.withPermit(effect),
-    );
+  ) => liveSteerLocks.withPermit(`${threadId}\u0000${providerInstanceId}`, effect);
   const withSessionLifecycleLock = <A, E, R>(threadId: ThreadId, effect: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(getThreadSemaphore(sessionLifecycleLocksRef, threadId), (semaphore) =>
-      semaphore.withPermit(effect),
-    );
+    sessionLifecycleLocks.withPermit(threadId, effect);
   const runtimeEventPubSub = yield* PubSub.unbounded<ProviderRuntimeEvent>();
   const deliveryReceiptPublicationLock = yield* Semaphore.make(1);
   const publishedDeliveryReceiptKeys = new Map<string, true>();

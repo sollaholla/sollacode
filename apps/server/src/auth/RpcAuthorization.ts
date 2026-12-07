@@ -343,23 +343,38 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
 }
 
 /**
- * Orchestration commands that persist or run arbitrary host shell scripts
- * (`project.scripts` or `bootstrap.runSetupScript`) require `terminal:operate`
- * so a restricted `orchestration:operate` token cannot escalate to host RCE.
+ * Orchestration commands that register/retarget host filesystem roots (which
+ * expand `WorkspaceAuthorizer` roots), mutate project shell scripts, or run
+ * bootstrap setup scripts require `terminal:operate` so a restricted
+ * `orchestration:operate` token cannot self-authorize arbitrary host paths or
+ * escalate to host RCE.
  */
 export function orchestrationCommandRequiresTerminalScope(
   command: ClientOrchestrationCommand | OrchestrationCommand,
 ): boolean {
   if (command.type === "project.create") {
-    return command.createWorkspaceRootIfMissing === true;
+    return true;
   }
   if (command.type === "project.meta.update") {
-    return command.scripts !== undefined;
+    return command.scripts !== undefined || command.workspaceRoot !== undefined;
+  }
+  if (command.type === "thread.create" || command.type === "thread.meta.update") {
+    return command.worktreePath !== undefined && command.worktreePath !== null;
   }
   if (command.type === "thread.turn.start") {
     return "bootstrap" in command && command.bootstrap?.runSetupScript === true;
   }
   return false;
+}
+
+/**
+ * Opening a host preview tab with an explicit navigation URL crosses the same
+ * boundary as `preview.navigate` and therefore requires `terminal:operate`.
+ */
+export function previewOpenRequiresTerminalScope(input: {
+  readonly url?: string | undefined;
+}): boolean {
+  return input.url !== undefined;
 }
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {

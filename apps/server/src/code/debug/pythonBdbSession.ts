@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
+import { processTreeSpawnOptions } from "../../processTree.ts";
 import {
   type ActiveDebugSession,
   CDP_REQUEST_TIMEOUT_MS,
@@ -69,7 +70,12 @@ export class PythonBdbDebugSession implements ActiveDebugSession {
     const proc = NodeChildProcess.spawn(
       pyBin,
       ["-u", "-c", PYTHON_BDB_BRIDGE, root, program, JSON.stringify(breakpoints), ...args],
-      { cwd: root, env: scrubServerProcessEnv(process.env), stdio: ["pipe", "pipe", "pipe"] },
+      {
+        cwd: root,
+        env: scrubServerProcessEnv(process.env),
+        stdio: ["pipe", "pipe", "pipe"],
+        ...processTreeSpawnOptions(),
+      },
     );
     this.proc = proc;
 

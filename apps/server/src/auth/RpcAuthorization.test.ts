@@ -6,6 +6,7 @@ import {
   CommandId,
   MessageId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   WS_METHODS,
   WsRpcGroup,
@@ -15,6 +16,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   RPC_REQUIRED_SCOPES,
   orchestrationCommandRequiresTerminalScope,
+  previewOpenRequiresTerminalScope,
   requiredScopeForRpcMethod,
   serverSettingsPatchRequiresTerminalScope,
 } from "./RpcAuthorization.ts";
@@ -144,7 +146,7 @@ describe("RPC authorization scopes", () => {
     ).toBe(false);
   });
 
-  it("gates project script mutations and bootstrap setup-script execution behind terminal:operate", () => {
+  it("gates host workspace root registration, script mutations, worktree retargeting, and bootstrap setup scripts behind terminal:operate", () => {
     expect(
       orchestrationCommandRequiresTerminalScope({
         type: "project.create",
@@ -154,7 +156,7 @@ describe("RPC authorization scopes", () => {
         workspaceRoot: "/Users/me/acme",
         createdAt: "2026-12-06T00:00:00.000Z",
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       orchestrationCommandRequiresTerminalScope({
         type: "project.create",
@@ -166,6 +168,62 @@ describe("RPC authorization scopes", () => {
         createdAt: "2026-12-06T00:00:00.000Z",
       }),
     ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "project.meta.update",
+        commandId: CommandId.make("cmd-1c"),
+        projectId: ProjectId.make("proj-1"),
+        workspaceRoot: "/Users/me/other",
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-1d"),
+        threadId: ThreadId.make("thread-1"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Thread",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: "/Users/me/other-worktree",
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-1e"),
+        threadId: ThreadId.make("thread-2"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Thread",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(false);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-1f"),
+        threadId: ThreadId.make("thread-1"),
+        worktreePath: "/Users/me/other-worktree",
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-1g"),
+        threadId: ThreadId.make("thread-1"),
+        title: "Renamed Thread",
+      }),
+    ).toBe(false);
+    expect(previewOpenRequiresTerminalScope({})).toBe(false);
+    expect(previewOpenRequiresTerminalScope({ url: "http://127.0.0.1:5733" })).toBe(true);
     expect(
       orchestrationCommandRequiresTerminalScope({
         type: "project.meta.update",

@@ -11,6 +11,7 @@ import {
   type TerminalResizeInput,
   type TerminalRestartInput,
   type TerminalSessionSnapshot,
+  type TerminalThreadLayout,
   type TerminalWriteInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -51,6 +52,7 @@ export interface TerminalSessionOperationsDeps {
   readonly persistence: TerminalPersistence;
   readonly lifecycle: ProcessLifecycle;
   readonly closedSessionTombstones: Set<string>;
+  readonly threadLayouts: Map<string, TerminalThreadLayout>;
   readonly terminalMetadataListeners: Set<
     (event: TerminalMetadataStreamEvent) => Effect.Effect<void>
   >;
@@ -138,6 +140,7 @@ export function makeTerminalSessionOperations(deps: TerminalSessionOperationsDep
     persistence,
     lifecycle,
     closedSessionTombstones,
+    threadLayouts,
     terminalMetadataListeners,
     modifyManagerState,
     withThreadLock,
@@ -567,6 +570,13 @@ export function makeTerminalSessionOperations(deps: TerminalSessionOperationsDep
 
     if (input.deleteHistory) {
       yield* persistence.deleteAllHistoryForThread(input.threadId);
+      threadLayouts.delete(input.threadId);
+      const tombstonePrefix = `${input.threadId}\u0000`;
+      for (const key of closedSessionTombstones) {
+        if (key.startsWith(tombstonePrefix)) {
+          closedSessionTombstones.delete(key);
+        }
+      }
     }
   });
 

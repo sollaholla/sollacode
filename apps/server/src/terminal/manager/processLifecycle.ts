@@ -678,13 +678,24 @@ export function makeProcessLifecycle(deps: ProcessLifecycleDeps) {
     }
   });
 
+  const MAX_CLOSED_SESSION_TOMBSTONES = 1_024;
+  const recordClosedSessionTombstone = (key: string) => {
+    closedSessionTombstones.delete(key);
+    while (closedSessionTombstones.size >= MAX_CLOSED_SESSION_TOMBSTONES) {
+      const oldest = closedSessionTombstones.values().next().value;
+      if (oldest === undefined) break;
+      closedSessionTombstones.delete(oldest);
+    }
+    closedSessionTombstones.add(key);
+  };
+
   const closeSession = Effect.fn("terminal.closeSession")(function* (
     threadId: string,
     terminalId: string,
     deleteHistoryOnClose: boolean,
   ) {
     const key = toSessionKey(threadId, terminalId);
-    closedSessionTombstones.add(key);
+    recordClosedSessionTombstone(key);
     const session = yield* getSession(threadId, terminalId);
     const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
 

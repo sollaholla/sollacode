@@ -134,6 +134,14 @@ const SENSITIVE_HOME_RELATIVE_SEGMENTS = [
   "Library/Keychains",
   "Library/LaunchAgents",
   "Library/LaunchDaemons",
+  "Library/Application Support",
+  "Library/Cookies",
+  "Library/Group Containers",
+  "Library/Mail",
+  "Library/Messages",
+  "Library/Safari",
+  "AppData/Local",
+  "AppData/Roaming",
 ] as const;
 
 const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)(?:\/|$)/iu;

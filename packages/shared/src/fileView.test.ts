@@ -144,10 +144,24 @@ describe("shell executable and sensitive path guards", () => {
       "/Users/me/.local/bin",
       "/Users/me/.bashrc.d",
       "/Users/me/.solla-code/userdata/mcp-tools",
+      "/Users/me/Library/Application Support",
+      "/Users/me/Library/Application Support/Google/Chrome",
+      "/Users/me/Library/Cookies",
+      "/Users/me/Library/Group Containers",
+      "/Users/me/Library/Mail",
+      "/Users/me/Library/Messages",
+      "/Users/me/Library/Safari",
+      "/Users/me/AppData/Local",
+      "/Users/me/AppData/Roaming",
       "C:\\Windows\\System32",
     ]) {
       expect(isForbiddenWorkspaceRootPath(forbidden, opts), forbidden).toBe(true);
     }
+    expect(
+      isForbiddenWorkspaceRootPath("C:\\Users\\me\\AppData\\Roaming\\Example", {
+        homeDir: "C:\\Users\\me",
+      }),
+    ).toBe(true);
     expect(isForbiddenWorkspaceRootPath("/Users/me/Documents/acme-app", opts)).toBe(false);
   });
 });

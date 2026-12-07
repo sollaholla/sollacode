@@ -2,10 +2,12 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import {
   AuthAccessWriteScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   EnvironmentAuthorizationError,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { previewOpenRequiresTerminalScope } from "../auth/RpcAuthorization.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as RemoteControlBroker from "../remoteControl/RemoteControlBroker.ts";
 import * as HostApprovalBroker from "../hostApproval/HostApprovalBroker.ts";
@@ -106,9 +108,15 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
 
     const handlers: PreviewWsHandlers = {
       [WS_METHODS.previewOpen]: (input) =>
-        observeRpcEffect(WS_METHODS.previewOpen, previewManager.open(input), {
-          "rpc.aggregate": "preview",
-        }),
+        observeRpcEffect(
+          WS_METHODS.previewOpen,
+          previewOpenRequiresTerminalScope(input)
+            ? ctx.authorizeEffect(AuthTerminalOperateScope, previewManager.open(input))
+            : previewManager.open(input),
+          {
+            "rpc.aggregate": "preview",
+          },
+        ),
       [WS_METHODS.previewNavigate]: (input) =>
         observeRpcEffect(WS_METHODS.previewNavigate, previewManager.navigate(input), {
           "rpc.aggregate": "preview",

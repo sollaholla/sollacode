@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Scope from "effect/Scope";
 
-import { makeDrainableWorker } from "./DrainableWorker.ts";
+import { makeDrainableWorker, makeKeyedDrainableWorker } from "./DrainableWorker.ts";
 
 const captureErrorLogs = () => {
   const loggedErrors: Array<unknown> = [];
@@ -128,6 +128,54 @@ describe("makeDrainableWorker", () => {
         yield* Deferred.await(drained);
 
         expect(processed).toEqual(["first", "second"]);
+      }),
+    ),
+  );
+});
+
+describe("makeKeyedDrainableWorker", () => {
+  it.effect("evicts idle per-key workers after drain and closes active workers on closeKey", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const processed: string[] = [];
+        const fibers = new Map<string, Fiber.Fiber<unknown, unknown>>();
+        const blockedStarted = yield* Deferred.make<void>();
+        const pool = yield* makeKeyedDrainableWorker<string, string, never, never>((item) =>
+          Effect.gen(function* () {
+            fibers.set(item, yield* Effect.fiber);
+            if (item === "hang") {
+              yield* Deferred.succeed(blockedStarted, undefined);
+              return yield* Effect.never;
+            }
+            processed.push(item);
+          }),
+        );
+
+        yield* pool.enqueue("thread-a", "a1");
+        yield* pool.enqueue("thread-a", "a2");
+        yield* pool.enqueue("thread-b", "b1");
+        yield* pool.drain;
+
+        expect(processed).toContain("a1");
+        expect(processed).toContain("a2");
+        expect(processed).toContain("b1");
+        expect(processed.indexOf("a1")).toBeLessThan(processed.indexOf("a2"));
+        expect(yield* pool.activeKeyCount).toBe(0);
+
+        const fiberA = fibers.get("a2");
+        const fiberB = fibers.get("b1");
+        expect(fiberA).toBeDefined();
+        expect(fiberB).toBeDefined();
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberA!))).toBe(true);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberB!))).toBe(true);
+
+        yield* pool.enqueue("thread-c", "hang");
+        yield* Deferred.await(blockedStarted);
+        expect(yield* pool.activeKeyCount).toBe(1);
+        const fiberC = fibers.get("hang");
+        yield* pool.closeKey("thread-c");
+        expect(yield* pool.activeKeyCount).toBe(0);
+        expect(Exit.hasInterrupts(yield* Fiber.await(fiberC!))).toBe(true);
       }),
     ),
   );

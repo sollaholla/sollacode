@@ -50,7 +50,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
@@ -61,6 +60,7 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as PtyAdapter from "./PtyAdapter.ts";
+import { makeKeyedSemaphore } from "../keyedSemaphore.ts";
 import { makeTerminalPersistence } from "./manager/historyPersistence.ts";
 import { makeProcessLifecycle } from "./manager/processLifecycle.ts";
 import { makeTerminalSessionOperations } from "./manager/sessionOperations.ts";
@@ -365,7 +365,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     sessions: new Map(),
     killFibers: new Map(),
   });
-  const threadLocksRef = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+  const threadLocks = yield* makeKeyedSemaphore<string>();
   const terminalEventListeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
   /**
    * Metadata subscribers, addressable outside the TerminalEvent bus. Resize
@@ -403,29 +403,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     f: (state: TerminalManagerState) => readonly [A, TerminalManagerState],
   ) => SynchronizedRef.modify(managerStateRef, f);
 
-  const getThreadSemaphore = (threadId: string) =>
-    SynchronizedRef.modifyEffect(threadLocksRef, (current) => {
-      const existing: Option.Option<Semaphore.Semaphore> = Option.fromNullishOr(
-        current.get(threadId),
-      );
-      return Option.match(existing, {
-        onNone: () =>
-          Semaphore.make(1).pipe(
-            Effect.map((semaphore) => {
-              const next = new Map(current);
-              next.set(threadId, semaphore);
-              return [semaphore, next] as const;
-            }),
-          ),
-        onSome: (semaphore) => Effect.succeed([semaphore, current] as const),
-      });
-    });
-
   const withThreadLock = <A, E, R>(
     threadId: string,
     effect: Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E, R> =>
-    Effect.flatMap(getThreadSemaphore(threadId), (semaphore) => semaphore.withPermit(effect));
+  ): Effect.Effect<A, E, R> => threadLocks.withPermit(threadId, effect);
 
   const getSession = Effect.fn("terminal.getSession")(function* (
     threadId: string,
@@ -549,6 +530,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     persistence,
     lifecycle,
     closedSessionTombstones,
+    threadLayouts,
     terminalMetadataListeners,
     modifyManagerState,
     withThreadLock,

@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { processTreeSpawnOptions } from "../processTree.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   buildNodeDebugSpawnEnv,
@@ -153,6 +154,53 @@ describe("CodeDebugService launch discovery", () => {
     terminateDebugChildProcess(child, 50);
     const result = await exited;
     expect(result.signal).toBe("SIGKILL");
+  });
+
+  it("terminates descendant grandchild processes spawned by a detached debuggee", async () => {
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        [
+          "const cp = require('node:child_process');",
+          "const grand = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 10_000)'], { stdio: 'ignore' });",
+          "console.log('GRAND=' + grand.pid);",
+          "setInterval(() => {}, 10_000);",
+        ].join(" "),
+      ],
+      {
+        stdio: ["ignore", "pipe", "ignore"],
+        env: buildNodeDebugSpawnEnv(process.env),
+        ...processTreeSpawnOptions(),
+      },
+    );
+    const grandPid = await new Promise<number>((resolve, reject) => {
+      let buf = "";
+      child.once("error", reject);
+      child.stdout.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const match = /GRAND=(\d+)/.exec(buf);
+        if (match?.[1]) resolve(Number(match[1]));
+      });
+    });
+
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    terminateDebugChildProcess(child, 50);
+    await exited;
+
+    // Give the OS a brief moment to reap the sibling member of the signalled process group.
+    let alive = true;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        process.kill(grandPid, 0);
+        // @effect-diagnostics-next-line globalTimers:off - Brief yield for OS process-group reaping in non-Effect test.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
   });
 });
 

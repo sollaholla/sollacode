@@ -17,6 +17,7 @@ import {
 import { isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
+import { terminateChildProcessTree } from "../../processTree.ts";
 
 export const MAX_CONSOLE_ENTRIES = 400;
 export const CDP_REQUEST_TIMEOUT_MS = 5_000;
@@ -103,30 +104,14 @@ export function buildNodeDebugSpawnEnv(
 }
 
 /**
- * Gracefully stops a debuggee child process with SIGTERM and escalates to
- * SIGKILL via an unref'd timer if the process ignores SIGTERM.
+ * Gracefully stops a debuggee child process tree (`SIGTERM` -> `SIGKILL` on
+ * the POSIX process group, or `taskkill.exe /T /F` on Windows).
  */
 export function terminateDebugChildProcess(
   proc: NodeChildProcess.ChildProcess | null,
   graceMs = DEBUG_CHILD_SIGKILL_GRACE_MS,
 ): void {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
-  try {
-    proc.kill("SIGTERM");
-  } catch {
-    return;
-  }
-  const killTimer = setTimeout(() => {
-    if (proc.exitCode === null && proc.signalCode === null) {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Process already exited.
-      }
-    }
-  }, graceMs);
-  killTimer.unref();
-  proc.once("exit", () => clearTimeout(killTimer));
+  terminateChildProcessTree(proc, graceMs);
 }
 
 function stripJsonComments(source: string): string {
