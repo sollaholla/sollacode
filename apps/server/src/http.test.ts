@@ -795,9 +795,13 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
       "/api/relay/env-1/api/auth/session",
       "/api/auth/browser-session",
       "/api/auth/logout",
+      "/api/link-previe",
+      "/api/link-preview-extra",
     ]) {
       expect(isCrossOriginRemoteApiPath(restricted)).toBe(false);
     }
+    expect(isCrossOriginRemoteApiPath("/api/link-preview")).toBe(true);
+    expect(isCrossOriginRemoteApiPath("/api/link-preview/fetch")).toBe(true);
   });
 
   it.effect(

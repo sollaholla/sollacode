@@ -3,11 +3,12 @@ import type { ProjectContentMatch } from "@t3tools/contracts";
 import { memo, Suspense, use, type CSSProperties } from "react";
 
 import type { DiffThemeName } from "~/lib/diffRendering";
+import { ensureTokenContrast } from "~/lib/diffTokenContrast";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 
-interface Range {
+export interface SearchLineRange {
   readonly start: number;
   readonly end: number;
 }
@@ -27,7 +28,35 @@ interface Segment {
   readonly token: CodeToken;
 }
 
-function normalizeRanges(match: ProjectContentMatch): Range[] {
+// Conservative painted row backgrounds used to guarantee >= 4.5:1 WCAG AA
+// contrast for Shiki tokens in both selected and unselected rows.
+const SEARCH_ROW_SURFACE_HEX = {
+  dark: {
+    default: "#18181b",
+    selected: "#3a3222",
+  },
+  light: {
+    default: "#f4f4f5",
+    selected: "#e5decb",
+  },
+} as const;
+
+const DEFAULT_LEADING_CONTEXT_CHARS = 18;
+
+export function computeSearchLineWindow(
+  line: string,
+  ranges: ReadonlyArray<SearchLineRange>,
+  leadingContext = DEFAULT_LEADING_CONTEXT_CHARS,
+): { readonly sliceStart: number; readonly elidedLeading: boolean } {
+  const firstMatch = ranges[0];
+  if (!firstMatch || firstMatch.start <= leadingContext + 4 || line.length <= leadingContext + 12) {
+    return { sliceStart: 0, elidedLeading: false };
+  }
+  const sliceStart = Math.max(0, firstMatch.start - leadingContext);
+  return { sliceStart, elidedLeading: sliceStart > 0 };
+}
+
+function normalizeRanges(match: ProjectContentMatch): SearchLineRange[] {
   const ranges = match.matchRanges
     .map((range) => ({
       start: Math.max(0, Math.min(match.lineContent.length, range.start)),
@@ -48,7 +77,11 @@ function normalizeRanges(match: ProjectContentMatch): Range[] {
   return merged;
 }
 
-function splitToken(line: string, token: CodeToken, ranges: ReadonlyArray<Range>): Segment[] {
+function splitToken(
+  line: string,
+  token: CodeToken,
+  ranges: ReadonlyArray<SearchLineRange>,
+): Segment[] {
   const segments: Segment[] = [];
   const tokenEnd = token.offset + token.content.length;
   let cursor = token.offset;
@@ -91,38 +124,78 @@ function splitToken(line: string, token: CodeToken, ranges: ReadonlyArray<Range>
   return segments;
 }
 
-function tokenStyle(token: CodeToken): CSSProperties {
+function tokenStyle(token: CodeToken, surfaceHex: string, includeColor: boolean): CSSProperties {
   const fontStyle = token.fontStyle ?? 0;
+  const adjustedColor = includeColor ? ensureTokenContrast(token.color, surfaceHex) : undefined;
   return {
-    ...(token.color ? { color: token.color } : {}),
+    ...(adjustedColor ? { color: adjustedColor } : {}),
     ...(fontStyle & 1 ? { fontStyle: "italic" } : {}),
     ...(fontStyle & 2 ? { fontWeight: 700 } : {}),
     ...(fontStyle & 4 ? { textDecoration: "underline" } : {}),
   };
 }
 
+function clipSegmentsToWindow(
+  segments: ReadonlyArray<Segment>,
+  sliceStart: number,
+): ReadonlyArray<Segment> {
+  if (sliceStart <= 0) return segments;
+  const clipped: Segment[] = [];
+  for (const segment of segments) {
+    if (segment.end <= sliceStart) continue;
+    if (segment.start < sliceStart) {
+      const trim = sliceStart - segment.start;
+      clipped.push({
+        ...segment,
+        start: sliceStart,
+        content: segment.content.slice(trim),
+      });
+    } else {
+      clipped.push(segment);
+    }
+  }
+  return clipped;
+}
+
 function HighlightedTokens(props: {
   readonly line: string;
-  readonly ranges: ReadonlyArray<Range>;
+  readonly ranges: ReadonlyArray<SearchLineRange>;
   readonly tokens: ReadonlyArray<CodeToken>;
+  readonly surfaceHex: string;
 }) {
-  return props.tokens
-    .flatMap((token) => splitToken(props.line, token, props.ranges))
-    .map((segment) =>
-      segment.isMatch ? (
-        <mark
-          className="rounded-[2px] bg-primary/25 text-inherit"
-          key={`${segment.start}:${segment.end}:match`}
-          style={tokenStyle(segment.token)}
-        >
-          {segment.content}
-        </mark>
-      ) : (
-        <span key={`${segment.start}:${segment.end}:code`} style={tokenStyle(segment.token)}>
-          {segment.content}
+  const { sliceStart, elidedLeading } = computeSearchLineWindow(props.line, props.ranges);
+  const segments = clipSegmentsToWindow(
+    props.tokens.flatMap((token) => splitToken(props.line, token, props.ranges)),
+    sliceStart,
+  );
+
+  return (
+    <>
+      {elidedLeading ? (
+        <span className="text-muted-foreground" aria-hidden="true">
+          …
         </span>
-      ),
-    );
+      ) : null}
+      {segments.map((segment) =>
+        segment.isMatch ? (
+          <mark
+            className="rounded-[2px] bg-gold-500/25 px-0.5 font-semibold text-foreground dark:bg-gold-400/28"
+            key={`${segment.start}:${segment.end}:match`}
+            style={tokenStyle(segment.token, props.surfaceHex, false)}
+          >
+            {segment.content}
+          </mark>
+        ) : (
+          <span
+            key={`${segment.start}:${segment.end}:code`}
+            style={tokenStyle(segment.token, props.surfaceHex, true)}
+          >
+            {segment.content}
+          </span>
+        ),
+      )}
+    </>
+  );
 }
 
 function firstLineTokens(
@@ -141,19 +214,26 @@ function firstLineTokens(
 function SyntaxHighlightedTokens(props: {
   readonly line: string;
   readonly language: string;
-  readonly ranges: ReadonlyArray<Range>;
+  readonly ranges: ReadonlyArray<SearchLineRange>;
   readonly themeName: DiffThemeName;
+  readonly surfaceHex: string;
 }) {
   const highlighter = use(getSyntaxHighlighterPromise(props.language, props.themeName));
   const tokens = firstLineTokens(highlighter, props.line, props.language, props.themeName);
 
   return tokens ? (
-    <HighlightedTokens line={props.line} ranges={props.ranges} tokens={tokens} />
+    <HighlightedTokens
+      line={props.line}
+      ranges={props.ranges}
+      tokens={tokens}
+      surfaceHex={props.surfaceHex}
+    />
   ) : (
     <HighlightedTokens
       line={props.line}
       ranges={props.ranges}
       tokens={[{ content: props.line, offset: 0 }]}
+      surfaceHex={props.surfaceHex}
     />
   );
 }
@@ -163,13 +243,20 @@ export const HighlightedSearchLine = memo(function HighlightedSearchLine(props: 
   readonly path: string;
   /** Shiki theme name, from useTheme().diffThemeName. */
   readonly themeName: DiffThemeName;
+  readonly resolvedTheme?: "light" | "dark";
+  readonly selected?: boolean;
 }) {
   const ranges = normalizeRanges(props.match);
+  const theme = props.resolvedTheme ?? (props.themeName.includes("light") ? "light" : "dark");
+  const surfaceHex = props.selected
+    ? SEARCH_ROW_SURFACE_HEX[theme].selected
+    : SEARCH_ROW_SURFACE_HEX[theme].default;
   const fallback = (
     <HighlightedTokens
       line={props.match.lineContent}
       ranges={ranges}
       tokens={[{ content: props.match.lineContent, offset: 0 }]}
+      surfaceHex={surfaceHex}
     />
   );
 
@@ -181,6 +268,7 @@ export const HighlightedSearchLine = memo(function HighlightedSearchLine(props: 
           language={getFiletypeFromFileName(props.path)}
           ranges={ranges}
           themeName={props.themeName}
+          surfaceHex={surfaceHex}
         />
       </Suspense>
     </RenderErrorBoundary>

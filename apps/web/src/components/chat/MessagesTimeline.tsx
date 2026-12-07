@@ -310,7 +310,6 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       expandedThoughtIds,
       isWorking,
       pendingContinuation,
-      workingStatusLabel,
       activeTurnStartedAt,
       turnDiffSummaryByAssistantMessageId,
       revertTurnCountByUserMessageId,

@@ -1,3 +1,4 @@
+import { publicFaviconUrlForHost } from "@t3tools/shared/publicFaviconHost";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   type CustomRenderers,
@@ -103,7 +104,10 @@ const MarkdownExternalLink = memo(function MarkdownExternalLink(props: {
   readonly href: string;
   readonly onLinkPress: (href: string) => void;
 }) {
-  const [failed, setFailed] = useState(() => failedMarkdownFaviconHosts.has(props.host));
+  const faviconUrl = publicFaviconUrlForHost(props.host, 32);
+  const [failed, setFailed] = useState(
+    () => faviconUrl === null || failedMarkdownFaviconHosts.has(props.host),
+  );
 
   return (
     <NativeText
@@ -116,11 +120,9 @@ const MarkdownExternalLink = memo(function MarkdownExternalLink(props: {
         textDecorationLine: "none",
       }}
     >
-      {!failed ? (
+      {!failed && faviconUrl !== null ? (
         <Image
-          source={{
-            uri: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(props.host)}&sz=32`,
-          }}
+          source={{ uri: faviconUrl }}
           style={[markdownLinkStyles.inlineIcon, markdownLinkStyles.favicon]}
           onError={() => {
             failedMarkdownFaviconHosts.add(props.host);

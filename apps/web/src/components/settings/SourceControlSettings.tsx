@@ -41,7 +41,6 @@ import {
   NumberFieldIncrement,
   NumberFieldInput,
 } from "../ui/number-field";
-import { Switch } from "../ui/switch";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   AzureDevOpsIcon,
@@ -312,18 +311,22 @@ function DiscoveryItemRow({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 max-md:size-11 max-md:px-0 pointer-coarse:size-11 pointer-coarse:px-0 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 gap-1 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => setIsExpanded((open) => !open)}
                 aria-expanded={isExpanded}
-                aria-label={`Toggle ${item.label} details`}
+                aria-label={`Configure ${item.label}`}
               >
+                Configure
                 <ChevronDownIcon
                   className={cn("size-3.5 transition-transform", isExpanded && "rotate-180")}
+                  aria-hidden="true"
                 />
               </Button>
             ) : null}
             {!isVcsNotReady(item) ? (
-              <Switch checked={enabled} disabled aria-label={`${item.label} availability`} />
+              <Badge variant={enabled ? "success" : "secondary"} size="sm">
+                {enabled ? "Available" : "Not installed"}
+              </Badge>
             ) : null}
           </div>
         </div>

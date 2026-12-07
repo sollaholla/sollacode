@@ -93,13 +93,51 @@ describe("ProjectContentSearchDialog", () => {
       expect(status?.textContent).toContain("1 result in 1 file");
 
       const listbox = container.querySelector<HTMLElement>('[role="listbox"]');
+      const group = listbox?.querySelector<HTMLElement>('[role="group"]');
+      const groupHeaderId = group?.getAttribute("aria-labelledby");
       const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')];
       expect(listbox).not.toBeNull();
+      expect(group).not.toBeNull();
+      expect(groupHeaderId).toBeTruthy();
+      expect(document.getElementById(groupHeaderId!)).not.toBeNull();
       expect(options).toHaveLength(1);
       expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+      expect(options[0]!.getAttribute("tabindex")).toBe("-1");
       expect(options[0]!.className).toContain("max-md:min-h-11");
       expect(input.getAttribute("aria-controls")).toBe(listbox!.id);
       expect(input.getAttribute("aria-activedescendant")).toBe(options[0]!.id);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("windows long lines around late matches so mobile viewports keep the matched token visible", async () => {
+    const lineContent =
+      "export function summarizeResults(results: ReadonlyArray<TaskResult>): SummaryRecord {";
+    const matchStart = lineContent.indexOf("TaskResult");
+    mockedMatches = [
+      {
+        path: "src/engine.ts",
+        lineNumber: 7,
+        lineContent,
+        matchRanges: [{ start: matchStart, end: matchStart + "TaskResult".length }],
+      },
+    ];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(<ProjectContentSearchDialog onOpenChange={vi.fn()} />);
+      });
+
+      const mark = container.querySelector<HTMLElement>("mark");
+      expect(mark?.textContent).toBe("TaskResult");
+      expect(mark?.className).toContain("text-foreground");
+      expect(container.textContent).toContain("…");
+      expect(container.textContent).not.toContain("export function");
     } finally {
       await act(async () => root.unmount());
       container.remove();

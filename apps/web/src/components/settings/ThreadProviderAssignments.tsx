@@ -61,12 +61,12 @@ import { useLatestRef } from "~/hooks/useLatestRef";
 const PAGE_SIZE = 25;
 const LOAD_MORE_DISTANCE_PX = 240;
 const TABLE_COLUMNS = [
-  { id: "chat", label: "Chat", width: "w-[22%]" },
+  { id: "chat", label: "Chat", width: "" },
   { id: "status", label: "Status", width: "w-26" },
   { id: "provider", label: "Provider", width: "w-30" },
-  { id: "account", label: "Account", width: "w-29" },
-  { id: "model", label: "Model", width: "w-[19%]" },
-  { id: "effort", label: "Effort", width: "" },
+  { id: "account", label: "Account", width: "w-36" },
+  { id: "model", label: "Model", width: "w-[20%]" },
+  { id: "effort", label: "Effort", width: "w-28" },
 ] as const;
 type AssignmentColumn = (typeof TABLE_COLUMNS)[number]["id"];
 const assignmentCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });

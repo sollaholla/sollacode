@@ -5,9 +5,11 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstab
 
 import { isHtmlContentType, withArtifactBaseStyle } from "../artifacts/artifactHtml.ts";
 import { ASSET_ROUTE_PREFIX, resolveAsset } from "../assets/AssetAccess.ts";
+import * as ServerConfig from "../config.ts";
 import * as ImageThumbnails from "../assets/ImageThumbnails.ts";
 import { FILE_VIEW_PAGE_HEADERS, resolveByteRange } from "../fileView.ts";
 import { resolvePublicRequestOrigin } from "../httpSecurity.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import {
   artifactResponseHeaders,
   assetFileEtag,
@@ -57,9 +59,17 @@ export const assetRouteLayer = HttpRouter.add(
           .join("/");
         return encoded.length > 0 ? `${asset.tokenPrefix}/${encoded}` : asset.tokenPrefix;
       };
+      const configOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions(
+        Option.isSome(configOption)
+          ? { stateDir: configOption.value.stateDir, baseDir: configOption.value.baseDir }
+          : {},
+      );
       return yield* fileViewDirectoryResponse({
         targetPath: asset.path,
         linkForPath,
+        allowedRoots: [asset.rootPath],
+        sensitiveOptions,
       });
     }
     if (asset.kind === "file" && asset.fileViewer) {

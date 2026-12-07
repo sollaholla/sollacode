@@ -1,20 +1,13 @@
 /**
- * Favicon helpers for the preview tab strip.
+ * Favicon helpers for the preview tab strip and markdown links.
  *
- * Uses Google's s2 favicon endpoint (same approach as ami's tab strip).
- * Callers should always render a `<Globe />` fallback when the returned URL
- * fails to load via an `onError` handler.
+ * Delegates to `@t3tools/shared/publicFaviconHost` so private, Tailscale, LAN,
+ * localhost, and IP-literal origins never leak to third-party favicon endpoints
+ * and ports are stripped. Callers should render a `<Globe />` fallback whenever
+ * `null` is returned or the image fails via `onError`.
  */
-const FAVICON_PROVIDER = "https://www.google.com/s2/favicons";
-
-export function faviconUrlForOrigin(rawUrl: string | null | undefined, size = 32): string | null {
-  if (!rawUrl) return null;
-  try {
-    const url = new URL(rawUrl);
-    if (!url.host) return null;
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return `${FAVICON_PROVIDER}?domain=${encodeURIComponent(url.host)}&sz=${size}`;
-  } catch {
-    return null;
-  }
-}
+export {
+  isPublicFaviconHostname,
+  publicFaviconUrlForHost,
+  publicFaviconUrlForOrigin as faviconUrlForOrigin,
+} from "@t3tools/shared/publicFaviconHost";

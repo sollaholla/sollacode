@@ -39,6 +39,10 @@
       "types": "./src/projectFavicon.ts",
       "import": "./src/projectFavicon.ts"
     },
+    "./publicFaviconHost": {
+      "types": "./src/publicFaviconHost.ts",
+      "import": "./src/publicFaviconHost.ts"
+    },
     "./providerDriver": {
       "types": "./src/providerDriver.ts",
       "import": "./src/providerDriver.ts"

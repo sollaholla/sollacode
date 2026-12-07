@@ -947,6 +947,9 @@ describe("ElectronProtocol", () => {
           badArtifactRel,
         );
       }
+
+      assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/%2e%2e/etc/passwd"));
+      assert.isTrue(ElectronProtocol.isUntrustedDesktopContentPath("/api/%2e%2e/api/assets/tok"));
       assert.equal(netFetchMock.mock.calls.length, 0);
       assert.equal(httpsRequestMock.mock.calls.length, 0);
     }).pipe(Effect.provide(ElectronProtocol.layer)),

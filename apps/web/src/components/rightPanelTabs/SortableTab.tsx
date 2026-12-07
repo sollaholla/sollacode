@@ -100,6 +100,7 @@ function PreviewFavicon({ url }: { url: string | null }) {
       src={faviconUrl}
       alt=""
       aria-hidden
+      referrerPolicy="no-referrer"
       draggable={false}
       className="size-3.5 shrink-0 rounded-sm"
       onError={() => setFailedUrl(faviconUrl)}

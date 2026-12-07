@@ -247,7 +247,7 @@ const CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES: ReadonlyArray<string> = [
   "/api/assets/",
   "/api/observability/",
   "/api/connect/",
-  "/api/link-preview",
+  "/api/link-preview/",
   "/api/push/",
   "/api/spark/",
   "/api/vm/",

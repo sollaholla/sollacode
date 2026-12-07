@@ -35,6 +35,7 @@ export function adjustDiffTokenContrast(foreground: string, background: string):
 const SHIKI_INLINE_COLOR_REGEX = /(style="[^"]*?\bcolor\s*:\s*)(#[0-9a-fA-F]{3,8})\b/g;
 
 function normalizeHexColor(raw: string): string | null {
+  if (!raw.startsWith("#")) return null;
   const hex = raw.slice(1);
   if (hex.length === 3) {
     return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`.toLowerCase();
@@ -47,6 +48,21 @@ function normalizeHexColor(raw: string): string | null {
     return `#${hex.slice(0, 6)}`.toLowerCase();
   }
   return null;
+}
+
+/**
+ * Adjust a single hex token foreground color so it reaches WCAG AA (4.5:1)
+ * contrast against `backgroundHex`, returning the original color if already
+ * compliant or non-hex.
+ */
+export function ensureTokenContrast(
+  color: string | undefined,
+  backgroundHex: string,
+): string | undefined {
+  if (!color) return undefined;
+  const normalized = normalizeHexColor(color);
+  if (!normalized) return color;
+  return adjustDiffTokenContrast(normalized, backgroundHex) ?? normalized;
 }
 
 /**

@@ -209,7 +209,13 @@ function normalizeDesktopProxyPath(rawPathname: string): string | null {
     if (segment.length === 0) continue;
     try {
       const decoded = decodeURIComponent(segment);
-      if (decoded.includes("/") || decoded.includes("\\") || decoded.includes("\0")) {
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("/") ||
+        decoded.includes("\\") ||
+        decoded.includes("\0")
+      ) {
         return null;
       }
       segments.push(decoded.toLowerCase());

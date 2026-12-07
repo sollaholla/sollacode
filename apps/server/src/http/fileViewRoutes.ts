@@ -82,11 +82,14 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
   const allowedRoots =
     input.allowedRoots && input.allowedRoots.length > 0 ? input.allowedRoots : [input.targetPath];
   const sensitiveOptions = input.sensitiveOptions ?? {};
-  const entries = yield* Effect.forEach(
+  const entriesWithHidden = yield* Effect.forEach(
     boundedNames,
     (name) =>
       Effect.gen(function* () {
         const entryPath = path.join(input.targetPath, name);
+        if (isHardDeniedSensitiveHostPath(entryPath, sensitiveOptions)) {
+          return null;
+        }
         const linkInfo = yield* Effect.tryPromise(() => NodeFSP.lstat(entryPath)).pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -128,6 +131,9 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
         } satisfies FileViewDirectoryEntry;
       }),
     { concurrency: 16 },
+  );
+  const entries = entriesWithHidden.filter(
+    (entry): entry is FileViewDirectoryEntry => entry !== null,
   );
   return HttpServerResponse.text(
     renderFileViewDirectoryPage({

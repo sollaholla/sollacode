@@ -251,11 +251,15 @@ function OpenContentSearchDialog(props: {
       ) : (
         <ScrollArea className="min-h-0 flex-1" scrollFade>
           <div id={listboxId} role="listbox" aria-label="Search results" className="py-2">
-            {groups.map((group) => {
+            {groups.map((group, groupIndex) => {
               const path = splitPath(group.path);
+              const groupHeaderId = `${listboxId}-group-${groupIndex}`;
               return (
-                <section className="pb-2" key={group.path}>
-                  <div className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm">
+                <div role="group" aria-labelledby={groupHeaderId} className="pb-2" key={group.path}>
+                  <div
+                    id={groupHeaderId}
+                    className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm"
+                  >
                     <PierreEntryIcon
                       pathValue={group.path}
                       kind="file"
@@ -268,13 +272,17 @@ function OpenContentSearchDialog(props: {
                         {path.directory}
                       </span>
                     ) : null}
-                    <span className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-[10px] text-muted-foreground">
+                    <span
+                      aria-hidden="true"
+                      className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-[10px] text-muted-foreground"
+                    >
                       {group.matches.length}
                     </span>
                   </div>
                   {group.matches.map((match) => (
                     <button
                       type="button"
+                      tabIndex={-1}
                       id={`${listboxId}-option-${match.resultIndex}`}
                       role="option"
                       aria-selected={match.resultIndex === selectedIndex}
@@ -288,7 +296,7 @@ function OpenContentSearchDialog(props: {
                       onMouseEnter={() => setSelectedIndex(match.resultIndex)}
                       onClick={() => openMatch(match)}
                     >
-                      <span className="w-10 shrink-0 text-right tabular-nums text-muted-foreground/70">
+                      <span className="w-10 shrink-0 text-right tabular-nums text-muted-foreground">
                         {match.lineNumber}
                       </span>
                       <span className="min-w-0 flex-1 truncate whitespace-pre">
@@ -296,11 +304,13 @@ function OpenContentSearchDialog(props: {
                           match={match}
                           path={group.path}
                           themeName={diffThemeName}
+                          resolvedTheme={resolvedTheme}
+                          selected={match.resultIndex === selectedIndex}
                         />
                       </span>
                     </button>
                   ))}
-                </section>
+                </div>
               );
             })}
             {matches.length > visibleCount ? (

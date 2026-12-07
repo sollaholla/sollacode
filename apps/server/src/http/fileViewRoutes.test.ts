@@ -33,9 +33,14 @@ describe("fileViewDirectoryResponse", () => {
         );
 
         const canonicalWorkspace = yield* fs.realPath(workspace);
+        const nestedStateDir = path.join(canonicalWorkspace, ".solla-code", "userdata");
+        yield* fs.makeDirectory(nestedStateDir, { recursive: true });
+        yield* fs.writeFileString(path.join(nestedStateDir, "secrets.json"), "secret");
+
         const response = yield* fileViewDirectoryResponse({
           targetPath: canonicalWorkspace,
           allowedRoots: [canonicalWorkspace],
+          sensitiveOptions: { stateDir: nestedStateDir },
         });
         expect(response.status).toBe(200);
         const body =
@@ -46,6 +51,17 @@ describe("fileViewDirectoryResponse", () => {
         // Outside symlink must NOT reveal the 12.1 KB target size or file metadata.
         expect(body).toContain("link-outside.txt");
         expect(body).not.toContain("12.1 KB");
+
+        const nestedParent = yield* fileViewDirectoryResponse({
+          targetPath: path.join(canonicalWorkspace, ".solla-code"),
+          allowedRoots: [canonicalWorkspace],
+          sensitiveOptions: { stateDir: nestedStateDir },
+        });
+        const nestedBody =
+          nestedParent.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(nestedParent.body.body)
+            : "";
+        expect(nestedBody).not.toContain("userdata");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
