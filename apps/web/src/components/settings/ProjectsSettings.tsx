@@ -97,7 +97,7 @@ export function ProjectsSettingsPanel() {
             id="setting-project-storage"
             label="Storage"
             value={hasStatistics ? formatByteSize(summary.storageBytes) : "—"}
-            detail="Folders on disk and chats"
+            detail="Folders and chats"
           />
           <StatTile
             id="setting-project-tokens"

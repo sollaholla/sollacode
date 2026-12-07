@@ -71,7 +71,7 @@ function ProcessNameCell({
   );
 }
 
-function ProcessSignalActions({
+export function ProcessSignalActions({
   process,
   isSignaling,
   onSignal,
@@ -80,15 +80,17 @@ function ProcessSignalActions({
   isSignaling: boolean;
   onSignal: (pid: number, signal: ServerProcessSignal) => void;
 }) {
+  const processTargetLabel = `${formatProcessName(process.command)} (PID ${process.pid})`;
   return (
-    <div className="flex items-center justify-end gap-1.5">
+    <div className="flex items-center justify-end gap-2">
       <Tooltip>
         <TooltipTrigger
           render={
             <button
               type="button"
               disabled={isSignaling}
-              className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
+              aria-label={`Send SIGINT to ${processTargetLabel}`}
+              className="inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center rounded-sm px-2 text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               onClick={() => onSignal(process.pid, "SIGINT")}
             >
               INT
@@ -103,7 +105,8 @@ function ProcessSignalActions({
             <button
               type="button"
               disabled={isSignaling}
-              className="text-[11px] font-medium text-destructive underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-50"
+              aria-label={`Force kill (SIGKILL) ${processTargetLabel}`}
+              className="inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center rounded-sm px-2 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               onClick={() => onSignal(process.pid, "SIGKILL")}
             >
               KILL
@@ -166,15 +169,15 @@ export function ProcessDiagnosticsTable({
       hideScrollbars
       className="max-h-[min(64vh,44rem)] w-full max-w-full rounded-none border-t border-border/60"
     >
-      <table className="w-full min-w-[1040px] table-fixed text-left text-xs">
+      <table className="w-full min-w-[820px] max-md:min-w-[960px] table-fixed text-left text-xs">
         <colgroup>
-          <col className="w-[24%]" />
+          <col className="w-[22%]" />
           <col className="w-[8%]" />
           <col className="w-[10%]" />
-          <col className="w-[33%]" />
+          <col className="w-[26%]" />
           <col className="w-[8%]" />
-          <col className="w-[11%]" />
-          <col className="w-[6%]" />
+          <col className="w-[12%]" />
+          <col className="w-[14%]" />
         </colgroup>
         <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[11px] uppercase tracking-[0.08em] text-muted-foreground">
           <tr>

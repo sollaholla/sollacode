@@ -318,7 +318,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         {props.onManageAccounts ? (
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="relative flex min-h-6 max-md:min-h-11 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             onClick={() => {
               props.close();
               props.onManageAccounts?.();
@@ -403,7 +403,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         {active && active.auth.status !== "unauthenticated" ? (
           <button
             type="button"
-            className="self-center rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+            className="relative self-center min-h-6 max-md:min-h-11 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             disabled={signingInId !== null}
             onClick={() => {
               props.close();

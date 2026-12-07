@@ -6,6 +6,17 @@ import { confirmInApp } from "./components/ui/appConfirm";
 
 let cachedApi: LocalApi | undefined;
 
+function parseSafeExternalUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function createBrowserLocalApi(): LocalApi {
   return {
     dialogs: {
@@ -20,15 +31,19 @@ function createBrowserLocalApi(): LocalApi {
     },
     shell: {
       openExternal: async (url) => {
+        const safeUrl = parseSafeExternalUrl(url);
+        if (!safeUrl) {
+          throw new Error("Unable to open link.");
+        }
         if (window.desktopBridge) {
-          const opened = await window.desktopBridge.openExternal(url);
+          const opened = await window.desktopBridge.openExternal(safeUrl);
           if (!opened) {
             throw new Error("Unable to open link.");
           }
           return;
         }
 
-        const openedWindow = window.open(url, "_blank");
+        const openedWindow = window.open(safeUrl, "_blank");
         if (!openedWindow) {
           throw new Error("Unable to open link.");
         }

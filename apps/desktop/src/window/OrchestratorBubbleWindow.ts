@@ -12,6 +12,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import { ORCHESTRATOR_BUBBLE_STATE_CHANNEL } from "../ipc/channels.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
+import { isSameOriginRendererNavigation } from "./DesktopWindowSecurity.ts";
 
 /**
  * The floating always-on-top voice orb.
@@ -151,6 +152,26 @@ function workAreaAt(point: OrchestratorBubblePosition): BubbleArea | null {
   }
 }
 
+/**
+ * Restricts the auxiliary orchestrator bubble window to same-origin renderer
+ * navigations and denies all popup windows and `<webview>` attachments.
+ */
+export function attachOrchestratorBubbleWebContentsPolicies(
+  webContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on">,
+  applicationUrl: string,
+): void {
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+  webContents.on("will-navigate", (event, navigationUrl) => {
+    if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl })) {
+      return;
+    }
+    event.preventDefault();
+  });
+}
+
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -269,6 +290,8 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(window)) return;
 
     const bubble = window.value;
+    const applicationUrl = getDesktopUrl(environment.isDevelopment);
+    attachOrchestratorBubbleWebContentsPolicies(bubble.webContents, applicationUrl);
     // The bubble must never stand in for the main window (dock activations,
     // menu actions) and must be skipped by appearance syncing, which would
     // paint its transparent background opaque.

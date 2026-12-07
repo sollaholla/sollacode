@@ -20,7 +20,7 @@ function makeProcess(overrides?: Partial<ResourceTelemetryProcess>): ResourceTel
 }
 
 describe("ResourceTelemetryDiagnostics ProcessActions accessibility", () => {
-  it("renders process-specific aria-labels, >=24px target sizing, coarse-pointer expansion, and focus rings", () => {
+  it("renders process-specific aria-labels, >=24px desktop and non-overlapping 44px touch target sizing, and focus rings", () => {
     const markup = renderToStaticMarkup(
       <ProcessActions process={makeProcess()} signalingKeys={new Set()} onSignal={vi.fn()} />,
     );
@@ -29,7 +29,9 @@ describe("ResourceTelemetryDiagnostics ProcessActions accessibility", () => {
     expect(markup).toContain('aria-label="Force kill (SIGKILL) codex-worker (PID 4242)"');
     expect(markup).toContain("min-h-6");
     expect(markup).toContain("min-w-6");
-    expect(markup).toContain("pointer-coarse:after:min-h-11");
+    expect(markup).toContain("max-md:min-h-11");
+    expect(markup).toContain("pointer-coarse:min-h-11");
+    expect(markup).not.toContain("pointer-coarse:after:");
     expect(markup).toContain("focus-visible:ring-2");
   });
 

@@ -202,7 +202,7 @@ export function StatTile({
         {value}
       </div>
       {detail ? (
-        <div className="mt-0.5 truncate text-xs text-muted-foreground">{detail}</div>
+        <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{detail}</div>
       ) : null}
     </div>
   );

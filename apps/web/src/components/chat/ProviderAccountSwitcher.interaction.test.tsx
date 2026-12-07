@@ -184,6 +184,7 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
           onUseAccount={() => undefined}
           onSignInAccount={() => undefined}
           onRemoveAccount={() => undefined}
+          onManageAccounts={() => undefined}
         />,
       ),
     );
@@ -225,6 +226,22 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
     expect(signInButton?.closest('[role="radio"]')).toBeNull();
     expect(signInButton?.className).toContain("max-md:min-h-11");
     expect(signInButton?.className).toContain("pointer-coarse:after:min-h-11");
+    const manageButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Manage",
+    );
+    expect(manageButton).not.toBeNull();
+    expect(manageButton?.className).toContain("min-h-6");
+    expect(manageButton?.className).toContain("max-md:min-h-11");
+    expect(manageButton?.className).toContain("focus-visible:ring-2");
+    expect(manageButton?.className).toContain("pointer-coarse:after:min-h-11");
+    const switchLoginButton = [...document.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("with a different login"),
+    );
+    expect(switchLoginButton).not.toBeNull();
+    expect(switchLoginButton?.className).toContain("min-h-6");
+    expect(switchLoginButton?.className).toContain("max-md:min-h-11");
+    expect(switchLoginButton?.className).toContain("focus-visible:ring-2");
+    expect(switchLoginButton?.className).toContain("pointer-coarse:after:min-h-11");
 
     // Roving tabindex: only the active radio starts with tabIndex=0.
     expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);

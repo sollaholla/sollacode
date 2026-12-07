@@ -174,7 +174,7 @@ export function ProcessActions({
         type="button"
         disabled={isSignaling}
         aria-label={`Send SIGINT to ${processTargetLabel}`}
-        className="relative inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-2 text-xs font-semibold text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        className="inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center rounded-sm px-2 text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         onClick={() => onSignal(process, "SIGINT")}
       >
         INT
@@ -183,7 +183,7 @@ export function ProcessActions({
         type="button"
         disabled={isSignaling}
         aria-label={`Force kill (SIGKILL) ${processTargetLabel}`}
-        className="relative inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-2 text-xs font-semibold text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        className="inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center rounded-sm px-2 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         onClick={() => onSignal(process, "SIGKILL")}
       >
         KILL
@@ -228,17 +228,17 @@ export function ProcessTable({
     >
       <table className="w-full min-w-[1320px] table-fixed text-left text-xs">
         <colgroup>
-          <col className="w-[20%]" />
+          <col className="w-[17%]" />
           <col className="w-[10%]" />
           <col className="w-[7%]" />
           <col className="w-[8%]" />
           <col className="w-[9%]" />
-          <col className="w-[9%]" />
-          <col className="w-[9%]" />
+          <col className="w-[8%]" />
+          <col className="w-[8%]" />
           <col className="w-[10%]" />
           <col className="w-[8%]" />
           <col className="w-[6%]" />
-          <col className="w-[4%]" />
+          <col className="w-[9%]" />
         </colgroup>
         <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
           <tr>
