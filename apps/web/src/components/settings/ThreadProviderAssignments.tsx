@@ -592,7 +592,7 @@ export function ThreadProviderAssignments() {
         >
           <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
             <TableRow className="hover:bg-transparent">
-              <TableHead scope="col" className="w-10 pl-3">
+              <TableHead scope="col" className="w-10 pl-3 max-md:w-13 max-md:px-3.5 max-md:py-2.5">
                 <Checkbox
                   aria-label="Select all matching chats"
                   checked={allMatchingSelected}
@@ -626,7 +626,7 @@ export function ThreadProviderAssignments() {
                       variant="ghost"
                       size="xs"
                       className={cn(
-                        "-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs",
+                        "md:-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs",
                         !active && "text-muted-foreground",
                       )}
                       onClick={() => {
@@ -656,7 +656,7 @@ export function ThreadProviderAssignments() {
               const saveRow = (next: ModelSelection) => void save([{ row, selection: next }]);
               return (
                 <TableRow key={row.id} data-state={selected.has(row.id) ? "selected" : undefined}>
-                  <TableCell className="pl-3">
+                  <TableCell className="pl-3 max-md:px-3.5 max-md:py-2.5">
                     <Checkbox
                       aria-label={`Select ${labels.chat}`}
                       disabled={saving}

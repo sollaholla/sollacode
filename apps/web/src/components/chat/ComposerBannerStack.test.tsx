@@ -67,7 +67,7 @@ describe("ComposerBannerStack", () => {
             variant: "info",
             icon: <span aria-hidden="true">✓</span>,
             title: "This thread is settled",
-            description: "Sending a message moves it back to Active in the sidebar.",
+            description: "Sending a message moves it back to Threads in the sidebar.",
             actions: <button type="button">Un-settle</button>,
           },
         ]}

@@ -321,8 +321,8 @@ export function useChatParkedAndBranchBanners(
       icon: isSnoozed ? <AlarmClockIcon /> : <CheckCircle2Icon />,
       title: `This thread is ${isSnoozed ? "snoozed" : "settled"}`,
       description: isSnoozed
-        ? "Sending a message wakes it and moves it back to Active in the sidebar."
-        : "Sending a message moves it back to Active in the sidebar.",
+        ? "Sending a message wakes it and moves it back to Threads in the sidebar."
+        : "Sending a message moves it back to Threads in the sidebar.",
       actions: (
         <Button
           size="xs"

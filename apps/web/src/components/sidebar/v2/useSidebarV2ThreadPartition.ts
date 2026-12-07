@@ -129,13 +129,15 @@ export function useSidebarV2ThreadPartition(input: UseSidebarV2ThreadPartitionIn
         continue;
       }
       // Threads on servers without the settlement capability (old server,
-      // or descriptor not loaded yet) never classify as settled: the user
-      // could neither un-settle nor pin them, so auto-settling them would
-      // strand rows in a tail with no working affordances.
-      const supportsSettlement =
-        serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSettlement === true;
-      const supportsSnooze =
-        serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true;
+      // or descriptor not loaded yet) never auto-settle: the user could
+      // neither un-settle nor pin them. A thread already persisted with
+      // `settledAt` on an environment whose descriptor is still hydrating
+      // stays in `settled` so it does not flash in the active/idle group first.
+      const serverConfig = serverConfigs.get(thread.environmentId);
+      const supportsSettlement = serverConfig?.environment.capabilities.threadSettlement === true;
+      const supportsSnooze = serverConfig?.environment.capabilities.threadSnooze === true;
+      const persistedSettledWhileHydrating =
+        serverConfig === undefined && thread.settledAt !== null;
       const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
       if (
         workingSideChatsByParent.has(threadKey) ||
@@ -155,8 +157,9 @@ export function useSidebarV2ThreadPartition(input: UseSidebarV2ThreadPartitionIn
       if (supportsSnooze && effectiveSnoozed(thread, { now: preciseNow })) {
         snoozed.push(thread);
       } else if (
-        supportsSettlement &&
-        effectiveSettled(thread, { now, autoSettleAfterDays, changeRequestState })
+        persistedSettledWhileHydrating ||
+        (supportsSettlement &&
+          effectiveSettled(thread, { now, autoSettleAfterDays, changeRequestState }))
       ) {
         settled.push(thread);
       } else {

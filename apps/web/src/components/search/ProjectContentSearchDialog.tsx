@@ -1,6 +1,6 @@
 import type { ProjectContentMatch } from "@t3tools/contracts";
 import { LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useTheme } from "~/hooks/useTheme";
@@ -150,6 +150,10 @@ function OpenContentSearchDialog(props: {
     useRightPanelStore.getState().openFile(target.threadRef, match.path, match.lineNumber);
   };
   const fileCount = useMemo(() => new Set(matches.map((match) => match.path)).size, [matches]);
+  const listboxId = useId();
+  const activeOptionId = matches.length > 0 ? `${listboxId}-option-${selectedIndex}` : undefined;
+  const resultLabel = matches.length === 1 && !search.truncated ? "result" : "results";
+  const fileLabel = fileCount === 1 ? "file" : "files";
   const showSearchStatus =
     search.hasQuery || search.isPending || search.error !== null || search.invalidRegex;
 
@@ -184,8 +188,11 @@ function OpenContentSearchDialog(props: {
         </div>
       }
       inputProps={{
-        className: "pe-30",
+        className: "pe-30 max-md:pe-42 pointer-coarse:pe-42",
         placeholder: `Search in ${target.projectName}`,
+        "aria-controls": matches.length > 0 ? listboxId : undefined,
+        "aria-activedescendant": activeOptionId,
+        "aria-expanded": matches.length > 0,
         onKeyDown: (event) => {
           if (event.key === "ArrowDown" && matches.length > 0) {
             event.preventDefault();
@@ -216,17 +223,21 @@ function OpenContentSearchDialog(props: {
       value={query}
     >
       {showSearchStatus ? (
-        <div className="flex h-9 shrink-0 items-center border-b px-3 text-xs text-muted-foreground">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex h-9 shrink-0 items-center border-b px-3 text-xs text-muted-foreground"
+        >
           {search.isPending ? (
             <span className="flex items-center gap-2">
-              <LoaderCircle className="size-3.5 animate-spin" /> Searching…
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> Searching…
             </span>
           ) : search.error ? (
             <span className="text-destructive">{search.error}</span>
           ) : search.invalidRegex ? (
             <span className="text-destructive">Invalid regular expression</span>
           ) : (
-            `${matches.length.toLocaleString()}${search.truncated ? "+" : ""} results in ${fileCount.toLocaleString()} files`
+            `${matches.length.toLocaleString()}${search.truncated ? "+" : ""} ${resultLabel} in ${fileCount.toLocaleString()} ${fileLabel}`
           )}
         </div>
       ) : null}
@@ -239,7 +250,7 @@ function OpenContentSearchDialog(props: {
         </div>
       ) : (
         <ScrollArea className="min-h-0 flex-1" scrollFade>
-          <div className="py-2">
+          <div id={listboxId} role="listbox" aria-label="Search results" className="py-2">
             {groups.map((group) => {
               const path = splitPath(group.path);
               return (
@@ -264,10 +275,13 @@ function OpenContentSearchDialog(props: {
                   {group.matches.map((match) => (
                     <button
                       type="button"
+                      id={`${listboxId}-option-${match.resultIndex}`}
+                      role="option"
+                      aria-selected={match.resultIndex === selectedIndex}
                       key={`${match.path}:${match.lineNumber}:${match.resultIndex}`}
                       data-content-search-result={match.resultIndex}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-3 px-3 text-left font-mono text-xs hover:bg-accent/60 disabled:pointer-events-none",
+                        "flex min-h-7 w-full min-w-0 items-center gap-3 px-3 py-1 text-left font-mono text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none max-md:min-h-11 pointer-coarse:min-h-11",
                         match.resultIndex === selectedIndex && "bg-accent text-accent-foreground",
                       )}
                       disabled={!canOpenMatches}
