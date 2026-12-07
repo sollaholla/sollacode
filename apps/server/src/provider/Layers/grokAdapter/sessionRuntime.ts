@@ -41,6 +41,7 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 
 import { ServerConfig } from "../../../config.ts";
 import { ProviderAdapterRequestError, ProviderAdapterSessionNotFoundError } from "../../Errors.ts";
+import { addBoundedSetEntry, appendBoundedAcpTurnItem } from "../../acp/AcpAdapterSupport.ts";
 import { makeAcpPlanUpdatedEvent } from "../../acp/AcpCoreRuntimeEvents.ts";
 import { makeAcpNativeLoggerFactory } from "../../acp/AcpNativeLogging.ts";
 import type * as AcpSessionRuntime from "../../acp/AcpSessionRuntime.ts";
@@ -195,14 +196,7 @@ export function appendPromptResultToTurn(
   promptParts: ReadonlyArray<EffectAcpSchema.ContentBlock>,
   result: EffectAcpSchema.PromptResponse,
 ): void {
-  const existingTurnRecord = ctx.turns.find((turn) => turn.id === turnId);
-  ctx.turns = existingTurnRecord
-    ? ctx.turns.map((turn) =>
-        turn.id === turnId
-          ? { ...turn, items: [...turn.items, { prompt: promptParts, result }] }
-          : turn,
-      )
-    : [...ctx.turns, { id: turnId, items: [{ prompt: promptParts, result }] }];
+  appendBoundedAcpTurnItem(ctx.turns, turnId, promptParts, result);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -392,7 +386,7 @@ export const makeGrokAdapterRuntime = Effect.fnUntraced(function* (
       if (!parsed) return;
       const seenKey = `${parsed.kind}:${parsed.taskId}`;
       if (ctx.seenBackgroundTaskKeys.has(seenKey)) return;
-      ctx.seenBackgroundTaskKeys.add(seenKey);
+      addBoundedSetEntry(ctx.seenBackgroundTaskKeys, seenKey);
       const stamp = yield* makeEventStamp();
       const turnId = resolveNotificationTurnId(ctx);
       if (parsed.kind === "started") {

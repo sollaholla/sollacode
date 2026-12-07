@@ -50,6 +50,7 @@ import { SparkInbox, withAutoAnswers } from "./SparkInbox.ts";
 import { getLinkPreview, getLinkPreviewImage } from "../linkPreview.ts";
 import * as ServerConfig from "../config.ts";
 import { fileViewResponseHeaders, resolveByteRange } from "../fileView.ts";
+import { RELAY_HOP_HEADER } from "../relay/relayHeaders.ts";
 import { readSparkImage, resolveSparkPdfFile } from "./sparkImages.ts";
 import { sparkStream } from "./SparkStream.ts";
 
@@ -61,6 +62,20 @@ const json = (body: unknown) =>
   HttpServerResponse.jsonUnsafe(body, { headers: { "cache-control": "no-store" } });
 
 const badRequest = (message: string) => HttpServerResponse.jsonUnsafe({ message }, { status: 400 });
+
+const relayForbiddenResponse = () =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      error: "relay_forbidden",
+      message: "Spark session management is not available through a relay.",
+    },
+    { status: 403 },
+  );
+
+const isRelayedSparkRequest = Effect.map(
+  HttpServerRequest.HttpServerRequest,
+  (request) => request.headers[RELAY_HOP_HEADER] !== undefined,
+);
 
 /** Generous cap for Spark JSON requests including base64 photo uploads (up to 2 MB each). */
 const SPARK_MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -476,6 +491,7 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/device",
     Effect.gen(function* () {
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
       const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
         requireJsonContentType: true,
       });
@@ -488,7 +504,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/device/remove",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       yield* (yield* SparkPush).unregister(session.sessionId);
       return HttpServerResponse.empty({ status: 204 });
     }),
@@ -497,7 +516,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/sign-out",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope, {
+        requireJsonContentType: true,
+      });
       yield* (yield* SparkPush).unregister(session.sessionId);
       yield* (yield* SparkService).signOut(session.sessionId);
       return HttpServerResponse.empty({ status: 204 });
@@ -567,7 +589,10 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/web-session",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope);
+      if (yield* isRelayedSparkRequest) return relayForbiddenResponse();
+      const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+        requireJsonContentType: true,
+      });
       return json(
         yield* (yield* SparkService).webSession({
           sessionId: session.sessionId,

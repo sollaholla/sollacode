@@ -25,7 +25,7 @@ import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import { ProviderAdapterProcessError, ProviderAdapterValidationError } from "../../Errors.ts";
 import { resolveGrokPermissionAction } from "../../GrokCollaboration.ts";
 import { type GrokAdapterShape } from "../../Services/GrokAdapter.ts";
-import { mapAcpToAdapterError } from "../../acp/AcpAdapterSupport.ts";
+import { addBoundedSetEntry, mapAcpToAdapterError } from "../../acp/AcpAdapterSupport.ts";
 import {
   makeAcpAssistantItemEvent,
   makeAcpContentDeltaEvent,
@@ -224,7 +224,7 @@ export function makeGrokSessionStartup(runtime: GrokAdapterRuntime) {
                     notification.runningPromptId === messageId
                   ) {
                     liveCtx.pendingQueuedPromotionInterjections.delete(messageId);
-                    liveCtx.confirmedQueuedPromotionIds.add(messageId);
+                    addBoundedSetEntry(liveCtx.confirmedQueuedPromotionIds, messageId);
                   }
                 }
                 for (const messageId of nextQueuedPromptVersions.keys()) {
@@ -243,7 +243,7 @@ export function makeGrokSessionStartup(runtime: GrokAdapterRuntime) {
                 const runningMessageId = notification.runningPromptId;
                 if (runningMessageId) {
                   const messageId = runningMessageId;
-                  liveCtx.confirmedQueuedPromotionIds.add(messageId);
+                  addBoundedSetEntry(liveCtx.confirmedQueuedPromotionIds, messageId);
                   liveCtx.failedQueuedPromptAdmissions.delete(messageId);
                   liveCtx.pendingQueuedPromotionInterjections.delete(messageId);
                   const pendingDelivery = liveCtx.pendingMessageDeliveries.get(messageId);

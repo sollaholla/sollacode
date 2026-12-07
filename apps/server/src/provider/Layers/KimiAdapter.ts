@@ -53,7 +53,7 @@ import {
   ProviderAdapterValidationError,
   type ProviderAdapterError,
 } from "../Errors.ts";
-import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import { appendBoundedAcpTurnItem, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import {
   makeAcpAssistantItemEvent,
   makeAcpContentDeltaEvent,
@@ -452,8 +452,13 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
               },
               raw: { source: "acp.jsonrpc", method: "session/request_permission", payload: params },
             });
-            const resolved = yield* Deferred.await(answers);
-            pendingUserInputs.delete(requestId);
+            const resolved = yield* Deferred.await(answers).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingUserInputs.delete(requestId);
+                }),
+              ),
+            );
             yield* offerRuntimeEvent({
               type: "user-input.resolved",
               ...(yield* makeEventStamp()),
@@ -499,8 +504,13 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
                 rawPayload: params,
               }),
             );
-            const resolved = yield* Deferred.await(decision);
-            pendingApprovals.delete(requestId);
+            const resolved = yield* Deferred.await(decision).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingApprovals.delete(requestId);
+                }),
+              ),
+            );
             yield* offerRuntimeEvent(
               makeAcpRequestResolvedEvent({
                 stamp: yield* makeEventStamp(),
@@ -875,7 +885,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
             // Updates are queued behind the prompt response; let the event
             // loop catch up before judging whether the turn showed anything.
             yield* ctx.acp.drainEvents;
-            ctx.turns.push({ id: turnId, items: [{ prompt: promptParts, result }] });
+            appendBoundedAcpTurnItem(ctx.turns, turnId, promptParts, result);
 
             const silentFailure = result.stopReason === "end_turn" && !ctx.activeTurnHasOutput;
             yield* offerRuntimeEvent({
@@ -978,7 +988,7 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
 
     const rollbackThread: KimiAdapterShape["rollbackThread"] = (threadId, numTurns) =>
       Effect.gen(function* () {
-        const ctx = yield* requireSession(threadId);
+        yield* requireSession(threadId);
         if (!Number.isInteger(numTurns) || numTurns < 1) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
@@ -986,8 +996,11 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
             issue: "numTurns must be an integer >= 1.",
           });
         }
-        ctx.turns.splice(Math.max(0, ctx.turns.length - numTurns));
-        return { threadId, turns: ctx.turns };
+        return yield* new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: "thread/rollback",
+          detail: "Kimi Code ACP sessions do not support provider-side rollback.",
+        });
       });
 
     const stopSession: KimiAdapterShape["stopSession"] = (threadId) =>
@@ -1025,7 +1038,11 @@ export function makeKimiAdapter(kimiSettings: KimiSettings, options?: KimiAdapte
 
     return {
       provider: PROVIDER,
-      capabilities: { sessionModelSwitch: "in-session", liveSteering: "unsupported" },
+      capabilities: {
+        sessionModelSwitch: "in-session",
+        liveSteering: "unsupported",
+        threadRollback: false,
+      },
       startSession,
       sendTurn,
       interruptTurn,

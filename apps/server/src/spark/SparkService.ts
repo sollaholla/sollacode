@@ -12,6 +12,8 @@ import { Context, DateTime, Duration, Effect, Layer, Option, Schema, Stream } fr
 import { SqlClient } from "effect/unstable/sql";
 import {
   ApprovalRequestId,
+  AuthOrchestrationReadScope,
+  AuthVmOperateScope,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
@@ -198,6 +200,17 @@ export class SparkService extends Context.Service<
     ) => Effect.Effect<Option.Option<string>, SparkError>;
   }
 >()("t3/spark/SparkService") {}
+
+const SPARK_CALL_SCREEN_SCOPES: ReadonlySet<AuthEnvironmentScope> = new Set([
+  AuthOrchestrationReadScope,
+  AuthVmOperateScope,
+]);
+
+export function attenuateSparkCallScreenScopes(
+  callerScopes: ReadonlyArray<AuthEnvironmentScope>,
+): ReadonlyArray<AuthEnvironmentScope> {
+  return callerScopes.filter((scope) => SPARK_CALL_SCREEN_SCOPES.has(scope));
+}
 
 export const makeSparkService = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -909,7 +922,7 @@ export const makeSparkService = Effect.gen(function* () {
         const issued = yield* sessions.issue({
           method: "browser-session-cookie",
           subject: session.subject,
-          scopes: session.scopes,
+          scopes: attenuateSparkCallScreenScopes(session.scopes),
           // Long enough for a call and its reconnects; each call mints its own.
           ttl: Duration.hours(4),
           client: { label: "Spark call screen", deviceType: "mobile", os: "iOS" },

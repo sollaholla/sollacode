@@ -1,14 +1,34 @@
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { AuthAdministrativeScopes, AuthSessionId, SPARK_API_PREFIX } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import { HttpClient, HttpRouter } from "effect/unstable/http";
+import { vi } from "vite-plus/test";
 
+import { AgentModeAutoAnswers } from "../agentMode/AgentModeAnswerReactor.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
+import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { ServerConfig } from "../config.ts";
 import { HEIC_FIXTURE_BASE64 } from "../modelImageCompatibility.test-fixture.ts";
+import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
+import { RELAY_HOP_HEADER } from "../relay/relayHeaders.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { AgentCalls } from "../vm/AgentCalls.ts";
+import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { storeSparkPhotos } from "./SparkRoutes.ts";
+import { SparkInbox } from "./SparkInbox.ts";
+import { SparkPush } from "./SparkPush.ts";
+import { sparkRouteLayer, storeSparkPhotos } from "./SparkRoutes.ts";
+import { SparkService } from "./SparkService.ts";
+import { SparkSummaries } from "./SparkSummaries.ts";
 
 describe("Spark photos", () => {
   it.effect("stores a phone's photo for the chat the way the composer's are stored", () => {
@@ -59,4 +79,110 @@ describe("Spark photos", () => {
       expect(error._tag).toBe("SparkError");
     }).pipe(Effect.provide(testLayer));
   });
+});
+
+describe("Spark session route hardening", () => {
+  it.effect(
+    "rejects relayed Spark session routes before touching SparkService or SparkPush",
+    () => {
+      const webSession = vi.fn(() =>
+        Effect.succeed({
+          cookieName: "t3_session",
+          cookieValue: "should-never-issue",
+          expiresAt: "2026-01-01T04:00:00.000Z",
+        }),
+      );
+      const signOut = vi.fn(() => Effect.void);
+      const register = vi.fn(() => Effect.succeed({ ok: true }));
+      const unregister = vi.fn(() => Effect.void);
+
+      const dependencies = Layer.mergeAll(
+        Layer.mock(EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("relay-host-session"),
+              subject: "host",
+              scopes: [...AuthAdministrativeScopes],
+              method: "bearer-access-token" as const,
+            }),
+        }),
+        Layer.mock(SparkService)({
+          webSession,
+          signOut,
+        }),
+        Layer.mock(SparkPush)({
+          register: register as never,
+          unregister,
+        }),
+        Layer.mock(SparkInbox)({}),
+        Layer.effect(
+          SparkSummaries,
+          Effect.map(PubSub.unbounded(), (changes) => ({ changes }) as never),
+        ),
+        Layer.mock(AgentModeAutoAnswers)({}),
+        Layer.mock(ServerSettingsService)({}),
+        Layer.mock(SessionStore.SessionStore)({ cookieName: "t3_session" }),
+        Layer.mock(AgentCalls)({}),
+        Layer.mock(VmAgentStore)({}),
+        Layer.mock(VmAgentWorkspace)({}),
+        Layer.mock(OrchestrationEngineService)({}),
+        Layer.mock(ProjectionSnapshotQuery)({}),
+        SqlitePersistenceMemory,
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
+        WorkspacePaths.layer,
+        NodeHttpPlatform.layer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-spark-routes-test-" }),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      const routeLayer = sparkRouteLayer.pipe(HttpRouter.provideRequest(dependencies));
+
+      return Effect.gen(function* () {
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            for (const suffix of ["/web-session", "/sign-out", "/device", "/device/remove"]) {
+              const response = yield* Effect.promise(() =>
+                handler(
+                  new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}${suffix}`, {
+                    method: "POST",
+                    headers: {
+                      "content-type": "application/json",
+                      [RELAY_HOP_HEADER]: "1",
+                    },
+                    body: "{}",
+                  }),
+                ),
+              );
+              expect(response.status).toBe(403);
+            }
+
+            // Direct non-JSON POSTs to mutating Spark session routes must also be rejected.
+            for (const suffix of ["/web-session", "/sign-out", "/device/remove"]) {
+              const response = yield* Effect.promise(() =>
+                handler(
+                  new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}${suffix}`, {
+                    method: "POST",
+                    headers: {
+                      "content-type": "text/plain",
+                    },
+                    body: "plain",
+                  }),
+                ),
+              );
+              expect(response.status).toBe(415);
+            }
+
+            expect(webSession).not.toHaveBeenCalled();
+            expect(signOut).not.toHaveBeenCalled();
+            expect(register).not.toHaveBeenCalled();
+            expect(unregister).not.toHaveBeenCalled();
+          }),
+          Effect.promise(() => dispose()),
+        );
+      });
+    },
+  );
 });

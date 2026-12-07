@@ -1,9 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import {
+  AuthAdministrativeScopes,
+  AuthOrchestrationReadScope,
   AuthSessionId,
+  AuthVmOperateScope,
   EnvironmentId,
   ThreadId,
   VmAgentId,
+  type AuthEnvironmentScope,
   type VmAgent,
 } from "@t3tools/contracts";
 import { DateTime, Effect, Layer, Option, PubSub, Queue } from "effect";
@@ -45,6 +49,7 @@ const fixture = Effect.gen(function* () {
   const dispatched: Array<Record<string, unknown>> = [];
   const changes = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
   const revoked = yield* Queue.unbounded<string>();
+  const issuedScopes: Array<ReadonlyArray<AuthEnvironmentScope>> = [];
   let minted = 0;
   const thread = (id: string, title: string) =>
     sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode)
@@ -90,13 +95,15 @@ const fixture = Effect.gen(function* () {
       issue: (input) =>
         Effect.sync(() => {
           minted += 1;
+          const scopes = input?.scopes ?? [];
+          issuedScopes.push(scopes);
           return {
             sessionId: AuthSessionId.make(`call-screen-${minted}`),
             token: `cookie-${minted}`,
             method: "browser-session-cookie" as const,
             client: input?.client ?? {},
             expiresAt: DateTime.makeUnsafe("2026-01-01T04:00:00.000Z"),
-            scopes: input?.scopes ?? [],
+            scopes,
           };
         }) as never,
       revoke: (sessionId) =>
@@ -111,7 +118,7 @@ const fixture = Effect.gen(function* () {
     }),
   );
   const spark = yield* makeSparkService.pipe(Effect.provide(layers));
-  return { spark, message, turn, dispatched, sql, changes, revoked };
+  return { spark, message, turn, dispatched, sql, changes, revoked, issuedScopes };
 });
 
 const scenario = <E, R>(
@@ -409,6 +416,21 @@ describe("Spark call screen", () => {
         assert.strictEqual(yield* Queue.take(revoked), "phone");
       }),
     ),
+  );
+
+  it.effect(
+    "attenuates call-screen browser cookie scopes to orchestration:read and vm:operate",
+    () =>
+      scenario(({ spark, issuedScopes }) =>
+        Effect.gen(function* () {
+          yield* spark.webSession({
+            sessionId: AuthSessionId.make("admin-phone"),
+            subject: "me",
+            scopes: [...AuthAdministrativeScopes],
+          });
+          assert.deepStrictEqual(issuedScopes, [[AuthOrchestrationReadScope, AuthVmOperateScope]]);
+        }),
+      ),
   );
 });
 

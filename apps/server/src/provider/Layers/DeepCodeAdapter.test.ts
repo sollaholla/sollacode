@@ -313,6 +313,51 @@ describe("Deep Code adapter process lifecycle", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.live("accepts an image-only turn when attachments are present without text", () =>
+    Effect.gen(function* () {
+      const f = yield* Effect.acquireRelease(
+        Effect.promise(() => fixture()),
+        (value) => Effect.promise(value.cleanup),
+      );
+      const attachmentsDir = NodePath.join(f.dir, "attachments");
+      yield* Effect.promise(() => NodeFSP.mkdir(attachmentsDir, { recursive: true }));
+      const imagePath = NodePath.join(attachmentsDir, "att-only.png");
+      yield* Effect.promise(() => NodeFSP.writeFile(imagePath, "png"));
+      const adapter = yield* makeDeepCodeAdapter({
+        instanceId,
+        binaryPath: f.binaryPath,
+        cwd: f.dir,
+        environment: f.environment,
+        attachmentsDir,
+      });
+      const { first } = yield* observe(adapter);
+      yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "   ",
+        attachments: [
+          {
+            type: "image",
+            id: "att-only",
+            name: "only.png",
+            mimeType: "image/png",
+            sizeBytes: 3,
+          },
+        ],
+      });
+      yield* Deferred.await(first);
+
+      const recorded = yield* Effect.promise(() => NodeFSP.readFile(f.promptsPath, "utf8"));
+      const prompt = recorded
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string)
+        .at(-1);
+      expect(prompt).toContain("The user attached an image. Read it from this path:");
+      expect(prompt).toContain(imagePath);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live("uses the newly selected key on the next turn without replacing its session", () =>
     Effect.gen(function* () {
       const f = yield* Effect.acquireRelease(

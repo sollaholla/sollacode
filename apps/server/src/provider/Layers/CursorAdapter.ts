@@ -34,7 +34,7 @@ import type * as EffectAcpSchema from "effect-acp/schema";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
-import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import { appendBoundedAcpTurnItem, mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
 import { makeAcpPlanUpdatedEvent } from "../acp/AcpCoreRuntimeEvents.ts";
 import { makeAcpNativeLoggerFactory } from "../acp/AcpNativeLogging.ts";
 import { makeCursorAcpRuntime } from "../acp/CursorAcpSupport.ts";
@@ -561,12 +561,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         ),
       );
 
-    const turnRecord = ctx.turns.find((turn) => turn.id === turnId);
-    if (turnRecord) {
-      turnRecord.items.push({ prompt: promptParts, result });
-    } else {
-      ctx.turns.push({ id: turnId, items: [{ prompt: promptParts, result }] });
-    }
+    appendBoundedAcpTurnItem(ctx.turns, turnId, promptParts, result);
     ctx.session = {
       ...ctx.session,
       activeTurnId: turnId,
@@ -728,7 +723,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
   const rollbackThread: CursorAdapterShape["rollbackThread"] = Effect.fn(
     "CursorAdapter.rollbackThread",
   )(function* (threadId, numTurns) {
-    const ctx = yield* requireSession(threadId);
+    yield* requireSession(threadId);
     if (!Number.isInteger(numTurns) || numTurns < 1) {
       return yield* new ProviderAdapterValidationError({
         provider: PROVIDER,
@@ -736,9 +731,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         issue: "numTurns must be an integer >= 1.",
       });
     }
-    const nextLength = Math.max(0, ctx.turns.length - numTurns);
-    ctx.turns.splice(nextLength);
-    return { threadId, turns: ctx.turns };
+    return yield* new ProviderAdapterRequestError({
+      provider: PROVIDER,
+      method: "thread/rollback",
+      detail: "Cursor ACP sessions do not support provider-side rollback.",
+    });
   });
 
   const stopSessionBody = Effect.fn("CursorAdapter.stopSession")(function* (threadId: ThreadId) {
@@ -790,7 +787,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
 
   return {
     provider: PROVIDER,
-    capabilities: { sessionModelSwitch: "in-session" },
+    capabilities: { sessionModelSwitch: "in-session", threadRollback: false },
     startSession,
     sendTurn,
     interruptTurn,

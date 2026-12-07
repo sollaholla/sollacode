@@ -13,7 +13,7 @@ import {
   type ProviderAdapterSessionNotFoundError,
 } from "../../Errors.ts";
 import { type GrokAdapterShape } from "../../Services/GrokAdapter.ts";
-import { mapAcpToAdapterError } from "../../acp/AcpAdapterSupport.ts";
+import { addBoundedSetEntry, mapAcpToAdapterError } from "../../acp/AcpAdapterSupport.ts";
 import { xAiQueueInterjectPayloads } from "../../acp/XAiAcpExtension.ts";
 import { type GrokAdapterRuntime, type GrokSessionContext, PROVIDER } from "./sessionRuntime.ts";
 
@@ -158,7 +158,7 @@ export function makeGrokQueuePromotion(runtime: GrokAdapterRuntime) {
                 liveCtx.confirmedQueuedPromotionIds.has(input.messageId) ||
                 liveCtx.queueRunningPromptId === input.messageId
               ) {
-                liveCtx.confirmedQueuedPromotionIds.add(input.messageId);
+                addBoundedSetEntry(liveCtx.confirmedQueuedPromotionIds, input.messageId);
                 return { _tag: "Confirmed" as const };
               }
               const failedAdmission = liveCtx.failedQueuedPromptAdmissions.get(input.messageId);
@@ -233,7 +233,7 @@ export function makeGrokQueuePromotion(runtime: GrokAdapterRuntime) {
                     liveCtx.queueRunningPromptId === input.messageId
                   ) {
                     liveCtx.pendingQueuedPromotionInterjections.delete(input.messageId);
-                    liveCtx.confirmedQueuedPromotionIds.add(input.messageId);
+                    addBoundedSetEntry(liveCtx.confirmedQueuedPromotionIds, input.messageId);
                     return { _tag: "Confirmed" as const };
                   }
                   const activeTurnId = liveCtx.activeTurnId ?? liveCtx.session.activeTurnId;

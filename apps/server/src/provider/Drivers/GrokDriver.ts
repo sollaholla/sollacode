@@ -1,4 +1,9 @@
-import { GrokSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import {
+  GrokSettings,
+  ProviderDriverKind,
+  type ServerProvider,
+  type ServerProviderRuntimeCapabilities,
+} from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -66,6 +71,14 @@ export type GrokDriverEnv =
   | ServerConfig
   | ServerSettingsService;
 
+const GROK_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
+  taskStop: true,
+  textGeneration: true,
+  threadRollback: false,
+  threadFork: true,
+  modelSwitchRequiresNewThread: false,
+};
+
 const withInstanceIdentity =
   (input: {
     readonly instanceId: ProviderInstance["instanceId"];
@@ -80,6 +93,7 @@ const withInstanceIdentity =
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     continuation: { groupKey: input.continuationGroupKey },
+    runtimeCapabilities: GROK_RUNTIME_CAPABILITIES,
   });
 
 export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {

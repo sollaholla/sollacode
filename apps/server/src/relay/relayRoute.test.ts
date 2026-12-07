@@ -117,6 +117,29 @@ describe("relay paths", () => {
     ).toEqual(AuthStandardClientScopes);
   });
 
+  it("blocks Spark session minting, device mutation, and sign-out paths over relay even for admin callers", () => {
+    for (const path of [
+      "/api/spark/web-session",
+      "/api/spark/web-session/",
+      "/api/spark/sign-out",
+      "/api/spark/sign-out/",
+      "/api/spark/device",
+      "/api/spark/device/remove",
+    ]) {
+      expect(authorizeRelayPath(path, "POST", [...AuthAdministrativeScopes])).toEqual({
+        ok: false,
+        kind: "forbidden",
+      });
+      expect(authorizeRelayPath(path, "POST", [...AuthStandardClientScopes])).toEqual({
+        ok: false,
+        kind: "forbidden",
+      });
+    }
+    expect(authorizeRelayPath("/api/spark/home", "GET", [...AuthStandardClientScopes])).toEqual({
+      ok: true,
+    });
+  });
+
   it("drops cookies and encodings the relay cannot vouch for", () => {
     expect(
       relayResponseHeaders(

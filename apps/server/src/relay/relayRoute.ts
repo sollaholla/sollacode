@@ -140,9 +140,24 @@ export function authorizeRelayPath(
   method: string,
   callerScopes: ReadonlyArray<AuthEnvironmentScope>,
 ): RelayPathAuthorization {
-  const normalizedPath = path.replace(/\/+/gu, "/");
+  const collapsedPath = path.replace(/\/+/gu, "/");
+  const normalizedPath =
+    collapsedPath.length > 1 && collapsedPath.endsWith("/")
+      ? collapsedPath.slice(0, -1)
+      : collapsedPath;
   const upper = method.toUpperCase();
   if (normalizedPath === "/oauth" || normalizedPath.startsWith("/oauth/")) {
+    return { ok: false, kind: "forbidden" };
+  }
+  // Spark session endpoints mint browser cookies or mutate/revoke the
+  // authenticated session itself; over a relay hop that session belongs to the
+  // relay host rather than the remote caller.
+  if (
+    normalizedPath === "/api/spark/web-session" ||
+    normalizedPath === "/api/spark/sign-out" ||
+    normalizedPath === "/api/spark/device" ||
+    normalizedPath === "/api/spark/device/remove"
+  ) {
     return { ok: false, kind: "forbidden" };
   }
   if (normalizedPath === "/api/auth" || normalizedPath.startsWith("/api/auth/")) {

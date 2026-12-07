@@ -12,7 +12,11 @@ import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
 import { grokCollaborationPromptBlock } from "../GrokCollaboration.ts";
 import { type GrokAdapterShape } from "../Services/GrokAdapter.ts";
-import { mapAcpToAdapterError } from "../acp/AcpAdapterSupport.ts";
+import {
+  addBoundedSetEntry,
+  mapAcpToAdapterError,
+  setBoundedMapEntry,
+} from "../acp/AcpAdapterSupport.ts";
 import { applyAcpRequestedSessionMode } from "../acp/AcpSessionModes.ts";
 import { applyGrokAcpModelSelection, resolveGrokAcpBaseModelId } from "../acp/GrokAcpSupport.ts";
 import { GROK_TASK_KILL_METHODS, grokTaskKillPayload } from "../acp/GrokBackgroundTasks.ts";
@@ -465,7 +469,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               liveCtx.pendingMessageDeliveries.delete(input.messageId);
               liveCtx.failedQueuedPromptAdmissions.delete(input.messageId);
               liveCtx.pendingQueuedPromotionInterjections.delete(input.messageId);
-              liveCtx.confirmedQueuedPromotionIds.add(input.messageId);
+              addBoundedSetEntry(liveCtx.confirmedQueuedPromotionIds, input.messageId);
               yield* signalQueueOrLifecycleChange(liveCtx);
             }
             if (firstConsumptionProof) {
@@ -635,7 +639,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                   if (!consumed && !rpcSucceeded && !liveCtx.stopped) {
                     liveCtx.confirmedQueuedPromotionIds.delete(prepared.messageId);
                     liveCtx.pendingQueuedPromotionInterjections.delete(prepared.messageId);
-                    liveCtx.failedQueuedPromptAdmissions.set(
+                    setBoundedMapEntry(
+                      liveCtx.failedQueuedPromptAdmissions,
                       prepared.messageId,
                       failureMessage ?? "Grok ended the queued prompt before accepting it.",
                     );
@@ -735,7 +740,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
           }
           const interruptedTurnId = turnId ?? activeTurnId;
           if (interruptedTurnId !== undefined) {
-            ctx.interruptedTurnIds.add(interruptedTurnId);
+            addBoundedSetEntry(ctx.interruptedTurnIds, interruptedTurnId);
           }
           return {
             _tag: "Proceed" as const,
@@ -777,7 +782,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               ),
             );
             if (interruptedTurnId) {
-              ctx.interruptedTurnIds.add(interruptedTurnId);
+              addBoundedSetEntry(ctx.interruptedTurnIds, interruptedTurnId);
               yield* settlePromptInFlight(threadId, interruptedTurnId, ctx.acpSessionId, {
                 completedStopReason: "cancelled",
                 settleAllPrompts: true,
@@ -915,6 +920,7 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
         sessionModelSwitch: "in-session",
         taskStop: true,
         messageDeliveryReceipts: true,
+        threadRollback: false,
       },
       startSession,
       sendTurn,
