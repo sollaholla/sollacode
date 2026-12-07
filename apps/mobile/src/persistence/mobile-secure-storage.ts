@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SecureStore from "expo-secure-store";
 
+import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
+
 const MobileSecureStorageOperation = Schema.Literals(["read", "write", "delete"]);
 
 /**
@@ -105,6 +107,25 @@ export function createChunkedMobileSecureStorage(
   backend: RawSecureStoreBackend,
   maxChunkBytes = SECURE_STORE_CHUNK_MAX_BYTES,
 ) {
+  const keyQueues = new Map<string, { queue: SerializedAsyncQueue; pending: number }>();
+
+  const runSerialized = async <T>(key: string, operation: () => Promise<T>): Promise<T> => {
+    let entry = keyQueues.get(key);
+    if (!entry) {
+      entry = { queue: new SerializedAsyncQueue(), pending: 0 };
+      keyQueues.set(key, entry);
+    }
+    entry.pending += 1;
+    try {
+      return await entry.queue.run(operation);
+    } finally {
+      entry.pending -= 1;
+      if (entry.pending === 0 && keyQueues.get(key) === entry) {
+        keyQueues.delete(key);
+      }
+    }
+  };
+
   const deleteChunkRange = async (
     baseKey: string,
     generation: 1 | 2,
@@ -118,86 +139,83 @@ export function createChunkedMobileSecureStorage(
   return MobileSecureStorage.of({
     getItem: Effect.fn("MobileSecureStorage.getItem")((key) =>
       Effect.tryPromise({
-        try: async () => {
-          const raw = await backend.getItemAsync(key);
-          if (raw === null) return null;
-          const manifest = parseChunkManifest(raw);
-          if (!manifest) return raw;
+        try: () =>
+          runSerialized(key, async () => {
+            const raw = await backend.getItemAsync(key);
+            if (raw === null) return null;
+            const manifest = parseChunkManifest(raw);
+            if (!manifest) return raw;
 
-          const parts: string[] = [];
-          for (let index = 0; index < manifest.count; index += 1) {
-            const part = await backend.getItemAsync(chunkKey(key, manifest.generation, index));
-            if (part === null) {
-              throw new Error(
-                `Missing chunk ${index + 1} of ${manifest.count} for secure storage key ${key}.`,
-              );
+            const parts: string[] = [];
+            for (let index = 0; index < manifest.count; index += 1) {
+              const part = await backend.getItemAsync(chunkKey(key, manifest.generation, index));
+              if (part === null) {
+                throw new Error(
+                  `Missing chunk ${index + 1} of ${manifest.count} for secure storage key ${key}.`,
+                );
+              }
+              parts.push(part);
             }
-            parts.push(part);
-          }
-          return parts.join("");
-        },
+            return parts.join("");
+          }),
         catch: (cause) => new MobileSecureStorageError({ operation: "read", key, cause }),
       }),
     ),
     setItem: Effect.fn("MobileSecureStorage.setItem")((key, value) =>
       Effect.tryPromise({
-        try: async () => {
-          let previousRaw: string | null = null;
-          try {
-            previousRaw = await backend.getItemAsync(key);
-          } catch (cause) {
-            console.warn(
-              `[MobileSecureStorage] Failed reading existing chunk manifest before write for "${key}":`,
-              cause instanceof Error ? cause.message : String(cause),
-            );
-          }
-          const previousManifest = parseChunkManifest(previousRaw);
-          const chunks = splitUtf8Chunks(value, maxChunkBytes);
+        try: () =>
+          runSerialized(key, async () => {
+            // Propagate pre-write manifest read errors rather than falling back to
+            // generation 1 and overwriting live generation-1 chunks in place.
+            const previousRaw = await backend.getItemAsync(key);
+            const previousManifest = parseChunkManifest(previousRaw);
+            const chunks = splitUtf8Chunks(value, maxChunkBytes);
 
-          if (chunks.length === 1 && !value.startsWith(CHUNK_MANIFEST_PREFIX)) {
-            await backend.setItemAsync(key, value);
+            if (chunks.length === 1 && !value.startsWith(CHUNK_MANIFEST_PREFIX)) {
+              await backend.setItemAsync(key, value);
+              if (previousManifest) {
+                await deleteChunkRange(key, previousManifest.generation, previousManifest.count);
+              }
+              return;
+            }
+
+            // Write all new chunks into the alternating generation before
+            // committing the manifest so an interrupted write preserves the
+            // previously committed generation intact.
+            const nextGeneration: 1 | 2 = previousManifest?.generation === 1 ? 2 : 1;
+            for (let index = 0; index < chunks.length; index += 1) {
+              await backend.setItemAsync(chunkKey(key, nextGeneration, index), chunks[index]!);
+            }
+            await backend.setItemAsync(
+              key,
+              `${CHUNK_MANIFEST_PREFIX}${nextGeneration}:${chunks.length}`,
+            );
             if (previousManifest) {
               await deleteChunkRange(key, previousManifest.generation, previousManifest.count);
             }
-            return;
-          }
-
-          // Write all new chunks into the alternating generation before
-          // committing the manifest so an interrupted write preserves the
-          // previously committed generation intact.
-          const nextGeneration: 1 | 2 = previousManifest?.generation === 1 ? 2 : 1;
-          for (let index = 0; index < chunks.length; index += 1) {
-            await backend.setItemAsync(chunkKey(key, nextGeneration, index), chunks[index]!);
-          }
-          await backend.setItemAsync(
-            key,
-            `${CHUNK_MANIFEST_PREFIX}${nextGeneration}:${chunks.length}`,
-          );
-          if (previousManifest) {
-            await deleteChunkRange(key, previousManifest.generation, previousManifest.count);
-          }
-        },
+          }),
         catch: (cause) => new MobileSecureStorageError({ operation: "write", key, cause }),
       }),
     ),
     removeItem: Effect.fn("MobileSecureStorage.removeItem")((key) =>
       Effect.tryPromise({
-        try: async () => {
-          let existingRaw: string | null = null;
-          try {
-            existingRaw = await backend.getItemAsync(key);
-          } catch (cause) {
-            console.warn(
-              `[MobileSecureStorage] Failed reading existing chunk manifest before delete for "${key}":`,
-              cause instanceof Error ? cause.message : String(cause),
-            );
-          }
-          const existingManifest = parseChunkManifest(existingRaw);
-          await backend.deleteItemAsync(key);
-          if (existingManifest) {
-            await deleteChunkRange(key, existingManifest.generation, existingManifest.count);
-          }
-        },
+        try: () =>
+          runSerialized(key, async () => {
+            let existingRaw: string | null = null;
+            try {
+              existingRaw = await backend.getItemAsync(key);
+            } catch (cause) {
+              console.warn(
+                `[MobileSecureStorage] Failed reading existing chunk manifest before delete for "${key}":`,
+                cause instanceof Error ? cause.message : String(cause),
+              );
+            }
+            const existingManifest = parseChunkManifest(existingRaw);
+            await backend.deleteItemAsync(key);
+            if (existingManifest) {
+              await deleteChunkRange(key, existingManifest.generation, existingManifest.count);
+            }
+          }),
         catch: (cause) => new MobileSecureStorageError({ operation: "delete", key, cause }),
       }),
     ),

@@ -44,7 +44,14 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { MENU_ACTION_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
-import { attachAuxiliaryWebContentsGuards } from "./DesktopWindowSecurity.ts";
+import {
+  attachAuxiliaryWebContentsGuards,
+  isSameOriginRendererNavigation,
+} from "./DesktopWindowSecurity.ts";
+import {
+  attachPopupSecurityGuards,
+  isAllowedPopupNavigationUrl,
+} from "../preview/manager/previewInputAndPopups.ts";
 import type { BrowserAccountTracker } from "../preview/browserAccounts.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 
@@ -1444,5 +1451,76 @@ describe("DesktopWindow", () => {
     fake.webContentsListeners.get("will-navigate")?.(navEvent, "https://evil.example/phish");
     assert.equal(navEvent.preventDefault.mock.calls.length, 1);
     assert.deepEqual(blockedUrls, ["https://evil.example/phish"]);
+  });
+
+  it("rejects protocol-relative paths in same-origin navigation and hardens preview child popup windows", () => {
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app//evil.example/pwn",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/\\evil.example/pwn",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/settings/general",
+      }),
+      true,
+    );
+
+    assert.equal(isAllowedPopupNavigationUrl("https://accounts.example.com/oauth"), true);
+    assert.equal(isAllowedPopupNavigationUrl("http://127.0.0.1:3000/callback"), true);
+    assert.equal(isAllowedPopupNavigationUrl("about:blank"), true);
+    for (const badUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "sollacode://app/settings",
+      "t3code-dev://app/",
+    ]) {
+      assert.equal(isAllowedPopupNavigationUrl(badUrl), false);
+    }
+
+    const fake = makeFakeBrowserWindow();
+    const offMock = vi.fn();
+    const popupWc = {
+      setWindowOpenHandler: fake.setWindowOpenHandler,
+      on: fake.window.webContents.on,
+      off: offMock,
+    } as unknown as Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off">;
+    const newTabs: Array<{ url: string; background: boolean }> = [];
+    const detach = attachPopupSecurityGuards(popupWc, {
+      onSafeNewTab: (url, background) => {
+        newTabs.push({ url, background });
+      },
+    });
+
+    const openHandler = fake.setWindowOpenHandler.mock.calls[0]?.[0] as
+      | ((details: { url: string; disposition: string }) => { action: string })
+      | undefined;
+    assert.isDefined(openHandler);
+    assert.deepEqual(
+      openHandler!({ url: "https://nested.example/page", disposition: "foreground-tab" }),
+      { action: "deny" },
+    );
+    assert.deepEqual(openHandler!({ url: "file:///etc/passwd", disposition: "new-window" }), {
+      action: "deny",
+    });
+    assert.deepEqual(newTabs, [{ url: "https://nested.example/page", background: false }]);
+
+    const webviewEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-attach-webview")?.(webviewEvent);
+    assert.equal(webviewEvent.preventDefault.mock.calls.length, 1);
+
+    detach();
+    assert.equal(offMock.mock.calls.length, 1);
   });
 });

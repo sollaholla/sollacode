@@ -12,19 +12,13 @@ import {
   DESKTOP_PRODUCTION_SCHEME,
 } from "../electron/ElectronProtocol.ts";
 
-// Permissions granted to preview web content. `clipboard-sanitized-write` is the
-// Electron permission behind `navigator.clipboard.writeText()` — note it is NOT
-// `clipboard-write`, which is not a valid Electron permission name. Async
-// clipboard writes are gated by the permission *check* handler (not only the
-// request handler), so both handlers must allow it; otherwise built-in "Copy"
-// buttons — e.g. the Next.js / Vercel error overlay — fail with
-// `Failed to execute 'writeText' on 'Clipboard': Write permission denied`.
-const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
-  "clipboard-read",
-  "clipboard-sanitized-write",
-  "notifications",
-  "geolocation",
-]);
+// Permissions granted to untrusted preview web content. Only
+// `clipboard-sanitized-write` (`navigator.clipboard.writeText()`) is allowed so
+// built-in "Copy" buttons — e.g. dev error overlays — keep working. Sensitive
+// read/privacy permissions (`clipboard-read`, `geolocation`, `notifications`)
+// remain denied by default so untrusted sites and background agent tabs cannot
+// silently exfiltrate clipboard contents or host location.
+const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set(["clipboard-sanitized-write"]);
 
 const DESKTOP_APP_PROTOCOLS: ReadonlySet<string> = new Set([
   `${DESKTOP_PRODUCTION_SCHEME}:`,

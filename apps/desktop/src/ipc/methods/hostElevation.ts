@@ -143,7 +143,7 @@ export const installHostElevationEventForwarding = Effect.fn(
     Effect.sync(() =>
       desktopPasskeyApprovalGate.subscribe((request: DesktopPasskeyVerificationRequest) => {
         for (const window of Electron.BrowserWindow.getAllWindows()) {
-          if (window.isDestroyed() || electronWindow.isAuxiliaryWindowId(window.id)) continue;
+          if (window.isDestroyed() || !electronWindow.isMainWindowId(window.id)) continue;
           window.webContents.send(IpcChannels.HOST_ELEVATION_PASSKEY_REQUESTED_CHANNEL, request);
         }
       }),

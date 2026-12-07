@@ -50,6 +50,10 @@ export const PREVIEW_WEBVIEW_PREFERENCES =
  * offered FedCM, which Electron cannot show, exactly like a bare tab would.
  */
 export const PREVIEW_POPUP_WEB_PREFERENCES = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
   backgroundThrottling: false,
   disableBlinkFeatures: "FedCm",
 } as const;
@@ -64,6 +68,10 @@ export const PREVIEW_POPUP_WEB_PREFERENCES = {
  * method) straight away. Other sites keep it: Solla-held passkeys work there.
  */
 export const GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES = {
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  nodeIntegrationInSubFrames: false,
   backgroundThrottling: false,
   disableBlinkFeatures: "FedCm,WebAuth",
 } as const;

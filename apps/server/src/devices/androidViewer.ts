@@ -246,12 +246,19 @@ export async function startAndroidViewer(backend: AndroidViewerBackend): Promise
     }
 
     if (request.method === "POST" && action === "input") {
+      const declaredLength = Number(request.headers["content-length"]);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_INPUT_BYTES) {
+        response.writeHead(413, { Connection: "close" }).end();
+        request.destroy();
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of request) {
         size += (chunk as Buffer).length;
         if (size > MAX_INPUT_BYTES) {
-          response.writeHead(413).end();
+          response.writeHead(413, { Connection: "close" }).end();
+          request.destroy();
           return;
         }
         chunks.push(chunk as Buffer);
@@ -282,6 +289,8 @@ export async function startAndroidViewer(backend: AndroidViewerBackend): Promise
       response.end();
     });
   });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 30_000;
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

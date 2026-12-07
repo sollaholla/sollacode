@@ -134,6 +134,9 @@ export function isSameOriginRendererNavigation(input: {
   try {
     const application = new URL(input.applicationUrl);
     const navigation = new URL(input.navigationUrl);
+    if (/^\/[/\\]/u.test(navigation.pathname)) {
+      return false;
+    }
     if (application.origin !== "null" && navigation.origin !== "null") {
       return application.origin === navigation.origin;
     }

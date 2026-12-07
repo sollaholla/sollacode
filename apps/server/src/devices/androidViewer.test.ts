@@ -95,9 +95,9 @@ describe("Android viewer server", () => {
     const post = (body: string) => fetch(`${url}input`, { method: "POST", body });
     expect((await post(JSON.stringify({ kind: "key", key: "back" }))).status).toBe(204);
     expect((await post("{not json")).status).toBe(400);
-    expect((await post(JSON.stringify({ kind: "text", text: "x".repeat(9_000) }))).status).toBe(
-      413,
-    );
+    const tooLarge = await post(JSON.stringify({ kind: "text", text: "x".repeat(9_000) }));
+    expect(tooLarge.status).toBe(413);
+    expect(tooLarge.headers.get("connection")).toBe("close");
     expect(received).toEqual([{ kind: "key", key: "back" }]);
   });
 });

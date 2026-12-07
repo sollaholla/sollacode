@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 
 vi.mock("expo-secure-store", () => ({
@@ -146,6 +147,66 @@ describe("chunked mobile SecureStore persistence", () => {
         const manifestLike = "__t3_chunked_v1__:1:99";
         yield* storage.setItem("literal", manifestLike);
         expect(yield* storage.getItem("literal")).toBe(manifestLike);
+      }),
+  );
+
+  it.effect(
+    "serializes concurrent chunked setItem calls per key and fails write if pre-write manifest read fails",
+    () =>
+      Effect.gen(function* () {
+        const store = new Map<string, string>();
+        let failManifestRead = false;
+        let delayFirstChunkWrite = true;
+        let releaseFirstWrite!: () => void;
+        const firstWriteGate = new Promise<void>((resolve) => {
+          releaseFirstWrite = resolve;
+        });
+        let firstWriteReached!: () => void;
+        const firstWriteStarted = new Promise<void>((resolve) => {
+          firstWriteReached = resolve;
+        });
+
+        const backend: RawSecureStoreBackend = {
+          getItemAsync: async (key) => {
+            if (failManifestRead && key === "catalog") {
+              throw new Error("Keychain transiently locked");
+            }
+            return store.get(key) ?? null;
+          },
+          setItemAsync: async (key, value) => {
+            if (delayFirstChunkWrite && key.endsWith(".0")) {
+              delayFirstChunkWrite = false;
+              firstWriteReached();
+              await firstWriteGate;
+            }
+            store.set(key, value);
+          },
+          deleteItemAsync: async (key) => {
+            store.delete(key);
+          },
+        };
+        const storage = createChunkedMobileSecureStorage(backend, 128);
+
+        const valueA = JSON.stringify({ version: "A", pad: "a".repeat(350) });
+        const valueB = JSON.stringify({ version: "B", pad: "b".repeat(350) });
+
+        // Launch two concurrent chunked writes to the same key; serialization prevents interleaving.
+        const fiberA = yield* Effect.forkChild(storage.setItem("catalog", valueA));
+        yield* Effect.promise(() => firstWriteStarted);
+        const fiberB = yield* Effect.forkChild(storage.setItem("catalog", valueB));
+        releaseFirstWrite();
+        yield* Fiber.join(fiberA);
+        yield* Fiber.join(fiberB);
+
+        expect(yield* storage.getItem("catalog")).toBe(valueB);
+
+        // If pre-write manifest read fails, setItem must reject instead of overwriting live chunks in place.
+        failManifestRead = true;
+        const writeErr = yield* storage.setItem("catalog", valueA).pipe(Effect.flip);
+        expect(writeErr._tag).toBe("MobileSecureStorageError");
+
+        failManifestRead = false;
+        expect(yield* storage.getItem("catalog")).toBe(valueB);
       }),
   );
 });

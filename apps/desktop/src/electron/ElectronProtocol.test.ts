@@ -884,4 +884,37 @@ describe("ElectronProtocol", () => {
       assert.include(artifactRes.headers.get("content-security-policy") ?? "", "sandbox");
     }).pipe(Effect.provide(ElectronProtocol.layer)),
   );
+
+  it.effect("rejects protocol-relative paths with 400 and never proxies off targetOrigin", () =>
+    Effect.gen(function* () {
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+
+      const responses = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const protocol = yield* ElectronProtocol.ElectronProtocol;
+          yield* protocol.registerDesktopProtocol({
+            scheme: "sollacode",
+            targetOrigin: new URL("http://127.0.0.1:3773/"),
+            backendOrigin: new URL("http://127.0.0.1:3773/"),
+          });
+          return yield* Effect.promise(() =>
+            Promise.all([
+              handler!(new Request("sollacode://app//evil.example/pwn")),
+              handler!(new Request("sollacode://app/\\evil.example/pwn")),
+              handler!(new Request("sollacode://app//127.0.0.1:3773/api/view/secret")),
+            ]),
+          );
+        }),
+      );
+
+      for (const res of responses) {
+        assert.equal(res.status, 400);
+      }
+      assert.equal(netFetchMock.mock.calls.length, 0);
+      assert.equal(httpsRequestMock.mock.calls.length, 0);
+    }).pipe(Effect.provide(ElectronProtocol.layer)),
+  );
 });

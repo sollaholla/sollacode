@@ -482,6 +482,12 @@ async function proxyRequest(
   if (requestUrl.host !== DESKTOP_HOST) {
     return new Response(null, { status: 404 });
   }
+  // Reject protocol-relative paths (`//evil.example/...`, `/\evil.example/...`)
+  // so `requestUrl.pathname` can never redirect proxy requests off `targetOrigin`
+  // or evade `/api/view` / `/api/assets` sandbox CSP detection.
+  if (/^\/[/\\]/u.test(requestUrl.pathname)) {
+    return new Response("Invalid request path.", { status: 400 });
+  }
 
   if (requestUrl.pathname === DESKTOP_REMOTE_ASSET_PROXY_PATH) {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -543,7 +549,12 @@ async function proxyRequest(
     });
   }
 
-  const targetUrl = new URL(`${requestUrl.pathname}${requestUrl.search}`, targetOrigin);
+  const targetUrl = new URL(targetOrigin.toString());
+  targetUrl.pathname = requestUrl.pathname;
+  targetUrl.search = requestUrl.search;
+  if (targetUrl.origin !== targetOrigin.origin) {
+    return new Response("Invalid request path.", { status: 400 });
+  }
   if (
     (request.method === "GET" || request.method === "HEAD") &&
     isBundledDesktopResource(targetUrl, backendOrigin)

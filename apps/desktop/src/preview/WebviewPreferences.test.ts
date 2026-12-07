@@ -118,11 +118,17 @@ describe("previewPopupWebPreferences", () => {
 });
 
 describe("PREVIEW_POPUP_WEB_PREFERENCES", () => {
-  it("keeps a sign-in window as live and FedCM-free as the tab that opened it", () => {
+  it("keeps a sign-in window sandboxed, isolated, live, and FedCM-free like the tab that opened it", () => {
     const tab = parseWebPreferences(PREVIEW_WEBVIEW_PREFERENCES);
     expect(String(PREVIEW_POPUP_WEB_PREFERENCES.backgroundThrottling)).toBe(
       tab["backgroundThrottling"],
     );
     expect(PREVIEW_POPUP_WEB_PREFERENCES.disableBlinkFeatures).toBe(tab["disableBlinkFeatures"]);
+    for (const prefs of [PREVIEW_POPUP_WEB_PREFERENCES, GOOGLE_SIGN_IN_POPUP_WEB_PREFERENCES]) {
+      expect(prefs.contextIsolation).toBe(true);
+      expect(prefs.sandbox).toBe(true);
+      expect(prefs.nodeIntegration).toBe(false);
+      expect(prefs.nodeIntegrationInSubFrames).toBe(false);
+    }
   });
 });

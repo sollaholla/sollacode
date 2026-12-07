@@ -12,6 +12,11 @@ const IPV4_PATTERN = /\b\d{1,3}(?:\.\d{1,3}){3}\b/gu;
 const BRACKETED_IPV6_PATTERN = /\[[0-9A-Fa-f:]+\]/gu;
 const SIGNED_ASSET_SEGMENT_PATTERN = /(\/api\/assets\/)[^/?#]+/giu;
 
+const SCHEME_AUTHORITY_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//iu;
+const BARE_HOST_PORT_PATTERN = /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:\d+)(\/.*)?$/u;
+const BARE_HOST_WITH_PATH_PATTERN =
+  /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(\/.*)?$/u;
+
 /**
  * Replaces the host of an endpoint with {@link REDACTED_HOST}, strips query
  * strings and hash fragments (which may carry tickets, tokens, or PII), and
@@ -25,18 +30,40 @@ const SIGNED_ASSET_SEGMENT_PATTERN = /(\/api\/assets\/)[^/?#]+/giu;
 export function redactEndpointHost(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length === 0) return value;
-  try {
-    const url = new URL(trimmed);
-    const port = url.port === "" ? "" : `:${url.port}`;
-    const pathname = url.pathname.replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`);
-    return `${url.protocol}//${REDACTED_HOST}${port}${pathname}`;
-  } catch {
-    // A bare `host:port`, or a string that was already truncated upstream.
-    // Strip any trailing query/fragment and mask literal addresses + asset tokens.
-    const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
-    return withoutQueryOrHash
-      .replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`)
-      .replace(BRACKETED_IPV6_PATTERN, REDACTED_HOST)
-      .replace(IPV4_PATTERN, REDACTED_HOST);
+  if (SCHEME_AUTHORITY_PATTERN.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      if (url.host.length > 0) {
+        const port = url.port === "" ? "" : `:${url.port}`;
+        const pathname = url.pathname.replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`);
+        return `${url.protocol}//${REDACTED_HOST}${port}${pathname}`;
+      }
+    } catch {
+      // Fall through to bare/unparseable string redaction below.
+    }
   }
+  // A bare `host:port`, `host.tld/path`, or a string truncated upstream.
+  // Strip any trailing query/fragment and mask the host, literal addresses, and asset tokens.
+  const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
+  const hostPortMatch = BARE_HOST_PORT_PATTERN.exec(withoutQueryOrHash);
+  if (hostPortMatch) {
+    const port = hostPortMatch[2] ?? "";
+    const pathname = (hostPortMatch[3] ?? "").replace(
+      SIGNED_ASSET_SEGMENT_PATTERN,
+      `$1${REDACTED_HOST}`,
+    );
+    return `${REDACTED_HOST}${port}${pathname}`;
+  }
+  const bareHostMatch = BARE_HOST_WITH_PATH_PATTERN.exec(withoutQueryOrHash);
+  if (bareHostMatch) {
+    const pathname = (bareHostMatch[2] ?? "").replace(
+      SIGNED_ASSET_SEGMENT_PATTERN,
+      `$1${REDACTED_HOST}`,
+    );
+    return `${REDACTED_HOST}${pathname}`;
+  }
+  return withoutQueryOrHash
+    .replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`)
+    .replace(BRACKETED_IPV6_PATTERN, REDACTED_HOST)
+    .replace(IPV4_PATTERN, REDACTED_HOST);
 }

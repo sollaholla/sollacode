@@ -35,6 +35,53 @@ import type { makePreviewMediaOperations } from "./previewMediaAndPip.ts";
 
 type PreviewMediaOperations = ReturnType<typeof makePreviewMediaOperations>;
 
+/**
+ * Navigation schemes allowed inside a preview child popup window. Blocks
+ * `file:`, `javascript:`, `data:`, and app-privileged `sollacode:`/`t3code-dev:`
+ * schemes while preserving OAuth `https:`/`http:` flows and `about:blank`.
+ */
+export function isAllowedPopupNavigationUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed === "" || trimmed === "about:blank") return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attaches security guards to a guest preview child popup `WebContents` so it
+ * can never spawn untracked nested `BrowserWindow`s, attach nested `<webview>`s,
+ * or navigate to non-HTTP(S) schemes.
+ */
+export function attachPopupSecurityGuards(
+  popupWebContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off">,
+  options: {
+    readonly onSafeNewTab?: ((url: string, background: boolean) => void) | undefined;
+  } = {},
+): () => void {
+  popupWebContents.setWindowOpenHandler(({ url, disposition }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        options.onSafeNewTab?.(url, disposition === "background-tab");
+      }
+    } catch {
+      // Ignore non-URL window.open targets.
+    }
+    return { action: "deny" };
+  });
+  const onWillAttachWebview = (event: Electron.Event) => {
+    event.preventDefault();
+  };
+  popupWebContents.on("will-attach-webview", onWillAttachWebview);
+  return () => {
+    popupWebContents.off("will-attach-webview", onWillAttachWebview);
+  };
+}
+
 export function makePreviewInputAndPopupOperations(
   ctx: PreviewControlContext,
   foregroundOps: Pick<
@@ -556,6 +603,10 @@ export function makePreviewInputAndPopupOperations(
     const willNavigate = (
       event: Electron.Event & { readonly isMainFrame: boolean; readonly url: string },
     ): void => {
+      if (!isAllowedPopupNavigationUrl(event.url)) {
+        event.preventDefault();
+        return;
+      }
       if (event.isMainFrame && handOffBlankPopup(event.url, () => event.preventDefault())) return;
       if (
         !active ||
@@ -622,6 +673,7 @@ export function makePreviewInputAndPopupOperations(
       );
     };
     let detachSignInListeners = () => {};
+    let detachPopupSecurityGuards = () => {};
     const onPopupDidNavigate = (_event: Electron.Event, url: string) => {
       if (!popupWebContents.isDestroyed()) {
         runFork(syncPasskeysForGuest(tabId, popupWebContents, url));
@@ -648,6 +700,7 @@ export function makePreviewInputAndPopupOperations(
           blankHandoffPending = false;
           pendingBlankPopupIds.delete(popupWebContents.id);
           detachSignInListeners();
+          detachPopupSecurityGuards();
           window.off("closed", closed);
           window.off("resize", videoSourceChanged);
           popupWebContents.off("zoom-changed", videoSourceChanged);
@@ -673,6 +726,17 @@ export function makePreviewInputAndPopupOperations(
         popupWebContents.on("did-navigate", videoSourceChanged);
         popupWebContents.on("destroyed", closed);
         popupWebContents.on("will-navigate", willNavigate);
+        detachPopupSecurityGuards = attachPopupSecurityGuards(popupWebContents, {
+          onSafeNewTab: (url, background) => {
+            runFork(
+              emitNewTabRequest({
+                sourceTabId: tabId,
+                url,
+                ...(background ? { background: true } : {}),
+              }),
+            );
+          },
+        });
         popupWebContents.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         detachSignInListeners = installSignInListeners(tabId, popupWebContents);
         installSelectMenus(popupWebContents);

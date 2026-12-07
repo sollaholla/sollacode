@@ -35,7 +35,7 @@ describe("installHostElevationEventForwarding", () => {
         },
       },
     });
-    mockWindows = [makeWindow(1), makeWindow(2), makeWindow(3, true)];
+    mockWindows = [makeWindow(1), makeWindow(2), makeWindow(3, true), makeWindow(4)];
 
     const electronWindowLayer = Layer.succeed(ElectronWindow.ElectronWindow, {
       isAuxiliaryWindowId: (id: number) => id === 2,
@@ -60,8 +60,10 @@ describe("installHostElevationEventForwarding", () => {
         );
         assert.equal(sentByWindowId.get(2) ?? undefined, undefined);
         assert.equal(sentByWindowId.get(3) ?? undefined, undefined);
+        // Unmarked non-main windows (e.g. PiP or preview popups) must not receive passkey prompts.
+        assert.equal(sentByWindowId.get(4) ?? undefined, undefined);
 
-        const requestId = (mainMessages[0]?.payload as { requestId: string }).requestId;
+        const requestId = (mainMessages[0]!.payload as { requestId: string }).requestId;
         desktopPasskeyApprovalGate.resolveApproval(requestId, false);
         assert.isFalse(yield* Effect.promise(() => approvalPromise));
         desktopPasskeyApprovalGate.setRequired(false);

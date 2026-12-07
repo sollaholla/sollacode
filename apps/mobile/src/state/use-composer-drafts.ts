@@ -47,6 +47,8 @@ export {
 
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";
 const COMPOSER_DRAFTS_FILE = "drafts.json";
+const COMPOSER_DRAFTS_TEMP_FILE = "drafts.json.tmp";
+const COMPOSER_DRAFTS_CORRUPT_FILE = "drafts.json.corrupt";
 const PERSIST_DEBOUNCE_MS = 200;
 
 export class ComposerDraftPersistenceError extends Schema.TaggedErrorClass<ComposerDraftPersistenceError>()(
@@ -77,24 +79,29 @@ export function getComposerDraftSnapshot(draftKey: string): ComposerDraft {
   return normalizeComposerDraft(appAtomRegistry.get(composerDraftsAtom)[draftKey]);
 }
 
-async function getComposerDraftsFile() {
+async function getComposerDraftsFiles() {
   const { Directory, File, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.document, COMPOSER_DRAFTS_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
-  return new File(directory, COMPOSER_DRAFTS_FILE);
+  return {
+    file: new File(directory, COMPOSER_DRAFTS_FILE),
+    tempFile: new File(directory, COMPOSER_DRAFTS_TEMP_FILE),
+    corruptFile: new File(directory, COMPOSER_DRAFTS_CORRUPT_FILE),
+  } as const;
 }
 
 async function loadPersistedComposerDrafts(): Promise<
   { readonly ok: true; readonly drafts: Record<string, ComposerDraft> } | { readonly ok: false }
 > {
   let operation: ComposerDraftPersistenceError["operation"] = "open";
+  let files: Awaited<ReturnType<typeof getComposerDraftsFiles>> | null = null;
   try {
-    const file = await getComposerDraftsFile();
-    if (!file.exists) {
+    files = await getComposerDraftsFiles();
+    if (!files.file.exists) {
       return { ok: true, drafts: {} };
     }
     operation = "read";
-    const raw = await file.text();
+    const raw = await files.file.text();
     operation = "decode";
     return { ok: true, drafts: decodePersistedComposerDrafts(JSON.parse(raw) as unknown) };
   } catch (cause) {
@@ -107,6 +114,21 @@ async function loadPersistedComposerDrafts(): Promise<
         cause,
       }),
     );
+    if (operation === "decode") {
+      // Permanent JSON/schema corruption (e.g., an interrupted write): move the
+      // broken file aside and reset to `{}` so future edits and Share Sheet
+      // imports recover instead of staying permanently locked out.
+      try {
+        if (files && typeof files.file.move === "function") {
+          await files.file.move(files.corruptFile, { overwrite: true });
+        }
+      } catch {
+        // Best-effort quarantine; resetting hydration still restores durability.
+      }
+      return { ok: true, drafts: {} };
+    }
+    // Transient open/read failure: keep the intact file on disk and refuse to
+    // overwrite it until a subsequent retry hydrates cleanly.
     return { ok: false };
   }
 }
@@ -114,10 +136,16 @@ async function loadPersistedComposerDrafts(): Promise<
 async function writePersistedComposerDrafts(drafts: Record<string, ComposerDraft>): Promise<void> {
   let operation: ComposerDraftPersistenceError["operation"] = "open";
   try {
-    const file = await getComposerDraftsFile();
+    const { file, tempFile } = await getComposerDraftsFiles();
     operation = "encode";
     const encoded = JSON.stringify(createPersistedComposerDraftsDocument(drafts));
     operation = "write";
+    if (typeof tempFile.move === "function") {
+      tempFile.create({ intermediates: true, overwrite: true });
+      tempFile.write(encoded);
+      await tempFile.move(file, { overwrite: true });
+      return;
+    }
     if (!file.exists) {
       file.create({ intermediates: true, overwrite: true });
     }

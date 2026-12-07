@@ -47,12 +47,17 @@ describe("redactEndpointHost", () => {
     );
   });
 
-  it("falls back to masking literal addresses and stripping query strings in unparseable values", () => {
+  it("falls back to masking bare hostnames, literal addresses, asset tokens, and query strings", () => {
     expect(redactEndpointHost("192.0.2.44:3773")).toBe(`${REDACTED_HOST}:3773`);
     expect(redactEndpointHost("[fe80::1c2d:3e4f]:3773")).toBe(`${REDACTED_HOST}:3773`);
     expect(redactEndpointHost("192.0.2.44:3773/ws?wsTicket=secret")).toBe(
       `${REDACTED_HOST}:3773/ws`,
     );
+    expect(redactEndpointHost("studio-mac.tail1234.ts.net:5733")).toBe(`${REDACTED_HOST}:5733`);
+    expect(redactEndpointHost("my-host.local:3773/api/assets/secret-tok?wsTicket=abc#frag")).toBe(
+      `${REDACTED_HOST}:3773/api/assets/${REDACTED_HOST}`,
+    );
+    expect(redactEndpointHost("studio-mac.tail1234.ts.net/ws?token=1")).toBe(`${REDACTED_HOST}/ws`);
   });
 
   it("leaves an empty value alone", () => {

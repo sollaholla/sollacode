@@ -416,4 +416,77 @@ describe("mobile composer drafts", () => {
       vi.useRealTimers();
     }
   });
+
+  it("writes drafts atomically via temp file move and recovers cleanly from corrupted drafts.json", async () => {
+    vi.useFakeTimers();
+    const files = new Map<string, string>([["drafts.json", '{"schemaVersion":1,"drafts":{trun']]);
+    const moved: Array<{ from: string; to: string; overwrite: boolean | undefined }> = [];
+    const envId = EnvironmentId.make("environment-corrupt");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class MockFile {
+        readonly name: string;
+        constructor(_dir: unknown, name: string) {
+          this.name = name;
+        }
+        get exists() {
+          return files.has(this.name);
+        }
+        create() {
+          if (!files.has(this.name)) {
+            files.set(this.name, "");
+          }
+        }
+        text() {
+          return Promise.resolve(files.get(this.name) ?? "");
+        }
+        write(content: string) {
+          files.set(this.name, content);
+        }
+        move(destination: { name: string }, options?: { overwrite?: boolean }) {
+          moved.push({ from: this.name, to: destination.name, overwrite: options?.overwrite });
+          const content = files.get(this.name) ?? "";
+          files.delete(this.name);
+          files.set(destination.name, content);
+          return Promise.resolve();
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Corrupt JSON must quarantine the broken file and allow Share Sheet merges & edits to succeed.
+      await mod.mergeComposerDraftContent(`${envId}:recovered`, {
+        text: "recovered share text",
+        attachments: [],
+      });
+
+      expect(
+        moved.some((entry) => entry.from === "drafts.json" && entry.to === "drafts.json.corrupt"),
+      ).toBe(true);
+      expect(
+        moved.some(
+          (entry) =>
+            entry.from === "drafts.json.tmp" &&
+            entry.to === "drafts.json" &&
+            entry.overwrite === true,
+        ),
+      ).toBe(true);
+      const saved = JSON.parse(files.get("drafts.json")!) as {
+        drafts: Record<string, ComposerDraft>;
+      };
+      expect(saved.drafts[`${envId}:recovered`]?.text).toBe("recovered share text");
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
+  });
 });

@@ -64,7 +64,14 @@ function matchesAppOrigin(candidateUrl: string, allowedUrl: string): boolean {
   try {
     const candidate = new URL(candidateUrl);
     const allowed = new URL(allowedUrl);
-    return candidate.protocol === allowed.protocol && candidate.host === allowed.host;
+    if (/^\/[/\\]/u.test(candidate.pathname)) {
+      return false;
+    }
+    return (
+      candidate.protocol === allowed.protocol &&
+      candidate.host.length > 0 &&
+      candidate.host === allowed.host
+    );
   } catch {
     return false;
   }
