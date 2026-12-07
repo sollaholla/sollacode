@@ -18,8 +18,9 @@ export function ConnectionStatusDot({
     <>
       {pingClassName ? (
         <span
+          aria-hidden
           className={cn(
-            "absolute inline-flex h-full w-full animate-status-ping rounded-full",
+            "absolute inline-flex h-full w-full rounded-full opacity-35",
             pingClassName,
           )}
         />

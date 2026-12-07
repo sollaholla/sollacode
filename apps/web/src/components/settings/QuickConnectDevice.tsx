@@ -242,7 +242,15 @@ export function QuickConnectDevice({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger render={<Button size="sm" disabled={unreachable} />}>
+      <DialogTrigger
+        render={
+          <Button
+            size="sm"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={unreachable}
+          />
+        }
+      >
         <ScanLineIcon aria-hidden className="size-4" />
         Show QR code
       </DialogTrigger>

@@ -173,11 +173,11 @@ export function PreviewChromeRow({
     <div className="relative @container/preview-chrome">
       <form
         onSubmit={submit}
-        className="surface-subheader gap-1 max-md:gap-3 pointer-coarse:gap-3 px-2"
+        className="surface-subheader gap-1 max-md:gap-1 pointer-coarse:gap-1 px-2"
         data-surface-subheader
       >
         <div
-          className="flex shrink-0 items-center gap-0.5 max-md:gap-3 pointer-coarse:gap-3"
+          className="flex shrink-0 items-center gap-0.5 max-md:gap-0.5 pointer-coarse:gap-0.5"
           role="group"
           aria-label="Navigation"
         >
@@ -187,7 +187,7 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  className="pointer-coarse:size-8"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   onClick={canGoBack ? onBack : NOOP}
                   disabled={!canGoBack}
                   aria-label="Back"
@@ -205,7 +205,7 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  className="pointer-coarse:size-8"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   onClick={canGoForward ? onForward : NOOP}
                   disabled={!canGoForward}
                   aria-label="Forward"
@@ -223,7 +223,7 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  className="pointer-coarse:size-8"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   onClick={refreshDisabled ? NOOP : onRefresh}
                   disabled={refreshDisabled}
                   aria-label={loading ? "Stop" : "Refresh"}
@@ -265,6 +265,7 @@ export function PreviewChromeRow({
                       inputRef.current?.blur();
                     }
                   }}
+                  aria-label="Browser address or search"
                   placeholder="Search or enter URL"
                   spellCheck={false}
                   disabled={inputDisabled}
@@ -283,6 +284,7 @@ export function PreviewChromeRow({
                     <Button
                       variant="ghost"
                       size="icon-xs"
+                      className="max-md:size-11 pointer-coarse:size-11"
                       onClick={onOpenInBrowser}
                       aria-label="Open in system browser"
                       type="button"
@@ -298,7 +300,7 @@ export function PreviewChromeRow({
         </InputGroup>
 
         <div
-          className="flex shrink-0 items-center gap-0.5 max-md:gap-3 pointer-coarse:gap-3"
+          className="flex shrink-0 items-center gap-0.5 max-md:gap-0.5 pointer-coarse:gap-0.5"
           role="group"
           aria-label="Developer tools"
         >
@@ -309,7 +311,7 @@ export function PreviewChromeRow({
                   <Button
                     variant={pickActive ? "secondary" : "ghost"}
                     size="icon-xs"
-                    className="pointer-coarse:size-8"
+                    className="max-md:size-11 pointer-coarse:size-11"
                     onClick={onPickElement}
                     disabled={pickDisabled}
                     aria-label={pickActive ? "Cancel annotation" : "Annotate preview"}
@@ -406,7 +408,7 @@ export function PreviewChromeRow({
                     }
                     aria-pressed={diagnosticsOpen ? "true" : "false"}
                     type="button"
-                    className="relative pointer-coarse:size-8"
+                    className="relative max-md:size-11 pointer-coarse:size-11"
                   />
                 }
               >
@@ -468,7 +470,7 @@ export function PreviewChromeRow({
                     onClick={(event) => onCapture(onRecord ? false : event.shiftKey)}
                     aria-label={!onRecord && recording ? "Stop recording" : "Capture screenshot"}
                     type="button"
-                    className="relative hidden @[430px]/preview-chrome:inline-flex pointer-coarse:size-8"
+                    className="relative hidden @[430px]/preview-chrome:inline-flex max-md:size-11 pointer-coarse:size-11"
                     disabled={captureDisabled}
                   />
                 }
@@ -499,7 +501,7 @@ export function PreviewChromeRow({
                     aria-pressed={recording ? "true" : "false"}
                     type="button"
                     className={cn(
-                      "relative pointer-coarse:size-8",
+                      "relative max-md:size-11 pointer-coarse:size-11",
                       !recording && "hidden @[430px]/preview-chrome:inline-flex",
                     )}
                     disabled={captureDisabled}

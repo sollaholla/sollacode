@@ -168,4 +168,65 @@ describe("client settings hydration and serialized persistence", () => {
     expect(writtenOpacities).toEqual([70, 95]);
     expect(getClientSettings().glassOpacity).toBe(95);
   });
+
+  it("never overwrites disk with defaults when hydration fails transiently, and merges buffered patches once read recovers", async () => {
+    let shouldFailRead = true;
+    const persistedWrites: Array<ClientSettings> = [];
+    const setClientSettings = vi.fn(async (settings: ClientSettings) => {
+      persistedWrites.push(settings);
+    });
+    const getClientSettingsMock = vi.fn(async () => {
+      if (shouldFailRead) {
+        throw new Error("EBUSY: settings file temporarily locked");
+      }
+      return {
+        ...DEFAULT_CLIENT_SETTINGS,
+        timestampFormat: "24-hour" as const,
+        glassOpacity: 42,
+        wordWrap: true,
+      };
+    });
+
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        desktopBridge: {
+          getClientSettings: getClientSettingsMock,
+          setClientSettings,
+        },
+      },
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // First patch triggers hydration, which fails transiently -> must NOT write defaults to disk.
+      applyClientSettingsPatch({ wordWrap: false });
+      await __flushClientSettingsPersistenceForTests();
+
+      expect(getClientSettingsMock).toHaveBeenCalledTimes(1);
+      expect(setClientSettings).not.toHaveBeenCalled();
+      expect(getClientSettings().wordWrap).toBe(false);
+
+      // Second patch while disk is still failing -> still must NOT overwrite disk.
+      applyClientSettingsPatch({ confirmThreadArchive: false });
+      await __flushClientSettingsPersistenceForTests();
+      expect(setClientSettings).not.toHaveBeenCalled();
+
+      // Disk recovers; next patch retries hydration, preserves disk values, and merges buffered patches.
+      shouldFailRead = false;
+      applyClientSettingsPatch({ diffIgnoreWhitespace: true });
+      await __flushClientSettingsPersistenceForTests();
+
+      expect(persistedWrites).toHaveLength(1);
+      expect(persistedWrites[0]).toMatchObject({
+        timestampFormat: "24-hour",
+        glassOpacity: 42,
+        wordWrap: false,
+        confirmThreadArchive: false,
+        diffIgnoreWhitespace: true,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

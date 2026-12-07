@@ -10,6 +10,7 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyThreadPause,
@@ -302,7 +303,14 @@ export interface UseChatPausedThreadCardInput {
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly requestProviderAccountSwitch: (instanceId: ProviderInstanceId) => void;
   readonly onResumeIncompleteTurn: (modelSelection?: ModelSelection) => void;
-  readonly sendUnsentMessageAgain: (messageId: MessageId) => void;
+  readonly sendUnsentMessageAgain: (
+    messageId: MessageId,
+    target?: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly threadKey: string;
+    },
+  ) => void;
   readonly updateThreadMetadata: (args: {
     readonly environmentId: EnvironmentId;
     readonly input: {
@@ -436,15 +444,29 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
         onResumeIncompleteTurn(modelSelection);
         return;
       }
+      // Capture the originating thread identity before awaiting metadata
+      // persistence so navigating to another thread mid-flight cannot dispatch
+      // this message against the newly focused thread.
+      const targetEnvironmentId = environmentId;
+      const targetThreadId = activeServerThread?.id ?? null;
+      const target =
+        targetThreadId !== null
+          ? {
+              environmentId: targetEnvironmentId,
+              threadId: targetThreadId,
+              threadKey: scopedThreadKey(scopeThreadRef(targetEnvironmentId, targetThreadId)),
+            }
+          : undefined;
+      const targetMessageId = MessageId.make(unsentMessageId);
       void (async () => {
-        if (modelSelection !== undefined && activeServerThread) {
+        if (modelSelection !== undefined && targetThreadId !== null) {
           const moved = await updateThreadMetadata({
-            environmentId,
-            input: { threadId: activeServerThread.id, modelSelection },
+            environmentId: targetEnvironmentId,
+            input: { threadId: targetThreadId, modelSelection },
           });
           if (moved._tag === "Failure") return;
         }
-        sendUnsentMessageAgain(MessageId.make(unsentMessageId));
+        sendUnsentMessageAgain(targetMessageId, target);
       })();
     },
     [

@@ -54,7 +54,7 @@ const readWithLogs = (fileSystemLayer: Layer.Layer<FileSystem.FileSystem>) => {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const settings = yield* DesktopClientSettings.DesktopClientSettings;
     return {
-      result: yield* settings.get,
+      result: yield* Effect.result(settings.get),
       settingsPath: environment.clientSettingsPath,
       records,
     };
@@ -73,35 +73,48 @@ describe("DesktopClientSettings diagnostics", () => {
     Effect.gen(function* () {
       const result = yield* readWithLogs(FileSystem.layerNoop({}));
 
-      assert.isTrue(Option.isNone(result.result));
+      assert.equal(result.result._tag, "Success");
+      if (result.result._tag === "Success") {
+        assert.isTrue(Option.isNone(result.result.success));
+      }
       assert.deepEqual(result.records, []);
     }),
   );
 
-  it.effect("logs non-missing filesystem failures with the settings path", () => {
-    const permissionError = PlatformError.systemError({
-      _tag: "PermissionDenied",
-      module: "FileSystem",
-      method: "readFileString",
-      pathOrDescriptor: `${baseDir}/userdata/client-settings.json`,
-    });
+  it.effect(
+    "logs and surfaces non-missing filesystem failures as DesktopClientSettingsReadError",
+    () => {
+      const permissionError = PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "readFileString",
+        pathOrDescriptor: `${baseDir}/userdata/client-settings.json`,
+      });
 
-    return Effect.gen(function* () {
-      const result = yield* readWithLogs(
-        FileSystem.layerNoop({
-          readFileString: () => Effect.fail(permissionError),
-        }),
-      );
+      return Effect.gen(function* () {
+        const result = yield* readWithLogs(
+          FileSystem.layerNoop({
+            readFileString: () => Effect.fail(permissionError),
+          }),
+        );
 
-      assert.isTrue(Option.isNone(result.result));
-      assert.equal(result.records.length, 1);
-      assert.deepEqual(result.records[0]?.message, [
-        "Could not read desktop client settings.",
-        permissionError,
-      ]);
-      assert.equal(result.records[0]?.annotations.settingsPath, result.settingsPath);
-    });
-  });
+        assert.equal(result.result._tag, "Failure");
+        if (result.result._tag === "Failure") {
+          assert.instanceOf(
+            result.result.failure,
+            DesktopClientSettings.DesktopClientSettingsReadError,
+          );
+          assert.equal(result.result.failure.path, result.settingsPath);
+        }
+        assert.equal(result.records.length, 1);
+        assert.deepEqual(result.records[0]?.message, [
+          "Could not read desktop client settings.",
+          permissionError,
+        ]);
+        assert.equal(result.records[0]?.annotations.settingsPath, result.settingsPath);
+      });
+    },
+  );
 
   it.effect("logs malformed settings documents with the settings path", () =>
     Effect.gen(function* () {
@@ -111,7 +124,10 @@ describe("DesktopClientSettings diagnostics", () => {
         }),
       );
 
-      assert.isTrue(Option.isNone(result.result));
+      assert.equal(result.result._tag, "Success");
+      if (result.result._tag === "Success") {
+        assert.isTrue(Option.isNone(result.result.success));
+      }
       assert.equal(result.records.length, 1);
       const message = result.records[0]?.message;
       if (!Array.isArray(message)) {

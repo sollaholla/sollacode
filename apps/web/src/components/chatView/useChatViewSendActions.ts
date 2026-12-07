@@ -817,7 +817,7 @@ export function useChatViewSendActions(
                 : IMAGE_ONLY_BOOTSTRAP_PROMPT),
           });
     const turnAttachmentsPromise = prepareComposerAttachmentsForSend(composerImagesSnapshot);
-    prepareTimelineForSend(messageIdForSend);
+    if (ownsComposer()) prepareTimelineForSend(messageIdForSend);
     setThreadError(threadIdForSend, null);
     // Keep the draft (including its files) until the outbox transaction commits.
 

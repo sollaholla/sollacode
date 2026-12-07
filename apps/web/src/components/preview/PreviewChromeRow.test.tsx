@@ -94,4 +94,11 @@ describe("preview address bar", () => {
     expect(markup).toContain("data-preview-recording-dot");
     expect(markup).not.toContain("animate-status-pulse");
   });
+
+  it("provides an accessible label for the address bar and 44px mobile touch targets on nav buttons", () => {
+    const markup = renderRow("https://example.com/");
+    expect(markup).toContain('aria-label="Browser address or search"');
+    expect(markup).toContain("max-md:size-11");
+    expect(markup).not.toContain("pointer-coarse:size-8");
+  });
 });

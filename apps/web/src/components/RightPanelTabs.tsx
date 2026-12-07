@@ -328,8 +328,29 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
   }, []);
 
   useEffect(() => {
+    const viewport = tabListRef.current?.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    );
     const activeTab = tabListRef.current?.querySelector<HTMLElement>("[data-active-tab='true']");
     activeTab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!viewport || !activeTab || viewport.scrollLeft <= 0) return;
+    // Avoid stranding only the trailing close button (`×`) of a clipped tab at
+    // the far left edge: if the scroll offset cuts into the final ~44px of a
+    // preceding tab without hiding the active tab, advance cleanly past it.
+    const tabs = [...viewport.querySelectorAll<HTMLElement>("[data-active-tab]")];
+    const scrollLeft = viewport.scrollLeft;
+    const clippedTab = tabs.find(
+      (tab) => tab.offsetLeft < scrollLeft && tab.offsetLeft + tab.offsetWidth > scrollLeft,
+    );
+    if (clippedTab && clippedTab !== activeTab) {
+      const visibleTail = clippedTab.offsetLeft + clippedTab.offsetWidth - scrollLeft;
+      if (visibleTail < 44) {
+        const nextOffset = clippedTab.offsetLeft + clippedTab.offsetWidth + 4;
+        if (nextOffset <= activeTab.offsetLeft) {
+          viewport.scrollLeft = nextOffset;
+        }
+      }
+    }
   }, [props.activeSurfaceId]);
 
   const ownedTabIds = props.surfaces
@@ -375,7 +396,7 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
           // Electron drag regions never dispatch pointer or wheel input. The
           // whole strip must stay interactive, including tab padding, gaps,
           // close controls, and the empty space after the final tab.
-          className="min-w-0 flex-1 rounded-none [-webkit-app-region:no-drag]"
+          className="min-w-0 flex-1 rounded-none [-webkit-app-region:no-drag] [&_[data-slot=scroll-area-viewport]]:[--fade-size:2.5rem]"
           data-right-panel-tab-list
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">

@@ -173,6 +173,7 @@ export function RefreshButton({
     <Button
       size="icon-sm"
       variant="ghost"
+      className="max-md:size-11 pointer-coarse:size-11"
       aria-label="Refresh project statistics"
       title="Refresh"
       disabled={isLoading}

@@ -1,4 +1,5 @@
 import {
+  type EnvironmentId,
   MessageId,
   type OrchestrationThreadActivity,
   type ThreadId,
@@ -237,31 +238,48 @@ export function useChatViewHeldMessagesState(
     id: string,
     failureMessage = "Could not send the queued message now.",
     timeoutMessage = "Queued message didn't send in time. Try Send now again, or press Stop first.",
+    target?: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly threadKey: string;
+    },
   ) => {
-    if (!activeThread || activeThreadKey === null) return;
-    const localHeld = heldMessages.find((entry) => entry.id === id);
+    const resolvedEnvironmentId = target?.environmentId ?? environmentId;
+    const resolvedThreadId = target?.threadId ?? threadId;
+    const resolvedThreadKey = target?.threadKey ?? activeThreadKey;
+    if ((!target && !activeThread) || resolvedThreadKey === null) return;
+    const localHeld =
+      resolvedThreadKey === activeThreadKey
+        ? heldMessages.find((entry) => entry.id === id)
+        : undefined;
     if (localHeld) {
       if (localHeld.status === "failed") heldMessageQueue.retry(id);
       return;
     }
-    if (!queuedSendNowStore.begin({ threadKey: activeThreadKey, messageId: id, timeoutMessage })) {
+    if (
+      !queuedSendNowStore.begin({
+        threadKey: resolvedThreadKey,
+        messageId: id,
+        timeoutMessage,
+      })
+    ) {
       return;
     }
     try {
       const result = await sendQueuedMessageNow({
-        environmentId,
-        input: { threadId, messageId: MessageId.make(id) },
+        environmentId: resolvedEnvironmentId,
+        input: { threadId: resolvedThreadId, messageId: MessageId.make(id) },
       });
       if (result._tag === "Failure") {
         queuedSendNowStore.clear(id);
         if (isAtomCommandInterrupted(result)) return;
         throw squashAtomCommandFailure(result);
       }
-      setThreadError(threadId, null);
+      setThreadError(resolvedThreadId, null);
       queuedSendNowStore.markAwaitingDelivery(id);
     } catch (error) {
       queuedSendNowStore.clear(id);
-      setThreadError(threadId, error instanceof Error ? error.message : failureMessage);
+      setThreadError(resolvedThreadId, error instanceof Error ? error.message : failureMessage);
     }
   };
 
@@ -469,11 +487,19 @@ export function useChatViewHeldMessagesState(
     sendHeldMessageNowRef.current = sendHeldMessageNow;
   }, [sendHeldMessageNow]);
   const sendUnsentMessageAgain = useCallback(
-    (messageId: MessageId) =>
+    (
+      messageId: MessageId,
+      target?: {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly threadKey: string;
+      },
+    ) =>
       void sendHeldMessageNowRef.current(
         messageId,
         "Could not send the message again.",
         "Message didn't start sending in time. Try Send again.",
+        target,
       ),
     [],
   );

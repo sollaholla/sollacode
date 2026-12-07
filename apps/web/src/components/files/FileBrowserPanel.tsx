@@ -123,7 +123,7 @@ function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="pointer-coarse:size-8"
+            className="max-md:size-11 pointer-coarse:size-11"
             aria-label="Refresh workspace files"
             onClick={props.onRefresh}
           />
@@ -782,7 +782,7 @@ export default function FileBrowserPanel({
       data-file-browser-panel={`${environmentId}:${cwd}`}
     >
       <div
-        className="surface-subheader gap-1 max-md:gap-3 pointer-coarse:gap-3 px-2"
+        className="surface-subheader gap-1 max-md:gap-1 pointer-coarse:gap-1 px-2"
         data-surface-subheader
       >
         <RefreshFilesButton isPending={entriesQuery.isPending} onRefresh={entriesQuery.refresh} />
@@ -793,7 +793,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="pointer-coarse:size-8"
+                className="max-md:size-11 pointer-coarse:size-11"
                 aria-label="New file"
                 onClick={() => handleOpenNewFile()}
               />
@@ -810,7 +810,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                className="pointer-coarse:size-8"
+                className="max-md:size-11 pointer-coarse:size-11"
                 aria-label="New folder"
                 onClick={() => handleOpenNewFolder()}
               />

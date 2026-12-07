@@ -217,6 +217,14 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
     expect(removeButton?.closest('[role="radio"]')).toBeNull();
     expect(removeButton?.className).toContain("focus-visible:ring-2");
     expect(removeButton?.className).toContain("pointer-coarse:after:min-h-11");
+    expect(removeButton?.className).toContain("max-md:size-11");
+    const signInButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "Sign in",
+    );
+    expect(signInButton).not.toBeNull();
+    expect(signInButton?.closest('[role="radio"]')).toBeNull();
+    expect(signInButton?.className).toContain("max-md:min-h-11");
+    expect(signInButton?.className).toContain("pointer-coarse:after:min-h-11");
 
     // Roving tabindex: only the active radio starts with tabIndex=0.
     expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);

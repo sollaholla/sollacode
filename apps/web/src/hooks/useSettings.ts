@@ -152,15 +152,23 @@ async function hydrateClientSettings(): Promise<void> {
   const hydrationGeneration = clientSettingsHydrationGeneration;
   const nextHydration = (async () => {
     let persistedSettings: Partial<ClientSettings> | null | undefined = null;
+    let hydrationFailed = false;
     try {
       persistedSettings = await ensureLocalApi().persistence.getClientSettings();
     } catch (error) {
+      hydrationFailed = true;
       console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} hydrate failed`, {
         operation: "hydrate",
         ...safeErrorLogAttributes(error),
       });
     }
     if (hydrationGeneration !== clientSettingsHydrationGeneration) {
+      return;
+    }
+    if (hydrationFailed) {
+      // Never mark hydrated or flush defaults to disk after a transient read
+      // failure; keep any early patches buffered and retry hydration on the
+      // next patch or mount so saved settings cannot be wiped.
       return;
     }
 

@@ -222,12 +222,12 @@ function ClaudeAccountRow(props: {
             aria-hidden
           />
         ) : signedOut ? (
-          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1">
+          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1 max-md:gap-2">
             <Button
               type="button"
               size="xs"
               variant="outline"
-              className="h-6 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10"
+              className="relative h-6 max-md:min-h-11 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
               onClick={props.onSignIn}
             >
               Sign in
@@ -235,7 +235,7 @@ function ClaudeAccountRow(props: {
             {props.onRemove ? (
               <button
                 type="button"
-                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+                className="relative flex size-6 max-md:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 aria-label={`Remove ${accountName(provider)}`}
                 title="Remove"
                 onClick={() => props.onRemove?.()}

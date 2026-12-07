@@ -50,7 +50,7 @@ export function PreviewLocalServerCard({
             </span>
           ) : null}
         </div>
-        {server.listening ? <PulsingDot /> : <DimDot />}
+        {server.listening ? <ListeningDot /> : <DimDot />}
       </button>
       {onStop ? (
         <Button
@@ -110,10 +110,13 @@ function describeContext(server: PreviewableServer, title: string): string {
   return parts.join(" · ");
 }
 
-function PulsingDot() {
+function ListeningDot() {
   return (
-    <span aria-label="Listening" className="relative inline-flex size-2 shrink-0">
-      <span className="absolute inset-0 animate-status-ping rounded-full bg-success opacity-60" />
+    <span
+      aria-label="Listening"
+      className="relative inline-flex size-3 shrink-0 items-center justify-center"
+    >
+      <span aria-hidden className="absolute inset-0 rounded-full bg-success/25" />
       <span className="relative inline-flex size-2 rounded-full bg-success" />
     </span>
   );
