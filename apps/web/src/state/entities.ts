@@ -157,6 +157,14 @@ export function useThreadDetail(ref: ScopedThreadRef | null): EnvironmentThread 
   );
 }
 
+/** Synchronous snapshot of any thread across environments for cross-thread actions. */
+export function getThreadSnapshot(ref: ScopedThreadRef): EnvironmentThread | null {
+  const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+  const detail =
+    shell !== null ? appAtomRegistry.get(environmentThreadDetails.detailAtom(ref)) : null;
+  return mergeEnvironmentThread(detail, shell);
+}
+
 export function useThreadStatus(ref: ScopedThreadRef | null): EnvironmentThreadStatus {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_STATUS_ATOM : environmentThreadDetails.statusAtom(ref),

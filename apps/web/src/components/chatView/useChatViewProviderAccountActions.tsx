@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { type DraftThreadEnvMode, useComposerDraftStore } from "../../composerDraftStore";
 import { isGitInitRequestReady, useGitInitRequestStore } from "../../gitInitRequest";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import {
   resolveAppModelSelectionForInstance,
@@ -84,34 +86,58 @@ export function useChatViewProviderAccountActions(
   }, [canOverrideServerThreadEnvMode, setPendingServerThreadBranch, setPendingServerThreadEnvMode]);
 
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
+  const persistAddClaudeAccount = useAtomCommand(
+    serverEnvironment.updateSettings,
+    "add Claude account",
+  );
   const [addedClaudeAccountId, setAddedClaudeAccountId] = useState<ProviderInstanceId | null>(null);
+  useEffect(() => {
+    setAddedClaudeAccountId(null);
+  }, [environmentId]);
+
   const addClaudeAccount = useCallback(() => {
     if (addedClaudeAccountId !== null) return;
     const { instanceId, config } = nextClaudeAccountInstance([
       ...Object.keys(settings.providerInstances ?? {}),
       ...providerStatuses.map((provider) => provider.instanceId),
     ]);
-    updateEnvironmentSettings({
-      providerInstances: { ...settings.providerInstances, [instanceId]: config },
-    });
     setAddedClaudeAccountId(instanceId);
+    void persistAddClaudeAccount({
+      environmentId,
+      input: {
+        patch: {
+          providerInstances: { ...settings.providerInstances, [instanceId]: config },
+        },
+      },
+    }).then((result) => {
+      if (result._tag !== "Success") {
+        setAddedClaudeAccountId((current) => (current === instanceId ? null : current));
+      }
+    });
   }, [
     addedClaudeAccountId,
+    environmentId,
+    persistAddClaudeAccount,
     providerStatuses,
     settings.providerInstances,
-    updateEnvironmentSettings,
   ]);
   // Login needs the server to have built the new instance first.
   useEffect(() => {
-    if (
-      addedClaudeAccountId === null ||
-      !providerStatuses.some((provider) => provider.instanceId === addedClaudeAccountId)
-    ) {
+    if (addedClaudeAccountId === null) {
       return;
     }
-    setAddedClaudeAccountId(null);
-    newClaudeAccountLoginRef.current = addedClaudeAccountId;
-    void beginProviderAccountSwitch(addedClaudeAccountId);
+    if (providerStatuses.some((provider) => provider.instanceId === addedClaudeAccountId)) {
+      setAddedClaudeAccountId(null);
+      newClaudeAccountLoginRef.current = addedClaudeAccountId;
+      void beginProviderAccountSwitch(addedClaudeAccountId);
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setAddedClaudeAccountId((current) => (current === addedClaudeAccountId ? null : current));
+    }, 15_000);
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
   }, [
     addedClaudeAccountId,
     beginProviderAccountSwitch,

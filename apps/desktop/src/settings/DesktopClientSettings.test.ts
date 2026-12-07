@@ -145,6 +145,29 @@ describe("DesktopClientSettings", () => {
           `Desktop client settings write failed during replace-settings-file at ${environment.clientSettingsPath}.`,
         );
         assert.notInclude(error.message, error.cause.message);
+        const entries = yield* fileSystem.readDirectory(environment.stateDir);
+        assert.deepEqual(
+          entries.filter((entry) => entry.endsWith(".tmp")),
+          [],
+        );
+      }),
+    ),
+  );
+
+  it.effect("serializes concurrent client settings writes without overlapping renames", () =>
+    withClientSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopClientSettings.DesktopClientSettings;
+        const first: ClientSettings = { ...clientSettings, glassOpacity: 40 };
+        const second: ClientSettings = { ...clientSettings, glassOpacity: 95 };
+        yield* Effect.all([settings.set(first), settings.set(second)], {
+          concurrency: "unbounded",
+        });
+        const reloaded = yield* settings.get;
+        assert.isTrue(Option.isSome(reloaded));
+        if (Option.isSome(reloaded)) {
+          assert.equal(reloaded.value.glassOpacity, 95);
+        }
       }),
     ),
   );

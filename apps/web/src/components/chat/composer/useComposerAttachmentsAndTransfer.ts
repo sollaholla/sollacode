@@ -172,6 +172,7 @@ export function useComposerAttachmentsAndTransfer(
 
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isCuttingComposerContents, setIsCuttingComposerContents] = useState(false);
+  const isCuttingComposerContentsRef = useRef(false);
   const dragDepthRef = useRef(0);
 
   const resetDragState = useCallback(() => {
@@ -184,18 +185,20 @@ export function useComposerAttachmentsAndTransfer(
     [draftKey],
   );
 
-  // ------------------------------------------------------------------
-  // Image persist effect
-  // ------------------------------------------------------------------
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (composerImages.length === 0) {
-        clearComposerDraftPersistedAttachments(composerDraftTarget);
+  const persistDraftImagesForTarget = useCallback(
+    async (
+      target: ScopedThreadRef | DraftId,
+      images: ReadonlyArray<ComposerImageAttachment>,
+      isCancelled?: () => boolean,
+    ) => {
+      if (images.length === 0) {
+        if (!isCancelled?.()) {
+          clearComposerDraftPersistedAttachments(target);
+        }
         return;
       }
       const getPersistedAttachmentsForThread = () =>
-        getComposerDraft(composerDraftTarget)?.persistedAttachments ?? [];
+        getComposerDraft(target)?.persistedAttachments ?? [];
       try {
         const currentPersistedAttachments = getPersistedAttachmentsForThread();
         const existingPersistedById = new Map(
@@ -203,7 +206,7 @@ export function useComposerAttachmentsAndTransfer(
         );
         const stagedAttachmentById = new Map<string, PersistedComposerImageAttachment>();
         await Promise.all(
-          composerImages.map(async (image) => {
+          images.map(async (image) => {
             try {
               const dataUrl = await readFileAsDataUrl(image.file);
               stagedAttachmentById.set(image.id, {
@@ -224,35 +227,35 @@ export function useComposerAttachmentsAndTransfer(
           }),
         );
         const serialized = Array.from(stagedAttachmentById.values());
-        if (cancelled) return;
-        syncComposerDraftPersistedAttachments(composerDraftTarget, serialized);
+        if (isCancelled?.()) return;
+        syncComposerDraftPersistedAttachments(target, serialized);
       } catch {
-        const currentImageIds = new Set(composerImages.map((image) => image.id));
+        const currentImageIds = new Set(images.map((image) => image.id));
         const fallbackPersistedAttachments = getPersistedAttachmentsForThread();
-        const fallbackPersistedIds: Array<string> = [];
-        for (const attachment of fallbackPersistedAttachments) {
-          if (currentImageIds.has(attachment.id)) {
-            fallbackPersistedIds.push(attachment.id);
-          }
-        }
-        const fallbackPersistedIdSet = new Set(fallbackPersistedIds);
         const fallbackAttachments = fallbackPersistedAttachments.filter((attachment) =>
-          fallbackPersistedIdSet.has(attachment.id),
+          currentImageIds.has(attachment.id),
         );
-        if (cancelled) return;
-        syncComposerDraftPersistedAttachments(composerDraftTarget, fallbackAttachments);
+        if (isCancelled?.()) return;
+        syncComposerDraftPersistedAttachments(target, fallbackAttachments);
       }
-    })();
+    },
+    [
+      clearComposerDraftPersistedAttachments,
+      getComposerDraft,
+      syncComposerDraftPersistedAttachments,
+    ],
+  );
+
+  // ------------------------------------------------------------------
+  // Image persist effect
+  // ------------------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    void persistDraftImagesForTarget(composerDraftTarget, composerImages, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [
-    composerDraftTarget,
-    clearComposerDraftPersistedAttachments,
-    composerImages,
-    getComposerDraft,
-    syncComposerDraftPersistedAttachments,
-  ]);
+  }, [composerDraftTarget, composerImages, persistDraftImagesForTarget]);
 
   const addComposerImage = useCallback(
     (image: ComposerImageAttachment) => {
@@ -498,7 +501,7 @@ export function useComposerAttachmentsAndTransfer(
   };
 
   const cutComposerContents = async () => {
-    if (isCuttingComposerContents) return;
+    if (isCuttingComposerContentsRef.current) return;
     const cutDraftKey = draftKey;
     const cutTarget = composerDraftTarget;
     const cutPrompt = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
@@ -519,6 +522,7 @@ export function useComposerAttachmentsAndTransfer(
     // alongside, and the draft is cleared only once both have succeeded.
     const copying = writeComposerTransferToClipboard(transfer, cutFiles);
     const persisting = cutFiles.length > 0 ? persistComposerTransfer(transfer) : true;
+    isCuttingComposerContentsRef.current = true;
     setIsCuttingComposerContents(true);
     try {
       const [copied, persisted] = await Promise.all([copying, persisting]);
@@ -610,6 +614,7 @@ export function useComposerAttachmentsAndTransfer(
         data: { hideCopyButton: true },
       });
     } finally {
+      isCuttingComposerContentsRef.current = false;
       if (isMountedRef.current) {
         setIsCuttingComposerContents(false);
       }
@@ -757,19 +762,28 @@ export function useComposerAttachmentsAndTransfer(
         return;
       }
       const id = randomUUID();
+      const dropDraftKey = draftKey;
+      const dropTarget = composerDraftTarget;
       const controller = new AbortController();
       pendingImageDropsRef.current.set(id, {
-        draftKey,
+        draftKey: dropDraftKey,
         name: imageDrop.name?.trim() || "Dropped image",
         previewUrl: imageDrop.internal ? imageDrop.fallbackSrc : undefined,
         controller,
       });
       setPendingImageDrops(new Map(pendingImageDropsRef.current));
+      const persistIfSwitchedAway = () => {
+        if (currentDraftKeyRef.current !== dropDraftKey) {
+          const updatedImages = getComposerDraft(dropTarget)?.images ?? [];
+          void persistDraftImagesForTarget(dropTarget, updatedImages);
+        }
+      };
       void fileFromComposerImageDrop(imageDrop, controller.signal).then(
         (image) => {
           if (controller.signal.aborted) return;
           removePendingImageDrop(id);
           addComposerFiles([image], id);
+          persistIfSwitchedAway();
         },
         () => {
           if (controller.signal.aborted) return;
@@ -777,6 +791,7 @@ export function useComposerAttachmentsAndTransfer(
           const imageFiles = files.filter((file) => file.type.startsWith("image/"));
           if (imageFiles.length > 0) {
             addComposerFiles(imageFiles, id);
+            persistIfSwitchedAway();
             return;
           }
           toastManager.add({

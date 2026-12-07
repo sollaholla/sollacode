@@ -9,8 +9,9 @@
  * access is intentionally named as such so environment-sensitive consumers
  * cannot silently read the wrong server's settings.
  */
-import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { useAtomValue } from "@effect/atom-react";
+import { useCallback, useContext, useMemo, useRef, useSyncExternalStore } from "react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import type { Atom } from "effect/unstable/reactivity";
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
@@ -47,6 +48,10 @@ let clientSettingsSnapshot = DEFAULT_CLIENT_SETTINGS;
 let clientSettingsHydrated = false;
 let clientSettingsHydrationPromise: Promise<void> | null = null;
 let clientSettingsHydrationGeneration = 0;
+let pendingPreHydrationClientPatch: ClientSettingsPatch = {};
+let hasPendingPreHydrationClientPatch = false;
+let clientSettingsWriteInFlight: Promise<void> | null = null;
+let queuedClientSettingsWrite: ClientSettings | null = null;
 
 function emitClientSettingsChange() {
   for (const listener of clientSettingsListeners) {
@@ -97,6 +102,45 @@ function subscribeClientSettingsHydration(listener: () => void): () => void {
   };
 }
 
+function enqueueClientSettingsPersist(settings: ClientSettings): void {
+  queuedClientSettingsWrite = settings;
+  if (clientSettingsWriteInFlight !== null) {
+    return;
+  }
+  const writeGeneration = clientSettingsHydrationGeneration;
+  let drain: Promise<void> | null = null;
+  drain = (async () => {
+    try {
+      while (queuedClientSettingsWrite !== null) {
+        if (writeGeneration !== clientSettingsHydrationGeneration) {
+          break;
+        }
+        const nextToPersist = queuedClientSettingsWrite;
+        queuedClientSettingsWrite = null;
+        try {
+          await ensureLocalApi().persistence.setClientSettings(nextToPersist);
+        } catch (error) {
+          console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
+            operation: "persist",
+            ...safeErrorLogAttributes(error),
+          });
+        }
+      }
+    } finally {
+      if (clientSettingsWriteInFlight === drain) {
+        clientSettingsWriteInFlight = null;
+      }
+      if (
+        queuedClientSettingsWrite !== null &&
+        writeGeneration === clientSettingsHydrationGeneration
+      ) {
+        enqueueClientSettingsPersist(queuedClientSettingsWrite);
+      }
+    }
+  })();
+  clientSettingsWriteInFlight = drain;
+}
+
 async function hydrateClientSettings(): Promise<void> {
   if (clientSettingsHydrated) {
     return;
@@ -107,24 +151,37 @@ async function hydrateClientSettings(): Promise<void> {
 
   const hydrationGeneration = clientSettingsHydrationGeneration;
   const nextHydration = (async () => {
+    let persistedSettings: Partial<ClientSettings> | null | undefined = null;
     try {
-      const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
-      if (hydrationGeneration !== clientSettingsHydrationGeneration) {
-        return;
-      }
-      if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
-      }
+      persistedSettings = await ensureLocalApi().persistence.getClientSettings();
     } catch (error) {
       console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} hydrate failed`, {
         operation: "hydrate",
         ...safeErrorLogAttributes(error),
       });
-    } finally {
-      if (hydrationGeneration === clientSettingsHydrationGeneration) {
-        setClientSettingsHydrated(true);
-      }
     }
+    if (hydrationGeneration !== clientSettingsHydrationGeneration) {
+      return;
+    }
+
+    const base = persistedSettings
+      ? { ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings }
+      : DEFAULT_CLIENT_SETTINGS;
+    if (hasPendingPreHydrationClientPatch) {
+      const pendingPatch = pendingPreHydrationClientPatch;
+      pendingPreHydrationClientPatch = {};
+      hasPendingPreHydrationClientPatch = false;
+      const merged = { ...base, ...pendingPatch };
+      replaceClientSettingsSnapshot(merged);
+      setClientSettingsHydrated(true);
+      enqueueClientSettingsPersist(merged);
+      return;
+    }
+
+    if (persistedSettings) {
+      replaceClientSettingsSnapshot(base);
+    }
+    setClientSettingsHydrated(true);
   })();
 
   const hydrationPromise = nextHydration.finally(() => {
@@ -137,16 +194,21 @@ async function hydrateClientSettings(): Promise<void> {
   return clientSettingsHydrationPromise;
 }
 
-function persistClientSettings(settings: ClientSettings): void {
-  replaceClientSettingsSnapshot(settings);
-  void ensureLocalApi()
-    .persistence.setClientSettings(settings)
-    .catch((error) => {
-      console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
-        operation: "persist",
-        ...safeErrorLogAttributes(error),
-      });
-    });
+export function applyClientSettingsPatch(patch: ClientSettingsPatch): void {
+  if (Object.keys(patch).length === 0) {
+    return;
+  }
+  const optimistic = { ...getClientSettingsSnapshot(), ...patch };
+  replaceClientSettingsSnapshot(optimistic);
+  if (!clientSettingsHydrated) {
+    // Hold persistence until hydration resolves so an early toggle never
+    // overwrites persisted settings on disk with DEFAULT_CLIENT_SETTINGS.
+    pendingPreHydrationClientPatch = { ...pendingPreHydrationClientPatch, ...patch };
+    hasPendingPreHydrationClientPatch = true;
+    void hydrateClientSettings();
+    return;
+  }
+  enqueueClientSettingsPersist(optimistic);
 }
 
 // ── Key sets for routing patches ─────────────────────────────────────
@@ -191,14 +253,6 @@ export function useClientSettingsHydrated(): boolean {
   );
 }
 
-function useClientSettingsValue(): ClientSettings {
-  return useSyncExternalStore(
-    subscribeClientSettings,
-    getClientSettingsSnapshot,
-    () => DEFAULT_CLIENT_SETTINGS,
-  );
-}
-
 export function mergeEnvironmentSettings(
   serverSettings: ServerSettings,
   clientSettings: ClientSettings,
@@ -206,25 +260,110 @@ export function mergeEnvironmentSettings(
   return { ...serverSettings, ...clientSettings };
 }
 
-function useMergedSettings<T>(
-  serverSettings: ServerSettings,
+function useMergedSettingsAtom<T>(
+  serverSettingsAtom: Atom.Atom<ServerSettings | null>,
   selector: ((settings: UnifiedSettings) => T) | undefined,
 ): T {
-  const clientSettings = useClientSettingsValue();
+  const registry = useContext(RegistryContext);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const cacheRef = useRef<{
+    readonly server: ServerSettings;
+    readonly client: ClientSettings;
+    readonly merged: UnifiedSettings;
+    readonly selector: ((settings: UnifiedSettings) => T) | undefined;
+    readonly selected: T;
+  } | null>(null);
 
-  const merged = useMemo<UnifiedSettings>(
-    () => mergeEnvironmentSettings(serverSettings, clientSettings),
-    [clientSettings, serverSettings],
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const unsubClient = subscribeClientSettings(listener);
+      const unsubServer = registry.subscribe(serverSettingsAtom, listener);
+      return () => {
+        unsubClient();
+        unsubServer();
+      };
+    },
+    [registry, serverSettingsAtom],
   );
 
-  return useMemo(() => (selector ? selector(merged) : (merged as T)), [merged, selector]);
+  const getSnapshot = useCallback((): T => {
+    const server = registry.get(serverSettingsAtom) ?? DEFAULT_SERVER_SETTINGS;
+    const client = getClientSettingsSnapshot();
+    const sel = selectorRef.current;
+    const cached = cacheRef.current;
+    const sameInputs =
+      cached !== null && Object.is(cached.server, server) && Object.is(cached.client, client);
+
+    if (sameInputs && Object.is(cached.selector, sel)) {
+      return cached.selected;
+    }
+
+    const merged = sameInputs ? cached.merged : mergeEnvironmentSettings(server, client);
+    const nextSelected = sel ? sel(merged) : (merged as T);
+    if (cached !== null && Object.is(cached.selected, nextSelected)) {
+      cacheRef.current = {
+        server,
+        client,
+        merged,
+        selector: sel,
+        selected: cached.selected,
+      };
+      return cached.selected;
+    }
+
+    cacheRef.current = {
+      server,
+      client,
+      merged,
+      selector: sel,
+      selected: nextSelected,
+    };
+    return nextSelected;
+  }, [registry, serverSettingsAtom]);
+
+  const getServerSnapshot = useCallback((): T => {
+    const merged = mergeEnvironmentSettings(DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS);
+    const sel = selectorRef.current;
+    return sel ? sel(merged) : (merged as T);
+  }, []);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
 export function useClientSettings<T = ClientSettings>(
   selector?: (settings: ClientSettings) => T,
 ): T {
-  const settings = useClientSettingsValue();
-  return useMemo(() => (selector ? selector(settings) : (settings as T)), [selector, settings]);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const cacheRef = useRef<{
+    readonly source: ClientSettings;
+    readonly selector: ((settings: ClientSettings) => T) | undefined;
+    readonly selected: T;
+  } | null>(null);
+
+  const getSnapshot = useCallback((): T => {
+    const source = getClientSettingsSnapshot();
+    const sel = selectorRef.current;
+    const cached = cacheRef.current;
+    if (cached !== null && Object.is(cached.source, source) && Object.is(cached.selector, sel)) {
+      return cached.selected;
+    }
+    const nextSelected = sel ? sel(source) : (source as T);
+    if (cached !== null && Object.is(cached.selected, nextSelected)) {
+      cacheRef.current = { source, selector: sel, selected: cached.selected };
+      return cached.selected;
+    }
+    cacheRef.current = { source, selector: sel, selected: nextSelected };
+    return nextSelected;
+  }, []);
+
+  const getServerSnapshot = useCallback((): T => {
+    const sel = selectorRef.current;
+    return sel ? sel(DEFAULT_CLIENT_SETTINGS) : (DEFAULT_CLIENT_SETTINGS as T);
+  }, []);
+
+  return useSyncExternalStore(subscribeClientSettings, getSnapshot, getServerSnapshot);
 }
 
 export function resolveEnvironmentIdentificationMode(input: {
@@ -237,7 +376,7 @@ export function resolveEnvironmentIdentificationMode(input: {
 
 export function useEnvironmentIdentificationMode(): EnvironmentIdentificationMode {
   const settingsHydrated = useClientSettingsHydrated();
-  const mode = useClientSettingsValue().environmentIdentificationMode;
+  const mode = useClientSettings((settings) => settings.environmentIdentificationMode);
   return resolveEnvironmentIdentificationMode({ mode, settingsHydrated });
 }
 
@@ -254,16 +393,17 @@ export function useEnvironmentIdentificationMode(): EnvironmentIdentificationMod
  */
 export function useSidebarV2Enabled(): boolean {
   const settingsHydrated = useClientSettingsHydrated();
-  const settings = useClientSettingsValue();
+  const enabled = useClientSettings((settings) => settings.sidebarV2Enabled);
+  const configuredByUser = useClientSettings((settings) => settings.sidebarV2ConfiguredByUser);
   return useMemo(
     () =>
       resolveSidebarV2Enabled({
-        enabled: settings.sidebarV2Enabled,
-        configuredByUser: settings.sidebarV2ConfiguredByUser,
+        enabled,
+        configuredByUser,
         settingsHydrated,
         stageLabel: APP_STAGE_LABEL,
       }),
-    [settings.sidebarV2Enabled, settings.sidebarV2ConfiguredByUser, settingsHydrated],
+    [enabled, configuredByUser, settingsHydrated],
   );
 }
 
@@ -272,15 +412,14 @@ export function useEnvironmentSettings<T = UnifiedSettings>(
   environmentId: EnvironmentId,
   selector?: (settings: UnifiedSettings) => T,
 ): T {
-  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  return useMergedSettings(serverSettings ?? DEFAULT_SERVER_SETTINGS, selector);
+  return useMergedSettingsAtom(serverEnvironment.settingsValueAtom(environmentId), selector);
 }
 
 /** Primary-only settings access for the settings UI and other explicitly global surfaces. */
 export function usePrimarySettings<T = UnifiedSettings>(
   selector?: (settings: UnifiedSettings) => T,
 ): T {
-  return useMergedSettings(useAtomValue(primaryServerSettingsAtom), selector);
+  return useMergedSettingsAtom(primaryServerSettingsAtom, selector);
 }
 
 /** Whether primary server settings have hydrated from the server config snapshot. */
@@ -312,10 +451,7 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
         }
       }
       if (Object.keys(clientPatch).length > 0) {
-        persistClientSettings({
-          ...getClientSettingsSnapshot(),
-          ...clientPatch,
-        });
+        applyClientSettingsPatch(clientPatch);
       }
     },
     [environmentId, persistServerSettings],
@@ -334,10 +470,7 @@ export function useUpdatePrimarySettings() {
 
 export function useUpdateClientSettings() {
   return useCallback((patch: ClientSettingsPatch) => {
-    persistClientSettings({
-      ...getClientSettingsSnapshot(),
-      ...patch,
-    });
+    applyClientSettingsPatch(patch);
   }, []);
 }
 
@@ -346,6 +479,23 @@ export function __resetClientSettingsPersistenceForTests(): void {
   clientSettingsSnapshot = DEFAULT_CLIENT_SETTINGS;
   clientSettingsHydrated = false;
   clientSettingsHydrationPromise = null;
+  pendingPreHydrationClientPatch = {};
+  hasPendingPreHydrationClientPatch = false;
+  clientSettingsWriteInFlight = null;
+  queuedClientSettingsWrite = null;
   clientSettingsListeners.clear();
   clientSettingsHydrationListeners.clear();
+}
+
+export async function __flushClientSettingsPersistenceForTests(): Promise<void> {
+  if (clientSettingsHydrationPromise) {
+    await clientSettingsHydrationPromise;
+  }
+  for (;;) {
+    const pending = clientSettingsWriteInFlight;
+    if (pending === null) {
+      break;
+    }
+    await pending;
+  }
 }

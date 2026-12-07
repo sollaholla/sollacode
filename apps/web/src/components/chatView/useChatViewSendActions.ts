@@ -4,10 +4,12 @@ import { backgroundHeldMessageId } from "@t3tools/shared/heldMessages";
 import {
   CommandId,
   DEFAULT_MODEL,
+  type EnvironmentId,
   MessageId,
   type OrchestrationMessageInputOrigin,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import type { EnvironmentThread } from "@t3tools/client-runtime/state/shell";
 import { createModelSelection } from "@t3tools/shared/model";
 import { truncate } from "@t3tools/shared/String";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
@@ -59,6 +61,7 @@ import type { ChatPlanActions } from "../chat/useChatPlanActions";
 import type { useChatUsageLockedBulkResume } from "../chat/useChatPausedThreadRecovery";
 import { detachWaitingOnYou, getWaitingOnYouAttachment } from "../agents/waitingOnYouAttachment";
 import { confirmInApp } from "../ui/appConfirm";
+import { getThreadSnapshot } from "~/state/entities";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   buildExpiredTerminalContextToastCopy,
@@ -83,6 +86,57 @@ export interface UseChatViewSendActionsOptions {
  * Coordinates composer send submission, blocked/deferred send flushing, queued
  * Grok message promotion, and away voice transcript delivery.
  */
+export interface ResolvedAwayVoiceSendTarget {
+  readonly draftTarget: ScopedThreadRef | DraftId;
+  readonly environmentId: EnvironmentId;
+  readonly thread: Pick<
+    EnvironmentThread,
+    "id" | "modelSelection" | "runtimeMode" | "interactionMode"
+  >;
+}
+
+/**
+ * Resolves the authoritative environment and thread metadata for an away
+ * voice-transcript send. When `target` pins a specific server thread, always
+ * read `environmentId`, `modelSelection`, `runtimeMode`, and `interactionMode`
+ * from that target thread instead of the user's currently viewed route/draft.
+ */
+export function resolveAwayVoiceSendTarget(input: {
+  readonly target: ScopedThreadRef | DraftId | undefined;
+  readonly composerDraftTarget: ScopedThreadRef | DraftId;
+  readonly activeEnvironmentId: EnvironmentId;
+  readonly activeThread:
+    | Pick<EnvironmentThread, "id" | "modelSelection" | "runtimeMode" | "interactionMode">
+    | null
+    | undefined;
+  readonly isServerThread: boolean;
+  readonly lookupThread: (
+    ref: ScopedThreadRef,
+  ) => Pick<EnvironmentThread, "id" | "modelSelection" | "runtimeMode" | "interactionMode"> | null;
+}): ResolvedAwayVoiceSendTarget | null {
+  const draftTarget = input.target ?? input.composerDraftTarget;
+  if (typeof draftTarget !== "string") {
+    const isViewingTarget =
+      input.isServerThread &&
+      input.activeThread != null &&
+      input.activeThread.id === draftTarget.threadId &&
+      input.activeEnvironmentId === draftTarget.environmentId;
+    const thread = isViewingTarget ? input.activeThread! : input.lookupThread(draftTarget);
+    if (!thread) return null;
+    return {
+      draftTarget,
+      environmentId: draftTarget.environmentId,
+      thread,
+    };
+  }
+  if (!input.activeThread || !input.isServerThread) return null;
+  return {
+    draftTarget,
+    environmentId: input.activeEnvironmentId,
+    thread: input.activeThread,
+  };
+}
+
 export function useChatViewSendActions(
   threadState: ChatViewThreadState,
   timelineState: ChatViewTimelineState,
@@ -928,8 +982,16 @@ export function useChatViewSendActions(
   // refs during render.
   useLayoutEffect(() => {
     sendAwayVoiceTranscriptRef.current = (transcript, target) => {
-      if (!activeThread || !isServerThread) return false;
-      const draftTarget = target ?? composerDraftTarget;
+      const resolved = resolveAwayVoiceSendTarget({
+        target,
+        composerDraftTarget,
+        activeEnvironmentId: environmentId,
+        activeThread,
+        isServerThread,
+        lookupThread: getThreadSnapshot,
+      });
+      if (!resolved) return false;
+      const { draftTarget, environmentId: sendEnvironmentId, thread: targetThread } = resolved;
       const draftStore = useComposerDraftStore.getState();
       const draft = draftStore.getComposerDraft(draftTarget);
       const prompt = draft?.prompt?.trim() || transcript.trim();
@@ -938,19 +1000,20 @@ export function useChatViewSendActions(
       // away-send used to post the transcript with `attachments: []`, silently
       // leaving them behind in the draft.
       const draftImages = [...(draft?.images ?? [])];
-      const threadIdForSend =
-        typeof draftTarget === "string" ? activeThread.id : draftTarget.threadId;
+      const threadIdForSend = targetThread.id;
       const createdAt = new Date().toISOString();
-      const modelSelection = activeThread.modelSelection;
+      const modelSelection = targetThread.modelSelection;
       const interruption =
-        threadIdForSend === activeThread.id
+        activeThread != null &&
+        threadIdForSend === activeThread.id &&
+        sendEnvironmentId === environmentId
           ? backgroundInterruptionFor(modelSelection, prompt)
           : null;
       const messageId = MessageId.make(
         interruption ? backgroundHeldMessageId(newMessageId(), interruption) : newMessageId(),
       );
-      const runtimeModeForSend = activeThread.runtimeMode;
-      const interactionModeForSend = activeThread.interactionMode;
+      const runtimeModeForSend = targetThread.runtimeMode;
+      const interactionModeForSend = targetThread.interactionMode;
       if (readyVoiceTranscriptionTask) {
         dismissVoiceTranscriptionResult(readyVoiceTranscriptionTask.id);
       }
@@ -959,7 +1022,7 @@ export function useChatViewSendActions(
         .catch(() => [] as ReadonlyArray<never>)
         .then((attachments) =>
           startThreadTurn({
-            environmentId,
+            environmentId: sendEnvironmentId,
             input: {
               threadId: threadIdForSend,
               message: {
