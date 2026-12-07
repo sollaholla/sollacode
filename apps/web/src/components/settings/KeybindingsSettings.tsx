@@ -103,7 +103,7 @@ function ExpandableHeaderSearch({
         }}
         placeholder="Search keybindings"
         aria-label="Search keybindings"
-        className="h-6 w-44 rounded-md border border-zinc-500 bg-background pl-7 pr-2 text-[11px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24"
+        className="min-h-11 w-48 rounded-md border border-zinc-500 bg-background pl-7 pr-2 text-base text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/24 sm:min-h-6 sm:h-6 sm:w-44 sm:text-[11px] pointer-coarse:min-h-11 pointer-coarse:h-11 pointer-coarse:text-base"
       />
     </div>
   );

@@ -422,35 +422,36 @@ export function ProviderInstanceCard({
     </>
   );
 
-  const titleTailNode = (
-    <>
-      {headerAction ? (
-        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
-          {headerAction}
-        </span>
-      ) : null}
-      {onDelete ? (
-        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive"
-                  onClick={() => setRemoveAccountConfirmOpen(true)}
-                  aria-label={`Remove ${displayName} account`}
-                >
-                  <Trash2Icon className="size-3" />
-                </Button>
-              }
-            />
-            <TooltipPopup side="top">Remove account</TooltipPopup>
-          </Tooltip>
-        </span>
-      ) : null}
-    </>
-  );
+  const titleTailNode =
+    headerAction || onDelete ? (
+      <span className="inline-flex shrink-0 items-center gap-2 pointer-coarse:gap-3">
+        {headerAction ? (
+          <span className="inline-flex size-6 shrink-0 items-center justify-center pointer-coarse:size-11">
+            {headerAction}
+          </span>
+        ) : null}
+        {onDelete ? (
+          <span className="inline-flex size-6 shrink-0 items-center justify-center pointer-coarse:size-11">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    className="size-6 rounded-sm p-0 text-muted-foreground pointer-coarse:size-11 hover:text-destructive"
+                    onClick={() => setRemoveAccountConfirmOpen(true)}
+                    aria-label={`Remove ${displayName} account`}
+                  >
+                    <Trash2Icon className="size-3 pointer-coarse:size-4" />
+                  </Button>
+                }
+              />
+              <TooltipPopup side="top">Remove account</TooltipPopup>
+            </Tooltip>
+          </span>
+        ) : null}
+      </span>
+    ) : null;
 
   const authRowNode = (
     <p className="min-w-0 text-[13px] leading-[1.45] text-muted-foreground">

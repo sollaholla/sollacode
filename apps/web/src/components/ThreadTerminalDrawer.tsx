@@ -1,6 +1,7 @@
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readTextFromClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsomorphicLayoutEffect, useLatestRef } from "~/hooks/useLatestRef";
 import type { TerminalContextSelection } from "~/lib/terminalContext";
 import { cn } from "~/lib/utils";
@@ -396,7 +397,7 @@ export function TerminalViewport({
         className="min-h-0 w-full flex-1 overflow-hidden rounded-[4px] bg-background"
       />
       <TerminalMobileKeyBar
-        onReadClipboard={() => navigator.clipboard.readText()}
+        onReadClipboard={() => readTextFromClipboard("terminal paste")}
         onSend={(data) => {
           // An interrupt, a history recall or a paste all change the line out
           // from under whatever the dictation buffer last contributed, so stop

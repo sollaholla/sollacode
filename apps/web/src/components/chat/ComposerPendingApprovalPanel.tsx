@@ -1,5 +1,6 @@
 import { CheckIcon, CopyIcon, FilePenLineIcon, FileTextIcon, TerminalIcon } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { type PendingApproval } from "../../session-logic";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
@@ -53,17 +54,21 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   }, [approval.requestId]);
 
   const handleCopyDetail = useCallback(() => {
-    if (!approval.detail || typeof navigator === "undefined" || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(approval.detail).then(() => {
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1500);
-    });
+    if (!approval.detail) return;
+    void writeTextToClipboard(approval.detail, "approval detail").then(
+      (copied) => {
+        if (!copied) return;
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 1500);
+      },
+      () => undefined,
+    );
   }, [approval.detail]);
 
   return (

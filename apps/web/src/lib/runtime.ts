@@ -15,12 +15,23 @@ const browserCryptoLayer = Layer.succeed(
   Crypto.Crypto,
   Crypto.make({
     randomBytes: (size) => globalThis.crypto.getRandomValues(new Uint8Array(size)),
-    digest: (algorithm, data) =>
-      EffectRuntime.tryPromise({
+    digest: (algorithm, data) => {
+      const subtle = globalThis.crypto?.subtle;
+      if (!subtle || typeof subtle.digest !== "function") {
+        return EffectRuntime.fail(
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "BrowserCrypto",
+            method: "digest",
+            cause: new Error(
+              "Web Crypto subtle.digest requires a secure context (HTTPS or localhost).",
+            ),
+          }),
+        );
+      }
+      return EffectRuntime.tryPromise({
         try: async () =>
-          new Uint8Array(
-            await globalThis.crypto.subtle.digest(algorithm, data as Uint8Array<ArrayBuffer>),
-          ),
+          new Uint8Array(await subtle.digest(algorithm, data as Uint8Array<ArrayBuffer>)),
         catch: (cause) =>
           PlatformError.systemError({
             _tag: "Unknown",
@@ -28,7 +39,8 @@ const browserCryptoLayer = Layer.succeed(
             method: "digest",
             cause,
           }),
-      }),
+      });
+    },
   }),
 );
 

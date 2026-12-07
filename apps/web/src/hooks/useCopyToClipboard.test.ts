@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   ClipboardApiUnavailableError,
+  ClipboardReadError,
   ClipboardWriteError,
+  readTextFromClipboard,
   writeTextToClipboard,
 } from "./useCopyToClipboard";
 
@@ -54,5 +56,41 @@ describe("writeTextToClipboard", () => {
 
     await expect(writeTextToClipboard("", "plan")).resolves.toBe(false);
     expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+describe("readTextFromClipboard", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects cleanly instead of throwing synchronously when navigator.clipboard is unavailable", async () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {});
+
+    const error = await readTextFromClipboard("terminal paste").then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(ClipboardApiUnavailableError);
+    expect(error).toMatchObject({ target: "terminal paste", operation: "read" });
+    expect((error as Error).message).toContain("while reading terminal paste");
+  });
+
+  it("wraps clipboard read failures in ClipboardReadError", async () => {
+    const cause = new Error("permission denied");
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {
+      clipboard: { readText: vi.fn().mockRejectedValue(cause) },
+    });
+
+    const error = await readTextFromClipboard("terminal paste").then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+
+    expect(error).toBeInstanceOf(ClipboardReadError);
+    expect(error).toMatchObject({ target: "terminal paste", cause });
   });
 });

@@ -8,6 +8,7 @@ import { type AssetUrlState, useAssetUrlState } from "~/assets/assetUrls";
 import { Button } from "~/components/ui/button";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import { ZoomableImage } from "../../chat/ZoomableImage";
@@ -129,7 +130,7 @@ export function MediaLinkActions(props: {
               variant="ghost"
               aria-label="Copy media link"
               onClick={() => {
-                void navigator.clipboard.writeText(url).then(
+                void writeTextToClipboard(url, "media link").then(
                   () =>
                     toastManager.add(
                       stackedThreadToast({ type: "success", title: "Media link copied" }),

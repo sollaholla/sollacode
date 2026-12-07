@@ -15,6 +15,7 @@ import {
 } from "../../../../assets/assetUrls";
 import { useOpenInPreferredEditor } from "../../../../editorPreferences";
 import { formatWorkspaceRelativePath } from "../../../../filePathDisplay";
+import { writeTextToClipboard } from "../../../../hooks/useCopyToClipboard";
 import { readLocalApi } from "../../../../localApi";
 import { useRightPanelOwnerRef } from "../../../../rightPanelOwner";
 import { useRightPanelStore } from "../../../../rightPanelStore";
@@ -386,7 +387,7 @@ function ToolReadImagePreviewWithThread(props: {
   ]);
 
   const handleCopyPath = useCallback((path: string, label: string) => {
-    void navigator.clipboard.writeText(path).then(
+    void writeTextToClipboard(path, label.toLowerCase()).then(
       () =>
         toastManager.add({
           type: "success",

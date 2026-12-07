@@ -48,7 +48,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
 
   return (
     <div className="relative min-w-0 flex-1">
-      <label className="flex h-8 items-center gap-2 rounded-md border border-zinc-500 bg-surface-row/90 px-2 text-[13px] text-foreground backdrop-blur-sm focus-within:border-[var(--gold-line)] focus-within:bg-card">
+      <label className="flex min-h-11 items-center gap-2 rounded-md border border-zinc-500 bg-surface-row/90 px-2.5 text-base text-foreground backdrop-blur-sm focus-within:border-[var(--gold-line)] focus-within:bg-card sm:min-h-8 sm:h-8 sm:px-2 sm:text-[13px] pointer-coarse:min-h-11 pointer-coarse:h-auto pointer-coarse:text-base">
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <input
           type="search"
@@ -58,7 +58,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
           placeholder="Search settings"
           aria-label="Search settings"
           data-testid="settings-mobile-search-input"
-          className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+          className="min-h-11 h-full min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:min-h-0 sm:text-[13px] pointer-coarse:min-h-11 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
         />
         {query.length > 0 ? (
           <button
@@ -99,7 +99,7 @@ export function SettingsMobileSearch(): React.JSX.Element {
                 type="button"
                 onClick={() => selectResult(result)}
                 className={cn(
-                  "flex w-full flex-col items-start gap-0 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-surface-hover active:bg-surface-hover",
+                  "flex min-h-11 w-full flex-col items-start justify-center gap-0 rounded-md px-2 py-2 text-left transition-colors hover:bg-surface-hover active:bg-surface-hover",
                   index === searchNavigation.activeIndex && "bg-[var(--gold-tint)]",
                 )}
               >

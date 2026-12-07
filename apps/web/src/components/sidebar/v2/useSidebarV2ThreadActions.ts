@@ -14,6 +14,7 @@ import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { startTransition, useCallback, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { isMacPlatform } from "~/lib/utils";
 import type { useHandleNewThread } from "../../../hooks/useHandleNewThread";
@@ -787,7 +788,7 @@ export function useSidebarV2ThreadActions(input: UseSidebarV2ThreadActionsInput)
           // only handle the agent tooling can resolve a thread by.
           case "copy-thread-id": {
             const threadId = String(threadRef.threadId);
-            void navigator.clipboard.writeText(threadId).then(
+            void writeTextToClipboard(threadId, "thread ID").then(
               () => {
                 toastManager.add({
                   type: "success",

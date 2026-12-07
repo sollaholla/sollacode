@@ -6,10 +6,12 @@ export class ClipboardApiUnavailableError extends Schema.TaggedErrorClass<Clipbo
   "ClipboardApiUnavailableError",
   {
     target: Schema.String,
+    operation: Schema.optional(Schema.Literals(["copy", "read"])),
   },
 ) {
   override get message(): string {
-    return `Clipboard API is unavailable while copying ${this.target}.`;
+    const verb = this.operation === "read" ? "reading" : "copying";
+    return `Clipboard API is unavailable while ${verb} ${this.target}.`;
   }
 }
 
@@ -22,6 +24,40 @@ export class ClipboardWriteError extends Schema.TaggedErrorClass<ClipboardWriteE
 ) {
   override get message(): string {
     return `Failed to copy ${this.target} to the clipboard.`;
+  }
+}
+
+export class ClipboardReadError extends Schema.TaggedErrorClass<ClipboardReadError>()(
+  "ClipboardReadError",
+  {
+    target: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to read ${this.target} from the clipboard.`;
+  }
+}
+
+export async function readTextFromClipboard(target = "text"): Promise<string> {
+  if (
+    typeof window === "undefined" ||
+    typeof navigator === "undefined" ||
+    !navigator.clipboard?.readText
+  ) {
+    throw new ClipboardApiUnavailableError({
+      target,
+      operation: "read",
+    });
+  }
+
+  try {
+    return await navigator.clipboard.readText();
+  } catch (cause) {
+    throw new ClipboardReadError({
+      target,
+      cause,
+    });
   }
 }
 
