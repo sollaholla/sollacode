@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  createRevealGenerationGuard,
   formatRedactedSensitivePlaceholder,
   isSensitiveRemoteUrl,
 } from "./redactedSensitiveText.logic";
@@ -42,5 +43,21 @@ describe("isSensitiveRemoteUrl", () => {
   it("leaves plain public HTTPS repository URLs unredacted", () => {
     expect(isSensitiveRemoteUrl("https://github.com/acme/repo.git")).toBe(false);
     expect(isSensitiveRemoteUrl("https://gitlab.com/acme/repo.git")).toBe(false);
+  });
+});
+
+describe("createRevealGenerationGuard", () => {
+  it("invalidates stale reveal confirmations when value changes or unmounts", () => {
+    const guard = createRevealGenerationGuard();
+    const first = guard.begin();
+    expect(guard.isCurrent(first)).toBe(true);
+
+    // Value swapped before user taps Reveal on the native alert.
+    guard.invalidate();
+    expect(guard.isCurrent(first)).toBe(false);
+
+    const second = guard.begin();
+    expect(guard.isCurrent(second)).toBe(true);
+    expect(guard.isCurrent(first)).toBe(false);
   });
 });

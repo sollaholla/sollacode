@@ -1,4 +1,3 @@
-import * as Arr from "effect/Array";
 import type * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -6,7 +5,6 @@ import * as Encoding from "effect/Encoding";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
-import * as Result from "effect/Result";
 
 import {
   GitCommandError,
@@ -16,13 +14,16 @@ import {
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import type { GitCommandExecutor } from "./execution.ts";
 import {
+  OUTPUT_TRUNCATED_MARKER,
   PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES,
   RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES,
   RANGE_DIFF_PATCH_MAX_OUTPUT_BYTES,
   RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES,
   REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES,
   REVIEW_UNTRACKED_DIFF_MAX_OUTPUT_BYTES,
+  REVIEW_UNTRACKED_MAX_FILES,
   WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+  assertSafeGitCliOperand,
   assertSafeGitRef,
   gitCommandContext,
   splitNullSeparatedGitStdoutPaths,
@@ -235,17 +236,28 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
 
     const requestedRemoteName = options?.remoteName?.trim() || null;
     if (requestedRemoteName) {
-      const publishBranch = yield* resolvePublishBranchName(cwd, branch);
+      const safeRemoteName = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
+        cwd,
+        requestedRemoteName,
+        "remoteName",
+      );
+      const publishBranch = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
+        cwd,
+        yield* resolvePublishBranchName(cwd, branch),
+        "publishBranch",
+      );
       yield* runGit(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
         cwd,
-        ["push", "-u", requestedRemoteName, `HEAD:refs/heads/${publishBranch}`],
+        ["push", "-u", "--", safeRemoteName, `HEAD:refs/heads/${publishBranch}`],
         { timeoutMs: null },
       );
       return {
         status: "pushed" as const,
         branch,
-        upstreamBranch: `${requestedRemoteName}/${publishBranch}`,
+        upstreamBranch: `${safeRemoteName}/${publishBranch}`,
         setUpstream: true,
       };
     }
@@ -298,17 +310,28 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
           detail: "Cannot push because no git remote is configured for this repository.",
         });
       }
-      const publishBranch = yield* resolvePublishBranchName(cwd, branch);
+      const safePublishRemoteName = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
+        cwd,
+        publishRemoteName,
+        "remoteName",
+      );
+      const publishBranch = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
+        cwd,
+        yield* resolvePublishBranchName(cwd, branch),
+        "publishBranch",
+      );
       yield* runGit(
         "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
         cwd,
-        ["push", "-u", publishRemoteName, `HEAD:refs/heads/${publishBranch}`],
+        ["push", "-u", "--", safePublishRemoteName, `HEAD:refs/heads/${publishBranch}`],
         { timeoutMs: null },
       );
       return {
         status: "pushed" as const,
         branch,
-        upstreamBranch: `${publishRemoteName}/${publishBranch}`,
+        upstreamBranch: `${safePublishRemoteName}/${publishBranch}`,
         setUpstream: true,
       };
     }
@@ -334,28 +357,51 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         const publishRemoteName = yield* resolvePushRemoteName(cwd, branch).pipe(
           Effect.orElseSucceed(() => null),
         );
-        const remoteName = publishRemoteName ?? currentUpstream.remoteName;
-        const publishBranch = yield* resolvePublishBranchName(cwd, branch);
+        const remoteName = yield* assertSafeGitRef(
+          "GitVcsDriver.pushCurrentBranch.pushOwnBranch",
+          cwd,
+          publishRemoteName ?? currentUpstream.remoteName,
+          "remoteName",
+        );
+        const publishBranch = yield* assertSafeGitRef(
+          "GitVcsDriver.pushCurrentBranch.pushOwnBranch",
+          cwd,
+          yield* resolvePublishBranchName(cwd, branch),
+          "publishBranch",
+        );
+        const safeBranch = yield* assertSafeGitRef(
+          "GitVcsDriver.pushCurrentBranch.readMergeBase",
+          cwd,
+          branch,
+          "branch",
+        );
         // `-u` retargets the upstream to the published branch, so keep the
         // base recorded first; base resolution reads gh-merge-base before the
         // upstream ref.
         const configuredMergeBase = yield* runGitStdout(
           "GitVcsDriver.pushCurrentBranch.readMergeBase",
           cwd,
-          ["config", "--get", `branch.${branch}.gh-merge-base`],
+          ["config", "--get", "--", `branch.${safeBranch}.gh-merge-base`],
           true,
         ).pipe(Effect.map((stdout) => stdout.trim()));
         if (configuredMergeBase.length === 0) {
+          const safeUpstreamBranch = yield* assertSafeGitRef(
+            "GitVcsDriver.pushCurrentBranch.recordMergeBase",
+            cwd,
+            currentUpstream.branchName,
+            "upstreamBranch",
+          );
           yield* runGit("GitVcsDriver.pushCurrentBranch.recordMergeBase", cwd, [
             "config",
-            `branch.${branch}.gh-merge-base`,
-            currentUpstream.branchName,
+            "--",
+            `branch.${safeBranch}.gh-merge-base`,
+            safeUpstreamBranch,
           ]);
         }
         yield* runGit(
           "GitVcsDriver.pushCurrentBranch.pushOwnBranch",
           cwd,
-          ["push", "-u", remoteName, `HEAD:refs/heads/${publishBranch}`],
+          ["push", "-u", "--", remoteName, `HEAD:refs/heads/${publishBranch}`],
           { timeoutMs: null },
         );
         return {
@@ -366,10 +412,22 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         };
       }
 
+      const safeUpstreamRemote = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushUpstream",
+        cwd,
+        currentUpstream.remoteName,
+        "remoteName",
+      );
+      const safeUpstreamBranch = yield* assertSafeGitRef(
+        "GitVcsDriver.pushCurrentBranch.pushUpstream",
+        cwd,
+        currentUpstream.branchName,
+        "upstreamBranch",
+      );
       yield* runGit(
         "GitVcsDriver.pushCurrentBranch.pushUpstream",
         cwd,
-        ["push", currentUpstream.remoteName, `HEAD:refs/heads/${currentUpstream.branchName}`],
+        ["push", "--", safeUpstreamRemote, `HEAD:refs/heads/${safeUpstreamBranch}`],
         { timeoutMs: null },
       );
       return {
@@ -491,7 +549,12 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
     };
   });
 
-  const readUntrackedReviewDiffs = Effect.fn("readUntrackedReviewDiffs")(function* (cwd: string) {
+  const textEncoder = new TextEncoder();
+
+  const readUntrackedReviewDiffs = Effect.fn("readUntrackedReviewDiffs")(function* (
+    cwd: string,
+    remainingBudgetBytes: number,
+  ) {
     const topLevelResult = yield* executeGit(
       "GitVcsDriver.readUntrackedReviewDiffs.topLevel",
       cwd,
@@ -512,41 +575,75 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
     if (untrackedPaths.length === 0) {
       return { diff: "", truncated: untrackedResult.stdoutTruncated };
     }
+    if (remainingBudgetBytes <= 0) {
+      return { diff: "", truncated: true };
+    }
 
-    const diffs = yield* Effect.forEach(
-      untrackedPaths,
-      (relativePath) =>
-        executeGit(
-          "GitVcsDriver.readUntrackedReviewDiffs.diff",
-          repoRoot,
-          [
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--no-index",
-            "--patch",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--minimal",
-            "--",
-            "/dev/null",
-            relativePath,
-          ],
-          {
-            allowNonZeroExit: true,
-            maxOutputBytes: REVIEW_UNTRACKED_DIFF_MAX_OUTPUT_BYTES,
-            appendTruncationMarker: true,
-          },
-        ),
-      { concurrency: 4 },
-    );
+    const cappedPaths = untrackedPaths.slice(0, REVIEW_UNTRACKED_MAX_FILES);
+    let truncated =
+      untrackedResult.stdoutTruncated || untrackedPaths.length > REVIEW_UNTRACKED_MAX_FILES;
+    const diffParts: Array<string> = [];
+    let usedBytes = 0;
+
+    const markerBytes = textEncoder.encode(OUTPUT_TRUNCATED_MARKER).byteLength;
+
+    // Run sequentially against the shared remaining byte budget so repositories
+    // with huge unignored build/vendor directories stop immediately once the
+    // preview budget or file cap is reached instead of spawning unbounded diffs.
+    for (const relativePath of cappedPaths) {
+      const separatorBytes = diffParts.length > 0 ? 1 : 0;
+      const availableBytes = remainingBudgetBytes - usedBytes - separatorBytes;
+      const maxFileBytes = Math.min(
+        REVIEW_UNTRACKED_DIFF_MAX_OUTPUT_BYTES,
+        availableBytes - markerBytes,
+      );
+      if (maxFileBytes <= 0) {
+        truncated = true;
+        break;
+      }
+
+      const result = yield* executeGit(
+        "GitVcsDriver.readUntrackedReviewDiffs.diff",
+        repoRoot,
+        [
+          "-c",
+          "core.quotepath=false",
+          "diff",
+          "--no-index",
+          "--patch",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--minimal",
+          "--",
+          "/dev/null",
+          relativePath,
+        ],
+        {
+          allowNonZeroExit: true,
+          maxOutputBytes: maxFileBytes,
+          appendTruncationMarker: true,
+        },
+      );
+      if (result.stdoutTruncated) {
+        truncated = true;
+      }
+      const patchText = result.stdout.trimEnd();
+      if (patchText.length > 0) {
+        usedBytes += separatorBytes + textEncoder.encode(patchText).byteLength;
+        diffParts.push(patchText);
+      }
+      if (result.stdoutTruncated || usedBytes >= remainingBudgetBytes) {
+        if (usedBytes >= remainingBudgetBytes && diffParts.length < cappedPaths.length) {
+          truncated = true;
+        }
+        break;
+      }
+    }
 
     return {
-      diff: Arr.filterMap(diffs, (result) =>
-        result.stdout.trim().length > 0 ? Result.succeed(result.stdout) : Result.failVoid,
-      ).join("\n"),
-      truncated: untrackedResult.stdoutTruncated || diffs.some((result) => result.stdoutTruncated),
+      diff: diffParts.join("\n"),
+      truncated,
     };
   });
 
@@ -618,10 +715,18 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         stderrTruncated: false,
       })),
     );
-    const dirtyUntracked = yield* readUntrackedReviewDiffs(input.cwd).pipe(
+    const dirtyTrackedDiff = dirtyTrackedResult.stdout.trimEnd();
+    const trackedByteLength = textEncoder.encode(dirtyTrackedDiff).byteLength;
+    const untrackedBudgetBytes = Math.max(
+      0,
+      REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES -
+        trackedByteLength -
+        (dirtyTrackedDiff.length > 0 ? 1 : 0),
+    );
+    const dirtyUntracked = yield* readUntrackedReviewDiffs(input.cwd, untrackedBudgetBytes).pipe(
       Effect.orElseSucceed(() => ({ diff: "", truncated: false })),
     );
-    const dirtyDiff = [dirtyTrackedResult.stdout.trimEnd(), dirtyUntracked.diff.trimEnd()]
+    const dirtyDiff = [dirtyTrackedDiff, dirtyUntracked.diff.trimEnd()]
       .filter((diff) => diff.length > 0)
       .join("\n");
 
@@ -706,7 +811,10 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
   });
 
   const readConfigValue: GitVcsDriver.GitVcsDriver["Service"]["readConfigValue"] = (cwd, key) =>
-    runGitStdout("GitVcsDriver.readConfigValue", cwd, ["config", "--get", key], true).pipe(
+    assertSafeGitCliOperand("GitVcsDriver.readConfigValue", cwd, key, "config key").pipe(
+      Effect.flatMap((safeKey) =>
+        runGitStdout("GitVcsDriver.readConfigValue", cwd, ["config", "--get", "--", safeKey], true),
+      ),
       Effect.map((stdout) => stdout.trim()),
       Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : null)),
     );

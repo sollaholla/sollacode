@@ -888,6 +888,51 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         );
       }),
     );
+
+    it.effect("bounds untracked review diff fan-out and cumulative byte payload", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          let noIndexDiffSpawns = 0;
+          const countingSpawner = ChildProcessSpawner.make((command) => {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("diff") &&
+              command.args.includes("--no-index")
+            ) {
+              noIndexDiffSpawns += 1;
+            }
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
+            Effect.provide(ServerConfigLayer),
+          );
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd).pipe(
+            Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+          );
+
+          const payload = `${"a".repeat(79)}\n`.repeat(52); // ~4.1 KB per file
+          for (let index = 0; index < 60; index += 1) {
+            yield* writeTextFile(cwd, `untracked-${String(index).padStart(2, "0")}.txt`, payload);
+          }
+
+          const preview = yield* driver.getReviewDiffPreview({ cwd });
+          const workingTree = preview.sources.find((source) => source.kind === "working-tree");
+          assert.exists(workingTree);
+          assert.strictEqual(
+            workingTree.truncated,
+            true,
+            `expected truncated working-tree diff (len=${workingTree.diff.length}, noIndexDiffSpawns=${noIndexDiffSpawns})`,
+          );
+          assert.isAbove(workingTree.diff.length, 0);
+          assert.isAtMost(new TextEncoder().encode(workingTree.diff).byteLength, 120_000);
+          assert.isAtMost(noIndexDiffSpawns, 50);
+          assert.isBelow(noIndexDiffSpawns, 60);
+        }),
+      ),
+    );
   });
 
   describe("repository status", () => {
@@ -1086,8 +1131,8 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.deepStrictEqual(steady, first);
         assert.deepStrictEqual(commands, [
           [...CURRENT_BRANCH_TRACKING_ARGS],
-          ["fetch", "--quiet", "--no-tags", "--no-auto-gc", "origin"],
-          ["rev-list", "--left-right", "--count", `HEAD...origin/${initialBranch}`],
+          ["fetch", "--quiet", "--no-tags", "--no-auto-gc", "--", "origin"],
+          ["rev-list", "--left-right", "--count", `HEAD...origin/${initialBranch}`, "--"],
         ]);
         assert.deepInclude(steady, {
           branch: initialBranch,
@@ -1203,6 +1248,7 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
           "--quiet",
           "--no-tags",
           "--no-auto-gc",
+          "--",
           "my/remote",
         ]);
 

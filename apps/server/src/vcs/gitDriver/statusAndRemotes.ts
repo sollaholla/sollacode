@@ -21,6 +21,8 @@ import {
   NON_REPOSITORY_REMOTE_STATUS_DETAILS,
   NON_REPOSITORY_STATUS_DETAILS,
   STATUS_UPSTREAM_REFRESH_ENV,
+  assertSafeGitCliOperand,
+  assertSafeGitRef,
   gitCommandContext,
   isMissingGitCwdError,
   isNonRepositoryGitStderr,
@@ -157,16 +159,35 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     // this poll from starting `git gc --auto`. When that gc fails, for example on a repository
     // with missing objects, Git retries it on every fetch and leaves a full-size `tmp_pack_*`
     // behind each time, so a background poll could fill the disk.
-    return executeGit(
+    return assertSafeGitRef(
       "GitVcsDriver.fetchRemoteForStatus",
       fetchCwd,
-      ["--git-dir", gitCommonDir, "fetch", "--quiet", "--no-tags", "--no-auto-gc", remoteName],
-      {
-        env: STATUS_UPSTREAM_REFRESH_ENV,
-        fallbackErrorDetail: "Background Git fetch exited with a non-zero status.",
-        timeoutMs: Duration.toMillis(STATUS_UPSTREAM_REFRESH_TIMEOUT),
-      },
-    ).pipe(Effect.asVoid);
+      remoteName,
+      "remoteName",
+    ).pipe(
+      Effect.flatMap((safeRemoteName) =>
+        executeGit(
+          "GitVcsDriver.fetchRemoteForStatus",
+          fetchCwd,
+          [
+            "--git-dir",
+            gitCommonDir,
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-auto-gc",
+            "--",
+            safeRemoteName,
+          ],
+          {
+            env: STATUS_UPSTREAM_REFRESH_ENV,
+            fallbackErrorDetail: "Background Git fetch exited with a non-zero status.",
+            timeoutMs: Duration.toMillis(STATUS_UPSTREAM_REFRESH_TIMEOUT),
+          },
+        ),
+      ),
+      Effect.asVoid,
+    );
   };
 
   const statusRemoteRefreshFailureCounts = new Map<string, number>();
@@ -364,8 +385,19 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
   const ensureRemote: GitVcsDriver.GitVcsDriver["Service"]["ensureRemote"] = Effect.fn(
     "ensureRemote",
   )(function* (input) {
-    const preferredName = sanitizeRemoteName(input.preferredName);
-    const normalizedTargetUrl = normalizeGitRemoteUrl(input.url);
+    const safeUrl = yield* assertSafeGitCliOperand(
+      "GitVcsDriver.ensureRemote",
+      input.cwd,
+      input.url,
+      "remote url",
+    );
+    const preferredName = yield* assertSafeGitRef(
+      "GitVcsDriver.ensureRemote",
+      input.cwd,
+      sanitizeRemoteName(input.preferredName),
+      "remoteName",
+    );
+    const normalizedTargetUrl = normalizeGitRemoteUrl(safeUrl);
     const remoteFetchUrls = yield* runGitStdout(
       "GitVcsDriver.ensureRemote.listRemoteUrls",
       input.cwd,
@@ -388,8 +420,9 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     yield* runGit("GitVcsDriver.ensureRemote.add", input.cwd, [
       "remote",
       "add",
+      "--",
       remoteName,
-      input.url,
+      safeUrl,
     ]);
     return remoteName;
   });
@@ -401,7 +434,7 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     const configuredBaseBranch = yield* runGitStdout(
       "GitVcsDriver.resolveBaseBranchForNoUpstream.config",
       cwd,
-      ["config", "--get", `branch.${refName}.gh-merge-base`],
+      ["config", "--get", "--", `branch.${refName}.gh-merge-base`],
       true,
     ).pipe(Effect.map((stdout) => stdout.trim()));
 
@@ -459,11 +492,20 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     if (!baseRef) {
       return 0;
     }
+    const safeBaseRef = yield* assertSafeGitRef(
+      "GitVcsDriver.computeAheadCountAgainstBase",
+      cwd,
+      baseRef,
+      "baseRef",
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (!safeBaseRef) {
+      return 0;
+    }
 
     const result = yield* executeGit(
       "GitVcsDriver.computeAheadCountAgainstBase",
       cwd,
-      ["rev-list", "--count", `${baseRef}..HEAD`],
+      ["rev-list", "--count", `${safeBaseRef}..HEAD`, "--"],
       { allowNonZeroExit: true },
     );
     if (result.exitCode !== 0) {
@@ -478,12 +520,20 @@ export const makeStatusAndRemotes = Effect.fnUntraced(function* (deps: StatusAnd
     cwd: string,
     upstreamRef: string,
   ): Effect.Effect<UpstreamDivergence, GitCommandError> =>
-    executeGit(
+    assertSafeGitRef(
       "GitVcsDriver.statusDetailsRemote.divergence",
       cwd,
-      ["rev-list", "--left-right", "--count", `HEAD...${upstreamRef}`],
-      { allowNonZeroExit: true },
+      upstreamRef,
+      "upstreamRef",
     ).pipe(
+      Effect.flatMap((safeUpstreamRef) =>
+        executeGit(
+          "GitVcsDriver.statusDetailsRemote.divergence",
+          cwd,
+          ["rev-list", "--left-right", "--count", `HEAD...${safeUpstreamRef}`, "--"],
+          { allowNonZeroExit: true },
+        ),
+      ),
       Effect.map((divergence) => {
         if (divergence.exitCode !== 0) return { upstreamRef, aheadCount: 0, behindCount: 0 };
         const [aheadRaw, behindRaw] = divergence.stdout.trim().split(/\s+/);

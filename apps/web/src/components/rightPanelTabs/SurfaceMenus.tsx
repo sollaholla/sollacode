@@ -141,7 +141,7 @@ export function RightPanelEmptyState(props: {
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
         <div className="w-full max-w-xl">
           <div className="mb-5 text-center">
-            <h3 className="text-sm font-medium text-foreground">Open a surface</h3>
+            <h2 className="text-sm font-medium text-foreground">Open a surface</h2>
             <p className="mt-1 text-xs text-muted-foreground">
               Choose what to show in the right panel.
             </p>

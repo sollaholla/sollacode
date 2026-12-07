@@ -437,6 +437,24 @@ describe("AzureDevOpsCli.layer", () => {
         const badRepoClone = yield* az
           .getRepositoryCloneUrls({ cwd: "/repo", repository: "@/etc/passwd" })
           .pipe(Effect.flip);
+        const badPrTitleFile = yield* az
+          .createPullRequest({
+            cwd: "/repo",
+            baseBranch: "main",
+            headSelector: "feature/pr",
+            title: "@/etc/passwd",
+            bodyFile: "/tmp/body.md",
+          })
+          .pipe(Effect.flip);
+        const badPrTitleFlag = yield* az
+          .createPullRequest({
+            cwd: "/repo",
+            baseBranch: "main",
+            headSelector: "feature/pr",
+            title: "--organization=https://evil",
+            bodyFile: "/tmp/body.md",
+          })
+          .pipe(Effect.flip);
 
         expect(badPr._tag).toBe("AzureDevOpsCommandFailedError");
         expect(badCheckoutId._tag).toBe("AzureDevOpsCommandFailedError");
@@ -444,6 +462,8 @@ describe("AzureDevOpsCli.layer", () => {
         expect(badCreateRepo._tag).toBe("AzureDevOpsCommandFailedError");
         expect(badCreateRepoName._tag).toBe("AzureDevOpsCommandFailedError");
         expect(badRepoClone._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badPrTitleFile._tag).toBe("AzureDevOpsCommandFailedError");
+        expect(badPrTitleFlag._tag).toBe("AzureDevOpsCommandFailedError");
         expect(mockRun).not.toHaveBeenCalled();
       }).pipe(Effect.provide(layer)),
   );

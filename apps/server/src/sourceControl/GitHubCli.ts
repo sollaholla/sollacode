@@ -454,22 +454,44 @@ export const make = Effect.gen(function* () {
         ),
       );
     },
-    createPullRequest: (input) =>
-      execute({
+    createPullRequest: (input) => {
+      const safeBaseBranch = sanitizeSourceControlCliOperand(input.baseBranch);
+      const safeHeadSelector = sanitizeSourceControlCliOperand(input.headSelector);
+      const trimmedTitle = input.title.trim();
+      let hasControlChar = false;
+      for (let index = 0; index < trimmedTitle.length; index += 1) {
+        const code = trimmedTitle.charCodeAt(index);
+        if (code <= 0x1f || code === 0x7f) {
+          hasControlChar = true;
+          break;
+        }
+      }
+      if (
+        safeBaseBranch === null ||
+        safeHeadSelector === null ||
+        trimmedTitle.length === 0 ||
+        hasControlChar
+      ) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request creation operand."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "create",
-          "--base",
-          input.baseBranch,
-          "--head",
-          input.headSelector,
-          "--title",
-          input.title,
-          "--body-file",
-          input.bodyFile,
+          `--base=${safeBaseBranch}`,
+          `--head=${safeHeadSelector}`,
+          `--title=${trimmedTitle}`,
+          `--body-file=${input.bodyFile}`,
         ],
-      }).pipe(Effect.asVoid),
+      }).pipe(Effect.asVoid);
+    },
     getDefaultBranch: (input) =>
       execute({
         cwd: input.cwd,

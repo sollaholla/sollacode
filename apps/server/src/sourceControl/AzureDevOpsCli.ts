@@ -265,6 +265,26 @@ function sanitizeAzureCliOperand(value: string): string | null {
   return safe;
 }
 
+/**
+ * Validates an Azure DevOps PR title before passing it to `az repos pr create`.
+ * Rejects empty titles, ASCII control characters (including newlines/NUL),
+ * leading `@` (which `azure-cli-core` expands via `@<filepath>` even after
+ * `--title=`), and leading `-` (CLI flag injection).
+ */
+function sanitizeAzurePullRequestTitle(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("@") || trimmed.startsWith("-")) {
+    return null;
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
 function sanitizeAzureChangeRequestId(reference: string): string | null {
   const normalized = normalizeChangeRequestId(reference);
   return /^\d+$/u.test(normalized) ? normalized : null;
@@ -527,6 +547,10 @@ export const make = Effect.gen(function* () {
       if (safeTargetBranch === null || safeSourceBranch === null) {
         return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid pull request branch."));
       }
+      const safeTitle = sanitizeAzurePullRequestTitle(input.title);
+      if (safeTitle === null) {
+        return Effect.fail(invalidAzureOperandError(input.cwd, "Invalid pull request title."));
+      }
       return execute({
         cwd: input.cwd,
         args: [
@@ -540,8 +564,7 @@ export const make = Effect.gen(function* () {
           safeTargetBranch,
           "--source-branch",
           safeSourceBranch,
-          "--title",
-          input.title,
+          `--title=${safeTitle}`,
           "--description",
           `@${input.bodyFile}`,
         ],

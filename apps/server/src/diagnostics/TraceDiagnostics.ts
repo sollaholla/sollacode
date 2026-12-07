@@ -225,7 +225,7 @@ function createTraceDiagnosticsAccumulator(slowSpanThresholdMs: number) {
   const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
   const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
   const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
-  const logLevelCounts: Record<string, number> = {};
+  const logLevelCounts = new Map<string, number>();
 
   const ingestLine = (line: string): void => {
     if (line.trim().length === 0) return;
@@ -325,7 +325,7 @@ function createTraceDiagnosticsAccumulator(slowSpanThresholdMs: number) {
         const level = toStringValue(attributes["effect.logLevel"]);
         if (!level) continue;
 
-        logLevelCounts[level] = (logLevelCounts[level] ?? 0) + 1;
+        logLevelCounts.set(level, (logLevelCounts.get(level) ?? 0) + 1);
         const normalizedLevel = level.toLowerCase();
         if (
           normalizedLevel !== "warning" &&
@@ -403,7 +403,9 @@ function createTraceDiagnosticsAccumulator(slowSpanThresholdMs: number) {
       interruptionCount,
       slowSpanThresholdMs,
       slowSpanCount,
-      logLevelCounts,
+      logLevelCounts: Object.fromEntries(
+        [...logLevelCounts.entries()].filter(([key]) => key !== "__proto__"),
+      ),
       topSpansByCount,
       slowestSpans,
       commonFailures: [...failuresByKey.values()]

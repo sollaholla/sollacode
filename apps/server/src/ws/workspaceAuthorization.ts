@@ -5,8 +5,85 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import {
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+} from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+
+export interface SensitiveHostPathOptions {
+  readonly homeDir: string;
+  readonly stateDir: string;
+  readonly baseDir: string;
+}
+
+/**
+ * Shared cached loader for registered project and thread-worktree roots,
+ * using `listAuthorizedWorkspaceRoots` + snapshot-sequence caching and
+ * rejecting overly broad/forbidden roots (such as `$HOME` or `/`).
+ */
+export function makeDynamicWorkspaceRootsLoader(deps: {
+  readonly projectionSnapshotQuery: ProjectionSnapshotQuery.ProjectionSnapshotQuery["Service"];
+  readonly canonicalizeRoot: (target: string) => Effect.Effect<string>;
+  readonly sensitiveHostOptions: SensitiveHostPathOptions;
+}): () => Effect.Effect<ReadonlyArray<string>> {
+  const { projectionSnapshotQuery, canonicalizeRoot, sensitiveHostOptions } = deps;
+  let cachedDynamicRoots: {
+    readonly snapshotSequence: number;
+    readonly roots: ReadonlyArray<string>;
+  } | null = null;
+
+  const filterAllowedRoots = (roots: ReadonlyArray<string>): ReadonlyArray<string> =>
+    roots.filter((root) => !isForbiddenWorkspaceRootPath(root, sensitiveHostOptions));
+
+  return () =>
+    Effect.gen(function* () {
+      if (projectionSnapshotQuery.listAuthorizedWorkspaceRoots) {
+        const seqResult = yield* projectionSnapshotQuery
+          .getSnapshotSequence()
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          seqResult !== null &&
+          cachedDynamicRoots !== null &&
+          cachedDynamicRoots.snapshotSequence === seqResult.snapshotSequence
+        ) {
+          return cachedDynamicRoots.roots;
+        }
+        const loaded = yield* projectionSnapshotQuery
+          .listAuthorizedWorkspaceRoots()
+          .pipe(Effect.orElseSucceed(() => null));
+        if (loaded !== null) {
+          const canonicalRoots = yield* Effect.forEach(loaded.roots, canonicalizeRoot, {
+            concurrency: 8,
+          });
+          const allowedRoots = filterAllowedRoots(canonicalRoots);
+          cachedDynamicRoots = {
+            snapshotSequence: loaded.snapshotSequence,
+            roots: allowedRoots,
+          };
+          return allowedRoots;
+        }
+      }
+
+      const snapshot = yield* projectionSnapshotQuery
+        .getShellSnapshot()
+        .pipe(Effect.orElseSucceed(() => null));
+      const candidateRoots = new Set<string>();
+      if (snapshot !== null) {
+        for (const project of snapshot.projects) {
+          if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
+        }
+        for (const thread of snapshot.threads) {
+          if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
+        }
+      }
+      const canonicalRoots = yield* Effect.forEach([...candidateRoots], canonicalizeRoot, {
+        concurrency: 8,
+      });
+      return filterAllowedRoots(canonicalRoots);
+    });
+}
 
 export interface WorkspaceAuthorizer {
   readonly canonicalizePathBestEffort: (target: string) => Effect.Effect<string>;
@@ -79,56 +156,16 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
   const isSensitiveHostPath = (canonicalPath: string): boolean =>
     isHardDeniedSensitiveHostPath(canonicalPath, sensitiveHostOptions);
 
-  let cachedDynamicRoots: {
-    readonly snapshotSequence: number;
-    readonly roots: ReadonlyArray<string>;
-  } | null = null;
+  const loadDynamicWorkspaceRoots = makeDynamicWorkspaceRootsLoader({
+    projectionSnapshotQuery,
+    canonicalizeRoot: canonicalizePathBestEffort,
+    sensitiveHostOptions,
+  });
 
   const loadAuthorizedWorkspaceRoots = () =>
-    Effect.gen(function* () {
-      if (projectionSnapshotQuery.listAuthorizedWorkspaceRoots) {
-        const seqResult = yield* projectionSnapshotQuery
-          .getSnapshotSequence()
-          .pipe(Effect.orElseSucceed(() => null));
-        if (
-          seqResult !== null &&
-          cachedDynamicRoots !== null &&
-          cachedDynamicRoots.snapshotSequence === seqResult.snapshotSequence
-        ) {
-          return [...cachedDynamicRoots.roots, ...canonicalReservedRoots];
-        }
-        const loaded = yield* projectionSnapshotQuery
-          .listAuthorizedWorkspaceRoots()
-          .pipe(Effect.orElseSucceed(() => null));
-        if (loaded !== null) {
-          const dynamicRoots = yield* Effect.forEach(loaded.roots, canonicalizePathBestEffort, {
-            concurrency: 8,
-          });
-          cachedDynamicRoots = {
-            snapshotSequence: loaded.snapshotSequence,
-            roots: dynamicRoots,
-          };
-          return [...dynamicRoots, ...canonicalReservedRoots];
-        }
-      }
-
-      const snapshot = yield* projectionSnapshotQuery
-        .getShellSnapshot()
-        .pipe(Effect.orElseSucceed(() => null));
-      const candidateRoots = new Set<string>();
-      if (snapshot !== null) {
-        for (const project of snapshot.projects) {
-          if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
-        }
-        for (const thread of snapshot.threads) {
-          if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
-        }
-      }
-      const dynamicRoots = yield* Effect.forEach([...candidateRoots], canonicalizePathBestEffort, {
-        concurrency: 8,
-      });
-      return [...dynamicRoots, ...canonicalReservedRoots];
-    });
+    loadDynamicWorkspaceRoots().pipe(
+      Effect.map((dynamicRoots) => [...dynamicRoots, ...canonicalReservedRoots]),
+    );
 
   const verifyAuthorizedWorkspaceCwd = (cwd: string) =>
     Effect.gen(function* () {

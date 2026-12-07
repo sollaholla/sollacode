@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 
 import { ServerConfig } from "../config.ts";
+import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as ReviewService from "./ReviewService.ts";
@@ -16,8 +17,9 @@ function makeLayer(input: {
   readonly workspaceRoot: string;
   readonly baseDir: string;
   readonly detectCalls?: Array<{ readonly cwd: string }>;
+  readonly authorizedDynamicRoots?: ReadonlyArray<string>;
 }) {
-  return ReviewService.layer.pipe(
+  const baseLayer = ReviewService.layer.pipe(
     Layer.provide(
       Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
         get: () => Effect.die("unexpected VCS registry get"),
@@ -31,6 +33,19 @@ function makeLayer(input: {
     ),
     Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
     Layer.provide(ServerConfig.layerTest(input.workspaceRoot, input.baseDir)),
+  );
+  if (input.authorizedDynamicRoots === undefined) {
+    return baseLayer.pipe(Layer.provideMerge(NodeServices.layer));
+  }
+  const dynamicRoots = input.authorizedDynamicRoots;
+  return baseLayer.pipe(
+    Layer.provide(
+      Layer.succeed(ProjectionSnapshotQuery.ProjectionSnapshotQuery, {
+        getSnapshotSequence: () => Effect.succeed({ snapshotSequence: 1 }),
+        listAuthorizedWorkspaceRoots: () =>
+          Effect.succeed({ snapshotSequence: 1, roots: dynamicRoots }),
+      } as never),
+    ),
     Layer.provideMerge(NodeServices.layer),
   );
 }
@@ -116,5 +131,54 @@ describe("ReviewService", () => {
       assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
       assert.deepStrictEqual(detectCalls, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("allows a valid workspace subdirectory whose name begins with '..'", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-dotdot-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-dotdot-base-" });
+      const nestedDir = path.join(workspaceRoot, "..cache");
+      yield* fs.makeDirectory(nestedDir, { recursive: true });
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+
+      const result = yield* Effect.gen(function* () {
+        const review = yield* ReviewService.ReviewService;
+        return yield* review.getDiffPreview({ cwd: nestedDir });
+      }).pipe(Effect.provide(makeLayer({ workspaceRoot, baseDir, detectCalls })));
+
+      assert.strictEqual(result.cwd, nestedDir);
+      assert.deepStrictEqual(detectCalls, [{ cwd: nestedDir }]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "ignores forbidden persisted dynamic workspace roots such as the user home directory",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-forbidden-" });
+        const outsideRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-outside-" });
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-forbidden-base-" });
+        const detectCalls: Array<{ readonly cwd: string }> = [];
+
+        const error = yield* Effect.gen(function* () {
+          const review = yield* ReviewService.ReviewService;
+          return yield* review.getDiffPreview({ cwd: outsideRoot }).pipe(Effect.flip);
+        }).pipe(
+          Effect.provide(
+            makeLayer({
+              workspaceRoot,
+              baseDir,
+              detectCalls,
+              authorizedDynamicRoots: [NodeOS.homedir(), "/"],
+            }),
+          ),
+        );
+
+        assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
+        assert.deepStrictEqual(detectCalls, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

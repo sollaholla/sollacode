@@ -356,4 +356,45 @@ describe("TraceDiagnostics", () => {
         assert.equal(diagnostics.latestWarningAndErrorLogs[19]?.message, "warn-40");
       }),
   );
+
+  it.effect("aggregates prototype-named log levels as numeric counts without coercion", () =>
+    Effect.sync(() => {
+      const diagnostics = TraceDiagnostics.aggregateTraceDiagnostics({
+        traceFilePath: "/tmp/server.trace.ndjson",
+        readAt: DateTime.makeUnsafe("2026-05-05T10:00:00.000Z"),
+        files: [
+          {
+            path: "/tmp/server.trace.ndjson",
+            text: record({
+              name: "server.log",
+              traceId: "trace-proto",
+              spanId: "span-proto",
+              startMs: 1_000,
+              durationMs: 10,
+              events: [
+                {
+                  name: "first",
+                  timeUnixNano: ns(1_001),
+                  attributes: { "effect.logLevel": "toString" },
+                },
+                {
+                  name: "second",
+                  timeUnixNano: ns(1_002),
+                  attributes: { "effect.logLevel": "constructor" },
+                },
+                {
+                  name: "third",
+                  timeUnixNano: ns(1_003),
+                  attributes: { "effect.logLevel": "toString" },
+                },
+              ],
+            }),
+          },
+        ],
+      });
+
+      assert.strictEqual(diagnostics.logLevelCounts["toString"], 2);
+      assert.strictEqual(diagnostics.logLevelCounts["constructor"], 1);
+    }),
+  );
 });

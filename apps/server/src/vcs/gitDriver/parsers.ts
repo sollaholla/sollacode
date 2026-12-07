@@ -18,6 +18,7 @@ export const RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 export const RANGE_DIFF_PATCH_MAX_OUTPUT_BYTES = 59_000;
 export const REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES = 120_000;
 export const REVIEW_UNTRACKED_DIFF_MAX_OUTPUT_BYTES = 80_000;
+export const REVIEW_UNTRACKED_MAX_FILES = 50;
 export const WORKSPACE_FILES_MAX_OUTPUT_BYTES = 120_000;
 
 export const STATUS_UPSTREAM_REFRESH_ENV = Object.freeze({
@@ -416,6 +417,38 @@ export function assertSafeGitRef(
       new GitCommandError({
         ...gitCommandContext({ operation, cwd, args: [] }),
         detail: `Invalid Git ${label}: must not be empty, start with '-', or contain whitespace, control characters, '\\', '..', or '@{'.`,
+      }),
+    );
+  }
+  return Effect.succeed(trimmed);
+}
+
+/**
+ * Validates a Git remote URL or config key operand before passing it to `git`,
+ * rejecting empty strings, leading `-` flags, whitespace, and control chars.
+ */
+export function assertSafeGitCliOperand(
+  operation: string,
+  cwd: string,
+  value: string,
+  label: string,
+): Effect.Effect<string, GitCommandError> {
+  const trimmed = value.trim();
+  let invalid = trimmed.length === 0 || trimmed.startsWith("-");
+  if (!invalid) {
+    for (let index = 0; index < trimmed.length; index += 1) {
+      const code = trimmed.charCodeAt(index);
+      if (code <= 0x1f || code === 0x7f || /\s/.test(trimmed[index]!)) {
+        invalid = true;
+        break;
+      }
+    }
+  }
+  if (invalid) {
+    return Effect.fail(
+      new GitCommandError({
+        ...gitCommandContext({ operation, cwd, args: [] }),
+        detail: `Invalid Git ${label}: must not be empty, start with '-', or contain whitespace or control characters.`,
       }),
     );
   }

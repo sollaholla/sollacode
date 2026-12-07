@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Pressable, type GestureResponderEvent } from "react-native";
 
 import { cn } from "../lib/cn";
 import { AppText as Text } from "./AppText";
-import { formatRedactedSensitivePlaceholder } from "./redactedSensitiveText.logic";
+import {
+  createRevealGenerationGuard,
+  formatRedactedSensitivePlaceholder,
+} from "./redactedSensitiveText.logic";
 
 const DEFAULT_REVEAL_CONFIRMATION =
   "Reveal this sensitive information? Make sure nobody else can see your screen.";
@@ -21,11 +24,26 @@ export function RedactedSensitiveText(props: {
   readonly stopPropagation?: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
+  const revealGuardRef = useRef<ReturnType<typeof createRevealGenerationGuard> | null>(null);
+  if (revealGuardRef.current === null) {
+    revealGuardRef.current = createRevealGenerationGuard();
+  }
   const value = props.value?.trim() ?? "";
 
+  // Re-redact and invalidate any in-flight native confirmation whenever the
+  // underlying value changes so tapping Reveal on a stale dialog never uncensors
+  // a different account or host.
   useEffect(() => {
+    revealGuardRef.current?.invalidate();
     setRevealed(false);
   }, [value]);
+
+  useEffect(
+    () => () => {
+      revealGuardRef.current?.invalidate();
+    },
+    [],
+  );
 
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
@@ -33,15 +51,26 @@ export function RedactedSensitiveText(props: {
         event.stopPropagation();
       }
       if (revealed) {
+        revealGuardRef.current?.invalidate();
         setRevealed(false);
         return;
       }
+      const guard = revealGuardRef.current;
+      if (!guard) return;
+      const generation = guard.begin();
       Alert.alert(
         "Reveal sensitive information?",
         props.confirmationMessage ?? DEFAULT_REVEAL_CONFIRMATION,
         [
           { text: "Cancel", style: "cancel" },
-          { text: "Reveal", onPress: () => setRevealed(true) },
+          {
+            text: "Reveal",
+            onPress: () => {
+              if (guard.isCurrent(generation)) {
+                setRevealed(true);
+              }
+            },
+          },
         ],
       );
     },

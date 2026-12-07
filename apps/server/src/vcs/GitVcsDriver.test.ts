@@ -195,6 +195,18 @@ it.effect("rejects option-injection refs before spawning git", () => {
       .pipe(Effect.flip);
     assert.strictEqual(worktreeTraversalErr._tag, "GitCommandError");
 
+    const remoteUrlOptionErr = yield* driver
+      .ensureRemote({
+        cwd: "/repo",
+        preferredName: "origin",
+        url: "--upload-pack=sh -c evil",
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(remoteUrlOptionErr._tag, "GitCommandError");
+
+    const configKeyOptionErr = yield* driver.readConfigValue("/repo", "--list").pipe(Effect.flip);
+    assert.strictEqual(configKeyOptionErr._tag, "GitCommandError");
+
     const mutatingOrQueryCalls = spawnedArgs.filter(
       (args) => args[0] !== "rev-parse" && args[0] !== "symbolic-ref",
     );
