@@ -19,6 +19,16 @@ import {
 } from "./WorkEntryImagePreviews";
 import { stopRowToggle } from "./workEntryHelpers";
 
+const EXPANDED_CONTENT_COLLAPSE_IGNORE_SELECTOR =
+  "button, a, input, [role='scrollbar'], [data-slot='scroll-area-scrollbar'], [data-slot='scroll-area-thumb'], [data-markdown-table-scrollbar], .chat-markdown-table-container";
+
+function shouldIgnoreExpandedContentCollapseClick(target: EventTarget | null): boolean {
+  if (window.getSelection()?.isCollapsed === false) return true;
+  return (
+    target instanceof Element && target.closest(EXPANDED_CONTENT_COLLAPSE_IGNORE_SELECTOR) !== null
+  );
+}
+
 export interface WorkEntryExpandedContentProps {
   readonly workEntry: TimelineWorkEntry;
   readonly workspaceRoot: string | undefined;
@@ -103,16 +113,15 @@ export function WorkEntryExpandedContent({
         />
       ) : sollaMessage !== null ? (
         <div
-          className="mt-1.5 ms-7 cursor-default border-s-2 border-border ps-3 pt-0.5"
+          className="mt-1.5 ms-7 min-w-0 cursor-default border-s-2 border-border ps-3 pt-0.5"
           onClick={(event) => {
             event.stopPropagation();
-            if (window.getSelection()?.isCollapsed === false) return;
-            if (event.target instanceof Element && event.target.closest("button, a, input")) return;
+            if (shouldIgnoreExpandedContentCollapseClick(event.target)) return;
             onCollapse();
           }}
           onPointerDown={stopRowToggle}
         >
-          <div className="max-h-72 cursor-text overflow-auto text-[12.5px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+          <div className="max-h-72 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12.5px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
             <ChatMarkdown
               text={sollaMessage.body}
               cwd={ctx.markdownCwd}
@@ -125,7 +134,7 @@ export function WorkEntryExpandedContent({
               <p className="mb-1 text-[10.5px] font-medium tracking-wide text-muted-foreground uppercase">
                 Reply
               </p>
-              <div className="max-h-56 cursor-text overflow-auto text-[12px] leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="max-h-56 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/85 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={sollaMessage.reply}
                   cwd={ctx.markdownCwd}
@@ -165,11 +174,10 @@ export function WorkEntryExpandedContent({
         </div>
       ) : canExpand && (expandedBody || loadingFullContent) ? (
         <div
-          className="mt-1 ms-7 cursor-default border-s border-border ps-3 pt-0.5"
+          className="mt-1 ms-7 min-w-0 cursor-default border-s border-border ps-3 pt-0.5"
           onClick={(event) => {
             event.stopPropagation();
-            if (window.getSelection()?.isCollapsed === false) return;
-            if (event.target instanceof Element && event.target.closest("button, a, input")) return;
+            if (shouldIgnoreExpandedContentCollapseClick(event.target)) return;
             onCollapse();
           }}
           onPointerDown={stopRowToggle}
@@ -179,7 +187,7 @@ export function WorkEntryExpandedContent({
           ) : null}
           {expandedBody ? (
             renderOutputAsMarkdown ? (
-              <div className="max-h-64 cursor-text overflow-auto text-[12px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
+              <div className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden text-[12px] leading-relaxed text-foreground/90 select-text [&_.chat-markdown>*:first-child]:mt-0 [&_.chat-markdown>*:last-child]:mb-0">
                 <ChatMarkdown
                   text={expandedBody}
                   cwd={ctx.markdownCwd}
@@ -188,12 +196,12 @@ export function WorkEntryExpandedContent({
                 />
               </div>
             ) : (
-              <pre className="max-h-64 cursor-text overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground select-text">
+              <pre className="max-h-64 min-w-0 cursor-text overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-muted-foreground select-text">
                 {expandedBody}
               </pre>
             )
           ) : null}
-          <div className="mt-0.5 flex items-center justify-end gap-0.5">
+          <div className="mt-0.5 flex items-center justify-end gap-0.5 max-md:gap-5 pointer-coarse:gap-5">
             {expandedBody ? (
               <MessageCopyButton
                 text={expandedBody}

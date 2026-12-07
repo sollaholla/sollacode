@@ -248,7 +248,7 @@ function MarkdownArtifactPreview(props: { readonly url: string }) {
     );
   }
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full max-w-3xl px-4 py-4">
         <ChatMarkdown text={state.text} cwd={undefined} />
       </div>

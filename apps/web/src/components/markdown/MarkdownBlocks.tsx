@@ -11,8 +11,11 @@ import React, {
   isValidElement,
   memo,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -27,18 +30,222 @@ import {
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { readInitialWordWrapSetting, reportMarkdownActionFailure } from "./markdownPlugins";
 
+const MIN_TABLE_SCROLLBAR_THUMB_PX = 36;
+
+interface TableScrollbarDragState {
+  pointerId: number;
+  startClientX: number;
+  startScrollLeft: number;
+}
+
 export function MarkdownTable({ children, ...props }: React.ComponentProps<"table">) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<TableScrollbarDragState | null>(null);
+  const viewportId = useId();
   const [expanded, setExpanded] = useState(readInitialWordWrapSetting);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const expandLabel = expanded ? "Collapse table cells" : "Expand table cells";
   const copyLabel = copied ? "Copied" : "Copy table";
+
+  const syncScrollMetrics = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const clientWidth = viewport.clientWidth;
+    const scrollWidth = viewport.scrollWidth;
+    const maxScrollLeft = Math.max(0, scrollWidth - clientWidth);
+    const overflowing = maxScrollLeft > 1;
+    const clampedScrollLeft = overflowing
+      ? Math.min(maxScrollLeft, Math.max(0, viewport.scrollLeft))
+      : 0;
+    const remainingRight = overflowing ? Math.max(0, maxScrollLeft - clampedScrollLeft) : 0;
+
+    viewport.style.setProperty(
+      "--table-overflow-x-start",
+      clampedScrollLeft > 1 ? `${clampedScrollLeft}px` : "0px",
+    );
+    viewport.style.setProperty(
+      "--table-overflow-x-end",
+      remainingRight > 1 ? `${remainingRight}px` : "0px",
+    );
+
+    setHasHorizontalOverflow((previous) => (previous === overflowing ? previous : overflowing));
+
+    const track = trackRef.current;
+    const thumb = thumbRef.current;
+    if (!overflowing || !track || !thumb) return;
+
+    const trackWidth = track.clientWidth;
+    if (trackWidth <= 0) return;
+
+    const thumbWidth = Math.min(
+      trackWidth,
+      Math.max(MIN_TABLE_SCROLLBAR_THUMB_PX, Math.round((clientWidth / scrollWidth) * trackWidth)),
+    );
+    const maxThumbOffset = Math.max(0, trackWidth - thumbWidth);
+    const scrollRatio = maxScrollLeft > 0 ? clampedScrollLeft / maxScrollLeft : 0;
+    const thumbOffset = scrollRatio * maxThumbOffset;
+
+    thumb.style.width = `${thumbWidth}px`;
+    thumb.style.transform = `translate3d(${thumbOffset}px, 0, 0)`;
+    track.setAttribute("aria-valuemax", String(Math.round(maxScrollLeft)));
+    track.setAttribute("aria-valuenow", String(Math.round(clampedScrollLeft)));
+  }, []);
+
+  useLayoutEffect(() => {
+    syncScrollMetrics();
+  }, [children, expanded, hasHorizontalOverflow, syncScrollMetrics]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const table = tableRef.current;
+    if (!viewport || typeof ResizeObserver === "undefined") {
+      syncScrollMetrics();
+      return undefined;
+    }
+
+    const observer = new ResizeObserver(() => {
+      syncScrollMetrics();
+    });
+    observer.observe(viewport);
+    if (table) {
+      observer.observe(table);
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [syncScrollMetrics]);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!hasHorizontalOverflow || !track) return undefined;
+
+    const handleWheel = (event: WheelEvent) => {
+      const viewport = viewportRef.current;
+      if (!viewport || event.ctrlKey) return;
+      const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      if (maxScrollLeft <= 1) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta === 0) return;
+      const nextScrollLeft = Math.min(maxScrollLeft, Math.max(0, viewport.scrollLeft + delta));
+      if (nextScrollLeft === viewport.scrollLeft) return;
+      event.preventDefault();
+      viewport.scrollLeft = nextScrollLeft;
+      syncScrollMetrics();
+    };
+
+    track.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      track.removeEventListener("wheel", handleWheel);
+    };
+  }, [hasHorizontalOverflow, syncScrollMetrics]);
+
+  const handleTrackPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      const viewport = viewportRef.current;
+      const track = trackRef.current;
+      const thumb = thumbRef.current;
+      if (!viewport || !track || !thumb) return;
+
+      const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const trackWidth = track.clientWidth;
+      if (maxScrollLeft <= 1 || trackWidth <= 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const thumbWidth = Math.min(
+        trackWidth,
+        Math.max(
+          MIN_TABLE_SCROLLBAR_THUMB_PX,
+          Math.round((viewport.clientWidth / viewport.scrollWidth) * trackWidth),
+        ),
+      );
+      const maxThumbOffset = Math.max(0, trackWidth - thumbWidth);
+
+      if (event.target instanceof Node && !thumb.contains(event.target)) {
+        const trackRect = track.getBoundingClientRect();
+        const targetThumbLeft = Math.min(
+          maxThumbOffset,
+          Math.max(0, event.clientX - trackRect.left - thumbWidth / 2),
+        );
+        viewport.scrollLeft =
+          maxThumbOffset > 0 ? (targetThumbLeft / maxThumbOffset) * maxScrollLeft : 0;
+        syncScrollMetrics();
+      }
+
+      dragStateRef.current = {
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startScrollLeft: viewport.scrollLeft,
+      };
+      if (typeof track.setPointerCapture === "function") {
+        try {
+          track.setPointerCapture(event.pointerId);
+        } catch {
+          // Ignore capture failures for synthetic pointer events.
+        }
+      }
+    },
+    [syncScrollMetrics],
+  );
+
+  const handleTrackPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const viewport = viewportRef.current;
+      const track = trackRef.current;
+      if (!viewport || !track) return;
+
+      const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const trackWidth = track.clientWidth;
+      if (maxScrollLeft <= 1 || trackWidth <= 0) return;
+
+      const thumbWidth = Math.min(
+        trackWidth,
+        Math.max(
+          MIN_TABLE_SCROLLBAR_THUMB_PX,
+          Math.round((viewport.clientWidth / viewport.scrollWidth) * trackWidth),
+        ),
+      );
+      const maxThumbOffset = Math.max(0, trackWidth - thumbWidth);
+      if (maxThumbOffset <= 0) return;
+
+      const deltaX = event.clientX - drag.startClientX;
+      const scrollPerPx = maxScrollLeft / maxThumbOffset;
+      viewport.scrollLeft = Math.min(
+        maxScrollLeft,
+        Math.max(0, drag.startScrollLeft + deltaX * scrollPerPx),
+      );
+      syncScrollMetrics();
+    },
+    [syncScrollMetrics],
+  );
+
+  const handleTrackPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragStateRef.current = null;
+    const track = trackRef.current;
+    if (
+      track &&
+      typeof track.hasPointerCapture === "function" &&
+      track.hasPointerCapture(event.pointerId)
+    ) {
+      track.releasePointerCapture(event.pointerId);
+    }
+  }, []);
 
   function toggleExpanded() {
     const table = tableRef.current;
@@ -58,6 +265,10 @@ export function MarkdownTable({ children, ...props }: React.ComponentProps<"tabl
 
       [...(table.tHead?.rows[0]?.cells ?? [])].forEach((cell, columnIndex) => {
         cell.style.minWidth = `${columnWidths[columnIndex] ?? cell.getBoundingClientRect().width}px`;
+      });
+    } else {
+      [...(table.tHead?.rows[0]?.cells ?? [])].forEach((cell) => {
+        cell.style.minWidth = "";
       });
     }
 
@@ -106,11 +317,51 @@ export function MarkdownTable({ children, ...props }: React.ComponentProps<"tabl
       className="chat-markdown-table-container"
       data-expanded={expanded ? "true" : "false"}
     >
-      <ScrollArea chainVerticalScroll scrollFade className="w-full max-w-full rounded-none">
+      <div
+        ref={viewportRef}
+        id={viewportId}
+        data-markdown-table-viewport=""
+        role={hasHorizontalOverflow ? "region" : undefined}
+        aria-label={hasHorizontalOverflow ? "Scrollable table" : undefined}
+        tabIndex={hasHorizontalOverflow ? 0 : undefined}
+        onScroll={syncScrollMetrics}
+        className="chat-markdown-table-viewport mask-l-from-[calc(100%-min(var(--fade-size),var(--table-overflow-x-start)))] mask-r-from-[calc(100%-min(var(--fade-size),var(--table-overflow-x-end)))] [--fade-size:1.5rem]"
+      >
         <table ref={tableRef} {...props}>
           {children}
         </table>
-      </ScrollArea>
+      </div>
+      {hasHorizontalOverflow ? (
+        <div
+          className="chat-markdown-table-scrollbar-sticky select-none"
+          data-markdown-table-scrollbar=""
+        >
+          <div
+            ref={trackRef}
+            role="scrollbar"
+            aria-label="Scroll table horizontally"
+            aria-controls={viewportId}
+            aria-orientation="horizontal"
+            aria-valuemin={0}
+            aria-valuemax={0}
+            aria-valuenow={0}
+            tabIndex={-1}
+            className="chat-markdown-table-scrollbar-track"
+            onPointerDown={handleTrackPointerDown}
+            onPointerMove={handleTrackPointerMove}
+            onPointerUp={handleTrackPointerUp}
+            onPointerCancel={handleTrackPointerUp}
+          >
+            <div className="chat-markdown-table-scrollbar-rail">
+              <div
+                ref={thumbRef}
+                className="chat-markdown-table-scrollbar-thumb"
+                data-markdown-table-scrollbar-thumb=""
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="chat-markdown-table-footer select-none">
         <Tooltip>
           <TooltipTrigger
