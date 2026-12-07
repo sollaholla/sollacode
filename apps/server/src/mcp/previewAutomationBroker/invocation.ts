@@ -109,13 +109,13 @@ export function makeInvocationOperations(runtime: BrokerRuntime) {
                 )
                 .sort(
                   (left, right) =>
-                    right.supportedOperations.size - left.supportedOperations.size ||
-                    // Above focus deliberately. Whichever host runs the request
-                    // renders the guest, so this is the difference between an
-                    // agent browsing as the machine that owns the environment —
-                    // and its logins — and browsing as whichever screen the user
-                    // last looked at. Focus only breaks ties among equals.
+                    // Above capability count and focus deliberately. Candidates
+                    // are already filtered to hosts supporting `input.operation`,
+                    // so the local desktop that owns this environment's browser
+                    // profile and logins must never be outranked by a remote
+                    // client advertising extra operations.
                     Number(right.environmentLocal) - Number(left.environmentLocal) ||
+                    right.supportedOperations.size - left.supportedOperations.size ||
                     Number(right.focused) - Number(left.focused) ||
                     right.focusOrder - left.focusOrder,
                 )[0];

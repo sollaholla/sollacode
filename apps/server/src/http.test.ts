@@ -797,4 +797,46 @@ describe("mutating HTTP CSRF and Content-Type enforcement", () => {
       expect(isCrossOriginRemoteApiPath(restricted)).toBe(false);
     }
   });
+
+  it.effect(
+    "rejects simple text/plain and form-encoded cookie POSTs while allowing empty-body POSTs under rejectSimpleContentTypes",
+    () =>
+      Effect.gen(function* () {
+        const cookieSession = { method: "browser-session-cookie" as const };
+        for (const contentType of ["text/plain", "application/x-www-form-urlencoded"]) {
+          const rejected = yield* enforceMutatingRouteSecurity(
+            HttpServerRequest.fromWeb(
+              new Request("http://127.0.0.1:3773/api/orchestrator/realtime-token", {
+                method: "POST",
+                headers: {
+                  origin: "http://127.0.0.1:3773",
+                  "content-type": contentType,
+                },
+                body: "x=1",
+              }),
+            ),
+            cookieSession,
+            { rejectSimpleContentTypes: true },
+          ).pipe(Effect.result);
+          expect(rejected._tag).toBe("Failure");
+          if (rejected._tag === "Failure") {
+            expect(rejected.failure.status).toBe(415);
+          }
+        }
+
+        const emptyAllowed = yield* enforceMutatingRouteSecurity(
+          HttpServerRequest.fromWeb(
+            new Request("http://127.0.0.1:3773/api/orchestrator/realtime-token", {
+              method: "POST",
+              headers: {
+                origin: "http://127.0.0.1:3773",
+              },
+            }),
+          ),
+          cookieSession,
+          { rejectSimpleContentTypes: true },
+        ).pipe(Effect.result);
+        expect(emptyAllowed._tag).toBe("Success");
+      }),
+  );
 });

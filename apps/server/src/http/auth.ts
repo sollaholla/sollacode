@@ -41,7 +41,10 @@ export const authenticateRawRouteWithScope = (
     | typeof AuthOrchestrationOperateScope
     | typeof AuthTerminalOperateScope
     | typeof AuthVmOperateScope,
-  options?: { readonly requireJsonContentType?: boolean | undefined },
+  options?: {
+    readonly requireJsonContentType?: boolean | undefined;
+    readonly rejectSimpleContentTypes?: boolean | undefined;
+  },
 ) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;

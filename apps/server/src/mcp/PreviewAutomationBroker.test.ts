@@ -2537,3 +2537,74 @@ it.effect(
       }),
     ),
 );
+
+it.effect(
+  "prefers an environmentLocal host over a remote client advertising more supported operations",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* makeBroker;
+        const localSession = AuthSessionId.make("sess-local-desktop");
+        const remoteSession = AuthSessionId.make("sess-remote-client");
+
+        const localRequests = requestsFrom(
+          yield* broker.connect(
+            makeHost({
+              clientId: "client-local",
+              environmentLocal: true,
+              streamsPreviewMedia: true,
+              supportedOperations: ["status", "snapshot"],
+            }),
+            localSession,
+          ),
+        );
+        const remoteRequests = requestsFrom(
+          yield* broker.connect(
+            makeHost({
+              clientId: "client-remote-superset",
+              environmentLocal: false,
+              streamsPreviewMedia: true,
+              supportedOperations: ["status", "snapshot", "navigate", "click", "type", "evaluate"],
+            }),
+            remoteSession,
+          ),
+        );
+
+        yield* Stream.runForEach(localRequests, (request) =>
+          broker.respond(
+            {
+              clientId: "client-local",
+              connectionId: request.connectionId,
+              requestId: request.requestId,
+              ok: true,
+              result: "local-host",
+            },
+            localSession,
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Stream.runForEach(remoteRequests, (request) =>
+          broker.respond(
+            {
+              clientId: "client-remote-superset",
+              connectionId: request.connectionId,
+              requestId: request.requestId,
+              ok: true,
+              result: "remote-superset",
+            },
+            remoteSession,
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        expect(yield* broker.invoke<string>({ scope, operation: "status", input: {} })).toBe(
+          "local-host",
+        );
+        const mediaHost = broker.mediaHostFor({
+          environmentId: scope.environmentId,
+          threadId: scope.threadId,
+          tabId: PreviewTabId.make("tab-1"),
+        });
+        expect(mediaHost?.clientId).toBe("client-local");
+      }),
+    ),
+);

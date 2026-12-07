@@ -44,24 +44,40 @@ export interface PreviewRpcBrokers {
 /**
  * Only the local Solla Code desktop session on this machine may claim local-host
  * routing priority (`environmentLocal`) or saved-password vault management
- * (`manageCredentials`). Remote paired sessions are clamped to `false`.
+ * (`manageCredentials`). Non-local sessions without `access:write` also cannot
+ * claim preview media streaming privileges (`streamsPreviewMedia`,
+ * `streamsTabAudio`, `streamsRemoteFrames`).
  */
 export function clampPreviewAutomationHostPrivileges<
   Input extends {
     readonly manageCredentials?: boolean | undefined;
     readonly environmentLocal?: boolean | undefined;
+    readonly streamsPreviewMedia?: boolean | undefined;
+    readonly streamsTabAudio?: boolean | undefined;
+    readonly streamsRemoteFrames?: boolean | undefined;
   },
->(input: Input, isLocalDesktopSession: boolean): Input {
+>(
+  input: Input,
+  isLocalDesktopSession: boolean,
+  sessionScopes: ReadonlyArray<AuthEnvironmentScope> = [],
+): Input {
   if (isLocalDesktopSession) {
     return input;
   }
-  if (!input.manageCredentials && !input.environmentLocal) {
+  const allowRemoteMediaHost = sessionScopes.includes(AuthAccessWriteScope);
+  const clampMedia =
+    !allowRemoteMediaHost &&
+    Boolean(input.streamsPreviewMedia || input.streamsTabAudio || input.streamsRemoteFrames);
+  if (!input.manageCredentials && !input.environmentLocal && !clampMedia) {
     return input;
   }
   return {
     ...input,
     ...(input.manageCredentials ? { manageCredentials: false } : {}),
     ...(input.environmentLocal ? { environmentLocal: false } : {}),
+    ...(clampMedia && input.streamsPreviewMedia ? { streamsPreviewMedia: false } : {}),
+    ...(clampMedia && input.streamsTabAudio ? { streamsTabAudio: false } : {}),
+    ...(clampMedia && input.streamsRemoteFrames ? { streamsRemoteFrames: false } : {}),
   };
 }
 
@@ -105,6 +121,7 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     let activeTabAudioHostCount = 0;
     let activeRemoteFrameHostCount = 0;
+    let activePreviewMediaHostCount = 0;
 
     const handlers: PreviewWsHandlers = {
       [WS_METHODS.previewOpen]: (input) =>
@@ -196,7 +213,22 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
       [WS_METHODS.previewHostMediaTicket]: (input) =>
         observeRpcEffect(
           WS_METHODS.previewHostMediaTicket,
-          previewMediaBroker.issueHostTicket(input, currentSessionId),
+          Effect.gen(function* () {
+            if (
+              !canPublishPreviewTabMedia({
+                isLocalDesktopSession,
+                hasActiveMediaHostStream: activePreviewMediaHostCount > 0,
+                sessionScopes: currentSession.scopes,
+              })
+            ) {
+              return yield* new EnvironmentAuthorizationError({
+                message:
+                  "Minting a preview host media ticket requires an authorized preview host session.",
+                requiredScope: AuthAccessWriteScope,
+              });
+            }
+            return yield* previewMediaBroker.issueHostTicket(input, currentSessionId);
+          }),
           { "rpc.aggregate": "preview" },
         ),
       [WS_METHODS.previewRemoteFrames]: (input) =>
@@ -270,52 +302,56 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
         observeRpcEffect(WS_METHODS.previewReportStatus, previewManager.reportStatus(input), {
           "rpc.aggregate": "preview",
         }),
-      [WS_METHODS.previewAutomationConnect]: (input) =>
-        observeRpcStreamEffect(
+      [WS_METHODS.previewAutomationConnect]: (input) => {
+        // Only the desktop on this machine may claim local-host priority or
+        // receive saved-password changes, and only local desktop or admin
+        // (`access:write`) hosts may stream preview media/audio/frames.
+        const clampedInput = clampPreviewAutomationHostPrivileges(
+          input,
+          isLocalDesktopSession,
+          currentSession.scopes,
+        );
+        return observeRpcStreamEffect(
           WS_METHODS.previewAutomationConnect,
-          // Only the desktop on this machine may claim local-host priority or
-          // receive saved-password changes: a paired client claiming either
-          // role could hijack preview routing or read credentials typed on
-          // another device.
-          previewAutomationBroker
-            .connect(
-              clampPreviewAutomationHostPrivileges(input, isLocalDesktopSession),
-              currentSessionId,
-            )
-            .pipe(
-              Effect.map((events) =>
-                input.streamsTabAudio
-                  ? TabAudioRelay.withTabAudioDemand(events, tabAudioRelay.demand)
-                  : events,
-              ),
-              Effect.map((events) =>
-                input.streamsRemoteFrames
-                  ? RemoteFrameRelay.withRemoteFrameDemand(events, remoteFrameRelay)
-                  : events,
-              ),
-              Effect.map((events) =>
-                input.streamsPreviewMedia
-                  ? PreviewMediaBroker.withPreviewMediaDemand(events, previewMediaBroker)
-                  : events,
-              ),
-              Effect.map((events) => {
-                if (input.streamsTabAudio) activeTabAudioHostCount += 1;
-                if (input.streamsRemoteFrames) activeRemoteFrameHostCount += 1;
-                return Stream.ensuring(
-                  events,
-                  Effect.sync(() => {
-                    if (input.streamsTabAudio) {
-                      activeTabAudioHostCount = Math.max(0, activeTabAudioHostCount - 1);
-                    }
-                    if (input.streamsRemoteFrames) {
-                      activeRemoteFrameHostCount = Math.max(0, activeRemoteFrameHostCount - 1);
-                    }
-                  }),
-                );
-              }),
+          previewAutomationBroker.connect(clampedInput, currentSessionId).pipe(
+            Effect.map((events) =>
+              clampedInput.streamsTabAudio
+                ? TabAudioRelay.withTabAudioDemand(events, tabAudioRelay.demand)
+                : events,
             ),
+            Effect.map((events) =>
+              clampedInput.streamsRemoteFrames
+                ? RemoteFrameRelay.withRemoteFrameDemand(events, remoteFrameRelay)
+                : events,
+            ),
+            Effect.map((events) =>
+              clampedInput.streamsPreviewMedia
+                ? PreviewMediaBroker.withPreviewMediaDemand(events, previewMediaBroker)
+                : events,
+            ),
+            Effect.map((events) => {
+              if (clampedInput.streamsTabAudio) activeTabAudioHostCount += 1;
+              if (clampedInput.streamsRemoteFrames) activeRemoteFrameHostCount += 1;
+              if (clampedInput.streamsPreviewMedia) activePreviewMediaHostCount += 1;
+              return Stream.ensuring(
+                events,
+                Effect.sync(() => {
+                  if (clampedInput.streamsTabAudio) {
+                    activeTabAudioHostCount = Math.max(0, activeTabAudioHostCount - 1);
+                  }
+                  if (clampedInput.streamsRemoteFrames) {
+                    activeRemoteFrameHostCount = Math.max(0, activeRemoteFrameHostCount - 1);
+                  }
+                  if (clampedInput.streamsPreviewMedia) {
+                    activePreviewMediaHostCount = Math.max(0, activePreviewMediaHostCount - 1);
+                  }
+                }),
+              );
+            }),
+          ),
           { "rpc.aggregate": "preview-automation" },
-        ),
+        );
+      },
       [WS_METHODS.previewAutomationRespond]: (input) =>
         observeRpcEffect(
           WS_METHODS.previewAutomationRespond,

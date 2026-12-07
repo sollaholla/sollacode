@@ -363,7 +363,9 @@ export const orchestratorRealtimeTokenRouteLayer = HttpRouter.add(
   "POST",
   ORCHESTRATOR_REALTIME_TOKEN_PATH,
   Effect.gen(function* () {
-    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+    yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+      rejectSimpleContentTypes: true,
+    });
     const settingsService = yield* ServerSettings.ServerSettingsService;
     const settings = yield* settingsService.getSettings;
 

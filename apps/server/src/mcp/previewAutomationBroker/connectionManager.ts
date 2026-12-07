@@ -57,8 +57,8 @@ export function makeConnectionManager(runtime: BrokerRuntime) {
         )
         .sort(
           (left, right) =>
-            right.supportedOperations.size - left.supportedOperations.size ||
             Number(right.environmentLocal) - Number(left.environmentLocal) ||
+            right.supportedOperations.size - left.supportedOperations.size ||
             Number(right.focused) - Number(left.focused) ||
             right.focusOrder - left.focusOrder,
         )[0];
