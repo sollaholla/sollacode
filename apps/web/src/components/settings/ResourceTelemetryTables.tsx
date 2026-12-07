@@ -252,7 +252,9 @@ export function ProcessTable({
             <th className="px-3 py-2 text-right font-semibold">Read Total</th>
             <th className="px-3 py-2 text-right font-semibold">Write Total</th>
             <th className="px-3 py-2 text-right font-semibold">PID</th>
-            <th className="px-2 py-2 text-right font-semibold sm:pr-4">Kill</th>
+            <th className="sticky right-0 z-20 border-l border-border/50 bg-card px-2 py-2 text-right font-semibold sm:pr-4">
+              Kill
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
@@ -302,7 +304,7 @@ export function ProcessTable({
               <td className="px-3 py-2 text-right font-mono tabular-nums text-muted-foreground">
                 {process.identity.pid}
               </td>
-              <td className="px-2 py-2 text-right sm:pr-4">
+              <td className="sticky right-0 z-10 border-l border-border/50 bg-card px-2 py-2 text-right sm:pr-4">
                 <ProcessActions
                   process={process}
                   signalingKeys={signalingKeys}
