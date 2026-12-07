@@ -95,3 +95,54 @@ it("shows only the manual form without a chat to ask", async () => {
   expect(document.querySelector('[role="tab"]')).toBeNull();
   expect(document.querySelector("#script-name")).not.toBeNull();
 });
+
+it("collapses saved scripts into a single 32px Actions menu button on mobile", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query === "(max-width: 767px)",
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+
+  try {
+    const onRunScript = vi.fn();
+    await act(async () =>
+      root.render(
+        <ProjectScriptsControl
+          scripts={[
+            {
+              id: "script-dev",
+              name: "Dev",
+              command: "pnpm dev",
+              icon: "play",
+              runOnWorktreeCreate: false,
+              checkBeforeDone: false,
+            },
+          ]}
+          keybindings={[]}
+          onRunScript={onRunScript}
+          onAddScript={unusedAction}
+          onUpdateScript={unusedAction}
+          onDeleteScript={unusedAction}
+        />,
+      ),
+    );
+
+    expect(document.querySelector('[aria-label="Project scripts"]')).toBeNull();
+    const trigger = document.querySelector<HTMLElement>('[aria-label="Actions"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.className).toContain("max-sm:h-8");
+    expect(trigger?.className).toContain("max-sm:w-8");
+
+    await act(async () => trigger?.click());
+    await act(async () => byText('[role="menuitem"]', "Dev").click());
+    expect(onRunScript).toHaveBeenCalledWith(expect.objectContaining({ id: "script-dev" }));
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});

@@ -693,17 +693,22 @@ export default function GitActionsControl({
       {!isRepo ? (
         <>
           <ToolbarControl
-            className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
+            className={cn(
+              TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+              "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+            )}
             disabled={initAction.isPending}
             onClick={() => setGitInitDialogOpen(true)}
           >
-            <GitBranchPlusIcon className="size-3.5" aria-hidden />
-            {/* Same collapse as every sibling header control: the label is the
-                widest thing in this row, and at mobile widths keeping it
-                visible pushed the button under the absolutely-positioned panel
-                toggle. `sr-only` keeps it announced. */}
-            <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
-              {initAction.isPending ? "Initializing..." : "Initialize Git"}
+            <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+              <GitBranchPlusIcon className="size-3.5" aria-hidden />
+              {/* Same collapse as every sibling header control: the label is the
+                  widest thing in this row, and at mobile widths keeping it
+                  visible pushed the button under the absolutely-positioned panel
+                  toggle. `sr-only` keeps it announced. */}
+              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+                {initAction.isPending ? "Initializing..." : "Initialize Git"}
+              </span>
             </span>
           </ToolbarControl>
           <GitInitDialog
