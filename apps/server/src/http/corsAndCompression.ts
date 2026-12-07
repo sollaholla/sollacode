@@ -119,7 +119,7 @@ function resolveHttpRequestMaxBodyBytes(pathname: string): number {
   return DEFAULT_HTTP_MAX_BODY_BYTES;
 }
 
-function isMaxBodySizeExceededError(error: unknown): boolean {
+export function isMaxBodySizeExceededError(error: unknown): boolean {
   if (!HttpServerError.isHttpServerError(error)) return false;
   if (error.reason._tag !== "RequestParseError") return false;
   const cause = error.reason.cause;

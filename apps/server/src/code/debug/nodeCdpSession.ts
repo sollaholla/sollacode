@@ -300,6 +300,9 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
       });
 
       ws.addEventListener("close", () => {
+        if (this.ws === ws) {
+          this.closeWs();
+        }
         if (!this.disposed && this.status !== "stopped" && this.status !== "error") {
           this.setStatus("stopped");
         }
@@ -495,17 +498,20 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
   }
 
   private closeWs(): void {
+    const ws = this.ws;
+    this.ws = null;
     for (const entry of this.cdpPending.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error("Debugger disconnected"));
     }
     this.cdpPending.clear();
-    try {
-      this.ws?.close();
-    } catch {
-      // ignore
+    if (ws && ws.readyState !== WebSocket.CLOSED) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
     }
-    this.ws = null;
   }
 
   snapshot(): CodeDebugSessionSnapshot {

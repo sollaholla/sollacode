@@ -1,21 +1,18 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import {
-  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
   HttpServerResponse,
 } from "effect/unstable/http";
 
-import { authenticateRawRouteWithScope } from "../../../http.ts";
+import { authenticateRawRouteWithScope, readBoundedJson } from "../../../http.ts";
 import { type ConsultAskLog, handleRemoteConsult } from "./handlers.ts";
 import { REMOTE_CONSULT_PATH, RemoteConsultRequest, RemoteConsultResponse } from "./types.ts";
 
-const decodeRequest = Schema.decodeUnknownEffect(RemoteConsultRequest);
 const encodeResponse = Schema.encodeSync(RemoteConsultResponse);
 
 const REMOTE_CONSULT_MAX_BODY_BYTES = 512 * 1024;
@@ -56,20 +53,24 @@ export const remoteConsultRouteLayer = HttpRouter.add(
       requireJsonContentType: true,
     });
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const decoded = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(REMOTE_CONSULT_MAX_BODY_BYTES),
-      ),
-      Effect.flatMap(decodeRequest),
-      Effect.option,
+    const parsed = yield* readBoundedJson(
+      request,
+      RemoteConsultRequest,
+      REMOTE_CONSULT_MAX_BODY_BYTES,
+    ).pipe(
+      Effect.match({
+        onSuccess: (value) => ({ ok: true as const, value }),
+        onFailure: (reason) => ({ ok: false as const, reason }),
+      }),
     );
-    if (decoded._tag === "None") {
-      return HttpServerResponse.text("That is not a consult request.", { status: 400 });
+    if (!parsed.ok) {
+      return parsed.reason === "too_large"
+        ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+        : HttpServerResponse.text("That is not a consult request.", { status: 400 });
     }
     pruneRemoteAskLog(yield* Clock.currentTimeMillis);
     const response: RemoteConsultResponse = yield* handleRemoteConsult(
-      decoded.value,
+      parsed.value,
       remoteAskLog,
     ).pipe(
       Effect.map((result) => ({ ok: true as const, result })),

@@ -3,13 +3,8 @@
  * Spark got from pairing; reads need `orchestration:read`, sending and
  * answering `orchestration:operate`, and calls `vm:operate`.
  */
-import { Effect, Exit, FileSystem, Layer, Option, Schema, Scope, Stream } from "effect";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/unstable/http";
+import { Data, Effect, Layer, Option, Schema, Stream } from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import * as HttpServerRespondable from "effect/unstable/http/HttpServerRespondable";
 import {
   AuthOrchestrationOperateScope,
@@ -40,7 +35,8 @@ import * as DateTime from "effect/DateTime";
 import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
 
 import * as SessionStore from "../auth/SessionStore.ts";
-import { authenticateRawRouteWithScope } from "../http.ts";
+import { withSessionRevocationScope } from "../auth/sessionLifetime.ts";
+import { authenticateRawRouteWithScope, readBoundedJson } from "../http.ts";
 import type { HttpRequestSecurityError } from "../httpSecurity.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { SparkPush } from "./SparkPush.ts";
@@ -80,6 +76,8 @@ const isRelayedSparkRequest = Effect.map(
 /** Generous cap for Spark JSON requests including base64 photo uploads (up to 2 MB each). */
 const SPARK_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
+class SparkPayloadTooLargeError extends Data.TaggedError("SparkPayloadTooLargeError") {}
+
 /** Spark's own errors are written for the person; anything else stays generic. */
 const respondToFailure = <R>(
   effect: Effect.Effect<
@@ -88,7 +86,8 @@ const respondToFailure = <R>(
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
     | HttpRequestSecurityError
-    | SparkError,
+    | SparkError
+    | SparkPayloadTooLargeError,
     R
   >,
 ) =>
@@ -98,6 +97,10 @@ const respondToFailure = <R>(
       EnvironmentInternalError: HttpServerRespondable.toResponse,
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
       HttpRequestSecurityError: HttpServerRespondable.toResponse,
+      SparkPayloadTooLargeError: () =>
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe({ message: "Request body is too large." }, { status: 413 }),
+        ),
       SparkError: (error) =>
         Effect.succeed(HttpServerResponse.jsonUnsafe({ message: error.message }, { status: 409 })),
     }),
@@ -106,10 +109,13 @@ const respondToFailure = <R>(
 const body = <A, I>(schema: Schema.Codec<A, I>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    return yield* request.json.pipe(
-      Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(SPARK_MAX_BODY_BYTES)),
-      Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-      Effect.option,
+    return yield* readBoundedJson(request, schema, SPARK_MAX_BODY_BYTES).pipe(
+      Effect.map(Option.some),
+      Effect.catch((reason) =>
+        reason === "too_large"
+          ? Effect.fail(new SparkPayloadTooLargeError())
+          : Effect.succeed(Option.none<A>()),
+      ),
     );
   });
 
@@ -156,7 +162,8 @@ const route = <R>(
     | EnvironmentInternalError
     | EnvironmentScopeRequiredError
     | HttpRequestSecurityError
-    | SparkError,
+    | SparkError
+    | SparkPayloadTooLargeError,
     R
   >,
 ) => HttpRouter.add(method, `${SPARK_API_PREFIX}${path}`, respondToFailure(handler));
@@ -466,35 +473,29 @@ export const sparkRouteLayer = Layer.mergeAll(
       const sessions = yield* SessionStore.SessionStore;
       // Subscribe before authenticating so revoking the phone during handshake
       // or stream setup still closes the feed immediately.
-      const revocationScope = yield* Scope.make();
-      const closeRevocationScope = Scope.close(revocationScope, Exit.void);
-      return yield* Effect.gen(function* () {
-        const sessionChanges = yield* Scope.provide(sessions.subscribeChanges, revocationScope);
-        const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-        // Revoking the phone ends the feed it has open, not only its next request.
-        const revoked = Stream.fromSubscription(sessionChanges).pipe(
-          Stream.filter(
-            (change) => change.type === "clientRemoved" && change.sessionId === session.sessionId,
-          ),
-          Stream.runHead,
-        );
-        const events = yield* sparkStream;
-        return HttpServerResponse.stream(
-          events.pipe(
-            Stream.interruptWhen(revoked),
-            Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
-            // Keeps proxies and the phone's idle timer from closing a quiet feed.
-            Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
-              haltStrategy: "left",
-            }),
-            Stream.ensuring(closeRevocationScope),
-          ),
-          {
-            contentType: "application/x-ndjson",
-            headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
-          },
-        );
-      }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeRevocationScope : Effect.void)));
+      return yield* withSessionRevocationScope(sessions, (revocation) =>
+        Effect.gen(function* () {
+          const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+          const events = yield* sparkStream;
+          return HttpServerResponse.stream(
+            revocation.attachToStream(
+              session.sessionId,
+              events.pipe(
+                Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
+                // Keeps proxies and the phone's idle timer from closing a quiet feed.
+                Stream.merge(
+                  Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))),
+                  { haltStrategy: "left" },
+                ),
+              ),
+            ),
+            {
+              contentType: "application/x-ndjson",
+              headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
+            },
+          );
+        }),
+      );
     }),
   ),
   route(

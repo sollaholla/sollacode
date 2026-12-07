@@ -136,10 +136,18 @@ describe("remote consult route", () => {
     }
   });
 
-  it("rejects something that is not a consult request", async () => {
+  it("rejects something that is not a consult request and returns 413 for oversized bodies", async () => {
     const { app, call } = fixture();
     try {
       expect((await call({ hello: "world" }, "Bearer host-token")).status).toBe(400);
+      expect(
+        (
+          await call(
+            { input: { action: "list_threads" }, caller, pad: "x".repeat(600 * 1024) },
+            "Bearer host-token",
+          )
+        ).status,
+      ).toBe(413);
     } finally {
       await app.dispose();
     }

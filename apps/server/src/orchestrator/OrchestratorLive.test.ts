@@ -14,9 +14,11 @@ import * as Effect from "effect/Effect";
 import { VoiceLookups } from "../voice/VoiceLookups.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpRouter } from "effect/unstable/http";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { orchestratorLiveRouteLayer } from "../http.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
@@ -410,12 +412,97 @@ it("preserves session ownership across authenticated HTTP requests and closes th
     }
     expect(f.requestsSent).toHaveLength(1);
     expect((await post("delegation", { ...request, sequence: 0 })).status).toBe(400);
+    // Oversized JSON bodies (>512 KiB) must return 413 instead of 400.
+    expect((await post("session", { sdp: "x".repeat(600 * 1024), history: [] })).status).toBe(413);
     expect((await post("session/release", { sessionId: "live-opaque" })).status).toBe(204);
     expect((await post("delegation", request)).status).toBe(409);
   } finally {
     await app.dispose();
   }
 });
+
+it.effect(
+  "interrupts an open voice delegation NDJSON stream when the caller session is revoked",
+  () => {
+    const f = fixture();
+    return Effect.gen(function* () {
+      const changesPubSub = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+      const callerSessionId = AuthSessionId.make("voice-revoked-session");
+      const dependencies = Layer.mergeAll(
+        f.layer,
+        Layer.mock(EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: callerSessionId,
+              subject: "fixture-user",
+              method: "bearer-access-token" as const,
+              scopes: [AuthOrchestrationOperateScope],
+            }),
+        }),
+        Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          subscribeChanges: PubSub.subscribe(changesPubSub),
+          streamChanges: Stream.fromPubSub(changesPubSub),
+        }),
+      ).pipe(Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, f.fetch)));
+      const app = HttpRouter.toWebHandler(
+        orchestratorLiveRouteLayer.pipe(
+          HttpRouter.provideRequest(OrchestratorLiveLayer.pipe(Layer.provide(dependencies))),
+          HttpRouter.provideRequest(
+            Layer.mock(VoiceLookups)({
+              quickAnswer: () => Effect.succeed({ kind: "work", alongside: false }),
+            }),
+          ),
+          HttpRouter.provideRequest(dependencies),
+        ),
+        { disableLogger: true },
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const start = yield* Effect.promise(() =>
+            app.handler(
+              new Request("http://fixture.test/api/orchestrator/live/session", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ sdp: "offer", history: [] }),
+              }),
+            ),
+          );
+          expect(start.status).toBe(200);
+
+          // Leave the delegated turn unfinished so the NDJSON stream stays open until revoked.
+          const streamResponse = yield* Effect.promise(() =>
+            app.handler(
+              new Request("http://fixture.test/api/orchestrator/live/delegation", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  sessionId: "live-opaque",
+                  delegationId: "voice-revoke-req",
+                  sequence: 1,
+                  context: "Run a long check",
+                }),
+              }),
+            ),
+          );
+          expect(streamResponse.status).toBe(200);
+          const reader = streamResponse.body!.getReader();
+          yield* PubSub.publish(changesPubSub, {
+            type: "clientRemoved",
+            sessionId: callerSessionId,
+          });
+          // Stream must close promptly on session revocation rather than hanging indefinitely.
+          while (true) {
+            const step = yield* Effect.promise(() => reader.read());
+            if (step.done) break;
+          }
+        }),
+        Effect.promise(() => app.dispose()),
+      );
+    });
+  },
+);
 
 it.effect("enforces current authority", () => {
   const f = fixture();

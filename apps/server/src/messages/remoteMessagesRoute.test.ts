@@ -68,6 +68,21 @@ it("requires agent and chat operation scopes before handling remote Messages req
     expect((await list()).status).toBe(401);
     expect((await list("Bearer agents-only")).status).toBe(403);
     expect((await list("Bearer paired", "{}")).status).toBe(400);
+    expect(
+      (
+        await app.handler(
+          new Request(`http://studio.test${REMOTE_MESSAGES_PATH}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer paired",
+              "content-length": String(25 * 1024 * 1024),
+            },
+            body: '{"action":"list"}',
+          }),
+        )
+      ).status,
+    ).toBe(413);
     const result = await list("Bearer paired");
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ kind: "agents", agents: [] });

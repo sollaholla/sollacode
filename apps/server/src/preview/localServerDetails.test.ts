@@ -196,6 +196,35 @@ describe("maskSecrets", () => {
       "80",
     ]);
   });
+
+  it("masks URL query secrets, fragment tokens, inline Bearer headers, and bare token prefixes", () => {
+    const fakeApiKey = ["sk", "test", "0".repeat(20)].join("-");
+    const fakeClassicPat = ["ghp", "0".repeat(36)].join("_");
+    const fakeFinePat = ["github", "pat", "0".repeat(28)].join("_");
+    const fakeBotToken = ["xoxb", "0".repeat(10), "0".repeat(10)].join("-");
+    const fakeJwt = ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlMTIzNA"].join(".");
+    expect(
+      maskSecrets([
+        "https://api.example.test/hook?token=abc123&mode=fast&api_key=xyz789&secret=s1&password=p1&key=k1#access_token=frag1",
+        "Authorization: Bearer top-secret-value",
+        fakeApiKey,
+        fakeClassicPat,
+        fakeFinePat,
+        fakeBotToken,
+        fakeJwt,
+        "--config=vite.config.ts",
+      ]),
+    ).toEqual([
+      "https://api.example.test/hook?token=•••&mode=fast&api_key=•••&secret=•••&password=•••&key=•••#access_token=•••",
+      "Authorization: Bearer •••",
+      "•••",
+      "•••",
+      "•••",
+      "•••",
+      "•••",
+      "--config=vite.config.ts",
+    ]);
+  });
 });
 
 describe("parsers", () => {

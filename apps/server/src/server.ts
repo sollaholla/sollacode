@@ -237,12 +237,18 @@ const HttpServerLive = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     if (typeof Bun !== "undefined") {
-      const BunHttpServer = yield* Effect.promise(
-        () => import("@effect/platform-bun/BunHttpServer"),
-      );
+      const [{ DEFAULT_HTTP_MAX_BODY_BYTES }, BunHttpServer] = yield* Effect.all([
+        Effect.promise(() => import("./http.ts")),
+        Effect.promise(() => import("@effect/platform-bun/BunHttpServer")),
+      ]);
       return BunHttpServer.layer({
         port: config.port,
         hostname: config.host ?? "127.0.0.1",
+        // Parity with NodeHttpServer's 30s headersTimeout & 32 MiB HTTP body limit.
+        // Patched @effect/platform-bun enforces a 32 MiB WebSocket maxPayloadLength
+        // globally, while MediaRelay and relay pipeSockets enforce 4 MiB on /ws/media.
+        idleTimeout: 30,
+        maxRequestBodySize: DEFAULT_HTTP_MAX_BODY_BYTES,
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
       });
     } else {

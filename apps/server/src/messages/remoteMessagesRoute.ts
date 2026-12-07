@@ -12,11 +12,9 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
-  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -25,7 +23,7 @@ import {
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
-import { authenticateRawRouteWithScope } from "../http.ts";
+import { authenticateRawRouteWithScope, readBoundedJson } from "../http.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
@@ -198,7 +196,6 @@ export const handleRemoteMessages = Effect.fn("RemoteMessages.handle")(function*
   return { kind: "ok" as const };
 });
 
-const decode = Schema.decodeUnknownEffect(RemoteMessagesRequest);
 const encode = Schema.encodeSync(RemoteMessagesResponse);
 
 export const remoteMessagesRouteLayer = HttpRouter.add(
@@ -214,18 +211,22 @@ export const remoteMessagesRouteLayer = HttpRouter.add(
       });
     }
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const input = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(REMOTE_MESSAGES_MAX_BODY_BYTES),
-      ),
-      Effect.flatMap(decode),
-      Effect.option,
+    const parsed = yield* readBoundedJson(
+      request,
+      RemoteMessagesRequest,
+      REMOTE_MESSAGES_MAX_BODY_BYTES,
+    ).pipe(
+      Effect.match({
+        onSuccess: (value) => ({ ok: true as const, value }),
+        onFailure: (reason) => ({ ok: false as const, reason }),
+      }),
     );
-    if (Option.isNone(input)) {
-      return HttpServerResponse.text("Invalid Messages request.", { status: 400 });
+    if (!parsed.ok) {
+      return parsed.reason === "too_large"
+        ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+        : HttpServerResponse.text("Invalid Messages request.", { status: 400 });
     }
-    const response = yield* handleRemoteMessages(input.value).pipe(
+    const response = yield* handleRemoteMessages(parsed.value).pipe(
       Effect.orElseSucceed(() => refusal("Couldn't process the Messages request.")),
     );
     return HttpServerResponse.jsonUnsafe(encode(response));

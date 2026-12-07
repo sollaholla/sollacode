@@ -1,6 +1,7 @@
 // @effect-diagnostics preferSchemaOverJson:off
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AGENT_CALL_DELEGATION_PATH,
   AGENT_CALL_LEASE_SECONDS,
   AGENT_CALL_SESSION_PATH,
   AGENT_CALL_SESSION_RELEASE_PATH,
@@ -2371,6 +2372,7 @@ it.effect(
     return Effect.gen(function* () {
       const events = yield* PubSub.unbounded<OrchestrationEvent>();
       let scopes: ReadonlyArray<AuthEnvironmentScope> = [AuthVmOperateScope];
+      const sessionChanges = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
       const services = yield* Layer.build(
         Layer.mergeAll(
           f.layer(events),
@@ -2385,6 +2387,8 @@ it.effect(
           }),
           Layer.mock(SessionStore.SessionStore)({
             cookieName: "session",
+            subscribeChanges: PubSub.subscribe(sessionChanges),
+            streamChanges: Stream.fromPubSub(sessionChanges),
             listActive: () =>
               Effect.succeed([
                 {
@@ -2439,6 +2443,30 @@ it.effect(
       const second = yield* post(AGENT_CALL_SESSION_PATH, body);
       assert.strictEqual(second.status, 409);
       assert.strictEqual(yield* Effect.promise(() => second.text()), "Answered on Sol's iPhone");
+
+      // Oversized JSON payload (>512 KiB) returns 413 instead of 400.
+      assert.strictEqual(
+        (yield* post(AGENT_CALL_SESSION_PATH, { ...body, sdp: "x".repeat(600 * 1024) })).status,
+        413,
+      );
+
+      // An open agent-call delegation NDJSON stream terminates immediately when the session is revoked.
+      const delegationStream = yield* post(AGENT_CALL_DELEGATION_PATH, {
+        sessionId: "live-call",
+        delegationId: "call-revoke-check",
+        sequence: 1,
+        context: "Wait for a long build",
+      });
+      assert.strictEqual(delegationStream.status, 200);
+      const delegationReader = delegationStream.body!.getReader();
+      yield* PubSub.publish(sessionChanges, {
+        type: "clientRemoved",
+        sessionId: AuthSessionId.make("phone-session"),
+      });
+      while (true) {
+        const step = yield* Effect.promise(() => delegationReader.read());
+        if (step.done) break;
+      }
 
       assert.strictEqual(
         (yield* post(AGENT_CALL_SESSION_RELEASE_PATH, { sessionId: "live-call" })).status,

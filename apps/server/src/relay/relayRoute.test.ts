@@ -34,6 +34,7 @@ import { attenuateRelayedSessionScopes } from "./relayHeaders.ts";
 import {
   authorizeRelayPath,
   createRelayGuardState,
+  createRelayMediaTicketObserver,
   makeRelayRouteLayer,
   parseRelayPath,
   pipeSockets,
@@ -537,40 +538,99 @@ describe("relay route", () => {
       }),
   );
 
-  it("isolates relay media dial authorization per authenticated session/IP, revokes immediately, rejects replayed tickets, and isolates distinct guard instances", () => {
+  it("binds relayed WS and media tickets strictly 1-to-1 per owning session, isolates shared NAT peers, rejects replay/cross-session hijack, and evicts on revokeSession", () => {
     const guard = createRelayGuardState();
     const otherGuard = createRelayGuardState();
     const now = 1_700_000_000_000;
     const env = "env-media-isolation-test";
-    const legitClient = "10.0.0.10";
-    const attackerClient = "10.0.0.99";
     const sessionA = AuthSessionId.make("relay-session-a");
     const sessionB = AuthSessionId.make("relay-session-b");
 
-    // Unauthenticated client cannot dial before authenticating.
-    expect(guard.allowMediaDial(env, attackerClient, "a".repeat(32), now)).toBe(false);
+    // Arbitrary unrecorded tickets are always rejected with zero shared NAT quota side effects.
+    for (let i = 0; i < 30; i += 1) {
+      expect(guard.consumeIssuedMediaTicket(env, `unrecorded-ticket-${i}-padding`, now)).toBeNull();
+    }
 
-    // Authenticating legitClient activates media dials ONLY for legitClient on this guard instance.
-    guard.recordActiveClient(env, legitClient, now, sessionA);
-    expect(otherGuard.allowMediaDial(env, legitClient, "d".repeat(32), now + 100)).toBe(false);
-    expect(guard.allowMediaDial(env, attackerClient, "b".repeat(32), now + 100)).toBe(false);
-    // Short/forged tickets are rejected.
-    expect(guard.allowMediaDial(env, legitClient, "short", now + 100)).toBe(false);
+    // Observe RPC ticket issuance independently on Session A's and Session B's /ws pipes.
+    const observerA = createRelayMediaTicketObserver({
+      environmentId: env,
+      sessionId: sessionA,
+      guardState: guard,
+      now: () => now,
+    });
+    const observerB = createRelayMediaTicketObserver({
+      environmentId: env,
+      sessionId: sessionB,
+      guardState: guard,
+      now: () => now,
+    });
 
-    // Fresh media ticket from legitClient succeeds once and cannot be replayed.
-    const ticket = "c".repeat(32);
-    expect(guard.allowMediaDial(env, legitClient, ticket, now + 100)).toBe(true);
-    expect(guard.allowMediaDial(env, legitClient, ticket, now + 200)).toBe(false);
+    const ticketA = "a".repeat(32);
+    const ticketB = "b".repeat(32);
+    const spoofedTicket = "s".repeat(32);
 
-    // Issued WS tickets are also bound to their owning session and evicted on revokeSession.
-    guard.recordIssuedWsTicket(env, "ws-ticket-a", legitClient, now + 250, sessionA);
-    guard.recordActiveClient(env, legitClient, now + 250, sessionB);
+    // Spoofed ticket JSON inside an unrelated upstream message is ignored (no matching Request id).
+    observerA.onUpstreamMessage(
+      JSON.stringify({
+        _tag: "Exit",
+        requestId: "unrequested-99",
+        exit: { _tag: "Success", value: { ticket: spoofedTicket, expiresInMs: 30_000 } },
+      }),
+    );
+    expect(guard.consumeIssuedMediaTicket(env, spoofedTicket, now + 10)).toBeNull();
+
+    // Session A requests preview.mediaTicket; Session B requests remoteControl.mediaTicket.
+    observerA.onClientMessage(
+      JSON.stringify({ _tag: "Request", id: "req-a", tag: "preview.mediaTicket", payload: {} }),
+    );
+    observerB.onClientMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-b",
+        tag: "remoteControl.mediaTicket",
+        payload: {},
+      }),
+    );
+    observerA.onUpstreamMessage(
+      new TextEncoder().encode(
+        JSON.stringify([
+          {
+            _tag: "Exit",
+            requestId: "req-a",
+            exit: { _tag: "Success", value: { ticket: ticketA, expiresInMs: 30_000 } },
+          },
+        ]),
+      ),
+    );
+    observerB.onUpstreamMessage(
+      JSON.stringify({
+        _tag: "Exit",
+        requestId: "req-b",
+        exit: { _tag: "Success", value: { ticket: ticketB, expiresInMs: 30_000 } },
+      }),
+    );
+
+    // Distinct guard instances remain isolated.
+    expect(otherGuard.consumeIssuedMediaTicket(env, ticketA, now + 100)).toBeNull();
+
+    // Session B cannot redeem Session A's ticket even with a valid Session B cookie/Bearer,
+    // and the failed hijack attempt must NOT consume Session A's ticket.
+    expect(guard.verifyMediaTicketForSession(env, ticketA, sessionB, now + 100)).toBe(false);
+
+    // Issued WS tickets are also bound strictly to their owning session.
+    guard.recordIssuedWsTicket(env, "ws-ticket-a", now + 100, sessionA);
+    guard.recordIssuedWsTicket(env, "ws-ticket-b", now + 100, sessionB);
+
+    // Revoking Session A evicts ONLY Session A's WS & media tickets; Session B stays intact.
     guard.revokeSession(sessionA);
-    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-a", legitClient, now + 300)).toBeNull();
-    // Another active session sharing the same proxy IP remains authorized until revoked too.
-    expect(guard.authorizeMediaDial(env, legitClient, "e".repeat(32), now + 300)).toBe(sessionB);
-    guard.revokeSession(sessionB);
-    expect(guard.allowMediaDial(env, legitClient, "f".repeat(32), now + 350)).toBe(false);
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-a", now + 200)).toBeNull();
+    expect(guard.consumeIssuedMediaTicket(env, ticketA, now + 200)).toBeNull();
+
+    // Session B's tickets still resolve strictly to sessionB, single-use only.
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-b", now + 200)).toBe(sessionB);
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-b", now + 210)).toBeNull();
+    expect(guard.consumeIssuedMediaTicket(env, ticketB, now + 200)).toBe(sessionB);
+    expect(guard.consumeIssuedMediaTicket(env, ticketB, now + 210)).toBeNull();
   });
 
   it("answers 404 for a machine the host does not share", async () => {
@@ -854,13 +914,8 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
         const activeSessionIds = new Set<AuthSessionId>([revokedSessionId]);
         const guard = createRelayGuardState();
         const now = yield* Clock.currentTimeMillis;
-        guard.recordIssuedWsTicket(
-          windows,
-          "ws-ticket-revoked",
-          "127.0.0.1",
-          now,
-          revokedSessionId,
-        );
+        guard.recordIssuedWsTicket(windows, "ws-ticket-revoked", now, revokedSessionId);
+        guard.recordIssuedMediaTicket(windows, "m".repeat(32), now, revokedSessionId);
 
         const relays = Layer.effect(
           RelayedEnvironments.RelayedEnvironments,
@@ -981,6 +1036,160 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
         );
         expect(exit._tag).toBe("Failure");
         expect(pipeCleanedUp).toBe(true);
+      }),
+  );
+
+  effectIt.effect(
+    "terminates pipeSockets immediately when a single frame exceeds maxMessageBytes",
+    () =>
+      Effect.gen(function* () {
+        const forwarded: Array<string | Uint8Array> = [];
+        const left = {
+          writer: Effect.succeed(() => Effect.void),
+          runRaw: <E>(handler: (data: string | Uint8Array) => Effect.Effect<void, E>) =>
+            Effect.gen(function* () {
+              yield* handler(new Uint8Array(64));
+              yield* handler(new Uint8Array(256));
+            }),
+        } as never;
+        const right = {
+          writer: Effect.succeed((chunk: string | Uint8Array) =>
+            Effect.sync(() => {
+              forwarded.push(chunk);
+            }),
+          ),
+          runRaw: () => Effect.never,
+        } as never;
+
+        yield* pipeSockets(left, right, {
+          queueCapacity: 16,
+          maxQueuedBytes: 1024,
+          maxMessageBytes: 128,
+        });
+        expect(forwarded.length).toBeLessThanOrEqual(1);
+      }),
+  );
+
+  effectIt.effect(
+    "interrupts open relayed HTTP streaming responses immediately when the caller session is revoked while leaving other sessions intact",
+    () =>
+      Effect.gen(function* () {
+        const changesPubSub = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+        const sessionA = AuthSessionId.make("relay-stream-session-a");
+        const sessionB = AuthSessionId.make("relay-stream-session-b");
+        const relays = Layer.effect(
+          RelayedEnvironments.RelayedEnvironments,
+          Effect.gen(function* () {
+            const service = yield* RelayedEnvironments.make;
+            yield* service.publish([
+              {
+                environmentId: windows,
+                label: "Windows",
+                httpBaseUrl: "http://10.0.0.5:3773/",
+                bearerToken: "host-token",
+              },
+            ]);
+            return service;
+          }),
+        ).pipe(Layer.provide(ServerSettings.layerTest({ shareConnectedComputers: true })));
+
+        const dependencies = Layer.mergeAll(
+          relays,
+          Layer.mock(SessionStore.SessionStore)({
+            cookieName: "t3_session",
+            streamChanges: Stream.fromPubSub(changesPubSub),
+            subscribeChanges: PubSub.subscribe(changesPubSub),
+          }),
+          Layer.mock(EnvironmentAuth)({
+            authenticateHttpRequest: (request) => {
+              const auth = request.headers.authorization;
+              if (auth === "Bearer caller-a") {
+                return Effect.succeed({
+                  sessionId: sessionA,
+                  subject: "phone-a",
+                  method: "bearer-access-token" as const,
+                  scopes: [...AuthStandardClientScopes],
+                });
+              }
+              if (auth === "Bearer caller-b") {
+                return Effect.succeed({
+                  sessionId: sessionB,
+                  subject: "phone-b",
+                  method: "bearer-access-token" as const,
+                  scopes: [...AuthStandardClientScopes],
+                });
+              }
+              return Effect.fail(new ServerAuthMissingCredentialError());
+            },
+          }),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => {
+              const encoder = new TextEncoder();
+              const stream = new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(encoder.encode('{"event":"connected"}\n'));
+                },
+              });
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(stream, {
+                    status: 200,
+                    headers: { "content-type": "application/x-ndjson" },
+                  }),
+                ),
+              );
+            }),
+          ),
+        );
+
+        const app = HttpRouter.toWebHandler(
+          makeRelayRouteLayer(createRelayGuardState()).pipe(
+            Layer.provide(dependencies),
+            HttpRouter.provideRequest(dependencies),
+          ),
+          { disableLogger: true },
+        );
+
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const [resA, resB] = yield* Effect.promise(() =>
+              Promise.all([
+                app.handler(
+                  new Request(`http://studio.test/api/relay/${windows}/api/spark/stream`, {
+                    headers: { authorization: "Bearer caller-a" },
+                  }),
+                ),
+                app.handler(
+                  new Request(`http://studio.test/api/relay/${windows}/api/spark/stream`, {
+                    headers: { authorization: "Bearer caller-b" },
+                  }),
+                ),
+              ]),
+            );
+            expect(resA.status).toBe(200);
+            expect(resB.status).toBe(200);
+
+            const readerA = resA.body!.getReader();
+            const readerB = resB.body!.getReader();
+            const firstA = yield* Effect.promise(() => readerA.read());
+            const firstB = yield* Effect.promise(() => readerB.read());
+            expect(firstA.done).toBe(false);
+            expect(firstB.done).toBe(false);
+
+            // Revoke Session A -> Stream A must terminate immediately.
+            yield* PubSub.publish(changesPubSub, { type: "clientRemoved", sessionId: sessionA });
+            const endA = yield* Effect.promise(() => readerA.read());
+            expect(endA.done).toBe(true);
+
+            // Revoke Session B afterwards -> Stream B closes cleanly too.
+            yield* PubSub.publish(changesPubSub, { type: "clientRemoved", sessionId: sessionB });
+            const endB = yield* Effect.promise(() => readerB.read());
+            expect(endB.done).toBe(true);
+          }),
+          Effect.promise(() => app.dispose()),
+        );
       }),
   );
 });

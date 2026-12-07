@@ -25,13 +25,11 @@ import {
 import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
-  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -39,6 +37,7 @@ import {
 } from "effect/unstable/http";
 
 import * as SessionStore from "../auth/SessionStore.ts";
+import { withOptionalSessionRevocationScope } from "../auth/sessionLifetime.ts";
 import * as OrchestratorCredentials from "../orchestrator/OrchestratorCredentials.ts";
 import { OrchestratorLive, OrchestratorLiveError } from "../orchestrator/OrchestratorLive.ts";
 import * as ReadOnlyCommand from "../orchestrator/readOnlyCommand.ts";
@@ -51,6 +50,7 @@ import { type QuickAnswerRequest, type QuickOutcome, VoiceLookups } from "../voi
 import {
   authenticateRawRouteWithScope,
   JSON_CONTROL_ROUTE_MAX_BODY_BYTES,
+  readBoundedJson,
   readBoundedText,
 } from "./auth.ts";
 
@@ -60,6 +60,19 @@ const decodeJsonObject = Schema.decodeUnknownOption(
 
 const liveRouteError = (error: OrchestratorLiveError) =>
   Effect.succeed(HttpServerResponse.text(error.detail, { status: error.status }));
+
+const readVoiceJson = <A, I>(
+  request: HttpServerRequest.HttpServerRequest,
+  schema: Schema.Codec<A, I>,
+  invalidDetail: string,
+) =>
+  readBoundedJson(request, schema, JSON_CONTROL_ROUTE_MAX_BODY_BYTES).pipe(
+    Effect.mapError((reason) =>
+      reason === "too_large"
+        ? new OrchestratorLiveError({ status: 413, detail: "Request body is too large." })
+        : new OrchestratorLiveError({ status: 400, detail: invalidDetail }),
+    ),
+  );
 
 /** NDJSON work events, with blank keepalive lines so idle proxies keep the stream open. */
 /** What the fast path made of a voice request; with none to try, the chat takes it. */
@@ -76,20 +89,21 @@ const lookupResponse = (text: string) =>
     headers: { "cache-control": "no-store" },
   });
 
-const liveWorkResponse = <E>(events: Stream.Stream<OrchestratorLiveWorkEvent, E>) => {
+const liveWorkResponse = <E>(
+  events: Stream.Stream<OrchestratorLiveWorkEvent, E>,
+  wrapStream?: (stream: Stream.Stream<Uint8Array, E>) => Stream.Stream<Uint8Array, E>,
+) => {
   const encoder = new TextEncoder();
-  return HttpServerResponse.stream(
-    events.pipe(
-      Stream.map((event) => encoder.encode(JSON.stringify(event) + "\n")),
-      Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
-        haltStrategy: "left",
-      }),
-    ),
-    {
-      contentType: "application/x-ndjson",
-      headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
-    },
+  const body = events.pipe(
+    Stream.map((event) => encoder.encode(JSON.stringify(event) + "\n")),
+    Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
+      haltStrategy: "left",
+    }),
   );
+  return HttpServerResponse.stream(wrapStream ? wrapStream(body) : body, {
+    contentType: "application/x-ndjson",
+    headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
+  });
 };
 
 export const orchestratorLiveRouteLayer = Layer.mergeAll(
@@ -102,19 +116,10 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
       });
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveStartInput)),
-        Effect.mapError(
-          () =>
-            new OrchestratorLiveError({
-              status: 400,
-              detail: "A valid voice connection offer is required.",
-            }),
-        ),
+      const input = yield* readVoiceJson(
+        request,
+        OrchestratorLiveStartInput,
+        "A valid voice connection offer is required.",
       );
       return yield* service
         .start(input)
@@ -128,32 +133,27 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     ORCHESTRATOR_LIVE_DELEGATION_PATH,
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
-        requireJsonContentType: true,
-      });
-      const service = yield* OrchestratorLive;
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveDelegationInput)),
-        Effect.mapError(
-          () =>
-            new OrchestratorLiveError({
-              status: 400,
-              detail: "A valid voice delegation is required.",
-            }),
-        ),
-      );
-      const outcome = yield* quickWork(yield* service.quickRequest(input));
-      if (outcome.kind === "answer")
-        return liveWorkResponse(yield* service.spokenBeside(input, outcome.text));
-      const id = yield* service.delegate(input);
-      return liveWorkResponse(service.watch(id));
-    }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
+    withOptionalSessionRevocationScope((revocation) =>
+      Effect.gen(function* () {
+        const session = yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+          requireJsonContentType: true,
+        });
+        const service = yield* OrchestratorLive;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const input = yield* readVoiceJson(
+          request,
+          OrchestratorLiveDelegationInput,
+          "A valid voice delegation is required.",
+        );
+        const attach = <E>(stream: Stream.Stream<Uint8Array, E>) =>
+          revocation.attachToStream(session.sessionId, stream);
+        const outcome = yield* quickWork(yield* service.quickRequest(input));
+        if (outcome.kind === "answer")
+          return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
+        const id = yield* service.delegate(input);
+        return liveWorkResponse(service.watch(id), attach);
+      }),
+    ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),
   HttpRouter.add(
     "POST",
@@ -164,17 +164,10 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
       });
       const service = yield* OrchestratorLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(
-          Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.NonEmptyString })),
-        ),
-        Effect.mapError(
-          () => new OrchestratorLiveError({ status: 400, detail: "A session id is required." }),
-        ),
+      const input = yield* readVoiceJson(
+        request,
+        Schema.Struct({ sessionId: Schema.NonEmptyString }),
+        "A session id is required.",
       );
       yield* service.release(input.sessionId);
       return HttpServerResponse.empty({ status: 204 });
@@ -185,16 +178,11 @@ export const orchestratorLiveRouteLayer = Layer.mergeAll(
 /** `{ sessionId }`, the body of the agent-call release and heartbeat routes. */
 const agentCallSessionRef = HttpServerRequest.HttpServerRequest.pipe(
   Effect.flatMap((request) =>
-    request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-      ),
+    readVoiceJson(
+      request,
+      Schema.Struct({ sessionId: Schema.NonEmptyString }),
+      "A session id is required.",
     ),
-  ),
-  Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.NonEmptyString }))),
-  Effect.mapError(
-    () => new OrchestratorLiveError({ status: 400, detail: "A session id is required." }),
   ),
 );
 
@@ -215,19 +203,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       });
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(AgentCallSessionStartInput)),
-        Effect.mapError(
-          () =>
-            new OrchestratorLiveError({
-              status: 400,
-              detail: "A valid call and voice connection offer are required.",
-            }),
-        ),
+      const input = yield* readVoiceJson(
+        request,
+        AgentCallSessionStartInput,
+        "A valid call and voice connection offer are required.",
       );
       const deviceLabel = yield* sessionDeviceLabel(
         yield* SessionStore.SessionStore,
@@ -251,15 +230,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       });
       const service = yield* AgentCallLive;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(AgentCallGrokSessionStartInput)),
-        Effect.mapError(
-          () => new OrchestratorLiveError({ status: 400, detail: "A valid call is required." }),
-        ),
+      const input = yield* readVoiceJson(
+        request,
+        AgentCallGrokSessionStartInput,
+        "A valid call is required.",
       );
       const deviceLabel = yield* sessionDeviceLabel(
         yield* SessionStore.SessionStore,
@@ -277,33 +251,29 @@ export const agentCallRouteLayer = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     AGENT_CALL_DELEGATION_PATH,
-    Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
-        requireJsonContentType: true,
-      });
-      const service = yield* AgentCallLive;
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLiveDelegationInput)),
-        Effect.mapError(
-          () =>
-            new OrchestratorLiveError({
-              status: 400,
-              detail: "A valid voice delegation is required.",
-            }),
-        ),
-      );
-      const outcome = yield* quickWork(yield* service.quickRequest(input));
-      if (outcome.kind === "answer")
-        return liveWorkResponse(yield* service.spokenBeside(input, outcome.text));
-      return liveWorkResponse(
-        yield* service.delegate(outcome.alongside ? { ...input, alongside: true } : input),
-      );
-    }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
+    withOptionalSessionRevocationScope((revocation) =>
+      Effect.gen(function* () {
+        const session = yield* authenticateRawRouteWithScope(AuthVmOperateScope, {
+          requireJsonContentType: true,
+        });
+        const service = yield* AgentCallLive;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const input = yield* readVoiceJson(
+          request,
+          OrchestratorLiveDelegationInput,
+          "A valid voice delegation is required.",
+        );
+        const attach = <E>(stream: Stream.Stream<Uint8Array, E>) =>
+          revocation.attachToStream(session.sessionId, stream);
+        const outcome = yield* quickWork(yield* service.quickRequest(input));
+        if (outcome.kind === "answer")
+          return liveWorkResponse(yield* service.spokenBeside(input, outcome.text), attach);
+        return liveWorkResponse(
+          yield* service.delegate(outcome.alongside ? { ...input, alongside: true } : input),
+          attach,
+        );
+      }),
+    ).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),
   ),
   HttpRouter.add(
     "POST",
@@ -328,15 +298,10 @@ export const agentCallRouteLayer = Layer.mergeAll(
       const service = yield* AgentCallLive;
       const voice = yield* VoiceLookups;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const input = yield* request.json.pipe(
-        Effect.provideService(
-          HttpIncomingMessage.MaxBodySize,
-          FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-        ),
-        Effect.flatMap(Schema.decodeUnknownEffect(AgentCallLookupInput)),
-        Effect.mapError(
-          () => new OrchestratorLiveError({ status: 400, detail: "A valid lookup is required." }),
-        ),
+      const input = yield* readVoiceJson(
+        request,
+        AgentCallLookupInput,
+        "A valid lookup is required.",
       );
       const speaksFor = yield* service.speaksFor(input.sessionId);
       return lookupResponse(yield* voice.lookup(speaksFor, input.name, input.args));
@@ -471,15 +436,10 @@ export const orchestratorLookupRouteLayer = HttpRouter.add(
     });
     const voice = yield* VoiceLookups;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const input = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(JSON_CONTROL_ROUTE_MAX_BODY_BYTES),
-      ),
-      Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorLookupInput)),
-      Effect.mapError(
-        () => new OrchestratorLiveError({ status: 400, detail: "A valid lookup is required." }),
-      ),
+    const input = yield* readVoiceJson(
+      request,
+      OrchestratorLookupInput,
+      "A valid lookup is required.",
     );
     return lookupResponse(yield* voice.lookup(ORCHESTRATOR_THREAD_ID, input.name, input.args));
   }).pipe(Effect.catchTag("OrchestratorLiveError", liveRouteError)),

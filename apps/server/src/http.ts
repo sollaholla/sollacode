@@ -16,7 +16,7 @@ export {
   wantsAssetThumbnail,
 } from "./http/assetHeaders.ts";
 export { assetRouteLayer } from "./http/assetRoutes.ts";
-export { authenticateRawRouteWithScope } from "./http/auth.ts";
+export { authenticateRawRouteWithScope, readBoundedJson } from "./http/auth.ts";
 export {
   AUTH_ROUTE_MAX_BODY_BYTES,
   browserApiCorsLayer,

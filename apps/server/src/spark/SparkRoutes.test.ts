@@ -345,6 +345,22 @@ describe("Spark session route hardening", () => {
             // captured the revocation published during authenticateHttpRequest.
             const bodyText = yield* Effect.promise(() => response.text());
             expect(typeof bodyText).toBe("string");
+
+            // Oversized Spark JSON bodies (>16 MiB) return 413 instead of 400.
+            const oversized = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}/summary-settings`, {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer revoked-phone",
+                    "content-type": "application/json",
+                    "content-length": String(17 * 1024 * 1024),
+                  },
+                  body: "{}",
+                }),
+              ),
+            );
+            expect(oversized.status).toBe(413);
           }),
           Effect.promise(() => dispose()),
         );

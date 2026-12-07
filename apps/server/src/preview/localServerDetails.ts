@@ -284,10 +284,18 @@ const EMAIL_LITERAL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
 const IPV4_LITERAL_RE =
   /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])/gu;
 const BRACKETED_IPV6_RE = /\[([0-9A-Fa-f:]+(?:%[^\]\s]+)?)\]/gu;
+const QUERY_SECRET_PARAM_RE =
+  /([?&#])((?:[A-Za-z0-9._-]*?(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|access[-_]?key|auth|credential|cookie|bearer)|key|sig|signature))=([^&#\s]+)/giu;
+const BARE_TOKEN_RE =
+  /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
+const INLINE_BEARER_RE = /(\bBearer\s+)[^\s"']+/giu;
 
 function redactIpAndEmailLiterals(word: string): string {
   let sanitized = word
     .replace(/(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/gu, "$1•••@")
+    .replace(QUERY_SECRET_PARAM_RE, "$1$2=•••")
+    .replace(INLINE_BEARER_RE, "$1•••")
+    .replace(BARE_TOKEN_RE, "•••")
     .replace(EMAIL_LITERAL_RE, "•••@•••")
     .replace(IPV4_LITERAL_RE, "•••")
     .replace(BRACKETED_IPV6_RE, (match, inner: string) => {
