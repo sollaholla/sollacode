@@ -321,6 +321,16 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const installWatchdogsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, Fiber.Fiber<void>>>(
     new Map(),
   );
+  yield* Effect.addFinalizer(() =>
+    Ref.getAndSet(installWatchdogsRef, new Map()).pipe(
+      Effect.flatMap((fibers) =>
+        Effect.forEach(fibers.values(), Fiber.interrupt, {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ),
+    ),
+  );
   const runMaintenanceCommand = (command: string, args: ReadonlyArray<string>) =>
     runProviderMaintenanceCommandWithSpawner({
       spawner,

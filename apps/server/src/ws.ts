@@ -2,7 +2,6 @@ import { MEDIA_CHANNEL_PATH, type RpcClientId, WsRpcGroup } from "@t3tools/contr
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import {
   HttpRouter,
@@ -21,7 +20,7 @@ import * as ServerConfig from "./config.ts";
 import * as HostApprovalBroker from "./hostApproval/HostApprovalBroker.ts";
 import { WS_RPC_MAX_PAYLOAD_BYTES } from "./http/boundedNodeHttpServer.ts";
 import { isAllowedCookieWebSocketOrigin } from "./http.ts";
-import { isTrustedForwardedProxy } from "./httpSecurity.ts";
+import { isTrustedForwardedProxy, resolveTrustedRequestUrl } from "./httpSecurity.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as MediaRelay from "./media/MediaRelay.ts";
 import { mediaChannelRouteHandler } from "./media/mediaChannelRoute.ts";
@@ -161,10 +160,12 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     const remoteFrameRelay = yield* RemoteFrameRelay.RemoteFrameRelay;
     const previewMediaBroker = yield* PreviewMediaBroker.PreviewMediaBroker;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
-    // One for the server, not one per socket: a sign-in keeps running on the
-    // host when the page that started it reloads or a phone reconnects, and
-    // the next connection must find it (and not start a second login).
+    // One for the server, not one per socket: a sign-in or provider maintenance
+    // job keeps running on the host when the page that started it reloads or
+    // another client connects, so every socket must share the same locks and
+    // watchdog registry.
     const providerAccountSwitch = yield* ProviderAccountSwitch.make();
+    const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.make();
     const handleRpcUpgrade = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -180,14 +181,14 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         ),
       );
       if (session.method === "browser-session-cookie") {
-        const requestUrl = HttpServerRequest.toURL(request);
+        const requestUrl = resolveTrustedRequestUrl(request);
         const trustForwardedHeaders = isTrustedForwardedProxy(request);
         if (
-          Option.isNone(requestUrl) ||
+          requestUrl === null ||
           !isAllowedCookieWebSocketOrigin({
             originHeader: request.headers.origin,
             secFetchSiteHeader: request.headers["sec-fetch-site"],
-            requestUrl: requestUrl.value,
+            requestUrl,
             forwardedHost: trustForwardedHeaders ? request.headers["x-forwarded-host"] : undefined,
             forwardedProto: trustForwardedHeaders
               ? request.headers["x-forwarded-proto"]
@@ -210,7 +211,12 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         previewMediaBroker,
       }).pipe(
         Layer.provideMerge(boundedRpcJsonLayer),
-        Layer.provide(ProviderMaintenanceRunner.layer),
+        Layer.provide(
+          Layer.succeed(
+            ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+            providerMaintenanceRunner,
+          ),
+        ),
         Layer.provide(
           Layer.succeed(ProviderAccountSwitch.ProviderAccountSwitch, providerAccountSwitch),
         ),

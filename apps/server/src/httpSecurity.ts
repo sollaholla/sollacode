@@ -269,16 +269,36 @@ export function isAllowedCookieBrowserOrigin(input: {
  *   cookie-authenticated requests with CORS-safelisted simple content types
  *   are rejected while preserving empty-body and JSON/binary requests.
  */
-function resolveRequestUrl(request: HttpServerRequest.HttpServerRequest): URL | null {
+/**
+ * Resolves the request's URL while neutralizing Effect's `HttpServerRequest.toURL`
+ * promotion of `X-Forwarded-Proto: https` when the direct peer is not a trusted
+ * loopback reverse proxy.
+ */
+export function resolveTrustedRequestUrl(request: HttpServerRequest.HttpServerRequest): URL | null {
+  let url: URL | null = null;
   if (!request.headers.host && /^https?:\/\//iu.test(request.originalUrl)) {
     try {
-      return new URL(request.originalUrl);
+      url = new URL(request.originalUrl);
     } catch {
       // Fall through to HttpServerRequest.toURL.
     }
   }
-  const url = HttpServerRequest.toURL(request);
-  return Option.isSome(url) ? url.value : null;
+  if (url === null) {
+    const parsed = HttpServerRequest.toURL(request);
+    if (Option.isNone(parsed)) return null;
+    url = parsed.value;
+  }
+  if (
+    !isTrustedForwardedProxy(request) &&
+    !isEncryptedDirectSocket(request) &&
+    request.headers["x-forwarded-proto"] !== undefined &&
+    url.protocol === "https:"
+  ) {
+    const sanitized = new URL(url.toString());
+    sanitized.protocol = "http:";
+    return sanitized;
+  }
+  return url;
 }
 
 export const enforceMutatingRouteSecurity = (
@@ -297,7 +317,7 @@ export const enforceMutatingRouteSecurity = (
       const configOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
       const devUrl =
         options?.devUrl ?? (Option.isSome(configOption) ? configOption.value.devUrl : undefined);
-      const requestUrl = resolveRequestUrl(request);
+      const requestUrl = resolveTrustedRequestUrl(request);
       const trustForwardedHeaders = isTrustedForwardedProxy(request);
       if (
         requestUrl === null ||

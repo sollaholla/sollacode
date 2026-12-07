@@ -20,6 +20,7 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -1705,5 +1706,79 @@ describe("providerMaintenanceRunner install auto-enable and detection watchdog",
           ),
         ),
       ),
+  );
+
+  it.effect("interrupts active install-detection watchdogs when the runner scope closes", () =>
+    Effect.gen(function* () {
+      let refreshCount = 0;
+      const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>([
+        { ...baseOpenCodeProvider, installed: false, status: "error" },
+      ]);
+      const registry: ProviderRegistryShape = {
+        getProviders: Ref.get(providersRef),
+        refresh: () => Ref.get(providersRef),
+        refreshInstance: () =>
+          Effect.sync(() => {
+            refreshCount += 1;
+          }).pipe(Effect.andThen(Ref.get(providersRef))),
+        refreshStale: () => Ref.get(providersRef),
+        consumeUsageReset: () => Effect.succeed("noCredit"),
+        applyUsageResetNotice: () => Effect.succeed([]),
+        recordAccountUsage: () => Ref.get(providersRef),
+        getProviderMaintenanceCapabilitiesForInstance: (_id, provider) =>
+          Effect.succeed(installLifecycleFor(provider)),
+        setProviderMaintenanceActionState: (input) =>
+          Ref.updateAndGet(providersRef, (list) =>
+            list.map((entry) =>
+              entry.instanceId === input.instanceId
+                ? { ...entry, ...(input.state ? { installState: input.state } : {}) }
+                : entry,
+            ),
+          ),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.succeed(Stream.empty),
+      };
+      const { service: serverSettings } = yield* makeMockServerSettings(DEFAULT_SERVER_SETTINGS);
+
+      const runnerScope = yield* Scope.make();
+      const updater = yield* ProviderMaintenanceRunner.make().pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProviderRegistry, registry),
+            Layer.succeed(ServerSettingsService, serverSettings),
+            Layer.succeed(ProviderVersionCache, new Map()),
+            Layer.mock(ProjectionSnapshotQuery)({
+              getShellSnapshot: () =>
+                Effect.succeed({ threads: [] } as unknown as OrchestrationShellSnapshot),
+            }),
+            NodeFileSystem.layer,
+          ),
+        ),
+        Scope.provide(runnerScope),
+      );
+      yield* updater.updateProvider({
+        provider: OPENCODE_DRIVER,
+        instanceId: OPENCODE_INSTANCE_ID,
+        action: "install",
+      });
+
+      yield* TestClock.adjust(ProviderMaintenanceRunner.INSTALL_DETECTION_WATCHDOG_INTERVAL);
+      yield* settle;
+      const countBeforeClose = refreshCount;
+      assert.isAbove(countBeforeClose, 1);
+
+      yield* Scope.close(runnerScope, Exit.void);
+      yield* TestClock.adjust("60 seconds");
+      yield* settle;
+      assert.strictEqual(refreshCount, countBeforeClose);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NonWindowsPlatform,
+          latestVersionHttpClient("1.19.6"),
+          mockSpawnerLayer(() => ({ stdout: "installed" })),
+        ),
+      ),
+    ),
   );
 });

@@ -1,11 +1,16 @@
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
-import { describe, expect, it } from "vite-plus/test";
+import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
+import { describe } from "vite-plus/test";
 
+import { isSecureHttpRequest } from "./auth/http.ts";
 import {
+  enforceMutatingRouteSecurity,
   isAllowedCookieBrowserOrigin,
   resolveClientRemoteIp,
   resolvePublicRequestOrigin,
+  resolveTrustedRequestUrl,
 } from "./httpSecurity.ts";
 
 function fakeRequest(input: {
@@ -124,4 +129,67 @@ describe("resolvePublicRequestOrigin", () => {
       }),
     ).toBe(true);
   });
+});
+
+describe("resolveTrustedRequestUrl and isSecureHttpRequest", () => {
+  it.effect("neutralizes X-Forwarded-Proto: https from untrusted non-loopback peers", () =>
+    Effect.gen(function* () {
+      const withUntrustedSocket = (
+        webRequest: Request,
+        originalUrl: string,
+      ): HttpServerRequest.HttpServerRequest => {
+        const base = HttpServerRequest.fromWeb(webRequest);
+        const headers = base.headers;
+        return Object.create(base, {
+          headers: { value: headers, enumerable: true },
+          method: { value: webRequest.method, enumerable: true },
+          originalUrl: { value: originalUrl, enumerable: true },
+          remoteAddress: { value: Option.some("192.0.2.55"), enumerable: true },
+          source: {
+            value: { socket: { encrypted: false, remoteAddress: "192.0.2.55" } },
+            enumerable: true,
+          },
+        }) as HttpServerRequest.HttpServerRequest;
+      };
+
+      const untrustedRequest = withUntrustedSocket(
+        new Request("http://192.0.2.10:3773/api/auth/browser-session", {
+          method: "POST",
+          headers: {
+            host: "192.0.2.10:3773",
+            origin: "http://192.0.2.10:3773",
+            "x-forwarded-proto": "https",
+          },
+        }),
+        "/api/auth/browser-session",
+      );
+
+      // Effect's toURL promotes x-forwarded-proto unconditionally, while our
+      // trusted resolver and isSecureHttpRequest must restore plain http:.
+      expect(resolveTrustedRequestUrl(untrustedRequest)?.protocol).toBe("http:");
+      expect(isSecureHttpRequest(untrustedRequest)).toBe(false);
+
+      const allowed = yield* enforceMutatingRouteSecurity(untrustedRequest, {
+        method: "browser-session-cookie",
+      }).pipe(Effect.result);
+      expect(allowed._tag).toBe("Success");
+
+      const spoofedHttpsOriginRequest = withUntrustedSocket(
+        new Request("http://192.0.2.10:3773/api/auth/logout", {
+          method: "POST",
+          headers: {
+            host: "192.0.2.10:3773",
+            origin: "https://192.0.2.10:3773",
+            "x-forwarded-proto": "https",
+          },
+        }),
+        "/api/auth/logout",
+      );
+
+      const rejected = yield* enforceMutatingRouteSecurity(spoofedHttpsOriginRequest, {
+        method: "browser-session-cookie",
+      }).pipe(Effect.result);
+      expect(rejected._tag).toBe("Failure");
+    }),
+  );
 });

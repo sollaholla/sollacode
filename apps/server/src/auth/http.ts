@@ -1,4 +1,3 @@
-import * as Option from "effect/Option";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
@@ -45,6 +44,7 @@ import {
   enforceMutatingRouteSecurity,
   isTrustedForwardedProxy,
   resolveClientRemoteIp,
+  resolveTrustedRequestUrl,
   rightmostForwardedHeaderValue,
 } from "../httpSecurity.ts";
 
@@ -303,8 +303,8 @@ export function isSecureHttpRequest(request: HttpServerRequest.HttpServerRequest
   if (typeof source?.url === "string" && source.url.toLowerCase().startsWith("https://")) {
     return true;
   }
-  const requestUrl = HttpServerRequest.toURL(request);
-  return Option.isSome(requestUrl) && requestUrl.value.protocol === "https:";
+  const requestUrl = resolveTrustedRequestUrl(request);
+  return requestUrl !== null && requestUrl.protocol === "https:";
 }
 
 export const authHttpApiLayer = HttpApiBuilder.group(
