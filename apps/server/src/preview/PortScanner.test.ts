@@ -349,6 +349,51 @@ effectIt.live("refuses a process that no longer holds the port, and Solla's own"
   }),
 );
 
+effectIt.effect(
+  "cold retain runs a single scan and getLatestOrScan reuses it without spawning duplicate scans",
+  () =>
+    Effect.gen(function* () {
+      let lsofScanCount = 0;
+      const output = (stdout: string) =>
+        Effect.succeed({
+          stdout,
+          stderr: "",
+          code: 0 as ProcessRunner.ProcessRunOutput["code"],
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        });
+      const singleScanLayer = makeProbeFailureLayer((input) => {
+        if (input.command === "lsof" && input.args.includes("-sTCP:LISTEN")) {
+          lsofScanCount += 1;
+          return output("p888001\ncnode\nn127.0.0.1:4173\n");
+        }
+        if (input.command === "ps") {
+          return output("888001 node vite.js --port 4173\n");
+        }
+        return output("");
+      }, "darwin");
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const scanner = yield* PortScanner.PortDiscovery;
+          const broadcasts: Array<ReadonlyArray<{ readonly port: number }>> = [];
+          yield* scanner.subscribe((servers) =>
+            Effect.sync(() => {
+              broadcasts.push(servers);
+            }),
+          );
+          yield* scanner.retain;
+          const latest = yield* scanner.getLatestOrScan;
+          expect(lsofScanCount).toBe(1);
+          expect(broadcasts).toHaveLength(1);
+          expect(latest.map((s) => s.port)).toEqual([4173]);
+          expect(broadcasts[0]?.map((s) => s.port)).toEqual([4173]);
+        }),
+      ).pipe(Effect.provide(singleScanLayer));
+    }),
+);
+
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

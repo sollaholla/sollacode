@@ -1,4 +1,5 @@
 import { WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -125,6 +126,14 @@ function isMaxBodySizeExceededError(error: unknown): boolean {
   return cause instanceof Error && cause.message.includes("maxBytes exceeded");
 }
 
+function isMaxBodySizeExceededCause(cause: Cause.Cause<unknown>): boolean {
+  return cause.reasons.some(
+    (reason) =>
+      (reason._tag === "Fail" && isMaxBodySizeExceededError(reason.error)) ||
+      (reason._tag === "Die" && isMaxBodySizeExceededError(reason.defect)),
+  );
+}
+
 function webRequestBodyExceedsLimit(webRequest: Request, maxBytes: number): Effect.Effect<boolean> {
   if (!webRequest.body) return Effect.succeed(false);
   return Effect.tryPromise({
@@ -188,8 +197,13 @@ export const httpRequestBodyLimitLayer = HttpRouter.middleware(
       }
       return yield* httpEffect.pipe(
         Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBytes)),
-        Effect.catchIf(isMaxBodySizeExceededError, () =>
-          Effect.succeed(HttpServerResponse.text("Request body is too large.", { status: 413 })),
+        // `HttpApiBuilder` wraps `httpRequest.text` in `Effect.orDie`, turning
+        // Node.js chunked `MaxBodySize` failures into `Cause.Die`; match both
+        // typed failures and defects so chunked oversized payloads cleanly get 413.
+        Effect.catchCause((cause) =>
+          isMaxBodySizeExceededCause(cause)
+            ? Effect.succeed(HttpServerResponse.text("Request body is too large.", { status: 413 }))
+            : Effect.failCause(cause),
         ),
       );
     }),

@@ -2,6 +2,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   type AuthEnvironmentScope,
+  type AuthSessionId,
   AuthStandardClientScopes,
   EnvironmentId,
   MEDIA_CHANNEL_PATH,
@@ -28,6 +29,8 @@ import {
 import * as Socket from "effect/unstable/socket/Socket";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { withSessionLifetime } from "../auth/sessionLifetime.ts";
 import * as ServerConfig from "../config.ts";
 import {
   failEnvironmentAuthInvalid,
@@ -324,31 +327,45 @@ const RELAY_WS_TICKET_TTL_MS = 120_000;
 const RELAY_WS_TICKET_MAX_ENTRIES = 1_024;
 const RELAY_ACTIVE_ENV_TTL_MS = 12 * 60 * 60 * 1_000;
 const RELAY_ACTIVE_CLIENT_MAX_ENTRIES = 1_024;
+const RELAY_ACTIVE_SESSIONS_PER_CLIENT = 32;
 const RELAY_MEDIA_DIAL_WINDOW_MS = 60_000;
 const RELAY_MEDIA_MAX_DIALS_PER_WINDOW = 20;
 const RELAY_MEDIA_SEEN_TICKET_TTL_MS = 60_000;
 const RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES = 4_096;
 
 export interface RelayGuardState {
-  readonly recordActiveClient: (environmentId: string, clientKey: string, now: number) => void;
+  readonly recordActiveClient: (
+    environmentId: string,
+    clientKey: string,
+    now: number,
+    sessionId: AuthSessionId,
+  ) => void;
   readonly recordIssuedWsTicket: (
     environmentId: string,
     ticket: string,
     clientKey: string,
     now: number,
+    sessionId: AuthSessionId,
   ) => void;
   readonly consumeIssuedWsTicket: (
     environmentId: string,
     ticket: string,
     clientKey: string,
     now: number,
-  ) => boolean;
+  ) => AuthSessionId | null;
+  readonly authorizeMediaDial: (
+    environmentId: string,
+    clientKey: string,
+    ticket: string,
+    now: number,
+  ) => AuthSessionId | null;
   readonly allowMediaDial: (
     environmentId: string,
     clientKey: string,
     ticket: string,
     now: number,
   ) => boolean;
+  readonly revokeSession: (sessionId: AuthSessionId) => void;
 }
 
 /**
@@ -357,22 +374,74 @@ export interface RelayGuardState {
  * distinct server instances and tests never share mutable module state.
  */
 export function createRelayGuardState(): RelayGuardState {
-  const issuedRelayWsTickets = new Map<string, number>();
-  const activeRelayClients = new Map<string, number>();
+  const issuedRelayWsTickets = new Map<
+    string,
+    { readonly expiresAt: number; readonly sessionId: AuthSessionId }
+  >();
+  // Tracks active sessions per `(environmentId, clientIp)` slot so revoking a
+  // session immediately invalidates its relay media-dial privilege instead of
+  // leaving an IP-wide 12h window open.
+  const activeRelayClients = new Map<string, Map<AuthSessionId, number>>();
   const mediaDialTimestamps = new Map<string, Array<number>>();
   const seenRelayMediaTickets = new Map<string, number>();
 
-  const recordActiveClient = (environmentId: string, clientKey: string, now: number): void => {
+  const pruneActiveClientSlot = (
+    slotKey: string,
+    now: number,
+  ): Map<AuthSessionId, number> | null => {
+    const sessions = activeRelayClients.get(slotKey);
+    if (sessions === undefined) return null;
+    for (const [sid, expiresAt] of sessions) {
+      if (expiresAt <= now) sessions.delete(sid);
+    }
+    if (sessions.size === 0) {
+      activeRelayClients.delete(slotKey);
+      return null;
+    }
+    return sessions;
+  };
+
+  const recordActiveClient = (
+    environmentId: string,
+    clientKey: string,
+    now: number,
+    sessionId: AuthSessionId,
+  ): void => {
     const key = `${environmentId}\0${clientKey}`;
-    for (const [entryKey, expiresAt] of activeRelayClients) {
-      if (expiresAt <= now) activeRelayClients.delete(entryKey);
+    for (const entryKey of activeRelayClients.keys()) {
+      pruneActiveClientSlot(entryKey, now);
     }
-    while (activeRelayClients.size >= RELAY_ACTIVE_CLIENT_MAX_ENTRIES) {
-      const oldest = activeRelayClients.keys().next().value;
-      if (oldest === undefined) break;
-      activeRelayClients.delete(oldest);
+    let sessions = activeRelayClients.get(key);
+    if (sessions === undefined) {
+      while (activeRelayClients.size >= RELAY_ACTIVE_CLIENT_MAX_ENTRIES) {
+        const oldest = activeRelayClients.keys().next().value;
+        if (oldest === undefined) break;
+        activeRelayClients.delete(oldest);
+      }
+      sessions = new Map();
+      activeRelayClients.set(key, sessions);
     }
-    activeRelayClients.set(key, now + RELAY_ACTIVE_ENV_TTL_MS);
+    sessions.delete(sessionId);
+    while (sessions.size >= RELAY_ACTIVE_SESSIONS_PER_CLIENT) {
+      const oldestSid = sessions.keys().next().value;
+      if (oldestSid === undefined) break;
+      sessions.delete(oldestSid);
+    }
+    sessions.set(sessionId, now + RELAY_ACTIVE_ENV_TTL_MS);
+  };
+
+  const revokeSession = (sessionId: AuthSessionId): void => {
+    for (const [slotKey, sessions] of activeRelayClients) {
+      sessions.delete(sessionId);
+      if (sessions.size === 0) {
+        activeRelayClients.delete(slotKey);
+      }
+    }
+    for (const [ticketKey, entry] of issuedRelayWsTickets) {
+      if (entry.sessionId === sessionId) {
+        issuedRelayWsTickets.delete(ticketKey);
+      }
+    }
   };
 
   const recordIssuedWsTicket = (
@@ -380,18 +449,22 @@ export function createRelayGuardState(): RelayGuardState {
     ticket: string,
     clientKey: string,
     now: number,
+    sessionId: AuthSessionId,
   ): void => {
     if (ticket.length === 0) return;
-    for (const [key, expiresAt] of issuedRelayWsTickets) {
-      if (expiresAt <= now) issuedRelayWsTickets.delete(key);
+    for (const [key, entry] of issuedRelayWsTickets) {
+      if (entry.expiresAt <= now) issuedRelayWsTickets.delete(key);
     }
     while (issuedRelayWsTickets.size >= RELAY_WS_TICKET_MAX_ENTRIES) {
       const oldest = issuedRelayWsTickets.keys().next().value;
       if (oldest === undefined) break;
       issuedRelayWsTickets.delete(oldest);
     }
-    issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, now + RELAY_WS_TICKET_TTL_MS);
-    recordActiveClient(environmentId, clientKey, now);
+    issuedRelayWsTickets.set(`${environmentId}\0${ticket}`, {
+      expiresAt: now + RELAY_WS_TICKET_TTL_MS,
+      sessionId,
+    });
+    recordActiveClient(environmentId, clientKey, now, sessionId);
   };
 
   const consumeIssuedWsTicket = (
@@ -399,41 +472,46 @@ export function createRelayGuardState(): RelayGuardState {
     ticket: string,
     clientKey: string,
     now: number,
-  ): boolean => {
+  ): AuthSessionId | null => {
     const key = `${environmentId}\0${ticket}`;
-    const expiresAt = issuedRelayWsTickets.get(key);
-    if (expiresAt === undefined) return false;
+    const entry = issuedRelayWsTickets.get(key);
+    if (entry === undefined) return null;
     issuedRelayWsTickets.delete(key);
-    if (expiresAt <= now) return false;
-    recordActiveClient(environmentId, clientKey, now);
-    return true;
+    if (entry.expiresAt <= now) return null;
+    recordActiveClient(environmentId, clientKey, now, entry.sessionId);
+    return entry.sessionId;
   };
 
   /**
    * Mobile clients connect to `/ws/media?ticket=...` over a relayed host using a
    * single-use media ticket issued over their already-authenticated `/ws` RPC
    * channel (without browser cookies). Gate unauthenticated dials strictly to
-   * peers that already have an active authenticated relay session on this host,
+   * peers that currently hold an active, non-revoked relay session on this host,
    * isolate rate limits per `(environmentId, clientIp)`, and reject replayed
    * tickets so an unauthenticated peer cannot exhaust another user's dial quota
    * or trigger upstream dials.
    */
-  const allowMediaDial = (
+  const authorizeMediaDial = (
     environmentId: string,
     clientKey: string,
     ticket: string,
     now: number,
-  ): boolean => {
+  ): AuthSessionId | null => {
     const clientSlot = `${environmentId}\0${clientKey}`;
-    const activeUntil = activeRelayClients.get(clientSlot);
-    if (activeUntil === undefined || activeUntil <= now) return false;
-    if (ticket.length < 16) return false;
+    const activeSessions = pruneActiveClientSlot(clientSlot, now);
+    if (activeSessions === null) return null;
+    let owningSessionId: AuthSessionId | null = null;
+    for (const sid of activeSessions.keys()) {
+      owningSessionId = sid;
+    }
+    if (owningSessionId === null) return null;
+    if (ticket.length < 16) return null;
 
     for (const [seenKey, expiresAt] of seenRelayMediaTickets) {
       if (expiresAt <= now) seenRelayMediaTickets.delete(seenKey);
     }
     const ticketKey = `${environmentId}\0${ticket}`;
-    if (seenRelayMediaTickets.has(ticketKey)) return false;
+    if (seenRelayMediaTickets.has(ticketKey)) return null;
 
     const cutoff = now - RELAY_MEDIA_DIAL_WINDOW_MS;
     for (const [slot, timestamps] of mediaDialTimestamps) {
@@ -446,7 +524,7 @@ export function createRelayGuardState(): RelayGuardState {
     }
     const recent = mediaDialTimestamps.get(clientSlot) ?? [];
     if (recent.length >= RELAY_MEDIA_MAX_DIALS_PER_WINDOW) {
-      return false;
+      return null;
     }
     if (!mediaDialTimestamps.has(clientSlot)) {
       while (mediaDialTimestamps.size >= RELAY_MEDIA_SEEN_TICKET_MAX_ENTRIES) {
@@ -464,14 +542,23 @@ export function createRelayGuardState(): RelayGuardState {
       seenRelayMediaTickets.delete(oldest);
     }
     seenRelayMediaTickets.set(ticketKey, now + RELAY_MEDIA_SEEN_TICKET_TTL_MS);
-    return true;
+    return owningSessionId;
   };
+
+  const allowMediaDial = (
+    environmentId: string,
+    clientKey: string,
+    ticket: string,
+    now: number,
+  ): boolean => authorizeMediaDial(environmentId, clientKey, ticket, now) !== null;
 
   return {
     recordActiveClient,
     recordIssuedWsTicket,
     consumeIssuedWsTicket,
+    authorizeMediaDial,
     allowMediaDial,
+    revokeSession,
   };
 }
 
@@ -547,8 +634,10 @@ const relayHttp = Effect.fn("relay.http")(function* (
   const relays = yield* RelayedEnvironments;
   const httpClient = yield* HttpClient.HttpClient;
   const clientKey = resolveRelayClientKey(request);
+  const canonicalPath = normalizeSecurityRoutePath(path);
   const isPublic = relayPathIsPublic(path, request.method);
   let callerScopes: ReadonlyArray<AuthEnvironmentScope> | undefined;
+  let callerSessionId: AuthSessionId | null = null;
   if (!isPublic) {
     const callerSession = yield* authenticateRelayCaller(request);
     const pathAuthorization = authorizeRelayPath(path, request.method, callerSession.scopes);
@@ -561,7 +650,13 @@ const relayHttp = Effect.fn("relay.http")(function* (
       });
     }
     callerScopes = callerSession.scopes;
-    guardState.recordActiveClient(environmentId, clientKey, yield* Clock.currentTimeMillis);
+    callerSessionId = callerSession.sessionId;
+    guardState.recordActiveClient(
+      environmentId,
+      clientKey,
+      yield* Clock.currentTimeMillis,
+      callerSession.sessionId,
+    );
   }
   const source = yield* relays.get(environmentId);
   if (Option.isNone(source)) {
@@ -601,6 +696,8 @@ const relayHttp = Effect.fn("relay.http")(function* (
       source.value.bearerToken,
     ).pipe(Effect.option);
     if (Option.isSome(renewed)) {
+      // Drain the discarded 401 body so its keep-alive socket returns to the pool cleanly.
+      yield* Stream.runDrain(response.stream).pipe(Effect.ignoreCause({ log: false }));
       yield* relays.renewToken(environmentId, source.value.bearerToken, renewed.value);
       response = yield* send(renewed.value);
     }
@@ -617,7 +714,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
   if (relayBuffersForCompression(response.status, response.headers)) {
     const bufferedOrStream = yield* readBoundedRelayBody(response.stream, RELAY_COMPRESS_MAX_BYTES);
     if (bufferedOrStream.kind === "buffered") {
-      if (!isPublic && path === "/api/auth/websocket-ticket") {
+      if (!isPublic && callerSessionId !== null && canonicalPath === "/api/auth/websocket-ticket") {
         const parsed = decodeRelayWsTicketJson(new TextDecoder().decode(bufferedOrStream.bytes));
         if (Option.isSome(parsed) && parsed.value.ticket.length > 0) {
           guardState.recordIssuedWsTicket(
@@ -625,6 +722,7 @@ const relayHttp = Effect.fn("relay.http")(function* (
             parsed.value.ticket,
             clientKey,
             yield* Clock.currentTimeMillis,
+            callerSessionId,
           );
         }
       }
@@ -837,9 +935,10 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   guardState: RelayGuardState,
 ) {
   const relays = yield* RelayedEnvironments;
-  const ticketParam = RELAYED_SOCKET_TICKETS[path];
+  const canonicalPath = normalizeSecurityRoutePath(path);
+  const ticketParam = canonicalPath === null ? undefined : RELAYED_SOCKET_TICKETS[canonicalPath];
   const ticket = ticketParam === undefined ? null : url.searchParams.get(ticketParam);
-  if (ticketParam === undefined || !ticket) {
+  if (canonicalPath === null || ticketParam === undefined || !ticket) {
     return HttpServerResponse.text("A websocket ticket is required.", { status: 401 });
   }
   if (request.headers.origin !== undefined || request.headers.cookie !== undefined) {
@@ -860,75 +959,115 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
       return HttpServerResponse.text("Cross-origin websocket rejected.", { status: 403 });
     }
   }
-  const callerAuthenticated = yield* authenticateRelayCaller(request).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
+  // Subscribe to SessionStore changes BEFORE authenticating so a revocation
+  // during the handshake or while the relayed pipe is open immediately closes
+  // both WebSockets and evicts this session from active relay slots.
+  const sessionsOption = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const sessionChanges = Option.isSome(sessionsOption)
+    ? yield* sessionsOption.value.subscribeChanges
+    : null;
+  const callerSession = yield* authenticateRelayCaller(request).pipe(Effect.option);
   const clientKey = resolveRelayClientKey(request);
   const now = yield* Clock.currentTimeMillis;
-  if (callerAuthenticated) {
-    guardState.recordActiveClient(environmentId, clientKey, now);
+  let authorizedSessionId: AuthSessionId | null = null;
+  if (Option.isSome(callerSession)) {
+    authorizedSessionId = callerSession.value.sessionId;
+    guardState.recordActiveClient(environmentId, clientKey, now, authorizedSessionId);
+  } else if (canonicalPath === "/ws") {
+    authorizedSessionId = guardState.consumeIssuedWsTicket(environmentId, ticket, clientKey, now);
+  } else {
+    authorizedSessionId = guardState.authorizeMediaDial(environmentId, clientKey, ticket, now);
   }
-  const authorized =
-    callerAuthenticated ||
-    (path === "/ws"
-      ? guardState.consumeIssuedWsTicket(environmentId, ticket, clientKey, now)
-      : guardState.allowMediaDial(environmentId, clientKey, ticket, now));
-  if (!authorized) {
+  if (authorizedSessionId === null) {
     return HttpServerResponse.text("Relay websocket authorization required.", { status: 401 });
+  }
+  // When authorized via a relay ticket or media dial without a fresh bearer or
+  // cookie check on this upgrade, verify the owning host session is still active.
+  if (Option.isNone(callerSession) && Option.isSome(sessionsOption)) {
+    const activeSessions = yield* sessionsOption.value
+      .listActive()
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly sessionId: AuthSessionId }>));
+    if (!activeSessions.some((entry) => entry.sessionId === authorizedSessionId)) {
+      guardState.revokeSession(authorizedSessionId);
+      return HttpServerResponse.text("Relay websocket authorization required.", { status: 401 });
+    }
   }
   const source = yield* relays.get(environmentId);
   if (Option.isNone(source)) {
     return HttpServerResponse.text("This machine is not shared here anymore.", { status: 404 });
   }
   const upstream = yield* Socket.makeWebSocket(
-    relayUpstreamUrl(source.value.httpBaseUrl, path, url.search, "ws"),
+    relayUpstreamUrl(source.value.httpBaseUrl, canonicalPath, url.search, "ws"),
     { openTimeout: "10 seconds" },
   );
   const client = yield* request.upgrade;
-  yield* pipeSockets(client, upstream);
+  const pipe = pipeSockets(client, upstream);
+  if (sessionChanges !== null) {
+    yield* withSessionLifetime(authorizedSessionId, sessionChanges, pipe);
+  } else {
+    yield* pipe;
+  }
   return HttpServerResponse.empty();
 });
 
 export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGuardState()) {
-  return HttpRouter.add(
-    "*",
-    `${RELAY_ROUTE_PREFIX}/*`,
+  return Layer.unwrap(
     Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      if (request.headers[RELAY_HOP_HEADER] !== undefined) {
-        return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
+      const sessionsOption = yield* Effect.serviceOption(SessionStore.SessionStore);
+      if (Option.isSome(sessionsOption)) {
+        yield* Effect.forkScoped(
+          sessionsOption.value.streamChanges.pipe(
+            Stream.runForEach((change) =>
+              change.type === "clientRemoved"
+                ? Effect.sync(() => guardState.revokeSession(change.sessionId))
+                : Effect.void,
+            ),
+          ),
+          { startImmediately: true },
+        );
       }
-      const url = resolveTrustedRequestUrl(request);
-      const parsed = url !== null ? parseRelayPath(url.pathname) : null;
-      if (url === null || parsed === null) {
-        return HttpServerResponse.text("Not Found", { status: 404 });
-      }
-      const environmentId = EnvironmentId.make(parsed.environmentId);
-      if (
-        Object.hasOwn(RELAYED_SOCKET_TICKETS, parsed.path) &&
-        request.method === "GET" &&
-        request.headers.upgrade?.toLowerCase() === "websocket"
-      ) {
-        return yield* relayWebSocket(request, url, environmentId, parsed.path, guardState);
-      }
-      return yield* relayHttp(request, url, environmentId, parsed.path, guardState);
-    }).pipe(
-      Effect.provide(Socket.layerWebSocketConstructorGlobal),
-      Effect.catchTags({
-        EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
-        EnvironmentInternalError: HttpServerRespondable.toResponse,
-        EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
-        HttpRequestSecurityError: HttpServerRespondable.toResponse,
-      }),
-      Effect.catch((cause) =>
-        Effect.logWarning("Relayed request failed.", { cause }).pipe(
-          Effect.as(
-            HttpServerResponse.text("The other machine could not be reached.", { status: 502 }),
+      return HttpRouter.add(
+        "*",
+        `${RELAY_ROUTE_PREFIX}/*`,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          if (request.headers[RELAY_HOP_HEADER] !== undefined) {
+            return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
+          }
+          const url = resolveTrustedRequestUrl(request);
+          const parsed = url !== null ? parseRelayPath(url.pathname) : null;
+          if (url === null || parsed === null) {
+            return HttpServerResponse.text("Not Found", { status: 404 });
+          }
+          const environmentId = EnvironmentId.make(parsed.environmentId);
+          const canonicalPath = normalizeSecurityRoutePath(parsed.path);
+          if (
+            canonicalPath !== null &&
+            Object.hasOwn(RELAYED_SOCKET_TICKETS, canonicalPath) &&
+            request.method === "GET" &&
+            request.headers.upgrade?.toLowerCase() === "websocket"
+          ) {
+            return yield* relayWebSocket(request, url, environmentId, canonicalPath, guardState);
+          }
+          return yield* relayHttp(request, url, environmentId, parsed.path, guardState);
+        }).pipe(
+          Effect.provide(Socket.layerWebSocketConstructorGlobal),
+          Effect.catchTags({
+            EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
+            EnvironmentInternalError: HttpServerRespondable.toResponse,
+            EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+            HttpRequestSecurityError: HttpServerRespondable.toResponse,
+          }),
+          Effect.catch((cause) =>
+            Effect.logWarning("Relayed request failed.", { cause }).pipe(
+              Effect.as(
+                HttpServerResponse.text("The other machine could not be reached.", { status: 502 }),
+              ),
+            ),
           ),
         ),
-      ),
-    ),
+      );
+    }),
   );
 }
 

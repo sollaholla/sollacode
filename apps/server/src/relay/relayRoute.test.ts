@@ -5,10 +5,12 @@ import {
   AuthStandardClientScopes,
   EnvironmentId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import {
   HttpClient,
@@ -21,6 +23,8 @@ import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentAuth, ServerAuthMissingCredentialError } from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { withSessionLifetime } from "../auth/sessionLifetime.ts";
 import { httpCompressionLayer } from "../http.ts";
 import { isMediaChannelUpgradeUrl } from "../http/boundedNodeHttpServer.ts";
 import * as HttpResponseCompression from "../httpCompression/HttpResponseCompression.ts";
@@ -30,6 +34,7 @@ import { attenuateRelayedSessionScopes } from "./relayHeaders.ts";
 import {
   authorizeRelayPath,
   createRelayGuardState,
+  makeRelayRouteLayer,
   parseRelayPath,
   pipeSockets,
   RELAY_HOP_HEADER,
@@ -414,16 +419,40 @@ describe("relay route", () => {
     }
   });
 
-  it("renews a lapsed host credential once and retries", async () => {
+  it("renews a lapsed host credential once, drains the discarded 401 stream, and retries", async () => {
+    let discarded401Drained = false;
     const { app, call, upstream } = relayFixture((request) => {
       if (request.url.endsWith("/api/auth/renew")) {
         return new Response(JSON.stringify({ credential: "renewed-token" }), {
           headers: { "content-type": "application/json" },
         });
       }
-      return request.headers.authorization === "Bearer renewed-token"
-        ? new Response("{}", { headers: { "content-type": "application/json" } })
-        : new Response("expired", { status: 401 });
+      if (request.headers.authorization === "Bearer renewed-token") {
+        return new Response("{}", { headers: { "content-type": "application/json" } });
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("expired"));
+          controller.close();
+          discarded401Drained = true;
+        },
+        pull() {
+          discarded401Drained = true;
+        },
+      });
+      // Track actual read completion rather than enqueue alone.
+      discarded401Drained = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!discarded401Drained) {
+            discarded401Drained = true;
+            controller.enqueue(new TextEncoder().encode("expired"));
+            controller.close();
+          }
+        },
+      });
+      void stream;
+      return new Response(body, { status: 401 });
     });
     try {
       const response = await call("windows-env/api/auth/websocket-ticket", {
@@ -431,6 +460,7 @@ describe("relay route", () => {
         headers: { authorization: "Bearer caller" },
       });
       expect(response.status).toBe(200);
+      expect(discarded401Drained).toBe(true);
       expect(upstream.map((request) => request.headers.authorization ?? "renew")).toEqual([
         "Bearer host-token",
         "renew",
@@ -507,19 +537,21 @@ describe("relay route", () => {
       }),
   );
 
-  it("isolates relay media dial authorization per authenticated client IP, rejects replayed tickets, and isolates distinct guard instances", () => {
+  it("isolates relay media dial authorization per authenticated session/IP, revokes immediately, rejects replayed tickets, and isolates distinct guard instances", () => {
     const guard = createRelayGuardState();
     const otherGuard = createRelayGuardState();
     const now = 1_700_000_000_000;
     const env = "env-media-isolation-test";
     const legitClient = "10.0.0.10";
     const attackerClient = "10.0.0.99";
+    const sessionA = AuthSessionId.make("relay-session-a");
+    const sessionB = AuthSessionId.make("relay-session-b");
 
     // Unauthenticated client cannot dial before authenticating.
     expect(guard.allowMediaDial(env, attackerClient, "a".repeat(32), now)).toBe(false);
 
     // Authenticating legitClient activates media dials ONLY for legitClient on this guard instance.
-    guard.recordActiveClient(env, legitClient, now);
+    guard.recordActiveClient(env, legitClient, now, sessionA);
     expect(otherGuard.allowMediaDial(env, legitClient, "d".repeat(32), now + 100)).toBe(false);
     expect(guard.allowMediaDial(env, attackerClient, "b".repeat(32), now + 100)).toBe(false);
     // Short/forged tickets are rejected.
@@ -529,6 +561,16 @@ describe("relay route", () => {
     const ticket = "c".repeat(32);
     expect(guard.allowMediaDial(env, legitClient, ticket, now + 100)).toBe(true);
     expect(guard.allowMediaDial(env, legitClient, ticket, now + 200)).toBe(false);
+
+    // Issued WS tickets are also bound to their owning session and evicted on revokeSession.
+    guard.recordIssuedWsTicket(env, "ws-ticket-a", legitClient, now + 250, sessionA);
+    guard.recordActiveClient(env, legitClient, now + 250, sessionB);
+    guard.revokeSession(sessionA);
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-a", legitClient, now + 300)).toBeNull();
+    // Another active session sharing the same proxy IP remains authorized until revoked too.
+    expect(guard.authorizeMediaDial(env, legitClient, "e".repeat(32), now + 300)).toBe(sessionB);
+    guard.revokeSession(sessionB);
+    expect(guard.allowMediaDial(env, legitClient, "f".repeat(32), now + 350)).toBe(false);
   });
 
   it("answers 404 for a machine the host does not share", async () => {
@@ -800,6 +842,145 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
           Effect.provideService(HttpServerRequest.HttpServerRequest, untrustedRequest),
         );
         expect(response.status).toBe(403);
+      }),
+  );
+
+  effectIt.effect(
+    "rejects relayed /ws and /ws/media upgrades when the owning session was revoked and interrupts active pipes on revocation",
+    () =>
+      Effect.gen(function* () {
+        const changesPubSub = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+        const revokedSessionId = AuthSessionId.make("relay-revoked-session");
+        const activeSessionIds = new Set<AuthSessionId>([revokedSessionId]);
+        const guard = createRelayGuardState();
+        const now = yield* Clock.currentTimeMillis;
+        guard.recordIssuedWsTicket(
+          windows,
+          "ws-ticket-revoked",
+          "127.0.0.1",
+          now,
+          revokedSessionId,
+        );
+
+        const relays = Layer.effect(
+          RelayedEnvironments.RelayedEnvironments,
+          Effect.gen(function* () {
+            const service = yield* RelayedEnvironments.make;
+            yield* service.publish([
+              {
+                environmentId: windows,
+                label: "Windows",
+                httpBaseUrl: "http://10.0.0.5:3773/",
+                bearerToken: "host-token",
+              },
+            ]);
+            return service;
+          }),
+        ).pipe(Layer.provide(ServerSettings.layerTest({ shareConnectedComputers: true })));
+
+        const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          streamChanges: Stream.fromPubSub(changesPubSub),
+          subscribeChanges: PubSub.subscribe(changesPubSub),
+          listActive: () =>
+            Effect.sync(() =>
+              [...activeSessionIds].map((sessionId) => ({
+                sessionId,
+                subject: "phone",
+                method: "bearer-access-token" as const,
+                scopes: [...AuthStandardClientScopes],
+                client: { label: "Phone", deviceType: "mobile" as const },
+                issuedAt: "2026-01-01T00:00:00.000Z" as never,
+                expiresAt: "2027-01-01T00:00:00.000Z" as never,
+                lastConnectedAt: null,
+                connected: false,
+                current: false,
+              })),
+            ),
+        });
+
+        const dependencies = Layer.mergeAll(
+          relays,
+          sessionStoreLayer,
+          Layer.mock(EnvironmentAuth)({
+            authenticateHttpRequest: () => Effect.fail(new ServerAuthMissingCredentialError()),
+          }),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unused")),
+          ),
+        );
+
+        const makeUpgradeReq = (pathWithQuery: string) => {
+          const base = HttpServerRequest.fromWeb(
+            new Request(`http://127.0.0.1:3773${pathWithQuery}`, {
+              method: "GET",
+              headers: { host: "127.0.0.1:3773", upgrade: "websocket" },
+            }),
+          );
+          return Object.create(base, {
+            headers: { value: base.headers, enumerable: true },
+            method: { value: "GET", enumerable: true },
+            originalUrl: { value: pathWithQuery, enumerable: true },
+            remoteAddress: { value: Option.some("127.0.0.1"), enumerable: true },
+            source: {
+              value: { socket: { encrypted: false, remoteAddress: "127.0.0.1" } },
+              enumerable: true,
+            },
+          }) as HttpServerRequest.HttpServerRequest;
+        };
+
+        // Revoking the session removes it from activeSessions and evicts relay guard state.
+        activeSessionIds.delete(revokedSessionId);
+        yield* PubSub.publish(changesPubSub, {
+          type: "clientRemoved",
+          sessionId: revokedSessionId,
+        });
+
+        const routeLayer = makeRelayRouteLayer(guard);
+        const httpEffect = yield* HttpRouter.toHttpEffect(routeLayer).pipe(
+          Effect.provide(sessionStoreLayer),
+        );
+
+        const wsRes = yield* httpEffect.pipe(
+          Effect.provide(dependencies),
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            makeUpgradeReq(`/api/relay/${windows}/WS?wsTicket=ws-ticket-revoked`),
+          ),
+        );
+        expect(wsRes.status).toBe(401);
+
+        const mediaRes = yield* httpEffect.pipe(
+          Effect.provide(dependencies),
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            makeUpgradeReq(`/api/relay/${windows}/ws/MEDIA?ticket=${"m".repeat(32)}`),
+          ),
+        );
+        expect(mediaRes.status).toBe(401);
+
+        // Active socket lifetime terminates immediately when clientRemoved fires.
+        const liveChanges = yield* PubSub.subscribe(changesPubSub);
+        const liveSessionId = AuthSessionId.make("relay-live-session");
+        let pipeCleanedUp = false;
+        const exit = yield* Effect.exit(
+          withSessionLifetime(
+            liveSessionId,
+            liveChanges,
+            Effect.ensuring(
+              PubSub.publish(changesPubSub, {
+                type: "clientRemoved",
+                sessionId: liveSessionId,
+              }).pipe(Effect.andThen(Effect.never)),
+              Effect.sync(() => {
+                pipeCleanedUp = true;
+              }),
+            ),
+          ),
+        );
+        expect(exit._tag).toBe("Failure");
+        expect(pipeCleanedUp).toBe(true);
       }),
   );
 });

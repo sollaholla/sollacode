@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeHttp from "node:http";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthAdministrativeScopes,
@@ -18,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { Etag, HttpClient, HttpRouter, HttpServerRequest } from "effect/unstable/http";
+import { Etag, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/unstable/http";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 import { vi } from "vite-plus/test";
 
@@ -299,8 +301,172 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
       expect(pairing.status).toBe(200);
       expect(pairing.headers.get("cache-control")).toBe("no-store");
       expect(pairing.headers.get("pragma")).toBe("no-cache");
+
+      // Absolute-form /oauth/token with DPoP header must still emit WWW-Authenticate: DPoP on 401.
+      const dpopFailureAuthMock = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        authenticateHttpRequest: () => Effect.die("unused"),
+        exchangeBootstrapCredentialForAccessToken: () =>
+          Effect.fail(new EnvironmentAuth.ServerAuthInvalidCredentialError()),
+      });
+      const dpopApiLayer = HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
+        Layer.provide(authHttpApiLayer),
+        Layer.provide(
+          HttpApiBuilder.group(EnvironmentHttpApi, "orchestration", (handlers) =>
+            handlers
+              .handle("snapshot", () => Effect.die("unused"))
+              .handle("shellSnapshot", () => Effect.die("unused"))
+              .handle("threadSnapshot", () => Effect.die("unused"))
+              .handle("threadHistory", () => Effect.die("unused"))
+              .handle("threadActivityContent", () => Effect.die("unused"))
+              .handle("dispatch", () => Effect.die("unused")),
+          ),
+        ),
+        Layer.provide(
+          HttpApiBuilder.group(EnvironmentHttpApi, "metadata", (handlers) =>
+            handlers.handle("descriptor", () => Effect.die("unused")),
+          ),
+        ),
+        Layer.provide(environmentAuthenticatedAuthLayer),
+        Layer.provide(dpopFailureAuthMock),
+        Layer.provide(Layer.mock(SessionStore.SessionStore)({ cookieName: "t3_session" })),
+        Layer.provide(httpRequestBodyLimitLayer),
+        HttpRouter.provideRequest(NodeServices.layer),
+        Layer.provide(Etag.layerWeak),
+        Layer.provide(NodeHttpPlatform.layer),
+        Layer.provide(NodeServices.layer),
+      );
+      const dpopApp = HttpRouter.toWebHandler(dpopApiLayer, { disableLogger: true });
+      try {
+        const dpopUnauthorized = await dpopApp.handler(
+          new Request("https://studio.example.ts.net/oauth/token", {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              dpop: "invalid-proof",
+            },
+            body: new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              subject_token: "bad-token",
+              subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            }).toString(),
+          }),
+        );
+        expect(dpopUnauthorized.status).toBe(401);
+        expect(dpopUnauthorized.headers.get("www-authenticate")).toBe("DPoP");
+      } finally {
+        await dpopApp.dispose();
+      }
     } finally {
       await app.dispose();
     }
   });
+
+  it.effect(
+    "returns 413 (not 400 or defect) for chunked >64KiB auth payloads without Content-Length on NodeHttpServer",
+    () =>
+      Effect.gen(function* () {
+        const createBrowserSession = vi.fn(() => Effect.die("should not run"));
+        const exchangeBootstrap = vi.fn(() => Effect.die("should not run"));
+        const authMock = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: () => Effect.die("unused"),
+          createBrowserSession,
+          exchangeBootstrapCredentialForAccessToken: exchangeBootstrap,
+        });
+
+        const routesLayer = HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
+          Layer.provide(authHttpApiLayer),
+          Layer.provide(
+            HttpApiBuilder.group(EnvironmentHttpApi, "orchestration", (handlers) =>
+              handlers
+                .handle("snapshot", () => Effect.die("unused"))
+                .handle("shellSnapshot", () => Effect.die("unused"))
+                .handle("threadSnapshot", () => Effect.die("unused"))
+                .handle("threadHistory", () => Effect.die("unused"))
+                .handle("threadActivityContent", () => Effect.die("unused"))
+                .handle("dispatch", () => Effect.die("unused")),
+            ),
+          ),
+          Layer.provide(
+            HttpApiBuilder.group(EnvironmentHttpApi, "metadata", (handlers) =>
+              handlers.handle("descriptor", () => Effect.die("unused")),
+            ),
+          ),
+          Layer.provide(environmentAuthenticatedAuthLayer),
+          Layer.provide(authMock),
+          Layer.provide(Layer.mock(SessionStore.SessionStore)({ cookieName: "t3_session" })),
+          Layer.provide(httpRequestBodyLimitLayer),
+          Layer.provide(Etag.layerWeak),
+        );
+
+        const serverLayer = HttpRouter.serve(routesLayer, {
+          disableListenLog: true,
+          disableLogger: true,
+        }).pipe(
+          Layer.provideMerge(
+            NodeHttpServer.layer(NodeHttp.createServer, {
+              host: "127.0.0.1",
+              port: 0,
+            }),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const server = yield* HttpServer.HttpServer;
+            const address = server.address;
+            if (typeof address === "string" || !("port" in address)) {
+              throw new Error("Expected TCP server address");
+            }
+
+            const sendChunked = (
+              path: string,
+              contentType: string,
+              prefix: string,
+              suffix: string,
+            ) =>
+              new Promise<number>((resolve, reject) => {
+                const req = NodeHttp.request(
+                  {
+                    host: "127.0.0.1",
+                    port: address.port,
+                    method: "POST",
+                    path,
+                    headers: {
+                      "content-type": contentType,
+                      "transfer-encoding": "chunked",
+                    },
+                  },
+                  (res) => {
+                    res.resume();
+                    resolve(res.statusCode ?? 0);
+                  },
+                );
+                req.on("error", reject);
+                req.write(prefix);
+                req.write("x".repeat(AUTH_ROUTE_MAX_BODY_BYTES + 256));
+                req.end(suffix);
+              });
+
+            const jsonStatus = yield* Effect.promise(() =>
+              sendChunked("/api/auth/browser-session", "application/json", '{"credential":"', '"}'),
+            );
+            expect(jsonStatus).toBe(413);
+
+            const formStatus = yield* Effect.promise(() =>
+              sendChunked(
+                "/oauth/token",
+                "application/x-www-form-urlencoded",
+                "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&subject_token=",
+                "",
+              ),
+            );
+            expect(formStatus).toBe(413);
+            expect(createBrowserSession).not.toHaveBeenCalled();
+            expect(exchangeBootstrap).not.toHaveBeenCalled();
+          }),
+        ).pipe(Effect.provide(serverLayer));
+      }),
+  );
 });

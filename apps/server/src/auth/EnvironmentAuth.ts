@@ -605,7 +605,9 @@ export const make = Effect.gen(function* () {
     const cookieToken = request.cookies[sessions.cookieName];
     const bearerToken = parseBearerToken(request);
     const dpopToken = parseDpopToken(request);
-    const credential = cookieToken ?? bearerToken ?? dpopToken;
+    // Explicit Authorization credentials take precedence over ambient browser
+    // cookies so a stale cookie cannot shadow a valid Bearer/DPoP header.
+    const credential = dpopToken ?? bearerToken ?? cookieToken;
     if (!credential) {
       return Effect.fail(new ServerAuthMissingCredentialError({}));
     }

@@ -31,6 +31,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Cookies from "effect/unstable/http/Cookies";
 import * as HttpEffect from "effect/unstable/http/HttpEffect";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
@@ -130,7 +131,11 @@ const appendDpopChallengeHeader = HttpEffect.appendPreResponseHandler((_request,
 const appendDpopChallengeOnUnauthorized = (error: EnvironmentAuthInvalidError) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const normalizedOriginalPath = normalizeSecurityRoutePath(request.originalUrl);
+    const requestPathname = Option.match(HttpServerRequest.toURL(request), {
+      onNone: () => request.originalUrl.split("?", 1)[0] ?? "/",
+      onSome: (url) => url.pathname,
+    });
+    const normalizedOriginalPath = normalizeSecurityRoutePath(requestPathname);
     const usesDpop =
       (normalizedOriginalPath === "/oauth/token" && request.headers.dpop !== undefined) ||
       request.headers.authorization?.startsWith("DPoP ") === true;

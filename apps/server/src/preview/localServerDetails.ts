@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeNet from "node:net";
+
 /**
  * Names for the listening ports in the browser's "Local servers" list.
  *
@@ -277,7 +280,31 @@ function valueAfter(words: ReadonlyArray<string>, flag: string): string | null {
   return null;
 }
 
-/** Masks values that look like secrets: `--token abc`, `--api-key=abc`, `user:pass@` in URLs. */
+const EMAIL_LITERAL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
+const IPV4_LITERAL_RE =
+  /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])/gu;
+const BRACKETED_IPV6_RE = /\[([0-9A-Fa-f:]+(?:%[^\]\s]+)?)\]/gu;
+
+function redactIpAndEmailLiterals(word: string): string {
+  let sanitized = word
+    .replace(/(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/gu, "$1•••@")
+    .replace(EMAIL_LITERAL_RE, "•••@•••")
+    .replace(IPV4_LITERAL_RE, "•••")
+    .replace(BRACKETED_IPV6_RE, (match, inner: string) => {
+      const host = inner.split("%")[0] ?? "";
+      return NodeNet.isIP(host) === 6 ? "[•••]" : match;
+    });
+  // Handle unbracketed IPv6 tokens (either standalone or as `--flag=<ipv6>`).
+  const eqIndex = sanitized.indexOf("=");
+  const valuePart = eqIndex >= 0 ? sanitized.slice(eqIndex + 1) : sanitized;
+  const ipv6Candidate = valuePart.split("%")[0] ?? "";
+  if (ipv6Candidate.includes(":") && NodeNet.isIP(ipv6Candidate) === 6) {
+    sanitized = eqIndex >= 0 ? `${sanitized.slice(0, eqIndex + 1)}•••` : "•••";
+  }
+  return sanitized;
+}
+
+/** Masks secrets, IP addresses, and emails before command lines leave the host. */
 export function maskSecrets(words: ReadonlyArray<string>): string[] {
   const masked: string[] = [];
   let maskNext = false;
@@ -299,7 +326,7 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
       continue;
     }
     if (/^--?[\w.-]+$/u.test(word) && SECRET_NAME.test(word)) maskNext = true;
-    masked.push(word.replace(/(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/gu, "$1•••@"));
+    masked.push(redactIpAndEmailLiterals(word));
   }
   return masked;
 }

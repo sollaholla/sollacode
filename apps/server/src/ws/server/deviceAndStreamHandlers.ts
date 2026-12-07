@@ -99,12 +99,21 @@ export const makeDeviceAndStreamServerHandlers = (ctx: WsRpcSessionContext) =>
                 }),
               );
               yield* portDiscovery.retain;
-              const initial = yield* portDiscovery.scan();
-              const initialScannedAt = DateTime.formatIso(yield* DateTime.now);
-              yield* Queue.offer(queue, {
-                servers: initial,
-                scannedAt: initialScannedAt,
-              });
+              // If `retain` triggered a cold pollTick that already broadcast a
+              // fresh snapshot to our subscriber, emit it directly instead of
+              // running a redundant second scan or overwriting fresher data.
+              const receivedDuringRetain = pendingLatest;
+              pendingLatest = null;
+              if (receivedDuringRetain !== null) {
+                yield* Queue.offer(queue, receivedDuringRetain);
+              } else {
+                const initial = yield* portDiscovery.getLatestOrScan;
+                const initialScannedAt = DateTime.formatIso(yield* DateTime.now);
+                yield* Queue.offer(queue, {
+                  servers: initial,
+                  scannedAt: initialScannedAt,
+                });
+              }
               for (;;) {
                 const next = pendingLatest;
                 if (next === null) break;

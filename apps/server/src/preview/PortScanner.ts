@@ -47,6 +47,7 @@ export class PortDiscovery extends Context.Service<
   PortDiscovery,
   {
     readonly scan: () => Effect.Effect<ReadonlyArray<DiscoveredLocalServer>>;
+    readonly getLatestOrScan: Effect.Effect<ReadonlyArray<DiscoveredLocalServer>>;
     readonly subscribe: (
       listener: (servers: ReadonlyArray<DiscoveredLocalServer>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
@@ -87,6 +88,8 @@ type Listener = (servers: ReadonlyArray<DiscoveredLocalServer>) => Effect.Effect
 
 interface ScannerState {
   readonly lastSnapshot: ReadonlyArray<DiscoveredLocalServer>;
+  readonly hasSnapshot: boolean;
+  readonly snapshotVersion: number;
   readonly listeners: ReadonlySet<Listener>;
   readonly terminalProcesses: ReadonlyMap<
     string,
@@ -227,10 +230,13 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   const hostPlatform = yield* HostProcessPlatform;
   const stateRef = yield* Ref.make<ScannerState>({
     lastSnapshot: [],
+    hasSnapshot: false,
+    snapshotVersion: 0,
     listeners: new Set(),
     terminalProcesses: new Map(),
     retainCount: 0,
   });
+  let nextScanVersion = 0;
 
   // Solla Code's own server, and the desktop app that started it. Stopping
   // either would close the window the Stop button is in.
@@ -457,21 +463,38 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     yield* Effect.forEach(listeners, (listener) => listener(servers), { discard: true });
   });
 
+  const scanAndCommit = Effect.fn("PortDiscovery.scanAndCommit")(function* () {
+    const version = ++nextScanVersion;
+    const next = yield* scanOnce();
+    const outcome = yield* Ref.modify(stateRef, (state) => {
+      if (version <= state.snapshotVersion) {
+        return [{ changed: false, snapshot: state.lastSnapshot }, state];
+      }
+      const changed = !state.hasSnapshot || !serversEqual(state.lastSnapshot, next);
+      return [
+        { changed, snapshot: next },
+        { ...state, lastSnapshot: next, hasSnapshot: true, snapshotVersion: version },
+      ];
+    });
+    if (outcome.changed) yield* broadcast(outcome.snapshot);
+    return outcome.snapshot;
+  });
+
   const pollTick = Effect.fn("PortDiscovery.pollTick")(
     function* () {
       if ((yield* Ref.get(stateRef)).retainCount <= 0) return;
-      const next = yield* scanOnce();
-      const changed = yield* Ref.modify(stateRef, (state) =>
-        serversEqual(state.lastSnapshot, next)
-          ? [false, state]
-          : [true, { ...state, lastSnapshot: next }],
-      );
-      if (changed) yield* broadcast(next);
+      yield* scanAndCommit();
     },
     Effect.catchCause((cause: Cause.Cause<never>) =>
       Effect.logWarning("preview port scan failed", Cause.pretty(cause)),
     ),
   );
+
+  const getLatestOrScan: PortDiscovery["Service"]["getLatestOrScan"] = Effect.gen(function* () {
+    const state = yield* Ref.get(stateRef);
+    if (state.hasSnapshot) return state.lastSnapshot;
+    return yield* scanAndCommit();
+  });
 
   // Single layer-scoped polling fiber. Ticks are no-ops when no client is
   // currently retained, so the cost is one Ref.get every POLL_INTERVAL.
@@ -672,6 +695,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 
   return PortDiscovery.of({
     scan: scanOnce,
+    getLatestOrScan,
     subscribe,
     retain,
     registerTerminalProcesses,

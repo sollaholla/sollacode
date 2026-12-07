@@ -790,6 +790,7 @@ const buildAppUnderTest = (options?: {
             }),
             Layer.mock(PortScanner.PortDiscovery)({
               scan: () => Effect.succeed([]),
+              getLatestOrScan: Effect.succeed([]),
               subscribe: () => Effect.void,
               retain: Effect.void,
               registerTerminalProcesses: () => Effect.void,

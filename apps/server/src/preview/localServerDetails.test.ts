@@ -35,7 +35,7 @@ describe("describeLocalServer", () => {
     );
     expect(details.label).toBe("Vite");
     expect(details.project).toBe("harbor");
-    expect(details.command).toBe("node node_modules/.bin/vite --host 127.0.0.1 --port 8981");
+    expect(details.command).toBe("node node_modules/.bin/vite --host ••• --port 8981");
   });
 
   it("finds packages run from an npx cache", () => {
@@ -89,7 +89,7 @@ describe("describeLocalServer", () => {
     expect(details.label).toBe("Python file server");
     expect(details.project).toBe("share");
     expect(details.command).toBe(
-      "Python -m http.server 8931 --bind 127.0.0.1 --directory ~/Music/mixtape/share",
+      "Python -m http.server 8931 --bind ••• --directory ~/Music/mixtape/share",
     );
   });
 
@@ -155,7 +155,7 @@ describe("describeLocalServer", () => {
 });
 
 describe("maskSecrets", () => {
-  it("masks values that look like secrets", () => {
+  it("masks values that look like secrets, IP addresses, and emails", () => {
     expect(
       maskSecrets([
         "--token",
@@ -163,6 +163,16 @@ describe("maskSecrets", () => {
         "--api-key=xyz",
         "AUTH_TOKEN=s3cret",
         "https://user:pass@example.test/db",
+        "--host",
+        "100.64.1.2",
+        "--bind=192.168.1.5",
+        "--listen",
+        "[::1]:3000",
+        "--ipv6",
+        "fe80::1",
+        "http://10.0.0.5:8080/api",
+        "--email",
+        "work@example.com",
         "--port",
         "80",
       ]),
@@ -172,6 +182,16 @@ describe("maskSecrets", () => {
       "--api-key=•••",
       "AUTH_TOKEN=•••",
       "https://•••@example.test/db",
+      "--host",
+      "•••",
+      "--bind=•••",
+      "--listen",
+      "[•••]:3000",
+      "--ipv6",
+      "•••",
+      "http://•••:8080/api",
+      "--email",
+      "•••@•••",
       "--port",
       "80",
     ]);
