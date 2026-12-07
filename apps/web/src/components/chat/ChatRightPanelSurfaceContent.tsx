@@ -94,6 +94,29 @@ const FILE_SURFACE_LOADING_FALLBACK = (
   </div>
 );
 
+const DIFF_SURFACE_LOADING_FALLBACK = (
+  <div
+    role="status"
+    aria-label="Loading diff"
+    className="flex min-h-0 flex-1 flex-col gap-3 bg-background p-5"
+  >
+    <div className="h-3.5 w-1/3 rounded bg-muted" />
+    <div className="h-3 w-4/5 rounded bg-muted/80" />
+    <div className="h-3 w-2/3 rounded bg-muted/80" />
+    <div className="h-3 w-1/2 rounded bg-muted/60" />
+  </div>
+);
+
+const PREVIEW_SURFACE_LOADING_FALLBACK = (
+  <div
+    role="status"
+    aria-label="Loading preview"
+    className="flex min-h-0 flex-1 items-center justify-center bg-background text-xs text-muted-foreground"
+  >
+    Loading preview…
+  </div>
+);
+
 /**
  * Renders an individual right-panel surface (artifact, side chat, preview,
  * simulator, terminal, diff, plan, code IDE, or file viewer) behind lazy
@@ -184,15 +207,23 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
 
   if (surface.kind === "preview") {
     return (
-      <Suspense fallback={null}>
-        <PreviewPanel
-          mode="embedded"
-          threadRef={activeThreadRef}
-          tabId={surface.resourceId}
-          configuredUrls={configuredPreviewUrls}
-          visible
-          isPrimaryActionTarget={pane === "primary"}
-        />
+      <Suspense fallback={PREVIEW_SURFACE_LOADING_FALLBACK}>
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t load the preview surface. Close the tab and open it again.
+            </div>
+          }
+        >
+          <PreviewPanel
+            mode="embedded"
+            threadRef={activeThreadRef}
+            tabId={surface.resourceId}
+            configuredUrls={configuredPreviewUrls}
+            visible
+            isPrimaryActionTarget={pane === "primary"}
+          />
+        </RenderErrorBoundary>
       </Suspense>
     );
   }
@@ -201,7 +232,11 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
     return (
       <Suspense
         fallback={
-          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+          <div
+            role="status"
+            aria-label="Loading simulator"
+            className="flex h-full items-center justify-center text-xs text-muted-foreground"
+          >
             Loading Simulator…
           </div>
         }
@@ -246,14 +281,22 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
 
   if (surface.kind === "diff") {
     return (
-      <Suspense fallback={null}>
-        <DiffPanel
-          key={`${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`}
-          mode="embedded"
-          threadRef={activeThreadRef}
-          composerDraftTarget={composerDraftTarget}
-          initialGitScope={initialDiffPanelGitScope}
-        />
+      <Suspense fallback={DIFF_SURFACE_LOADING_FALLBACK}>
+        <RenderErrorBoundary
+          fallback={
+            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+              Couldn’t load the diff surface. Close the tab and open it again.
+            </div>
+          }
+        >
+          <DiffPanel
+            key={`${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`}
+            mode="embedded"
+            threadRef={activeThreadRef}
+            composerDraftTarget={composerDraftTarget}
+            initialGitScope={initialDiffPanelGitScope}
+          />
+        </RenderErrorBoundary>
       </Suspense>
     );
   }
@@ -278,7 +321,11 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
     return (
       <Suspense
         fallback={
-          <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+          <div
+            role="status"
+            aria-label="Loading Code IDE"
+            className="flex h-full items-center justify-center text-xs text-muted-foreground"
+          >
             Loading Code IDE…
           </div>
         }

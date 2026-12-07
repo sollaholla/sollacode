@@ -3,7 +3,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -22,6 +21,7 @@ import {
 
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
+import { canonicalizePathBestEffort, expandHomePath } from "../pathSecurity.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
@@ -127,16 +127,6 @@ export function validateCloneRemoteUrl(rawUrl: string): string | null {
   }
 }
 
-function expandHomePath(input: string, path: Path.Path): string {
-  if (input === "~") {
-    return NodeOS.homedir();
-  }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return path.join(NodeOS.homedir(), input.slice(2));
-  }
-  return input;
-}
-
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -177,23 +167,7 @@ export const make = Effect.gen(function* () {
   });
 
   const canonicalizeBestEffort = (target: string) =>
-    Effect.gen(function* () {
-      const resolved = path.resolve(target);
-      let probe = resolved;
-      const tail: string[] = [];
-      while (true) {
-        const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
-        if (Option.isSome(real)) {
-          return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
-        }
-        const parent = path.dirname(probe);
-        if (parent === probe) {
-          return resolved;
-        }
-        tail.push(path.basename(probe));
-        probe = parent;
-      }
-    });
+    canonicalizePathBestEffort(fileSystem, path, target);
 
   const canonicalHomeDir = yield* canonicalizeBestEffort(NodeOS.homedir());
   const canonicalStateDir = yield* canonicalizeBestEffort(config.stateDir);

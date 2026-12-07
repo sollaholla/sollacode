@@ -629,5 +629,49 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         ),
       ).toBe("caf");
     });
+
+    it.effect(
+      "rejects Windows/NTFS trailing dot, space, and ADS aliases of .git across mutations",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "src/ok.ts", "export const ok = true;\n");
+
+          for (const suspiciousPath of [
+            ".git.",
+            ".git ",
+            ".git./config",
+            ".git /hooks/post-checkout",
+            ".git::$DATA",
+            ".git.:$DATA",
+            "nested/.GIT./HEAD",
+          ]) {
+            const writeErr = yield* workspaceFileSystem
+              .writeFile({ cwd, relativePath: suspiciousPath, contents: "pwn" })
+              .pipe(Effect.flip);
+            expect(writeErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+            const mkdirErr = yield* workspaceFileSystem
+              .createDirectory({ cwd, relativePath: suspiciousPath })
+              .pipe(Effect.flip);
+            expect(mkdirErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+            const renameErr = yield* workspaceFileSystem
+              .renameEntry({
+                cwd,
+                fromRelativePath: "src/ok.ts",
+                toRelativePath: suspiciousPath,
+              })
+              .pipe(Effect.flip);
+            expect(renameErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+            const deleteErr = yield* workspaceFileSystem
+              .deleteEntry({ cwd, relativePath: suspiciousPath })
+              .pipe(Effect.flip);
+            expect(deleteErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+          }
+        }),
+    );
   });
 });

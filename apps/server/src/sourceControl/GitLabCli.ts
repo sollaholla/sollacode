@@ -763,7 +763,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError(
               (cause) =>
                 new GitLabRepositoryDecodeError({
-                  operation: "createMergeRequest",
+                  operation: "getDefaultBranch",
                   command: "glab",
                   cwd: input.cwd,
                   cause,

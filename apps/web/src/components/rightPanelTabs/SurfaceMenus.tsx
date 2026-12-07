@@ -151,7 +151,7 @@ export function RightPanelEmptyState(props: {
               const Icon = action.icon;
               const content = (
                 <>
-                  <Icon className="mb-3 size-5" />
+                  <Icon className="mb-3 size-5" aria-hidden="true" />
                   <span className="text-sm font-medium">{action.label}</span>
                   <span className="mt-1 text-xs leading-relaxed text-muted-foreground">
                     {action.description}

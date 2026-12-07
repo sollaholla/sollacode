@@ -64,6 +64,7 @@ import {
   EMPTY_DISCOVERED_SSH_HOSTS,
   formatDesktopSshConnectionError,
   formatDesktopSshTarget,
+  formatSshConnectedToastDescription,
   parseManualDesktopSshTarget,
   parsePairingUrlFields,
   parseRemotePairingFields,
@@ -593,7 +594,7 @@ export function RemoteEnvironmentsSection({
       toastManager.add({
         type: "success",
         title: "Environment connected",
-        description: `${target.alias} is ready over an SSH-managed tunnel.`,
+        description: formatSshConnectedToastDescription(),
       });
       setIsAddingSavedBackend(false);
       return;
@@ -727,7 +728,7 @@ export function RemoteEnvironmentsSection({
           title: savedDesktopSshEnvironmentsByAlias[target.alias]
             ? "Environment reconnected"
             : "Environment connected",
-          description: `${label?.trim() || target.alias} is ready over an SSH-managed tunnel.`,
+          description: formatSshConnectedToastDescription(label),
         });
         return;
       }

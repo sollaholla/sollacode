@@ -569,4 +569,14 @@ layer("GitLabCli.layer", (it) => {
       assert.strictEqual(err3._tag, "GitLabCliUnavailableError");
     }),
   );
+
+  it.effect("attributes getDefaultBranch decode failures to getDefaultBranch", () =>
+    Effect.gen(function* () {
+      mockedRun.mockReturnValueOnce(Effect.succeed(processOutput("{not-valid-json")));
+      const glab = yield* GitLabCli.GitLabCli;
+      const err = yield* glab.getDefaultBranch({ cwd: "/repo" }).pipe(Effect.flip);
+      assert.strictEqual(err._tag, "GitLabRepositoryDecodeError");
+      assert.strictEqual(err.operation, "getDefaultBranch");
+    }),
+  );
 });

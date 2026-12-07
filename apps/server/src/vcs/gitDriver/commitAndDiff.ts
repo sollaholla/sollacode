@@ -736,6 +736,8 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
             "GitVcsDriver.getReviewDiffPreview.base",
             input.cwd,
             [
+              "-c",
+              "core.quotepath=false",
               "diff",
               "--patch",
               "--no-color",

@@ -366,3 +366,27 @@ export function isHostedAppPairingUrl(value: string): boolean {
     return false;
   }
 }
+
+const SENSITIVE_SSH_TOAST_LABEL_PATTERNS: ReadonlyArray<RegExp> = [
+  /@/u,
+  /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/u,
+  /^[0-9a-f]*:[0-9a-f:]+$/iu,
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?$/iu,
+  /^[a-z][a-z0-9+.-]*:\/\//iu,
+];
+
+/**
+ * Formats a non-sensitive SSH connection success toast description so raw IP
+ * addresses, emails, URLs, or private hostnames/aliases are never rendered in
+ * plain text on screen.
+ */
+export function formatSshConnectedToastDescription(label?: string): string {
+  const trimmed = label?.trim() ?? "";
+  if (
+    trimmed.length > 0 &&
+    !SENSITIVE_SSH_TOAST_LABEL_PATTERNS.some((pattern) => pattern.test(trimmed))
+  ) {
+    return `${trimmed} is ready over an SSH-managed tunnel.`;
+  }
+  return "SSH environment is ready over an SSH-managed tunnel.";
+}

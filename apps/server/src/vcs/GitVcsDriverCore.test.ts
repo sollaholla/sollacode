@@ -889,6 +889,28 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("emits unescaped UTF-8 paths in branch-range review diffs", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(cwd, ["checkout", "-b", "feature/non-ascii"]);
+        yield* writeTextFile(cwd, "café-notes.txt", "hello café\n");
+        yield* git(cwd, ["add", "--", "café-notes.txt"]);
+        yield* git(cwd, ["commit", "-m", "add non-ascii file"]);
+
+        const preview = yield* driver.getReviewDiffPreview({
+          cwd,
+          baseRef: initialBranch,
+        });
+        const branchDiff =
+          preview.sources.find((source) => source.kind === "branch-range")?.diff ?? "";
+
+        assert.include(branchDiff, "café-notes.txt");
+        assert.notInclude(branchDiff, "\\303\\251");
+      }),
+    );
+
     it.effect("bounds untracked review diff fan-out and cumulative byte payload", () =>
       Effect.scoped(
         Effect.gen(function* () {

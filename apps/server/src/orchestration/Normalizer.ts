@@ -3,7 +3,6 @@ import { HostProcessPlatform, HostProcessEnvironment } from "@t3tools/shared/hos
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import {
   type ClientOrchestrationCommand,
@@ -18,6 +17,7 @@ import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
+import { canonicalizePathBestEffort, expandHomePath } from "../pathSecurity.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { readVoiceNotePcm, transcribeVoiceNote } from "../voiceNoteTranscription.ts";
 
@@ -62,33 +62,8 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
     const serverConfig = yield* ServerConfig;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
 
-    const expandHomePath = (value: string): string => {
-      const trimmed = value.trim();
-      if (trimmed === "~") return NodeOS.homedir();
-      if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-        return path.join(NodeOS.homedir(), trimmed.slice(2));
-      }
-      return trimmed;
-    };
-
     const canonicalizeBestEffort = (target: string) =>
-      Effect.gen(function* () {
-        const resolved = path.resolve(expandHomePath(target));
-        let probe = resolved;
-        const tail: string[] = [];
-        while (true) {
-          const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
-          if (Option.isSome(real)) {
-            return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
-          }
-          const parent = path.dirname(probe);
-          if (parent === probe) {
-            return resolved;
-          }
-          tail.push(path.basename(probe));
-          probe = parent;
-        }
-      });
+      canonicalizePathBestEffort(fileSystem, path, expandHomePath(target.trim(), path));
 
     const assertAllowedProjectWorkspaceRoot = (workspaceRoot: string) =>
       Effect.gen(function* () {

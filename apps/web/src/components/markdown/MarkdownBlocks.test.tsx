@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { MarkdownTable } from "./MarkdownBlocks";
+import { MarkdownExternalLinkContent, MarkdownTable } from "./MarkdownBlocks";
 
 class MockResizeObserver {
   static instances: MockResizeObserver[] = [];
@@ -210,6 +210,41 @@ describe("MarkdownTable", () => {
         );
       });
       expect(viewport.scrollLeft).toBe(360);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+describe("MarkdownExternalLinkContent", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the favicon attached to leading text without emitting per-character <wbr> nodes", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const longUrl =
+      "https://example.com/very/long/path/segment/with/many/characters/for/wrapping/verification";
+
+    try {
+      await act(async () => {
+        root.render(
+          <MarkdownExternalLinkContent host="example.com" plainText={longUrl}>
+            {longUrl}
+          </MarkdownExternalLinkContent>,
+        );
+      });
+
+      expect(container.querySelector(".chat-markdown-link-leading")?.textContent).toBe("https://");
+      expect(container.querySelectorAll("wbr").length).toBe(0);
+      expect(container.textContent).toBe(longUrl);
     } finally {
       await act(async () => root.unmount());
       container.remove();

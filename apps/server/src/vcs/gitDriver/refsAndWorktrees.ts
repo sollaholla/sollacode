@@ -5,6 +5,11 @@ import type * as Path from "effect/Path";
 
 import { GitCommandError, type VcsDiscardFileInput } from "@t3tools/contracts";
 import { parseRemoteRefWithRemoteNames } from "../../git/remoteRefs.ts";
+import {
+  canonicalizePathBestEffort,
+  isGitMetadataSegment,
+  isPathWithinCanonicalRoot,
+} from "../../pathSecurity.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import type { GitCommandExecutor } from "./execution.ts";
 import {
@@ -500,40 +505,10 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
       }),
     );
 
-  const isGitMetadataSegment = (segment: string): boolean =>
-    segment.replace(/[. ]+$/, "").toLowerCase() === ".git";
+  const isWithinCanonicalDirectory = isPathWithinCanonicalRoot;
 
-  const isWithinCanonicalDirectory = (candidate: string, root: string): boolean => {
-    const rel = path.relative(root, candidate);
-    return (
-      rel === "" ||
-      (rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !path.isAbsolute(rel))
-    );
-  };
-
-  const canonicalizeExistingAncestor = Effect.fn("GitVcsDriver.canonicalizeExistingAncestor")(
-    function* (targetPath: string) {
-      let current = path.resolve(targetPath);
-      const pendingSegments: string[] = [];
-      while (true) {
-        const resolved = yield* fileSystem.realPath(current).pipe(
-          Effect.map((real) => Option.some(real)),
-          Effect.orElseSucceed(() => Option.none<string>()),
-        );
-        if (Option.isSome(resolved)) {
-          return pendingSegments.length === 0
-            ? resolved.value
-            : path.join(resolved.value, ...pendingSegments.toReversed());
-        }
-        const parent = path.dirname(current);
-        if (parent === current) {
-          return path.resolve(targetPath);
-        }
-        pendingSegments.push(path.basename(current));
-        current = parent;
-      }
-    },
-  );
+  const canonicalizeExistingAncestor = (targetPath: string) =>
+    canonicalizePathBestEffort(fileSystem, path, targetPath);
 
   const normalizeDiscardRelativePath = (
     operation: string,

@@ -13,6 +13,11 @@ import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
 import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import {
+  canonicalizePathBestEffort,
+  hasGitMetadataSegment,
+  isPathWithinCanonicalRoot,
+} from "../pathSecurity.ts";
 
 import {
   PROJECT_WRITE_FILE_MAX_BYTES,
@@ -244,16 +249,7 @@ function errnoCode(cause: unknown): string | undefined {
 }
 
 function isProtectedRelativePath(relativePath: string): boolean {
-  return relativePath.split("/").some((segment) => segment.toLowerCase() === ".git");
-}
-
-function isWithinRealRoot(path: Path.Path, realWorkspaceRoot: string, candidate: string): boolean {
-  const relativeRealPath = path.relative(realWorkspaceRoot, candidate);
-  return !(
-    relativeRealPath.startsWith(`..${path.sep}`) ||
-    relativeRealPath === ".." ||
-    path.isAbsolute(relativeRealPath)
-  );
+  return hasGitMetadataSegment(relativePath);
 }
 
 /**
@@ -293,7 +289,7 @@ export const make = Effect.gen(function* () {
   const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const canonicalizeOptionalPath = (target: string | undefined) =>
     target && target.length > 0
-      ? fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)))
+      ? canonicalizePathBestEffort(fileSystem, path, target)
       : Effect.succeed(undefined);
   const sensitiveHostOptions = {
     homeDir: yield* canonicalizeOptionalPath(NodeOS.homedir()),
@@ -352,7 +348,7 @@ export const make = Effect.gen(function* () {
       options?: { readonly allowProtected?: boolean },
     ) {
       if (
-        !isWithinRealRoot(path, realWorkspaceRoot, realCandidatePath) ||
+        !isPathWithinCanonicalRoot(realCandidatePath, realWorkspaceRoot) ||
         isHardDeniedSensitiveHostPath(realCandidatePath, sensitiveHostOptions)
       ) {
         return yield* new WorkspaceFilePathEscapeError({
@@ -634,23 +630,23 @@ export const make = Effect.gen(function* () {
           resolvedPath: target.absolutePath,
         });
       }
+      const realTarget = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(target.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: target.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        target.relativePath,
+        realWorkspaceRoot,
+        realTarget,
+      );
       if (existingStat.isSymbolicLink()) {
-        const realTarget = yield* Effect.tryPromise({
-          try: () => NodeFSP.realpath(target.absolutePath),
-          catch: () =>
-            new WorkspaceFilePathEscapeError({
-              workspaceRoot: input.cwd,
-              relativePath: target.relativePath,
-              resolvedWorkspaceRoot: realWorkspaceRoot,
-              resolvedPath: target.absolutePath,
-            }),
-        });
-        yield* assertRealPathWithinRoot(
-          input.cwd,
-          target.relativePath,
-          realWorkspaceRoot,
-          realTarget,
-        );
         const resolvedStat = yield* Effect.tryPromise({
           try: () => NodeFSP.stat(realTarget),
           catch: (cause) =>
@@ -864,6 +860,24 @@ export const make = Effect.gen(function* () {
         resolvedPath: fromTarget.absolutePath,
       });
     }
+    if (!fromStat.isSymbolicLink()) {
+      const realFrom = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(fromTarget.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: fromTarget.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: fromTarget.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        fromTarget.relativePath,
+        realWorkspaceRoot,
+        realFrom,
+      );
+    }
 
     if (fromTarget.relativePath === toTarget.relativePath) {
       return {
@@ -885,6 +899,24 @@ export const make = Effect.gen(function* () {
 
     const destStat = yield* lstatOrNull(input.cwd, toTarget.relativePath, toTarget.absolutePath);
     if (destStat !== null) {
+      if (!destStat.isSymbolicLink()) {
+        const realDest = yield* Effect.tryPromise({
+          try: () => NodeFSP.realpath(toTarget.absolutePath),
+          catch: () =>
+            new WorkspaceFilePathEscapeError({
+              workspaceRoot: input.cwd,
+              relativePath: toTarget.relativePath,
+              resolvedWorkspaceRoot: realWorkspaceRoot,
+              resolvedPath: toTarget.absolutePath,
+            }),
+        });
+        yield* assertRealPathWithinRoot(
+          input.cwd,
+          toTarget.relativePath,
+          realWorkspaceRoot,
+          realDest,
+        );
+      }
       const isCaseOnlySameEntry =
         fromStat.dev === destStat.dev &&
         fromStat.ino === destStat.ino &&
@@ -985,6 +1017,24 @@ export const make = Effect.gen(function* () {
         relativePath: target.relativePath,
         resolvedPath: target.absolutePath,
       });
+    }
+    if (!stat.isSymbolicLink()) {
+      const realTarget = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(target.absolutePath),
+        catch: () =>
+          new WorkspaceFilePathEscapeError({
+            workspaceRoot: input.cwd,
+            relativePath: target.relativePath,
+            resolvedWorkspaceRoot: realWorkspaceRoot,
+            resolvedPath: target.absolutePath,
+          }),
+      });
+      yield* assertRealPathWithinRoot(
+        input.cwd,
+        target.relativePath,
+        realWorkspaceRoot,
+        realTarget,
+      );
     }
 
     // Never follow symlinks when deleting: remove only the symlink entry itself.

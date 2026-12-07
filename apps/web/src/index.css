@@ -1709,6 +1709,10 @@ label:has(> select#reasoning-effort) select {
   text-decoration: none;
 }
 
+.chat-markdown a:not(.chat-markdown-file-link) {
+  overflow-wrap: anywhere;
+}
+
 /* A slash command the provider runs because the message starts with it: link
    coloured with the dotted underline links show on hover, and tappable for an
    explanation. The composer marks its command text with an inline style whose
