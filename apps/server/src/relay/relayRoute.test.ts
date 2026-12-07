@@ -5,6 +5,7 @@ import {
   AuthStandardClientScopes,
   EnvironmentId,
 } from "@t3tools/contracts";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -688,6 +689,32 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
       // At most 2 frames (128 bytes) can be accepted before the 3rd trips the byte cap.
       expect(framesAccepted).toBeLessThanOrEqual(2);
     }),
+  );
+
+  effectIt.effect(
+    "terminates pipeSockets immediately when a peer writer fails instead of wedging on a dead drain fiber",
+    () =>
+      Effect.gen(function* () {
+        class SocketWriteFailedError extends Data.TaggedError("SocketWriteFailedError") {}
+        let writeAttempts = 0;
+
+        const left = {
+          writer: Effect.succeed(() => Effect.void),
+          runRaw: <E>(handler: (data: string | Uint8Array) => Effect.Effect<void, E>) =>
+            handler("first-frame").pipe(Effect.andThen(Effect.never)),
+        } as never;
+
+        const right = {
+          writer: Effect.succeed(() => {
+            writeAttempts += 1;
+            return Effect.fail(new SocketWriteFailedError());
+          }),
+          runRaw: () => Effect.never,
+        } as never;
+
+        yield* pipeSockets(left, right, { queueCapacity: 16, maxQueuedBytes: 1024 });
+        expect(writeAttempts).toBe(1);
+      }),
   );
 
   effectIt.effect(

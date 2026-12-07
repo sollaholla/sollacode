@@ -605,8 +605,14 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     // Only a process seen listening on that port right now: the list the
     // person tapped may be seconds old, and process ids are reused.
     const current = yield* scanOnce();
-    if (!current.some((server) => server.port === input.port && server.pid === input.pid)) {
+    const matched = current.find(
+      (server) => server.port === input.port && server.pid === input.pid,
+    );
+    if (!matched) {
       return yield* failWith("not-listening");
+    }
+    if (matched.stoppable === false) {
+      return yield* failWith("protected");
     }
 
     const send = (signal: NodeJS.Signals) =>

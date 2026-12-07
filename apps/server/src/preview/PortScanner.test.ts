@@ -311,6 +311,41 @@ effectIt.live("refuses a process that no longer holds the port, and Solla's own"
     expect(reasonOf(yield* stopWith(4314, process.pid, { port: 4314, pid: process.pid }))).toBe(
       "protected",
     );
+
+    // System daemons and sibling Solla Code copies are marked stoppable: false
+    // by withDetails and must be refused even when called directly via RPC.
+    const output = (stdout: string) =>
+      Effect.succeed({
+        stdout,
+        stderr: "",
+        code: 0 as ProcessRunner.ProcessRunOutput["code"],
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      });
+    const protectedLayer = makeProbeFailureLayer((input) => {
+      if (input.command === "lsof" && input.args.includes("-sTCP:LISTEN")) {
+        return output(
+          "p777001\ncControlCe\nn127.0.0.1:5000\np777002\ncSolla Code\nn127.0.0.1:5733\n",
+        );
+      }
+      if (input.command === "ps") {
+        return output(
+          "777001 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter\n777002 /Applications/Solla Code.app/Contents/MacOS/Solla Code\n",
+        );
+      }
+      return output("");
+    }, "darwin");
+
+    const systemExit = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+      scanner.stop({ port: 5000, pid: 777001 }),
+    ).pipe(Effect.provide(protectedLayer), Effect.exit);
+    expect(reasonOf(systemExit)).toBe("protected");
+
+    const siblingSollaExit = yield* Effect.flatMap(PortScanner.PortDiscovery, (scanner) =>
+      scanner.stop({ port: 5733, pid: 777002 }),
+    ).pipe(Effect.provide(protectedLayer), Effect.exit);
+    expect(reasonOf(siblingSollaExit)).toBe("protected");
   }),
 );
 

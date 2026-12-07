@@ -51,6 +51,7 @@ import {
   staticAndDevRouteLayer,
   browserApiCorsLayer,
   httpCompressionLayer,
+  httpRequestBodyLimitLayer,
 } from "./http.ts";
 import { fixPath } from "./os-jank.ts";
 import { voiceNoteRuntimeStartupLayer } from "./voiceNoteRuntimeStartup.ts";
@@ -664,6 +665,7 @@ export const makeRoutesLayer = Layer.mergeAll(
   Layer.provide(HostApprovalBroker.layer),
   Layer.provide(ServerSelfUpdate.layer),
   Layer.provide(browserApiCorsLayer),
+  Layer.provide(httpRequestBodyLimitLayer),
   Layer.provide(httpCompressionLayer),
 );
 

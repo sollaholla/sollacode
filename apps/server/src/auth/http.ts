@@ -468,6 +468,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.name);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const rateLimitKey = yield* guardAuthRateLimit(request);
+            yield* appendCredentialResponseHeaders;
             return yield* serverAuth
               .renewCredential(args.payload)
               .pipe(
@@ -518,6 +519,7 @@ export const authHttpApiLayer = HttpApiBuilder.group(
                 return yield* failEnvironmentScopeRequired(delegatedScope);
               }
             }
+            yield* appendCredentialResponseHeaders;
             return yield* serverAuth.issuePairingCredential(args.payload);
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>

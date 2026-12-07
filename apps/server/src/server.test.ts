@@ -982,6 +982,7 @@ const buildAppUnderTest = (options?: {
           Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
             publish: (event) => Effect.succeed({ ...(event as any), sequence: 1 }),
             snapshot: Effect.succeed({ sequence: 0, events: [] }),
+            subscribe: PubSub.unbounded<any>().pipe(Effect.flatMap(PubSub.subscribe)),
             stream: Stream.empty,
             ...options?.layers?.serverLifecycleEvents,
           }),

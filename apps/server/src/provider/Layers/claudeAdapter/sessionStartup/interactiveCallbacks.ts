@@ -40,6 +40,35 @@ import {
   toSessionPermissionUpdates,
 } from "../types.ts";
 
+/**
+ * Awaits `deferred` while honoring an SDK `AbortSignal`. Fires `onAbort`
+ * immediately when the signal is already aborted (preventing hangs) and
+ * always detaches the event listener on completion or interruption.
+ */
+export function awaitDeferredWithAbort<A>(
+  signal: AbortSignal,
+  deferred: Deferred.Deferred<A>,
+  onAbort: () => void,
+): Effect.Effect<A> {
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      if (signal.aborted) {
+        onAbort();
+        return false;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      return true;
+    }),
+    () => Deferred.await(deferred),
+    (registered) =>
+      Effect.sync(() => {
+        if (registered) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      }),
+  );
+}
+
 export interface ClaudeInteractiveCallbacksInput {
   readonly runtime: Pick<
     ClaudeAdapterRuntime,
@@ -152,13 +181,19 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
     const onAbort = () => {
       runFork(settleAsAborted);
     };
-    callbackOptions.signal.addEventListener("abort", onAbort, {
-      once: true,
-    });
 
     // Block until the user provides answers.
-    const answers = yield* Deferred.await(answersDeferred);
-    pendingUserInputs.delete(requestId);
+    const answers = yield* awaitDeferredWithAbort(
+      callbackOptions.signal,
+      answersDeferred,
+      onAbort,
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingUserInputs.delete(requestId);
+        }),
+      ),
+    );
 
     // Emit user-input.resolved so the UI knows the interaction completed.
     const resolvedStamp = yield* makeEventStamp();
@@ -306,12 +341,17 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
       runFork(Deferred.succeed(decisionDeferred, "cancel"));
     };
 
-    callbackOptions.signal.addEventListener("abort", onAbort, {
-      once: true,
-    });
-
-    const decision = yield* Deferred.await(decisionDeferred);
-    pendingApprovals.delete(requestId);
+    const decision = yield* awaitDeferredWithAbort(
+      callbackOptions.signal,
+      decisionDeferred,
+      onAbort,
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingApprovals.delete(requestId);
+        }),
+      ),
+    );
 
     const resolvedStamp = yield* makeEventStamp();
     yield* offerRuntimeEvent({
@@ -452,11 +492,18 @@ export function makeClaudeInteractiveCallbacks(callbackInput: ClaudeInteractiveC
     const onAbort = () => {
       runFork(settleAsAborted);
     };
-    callbackOptions.signal.addEventListener("abort", onAbort, { once: true });
 
-    const answers = yield* Deferred.await(answersDeferred);
-    pendingUserInputs.delete(requestId);
-    callbackOptions.signal.removeEventListener("abort", onAbort);
+    const answers = yield* awaitDeferredWithAbort(
+      callbackOptions.signal,
+      answersDeferred,
+      onAbort,
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingUserInputs.delete(requestId);
+        }),
+      ),
+    );
 
     const resolvedStamp = yield* makeEventStamp();
     yield* offerRuntimeEvent({

@@ -430,6 +430,50 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
     }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
   );
 
+  it.effect(
+    "rejects renewal for DPoP-bound and browser-cookie tokens and rotates bearer sessions atomically",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+
+        const dpopIssued = yield* sessions.issue({
+          method: "dpop-access-token",
+          subject: "dpop-client",
+          proofKeyThumbprint: "thumbprint-123",
+          ttl: Duration.hours(1),
+        });
+        const dpopError = yield* Effect.flip(sessions.renew(dpopIssued.token));
+        expect(dpopError._tag).toBe("InvalidSessionTokenPayloadError");
+
+        const cookieIssued = yield* sessions.issue({
+          method: "browser-session-cookie",
+          subject: "browser-client",
+          ttl: Duration.days(7),
+        });
+        const cookieError = yield* Effect.flip(sessions.renew(cookieIssued.token));
+        expect(cookieError._tag).toBe("InvalidSessionTokenPayloadError");
+
+        const bearerIssued = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "rotating-device",
+          ttl: Duration.days(1),
+        });
+        const renewed = yield* sessions.renew(bearerIssued.token);
+        expect(renewed.sessionId).not.toBe(bearerIssued.sessionId);
+
+        // Superseded session must be revoked so one token cannot mint unbounded sessions.
+        const replayError = yield* Effect.flip(sessions.renew(bearerIssued.token));
+        expect(replayError._tag).toBe("SessionTokenRevokedError");
+
+        const oldVerifyError = yield* Effect.flip(sessions.verify(bearerIssued.token));
+        expect(oldVerifyError._tag).toBe("SessionTokenRevokedError");
+
+        const active = yield* sessions.listActive();
+        expect(active.map((entry) => entry.sessionId)).not.toContain(bearerIssued.sessionId);
+        expect(active.map((entry) => entry.sessionId)).toContain(renewed.sessionId);
+      }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
+  );
+
   it.effect("lists active sessions, tracks connectivity, and revokes other sessions", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

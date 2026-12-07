@@ -446,7 +446,13 @@ export class NodeCdpDebugSession implements ActiveDebugSession {
         reject(new Error(`CDP ${method} timed out`));
       }, CDP_REQUEST_TIMEOUT_MS);
       this.cdpPending.set(id, { resolve, reject, timer });
-      ws.send(JSON.stringify({ id, method, ...(params ? { params } : {}) }));
+      try {
+        ws.send(JSON.stringify({ id, method, ...(params ? { params } : {}) }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.cdpPending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 

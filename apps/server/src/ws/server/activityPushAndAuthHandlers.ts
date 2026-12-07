@@ -44,7 +44,7 @@ export const makeActivityPushAndAuthServerHandlers = (
   },
 ) =>
   Effect.gen(function* () {
-    const { currentSessionId, observeRpcEffect, observeRpcStream, observeRpcStreamEffect } = ctx;
+    const { currentSessionId, observeRpcEffect, observeRpcStream } = ctx;
     const { rpcClientIds } = deps;
     const webPush = yield* WebPush;
     const sparkPush = yield* SparkPush;
@@ -127,50 +127,65 @@ export const makeActivityPushAndAuthServerHandlers = (
           "rpc.aggregate": "server",
         }),
       [WS_METHODS.subscribeServerLifecycle]: (_input) =>
-        observeRpcStreamEffect(
+        observeRpcStream(
           WS_METHODS.subscribeServerLifecycle,
-          Effect.gen(function* () {
-            const snapshot = yield* lifecycleEvents.snapshot;
-            const snapshotEvents = Array.from(snapshot.events).toSorted(
-              (left, right) => left.sequence - right.sequence,
-            );
-            const liveEvents = lifecycleEvents.stream.pipe(
-              Stream.filter((event) => event.sequence > snapshot.sequence),
-            );
-            return Stream.concat(Stream.fromIterable(snapshotEvents), liveEvents);
-          }),
+          Stream.unwrap(
+            Effect.gen(function* () {
+              // Subscribe before reading the snapshot so lifecycle events
+              // published between snapshot read and stream pull are never lost.
+              const subscription = yield* lifecycleEvents.subscribe;
+              const snapshot = yield* lifecycleEvents.snapshot;
+              const snapshotEvents = Array.from(snapshot.events).toSorted(
+                (left, right) => left.sequence - right.sequence,
+              );
+              const liveEvents = Stream.fromSubscription(subscription).pipe(
+                Stream.filter((event) => event.sequence > snapshot.sequence),
+              );
+              return Stream.concat(Stream.fromIterable(snapshotEvents), liveEvents);
+            }),
+          ),
           { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.subscribeAuthAccess]: (_input) =>
-        observeRpcStreamEffect(
+        observeRpcStream(
           WS_METHODS.subscribeAuthAccess,
-          Effect.gen(function* () {
-            const initialSnapshot = yield* loadAuthAccessSnapshot();
-            const revisionRef = yield* Ref.make(1);
-            const accessChanges: Stream.Stream<
-              PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange
-            > = Stream.merge(bootstrapCredentials.streamChanges, sessions.streamChanges);
+          Stream.unwrap(
+            Effect.gen(function* () {
+              // Acquire both PubSub subscriptions before loading the SQLite
+              // snapshot so revocations or new pairing links cannot slip
+              // through the gap before the live stream starts.
+              const pairingChanges = yield* bootstrapCredentials.subscribeChanges;
+              const sessionChanges = yield* sessions.subscribeChanges;
+              const initialSnapshot = yield* loadAuthAccessSnapshot();
+              const revisionRef = yield* Ref.make(1);
+              const accessChanges: Stream.Stream<
+                PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange
+              > = Stream.merge(
+                Stream.fromSubscription(pairingChanges),
+                Stream.fromSubscription(sessionChanges),
+              );
 
-            const liveEvents: Stream.Stream<AuthAccessStreamEvent> = accessChanges.pipe(
-              Stream.mapEffect((change) =>
-                Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
-                  Effect.map((revision) =>
-                    toAuthAccessStreamEvent(change, revision, currentSessionId),
+              const liveEvents: Stream.Stream<AuthAccessStreamEvent> = accessChanges.pipe(
+                Stream.mapEffect((change) =>
+                  Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
+                    Effect.map((revision) =>
+                      toAuthAccessStreamEvent(change, revision, currentSessionId),
+                    ),
                   ),
                 ),
-              ),
-            );
+              );
 
-            return Stream.concat(
-              Stream.make({
-                version: 1 as const,
-                revision: 1,
-                type: "snapshot" as const,
-                payload: initialSnapshot,
-              }),
-              liveEvents,
-            );
-          }),
+              return Stream.concat(
+                Stream.make({
+                  version: 1 as const,
+                  revision: 1,
+                  type: "snapshot" as const,
+                  payload: initialSnapshot,
+                }),
+                liveEvents,
+              );
+            }),
+          ),
           { "rpc.aggregate": "auth" },
         ),
       [WS_METHODS.subscribeBackgroundPolicy]: (_input) =>

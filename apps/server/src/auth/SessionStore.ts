@@ -424,6 +424,11 @@ export const make = Effect.gen(function* () {
   const renew: SessionStore["Service"]["renew"] = Effect.fn("SessionStore.renew")(
     function* (token) {
       const { claims, expiresAt } = yield* decodeSignedSessionToken(token, signingSecret);
+      if (claims.method !== "bearer-access-token" || claims.jkt !== undefined) {
+        return yield* new InvalidSessionTokenPayloadError({
+          cause: "Only bearer access tokens can be renewed.",
+        });
+      }
       const observedAt = yield* DateTime.now;
       const graceEndsAt = DateTime.add(expiresAt, {
         milliseconds: Duration.toMillis(DEVICE_RENEWAL_GRACE),
@@ -446,6 +451,11 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(row)) {
         return yield* new UnknownSessionTokenError({ sessionId: claims.sid });
       }
+      if (row.value.method !== "bearer-access-token") {
+        return yield* new InvalidSessionTokenPayloadError({
+          cause: "Only bearer access tokens can be renewed.",
+        });
+      }
       // Revocation is the one thing renewal must never undo.
       if (row.value.revokedAt !== null) {
         return yield* new SessionTokenRevokedError({
@@ -454,10 +464,20 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      // Atomically rotate the superseded session so one credential cannot mint
+      // unbounded active session rows in auth_sessions.
+      const revoked = yield* revoke(claims.sid);
+      if (!revoked) {
+        return yield* new SessionTokenRevokedError({
+          sessionId: claims.sid,
+          revokedAt: observedAt,
+        });
+      }
+
       return yield* issueSession({
         kind: "random",
         subject: claims.sub,
-        method: claims.method,
+        method: "bearer-access-token",
         // A signed token proves identity; its grants can predate a migration
         // or a restriction. Renewal must retain the same authoritative grants
         // that verification and WebSocket tickets use.

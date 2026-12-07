@@ -1,11 +1,14 @@
 import { WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import {
   Headers,
+  HttpIncomingMessage,
   HttpMiddleware,
   HttpRouter,
+  HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/unstable/http";
@@ -97,6 +100,94 @@ const compressHttpResponse = Effect.fnUntraced(function* (
     contentType: body.contentType,
   });
 });
+
+export const AUTH_ROUTE_MAX_BODY_BYTES = 64 * 1024;
+export const DEFAULT_HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+function resolveHttpRequestMaxBodyBytes(pathname: string): number {
+  if (pathname.startsWith("/api/auth/") || pathname === "/oauth/token") {
+    return AUTH_ROUTE_MAX_BODY_BYTES;
+  }
+  return DEFAULT_HTTP_MAX_BODY_BYTES;
+}
+
+function isMaxBodySizeExceededError(error: unknown): boolean {
+  if (!HttpServerError.isHttpServerError(error)) return false;
+  if (error.reason._tag !== "RequestParseError") return false;
+  const cause = error.reason.cause;
+  return cause instanceof Error && cause.message.includes("maxBytes exceeded");
+}
+
+function webRequestBodyExceedsLimit(webRequest: Request, maxBytes: number): Effect.Effect<boolean> {
+  if (!webRequest.body) return Effect.succeed(false);
+  return Effect.tryPromise({
+    try: async () => {
+      const cloned = webRequest.clone();
+      const clonedBody = cloned.body;
+      if (!clonedBody) return false;
+      const reader = clonedBody.getReader();
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) return false;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            // Do not await tee-branch cancellation on a single branch;
+            // WHATWG ReadableStream.tee() waits for both branches to cancel.
+            void reader.cancel().catch(() => undefined);
+            return true;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    },
+    catch: () => false,
+  }).pipe(Effect.orElseSucceed(() => false));
+}
+
+/**
+ * Bounds HTTP request bodies globally so unauthenticated `HttpApiBuilder`
+ * routes (`/api/auth/*`, `/oauth/token`) cannot buffer unbounded JSON payloads
+ * into V8 heap before rate limiting or handler execution. Tighter per-route
+ * `HttpIncomingMessage.MaxBodySize` overrides remain effective downstream.
+ */
+export const httpRequestBodyLimitLayer = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") {
+        return yield* httpEffect;
+      }
+      const pathname = Option.match(HttpServerRequest.toURL(request), {
+        onNone: () => request.url.split("?", 1)[0] ?? "/",
+        onSome: (url) => url.pathname,
+      });
+      const maxBytes = resolveHttpRequestMaxBodyBytes(pathname);
+      const declaredLength = request.headers["content-length"];
+      if (declaredLength !== undefined) {
+        const declaredBytes = Number(declaredLength);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+          return HttpServerResponse.text("Request body is too large.", { status: 413 });
+        }
+      }
+      if (
+        typeof Request !== "undefined" &&
+        request.source instanceof Request &&
+        (yield* webRequestBodyExceedsLimit(request.source, maxBytes))
+      ) {
+        return HttpServerResponse.text("Request body is too large.", { status: 413 });
+      }
+      return yield* httpEffect.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBytes)),
+        Effect.catchIf(isMaxBodySizeExceededError, () =>
+          Effect.succeed(HttpServerResponse.text("Request body is too large.", { status: 413 })),
+        ),
+      );
+    }),
+  { global: true },
+);
 
 export const httpCompressionLayer = HttpRouter.middleware(
   (httpEffect) =>

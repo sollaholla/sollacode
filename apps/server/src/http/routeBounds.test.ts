@@ -3,25 +3,34 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthAdministrativeScopes,
   AuthSessionId,
   AuthStandardClientScopes,
+  EnvironmentHttpApi,
   ORCHESTRATOR_RUN_COMMAND_PATH,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpRouter, HttpServerRequest } from "effect/unstable/http";
+import { Etag, HttpClient, HttpRouter, HttpServerRequest } from "effect/unstable/http";
+import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import { vi } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { authHttpApiLayer, environmentAuthenticatedAuthLayer } from "../auth/http.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { JSON_CONTROL_ROUTE_MAX_BODY_BYTES } from "./auth.ts";
+import { AUTH_ROUTE_MAX_BODY_BYTES, httpRequestBodyLimitLayer } from "./corsAndCompression.ts";
 import { otlpTracesProxyRouteLayer } from "./observabilityRoutes.ts";
 import { orchestratorRunCommandRouteLayer } from "./voiceRoutes.ts";
 
@@ -174,6 +183,114 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
     } finally {
       await app.dispose();
       await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects oversized unauthenticated /api/auth/* and /oauth/token payloads with 413 and sets no-store headers on credential routes", async () => {
+    const createBrowserSession = vi.fn(() => Effect.die("should not run"));
+    const exchangeBootstrap = vi.fn(() => Effect.die("should not run"));
+    const expiresAt = DateTime.makeUnsafe("2026-12-31T00:00:00.000Z");
+    const renewCredential = vi.fn(() =>
+      Effect.succeed({
+        credential: "renewed-token",
+        expiresAt,
+      }),
+    );
+    const issuePairingCredential = vi.fn(() =>
+      Effect.succeed({
+        id: "pair-1",
+        credential: "pair-secret",
+        expiresAt,
+      }),
+    );
+
+    const authMock = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      authenticateHttpRequest: () =>
+        Effect.succeed({
+          sessionId: AuthSessionId.make("admin-session"),
+          subject: "studio-mac",
+          method: "bearer-access-token" as const,
+          scopes: [...AuthAdministrativeScopes],
+        }),
+      createBrowserSession,
+      exchangeBootstrapCredentialForAccessToken: exchangeBootstrap,
+      renewCredential,
+      issuePairingCredential,
+    });
+
+    const apiLayer = HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
+      Layer.provide(authHttpApiLayer),
+      Layer.provide(
+        HttpApiBuilder.group(EnvironmentHttpApi, "orchestration", (handlers) =>
+          handlers
+            .handle("snapshot", () => Effect.die("unused"))
+            .handle("shellSnapshot", () => Effect.die("unused"))
+            .handle("threadSnapshot", () => Effect.die("unused"))
+            .handle("threadHistory", () => Effect.die("unused"))
+            .handle("threadActivityContent", () => Effect.die("unused"))
+            .handle("dispatch", () => Effect.die("unused")),
+        ),
+      ),
+      Layer.provide(
+        HttpApiBuilder.group(EnvironmentHttpApi, "metadata", (handlers) =>
+          handlers.handle("descriptor", () => Effect.die("unused")),
+        ),
+      ),
+      Layer.provide(environmentAuthenticatedAuthLayer),
+      Layer.provide(authMock),
+      Layer.provide(Layer.mock(SessionStore.SessionStore)({ cookieName: "t3_session" })),
+      Layer.provide(httpRequestBodyLimitLayer),
+      HttpRouter.provideRequest(NodeServices.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeHttpPlatform.layer),
+      Layer.provide(NodeServices.layer),
+    );
+
+    const app = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
+    try {
+      const oversizedPayload = JSON.stringify({
+        credential: "a".repeat(AUTH_ROUTE_MAX_BODY_BYTES + 128),
+      });
+      for (const path of ["/api/auth/browser-session", "/oauth/token", "/api/auth/renew"]) {
+        const response = await app.handler(
+          new Request(`http://studio.test${path}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: oversizedPayload,
+          }),
+        );
+        expect(response.status, path).toBe(413);
+      }
+      expect(createBrowserSession).not.toHaveBeenCalled();
+      expect(exchangeBootstrap).not.toHaveBeenCalled();
+      expect(renewCredential).not.toHaveBeenCalled();
+
+      const renewed = await app.handler(
+        new Request("http://studio.test/api/auth/renew", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ credential: "small-token" }),
+        }),
+      );
+      expect(renewed.status).toBe(200);
+      expect(renewed.headers.get("cache-control")).toBe("no-store");
+      expect(renewed.headers.get("pragma")).toBe("no-cache");
+
+      const pairing = await app.handler(
+        new Request("http://studio.test/api/auth/pairing-token", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer admin",
+          },
+          body: JSON.stringify({}),
+        }),
+      );
+      expect(pairing.status).toBe(200);
+      expect(pairing.headers.get("cache-control")).toBe("no-store");
+      expect(pairing.headers.get("pragma")).toBe("no-cache");
+    } finally {
+      await app.dispose();
     }
   });
 });

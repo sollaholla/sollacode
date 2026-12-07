@@ -18,8 +18,11 @@ export {
 export { assetRouteLayer } from "./http/assetRoutes.ts";
 export { authenticateRawRouteWithScope } from "./http/auth.ts";
 export {
+  AUTH_ROUTE_MAX_BODY_BYTES,
   browserApiCorsLayer,
+  DEFAULT_HTTP_MAX_BODY_BYTES,
   httpCompressionLayer,
+  httpRequestBodyLimitLayer,
   isCrossOriginRemoteApiPath,
 } from "./http/corsAndCompression.ts";
 export {

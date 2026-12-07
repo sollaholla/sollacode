@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -207,6 +208,11 @@ export class PairingGrantStore extends Context.Service<
     readonly listActive: () => Effect.Effect<
       ReadonlyArray<AuthPairingLink>,
       BootstrapCredentialInternalError
+    >;
+    readonly subscribeChanges: Effect.Effect<
+      PubSub.Subscription<BootstrapCredentialChange>,
+      never,
+      Scope.Scope
     >;
     readonly streamChanges: Stream.Stream<BootstrapCredentialChange>;
     readonly revoke: (id: string) => Effect.Effect<boolean, BootstrapCredentialInternalError>;
@@ -566,6 +572,7 @@ export const make = Effect.gen(function* () {
   return PairingGrantStore.of({
     issueOneTimeToken,
     listActive,
+    subscribeChanges: PubSub.subscribe(changesPubSub),
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

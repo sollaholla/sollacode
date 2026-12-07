@@ -744,9 +744,8 @@ export const pipeSockets = (
               ),
             ),
             Effect.forever,
-            Effect.ignore,
+            Effect.ensuring(Queue.shutdown(queue)),
           );
-          yield* Effect.forkScoped(drain);
           const enqueue = (data: string | Uint8Array) =>
             Effect.suspend(() => {
               const bytes = relayFrameByteLength(data);
@@ -769,14 +768,17 @@ export const pipeSockets = (
                 Effect.asVoid,
               );
             });
-          return enqueue;
+          return { enqueue, drain };
         });
 
-      const enqueueToRight = yield* makeBoundedPipe(writeRight);
-      const enqueueToLeft = yield* makeBoundedPipe(writeLeft);
-      yield* Effect.raceFirst(left.runRaw(enqueueToRight), right.runRaw(enqueueToLeft)).pipe(
-        Effect.ignore,
-      );
+      const toRight = yield* makeBoundedPipe(writeRight);
+      const toLeft = yield* makeBoundedPipe(writeLeft);
+      yield* Effect.raceAll([
+        Effect.exit(left.runRaw(toRight.enqueue)),
+        Effect.exit(right.runRaw(toLeft.enqueue)),
+        Effect.exit(toRight.drain),
+        Effect.exit(toLeft.drain),
+      ]).pipe(Effect.asVoid);
     }),
   );
 
