@@ -681,7 +681,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 
   .surface-subheader {
-    @apply flex h-10 min-h-10 shrink-0 items-center border-b border-border/60 bg-background;
+    @apply flex h-10 min-h-10 max-sm:h-12 max-sm:min-h-12 pointer-coarse:h-12 pointer-coarse:min-h-12 shrink-0 items-center border-b border-border/60 bg-background;
   }
 
   .chat-composer-horizontal-inset {

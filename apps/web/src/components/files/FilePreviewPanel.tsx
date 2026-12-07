@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useTheme } from "~/hooks/useTheme";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { syncFileTokenContrast } from "~/lib/diffTokenContrast";
@@ -183,6 +184,7 @@ export default function FilePreviewPanel({
   });
 
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
+  const isCompactViewport = useMediaQuery("max-md");
   // Reading markdown rendered is a preference, not a property of one file. Keeping
   // it on the panel meant a thread switch dropped it and forced source back.
   const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
@@ -312,6 +314,16 @@ export default function FilePreviewPanel({
     });
   };
 
+  const handleOpenFileFromExplorer = useCallback(
+    (nextPath: string) => {
+      onOpenFile(nextPath);
+      if (isCompactViewport) {
+        setExplorerOpen(false);
+      }
+    },
+    [isCompactViewport, onOpenFile],
+  );
+
   const handleOpenInBrowser = useCallback(() => {
     if (!absolutePath || !environmentHttpBaseUrl) return;
     void (async () => {
@@ -394,7 +406,7 @@ export default function FilePreviewPanel({
             className={cn(
               "flex min-h-0 shrink-0 bg-background",
               relativePath
-                ? "w-[min(20rem,42%)] min-w-56 border-r border-border/60"
+                ? "w-full md:w-[min(20rem,42%)] md:min-w-56 md:border-r md:border-border/60"
                 : "min-w-0 flex-1",
             )}
           >
@@ -406,7 +418,7 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               selectedPath={relativePath}
               selectedPathRevealId={revealRequestId}
-              onOpenFile={onOpenFile}
+              onOpenFile={handleOpenFileFromExplorer}
               onBeforeRenamePath={handleBeforeRenamePath}
               onAfterCreatePath={handleAfterCreatePath}
               onAfterRenamePaths={handleAfterRenamePaths}
@@ -417,7 +429,7 @@ export default function FilePreviewPanel({
         <div
           className={cn(
             "min-w-0 flex-1 flex-col overflow-hidden",
-            relativePath ? "flex" : "hidden",
+            relativePath ? (explorerOpen ? "hidden md:flex" : "flex") : "hidden",
           )}
         >
           {findOpen && canSearchFile ? (

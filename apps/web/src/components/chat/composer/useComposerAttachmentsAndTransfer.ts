@@ -499,6 +499,7 @@ export function useComposerAttachmentsAndTransfer(
 
   const cutComposerContents = async () => {
     if (isCuttingComposerContents) return;
+    const cutDraftKey = draftKey;
     const cutTarget = composerDraftTarget;
     const cutPrompt = composerEditorRef.current?.readSnapshot().value ?? promptRef.current;
     const cutImages = composerImagesRef.current.filter((image) => image.type === "image");
@@ -523,23 +524,60 @@ export function useComposerAttachmentsAndTransfer(
       const [copied, persisted] = await Promise.all([copying, persisting]);
       if (!persisted) {
         discardComposerTransfer(transfer.token);
-        toastManager.add({
-          type: "error",
-          title: "Could not safely cut these images",
-          description:
-            "Browser storage could not preserve every attachment, so the composer was left unchanged.",
-          data: { hideCopyButton: true },
-        });
+        if (isMountedRef.current) {
+          toastManager.add({
+            type: "error",
+            title: "Could not safely cut these images",
+            description:
+              "Browser storage could not preserve every attachment, so the composer was left unchanged.",
+            data: { hideCopyButton: true },
+          });
+        }
         return;
       }
       if (!copied) {
         discardComposerTransfer(transfer.token);
-        toastManager.add({
-          type: "error",
-          title: "Could not cut this draft",
-          description: "Clipboard access was rejected, so the composer was left unchanged.",
-          data: { hideCopyButton: true },
-        });
+        if (isMountedRef.current) {
+          toastManager.add({
+            type: "error",
+            title: "Could not cut this draft",
+            description: "Clipboard access was rejected, so the composer was left unchanged.",
+            data: { hideCopyButton: true },
+          });
+        }
+        return;
+      }
+
+      const stillOnCutDraft = isMountedRef.current && currentDraftKeyRef.current === cutDraftKey;
+      if (!stillOnCutDraft) {
+        const storedDraft = getComposerDraft(cutTarget);
+        const storedPrompt = storedDraft?.prompt ?? "";
+        const storedImages = (storedDraft?.images ?? []).filter((image) => image.type === "image");
+        const storedSourceIsUnchanged =
+          storedPrompt === cutPrompt &&
+          storedImages.length === cutImages.length &&
+          storedImages.every((image, index) => image.id === cutImages[index]?.id);
+        if (storedSourceIsUnchanged) {
+          clearComposerDraftPromptAndImages(cutTarget);
+        }
+        if (isMountedRef.current) {
+          toastManager.add(
+            storedSourceIsUnchanged
+              ? {
+                  type: "success",
+                  title: "Draft cut",
+                  description: "Paste into another chat to move the text and attachments.",
+                  data: { hideCopyButton: true },
+                }
+              : {
+                  type: "info",
+                  title: "Draft copied",
+                  description:
+                    "Newer edits were kept in the original composer. Paste into another chat to transfer the copied snapshot.",
+                  data: { hideCopyButton: true },
+                },
+          );
+        }
         return;
       }
 
@@ -572,7 +610,9 @@ export function useComposerAttachmentsAndTransfer(
         data: { hideCopyButton: true },
       });
     } finally {
-      setIsCuttingComposerContents(false);
+      if (isMountedRef.current) {
+        setIsCuttingComposerContents(false);
+      }
     }
   };
 

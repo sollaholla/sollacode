@@ -446,26 +446,26 @@ function RightPanelTabsContent(props: RightPanelTabsProps & { onExitComplete: ()
                 </SortableContext>
               </div>
             </DndContext>
-            {props.surfaces.length > 0 ? (
-              <AddSurfaceMenu
-                onAddBrowser={props.onAddBrowser}
-                onAddSimulator={props.onAddSimulator}
-                onAddTerminal={props.onAddTerminal}
-                onAddCode={props.onAddCode}
-                onAddDiff={props.onAddDiff}
-                onAddFiles={props.onAddFiles}
-                onAddSideChat={props.onAddSideChat}
-                browserAvailable={props.browserAvailable}
-                simulatorAvailable={props.simulatorAvailable}
-                codeAvailable={props.codeAvailable}
-                diffAvailable={props.diffAvailable}
-                filesAvailable={props.filesAvailable}
-                sideChatAvailable={props.sideChatAvailable}
-                artifactMenu={props.artifactMenu}
-              />
-            ) : null}
           </div>
         </ScrollArea>
+        {props.surfaces.length > 0 ? (
+          <AddSurfaceMenu
+            onAddBrowser={props.onAddBrowser}
+            onAddSimulator={props.onAddSimulator}
+            onAddTerminal={props.onAddTerminal}
+            onAddCode={props.onAddCode}
+            onAddDiff={props.onAddDiff}
+            onAddFiles={props.onAddFiles}
+            onAddSideChat={props.onAddSideChat}
+            browserAvailable={props.browserAvailable}
+            simulatorAvailable={props.simulatorAvailable}
+            codeAvailable={props.codeAvailable}
+            diffAvailable={props.diffAvailable}
+            filesAvailable={props.filesAvailable}
+            sideChatAvailable={props.sideChatAvailable}
+            artifactMenu={props.artifactMenu}
+          />
+        ) : null}
         {props.mode === "inline" && props.surfaces.length > 0 && props.onToggleSplit ? (
           <SplitSurfaceControl
             surfaces={props.surfaces}

@@ -226,7 +226,10 @@ export function PreviewChromeRow({
           </Tooltip>
         </div>
 
-        <InputGroup variant="ghost" className="group/address h-7 min-w-24 flex-1 rounded-md">
+        <InputGroup
+          variant="ghost"
+          className="group/address h-11 min-w-24 flex-1 rounded-md sm:h-7 pointer-coarse:h-11"
+        >
           <Tooltip>
             <TooltipTrigger
               render={

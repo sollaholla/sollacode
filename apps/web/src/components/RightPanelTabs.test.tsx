@@ -74,6 +74,58 @@ describe("right-panel artifact access", () => {
     expect(markup).toContain('aria-label="Toggle right panel"');
   });
 
+  it("pins the add-surface button outside the scrolling tab strip so overflow cannot clip it", () => {
+    const surfaces: RightPanelSurface[] = [
+      { id: "files", kind: "files" },
+      { id: "diff", kind: "diff" },
+    ];
+    const markup = renderToStaticMarkup(
+      <RightPanelTabs
+        mode="sheet"
+        surfaces={surfaces}
+        activeSurfaceId={surfaces[0]!.id}
+        pendingSurfaceIds={new Set()}
+        previewSessions={{}}
+        floatingPreviewTabIds={undefined}
+        terminalLabelsById={new Map()}
+        sideChatStatusByThreadId={new Map()}
+        onActivate={vi.fn()}
+        onCloseSurface={vi.fn()}
+        onCloseOtherSurfaces={vi.fn()}
+        onCloseSurfacesToRight={vi.fn()}
+        onCloseAllSurfaces={vi.fn()}
+        onRenameSurface={vi.fn()}
+        onReorderSurface={vi.fn()}
+        onCopyFilePath={vi.fn()}
+        onCopySideChatId={vi.fn()}
+        onAddBrowser={vi.fn()}
+        onAddTerminal={vi.fn()}
+        onAddDiff={vi.fn()}
+        onAddFiles={vi.fn()}
+        onAddSideChat={vi.fn()}
+        browserAvailable
+        diffAvailable
+        filesAvailable
+        sideChatAvailable
+        layoutControls={<button type="button" aria-label="Close workspace panel" />}
+      >
+        <div />
+      </RightPanelTabs>,
+    );
+
+    const tabListIndex = markup.indexOf("data-right-panel-tab-list");
+    const addButtonIndex = markup.indexOf('aria-label="Add panel surface"');
+    const closeButtonIndex = markup.indexOf('aria-label="Close workspace panel"');
+    expect(tabListIndex).toBeGreaterThan(-1);
+    expect(addButtonIndex).toBeGreaterThan(tabListIndex);
+    expect(closeButtonIndex).toBeGreaterThan(addButtonIndex);
+    // Verify the scroll-area root closed before AddSurfaceMenu was rendered.
+    const betweenTabListAndAdd = markup.slice(tabListIndex, addButtonIndex);
+    const openDivs = (betweenTabListAndAdd.match(/<div\b/g) ?? []).length;
+    const closeDivs = (betweenTabListAndAdd.match(/<\/div>/g) ?? []).length;
+    expect(closeDivs).toBe(openDivs + 1);
+  });
+
   it("adds an Artifacts picker to the new-surface menu when choices are available", () => {
     expect(rightPanelNewSurfaceKinds(true)).toEqual([
       "browser",

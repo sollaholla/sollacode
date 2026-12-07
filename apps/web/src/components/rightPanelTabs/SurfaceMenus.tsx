@@ -227,12 +227,12 @@ export function AddSurfaceMenu(props: {
   return (
     <Menu>
       <MenuTrigger
-        className="relative inline-flex size-7 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative inline-flex size-7 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground [-webkit-app-region:no-drag] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label="Add panel surface"
       >
         <Plus className="size-4" aria-hidden />
       </MenuTrigger>
-      <MenuPopup align="start" side="bottom" sideOffset={6} className="min-w-44">
+      <MenuPopup align="end" side="bottom" sideOffset={6} className="min-w-44">
         {rightPanelNewSurfaceKinds(props.artifactMenu != null).map((kind) => {
           switch (kind) {
             case "browser":

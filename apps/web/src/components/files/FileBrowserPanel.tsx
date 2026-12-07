@@ -123,6 +123,7 @@ function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }
             type="button"
             variant="ghost"
             size="icon-xs"
+            className="pointer-coarse:size-8"
             aria-label="Refresh workspace files"
             onClick={props.onRefresh}
           />
@@ -143,7 +144,10 @@ function FileSearchField(props: {
   value: string;
 }) {
   return (
-    <InputGroup variant="ghost" className="h-7 min-w-0 flex-1 rounded-md">
+    <InputGroup
+      variant="ghost"
+      className="h-11 min-w-0 flex-1 rounded-md sm:h-7 pointer-coarse:h-11"
+    >
       <InputGroupInput
         type="search"
         name={props.name}
@@ -777,7 +781,10 @@ export default function FileBrowserPanel({
       className="flex min-h-0 flex-1 flex-col bg-background"
       data-file-browser-panel={`${environmentId}:${cwd}`}
     >
-      <div className="surface-subheader gap-1 px-2" data-surface-subheader>
+      <div
+        className="surface-subheader gap-1 max-md:gap-3 pointer-coarse:gap-3 px-2"
+        data-surface-subheader
+      >
         <RefreshFilesButton isPending={entriesQuery.isPending} onRefresh={entriesQuery.refresh} />
         <Tooltip>
           <TooltipTrigger
@@ -786,6 +793,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                className="pointer-coarse:size-8"
                 aria-label="New file"
                 onClick={() => handleOpenNewFile()}
               />
@@ -802,6 +810,7 @@ export default function FileBrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                className="pointer-coarse:size-8"
                 aria-label="New folder"
                 onClick={() => handleOpenNewFolder()}
               />
