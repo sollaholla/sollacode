@@ -185,4 +185,86 @@ describe("Spark session route hardening", () => {
       });
     },
   );
+
+  it.effect(
+    "rejects simple text/plain cookie-authenticated POSTs to /threads/:threadId/stop while permitting empty-body POSTs",
+    () => {
+      const stop = vi.fn(() => Effect.void);
+
+      const dependencies = Layer.mergeAll(
+        Layer.mock(EnvironmentAuth)({
+          authenticateHttpRequest: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("cookie-session"),
+              subject: "browser",
+              scopes: [...AuthAdministrativeScopes],
+              method: "browser-session-cookie" as const,
+            }),
+        }),
+        Layer.mock(SparkService)({
+          stop,
+        }),
+        Layer.mock(SparkPush)({}),
+        Layer.mock(SparkInbox)({}),
+        Layer.effect(
+          SparkSummaries,
+          Effect.map(PubSub.unbounded(), (changes) => ({ changes }) as never),
+        ),
+        Layer.mock(AgentModeAutoAnswers)({}),
+        Layer.mock(ServerSettingsService)({}),
+        Layer.mock(SessionStore.SessionStore)({ cookieName: "t3_session" }),
+        Layer.mock(AgentCalls)({}),
+        Layer.mock(VmAgentStore)({}),
+        Layer.mock(VmAgentWorkspace)({}),
+        Layer.mock(OrchestrationEngineService)({}),
+        Layer.mock(ProjectionSnapshotQuery)({}),
+        SqlitePersistenceMemory,
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
+        WorkspacePaths.layer,
+        NodeHttpPlatform.layer,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-spark-stop-test-" }),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      const routeLayer = sparkRouteLayer.pipe(HttpRouter.provideRequest(dependencies));
+
+      return Effect.gen(function* () {
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const rejected = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}/threads/thread-1/stop`, {
+                  method: "POST",
+                  headers: {
+                    origin: "http://127.0.0.1:13773",
+                    "content-type": "text/plain",
+                  },
+                  body: "stop",
+                }),
+              ),
+            );
+            expect(rejected.status).toBe(415);
+            expect(stop).not.toHaveBeenCalled();
+
+            const allowed = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}/threads/thread-1/stop`, {
+                  method: "POST",
+                  headers: {
+                    origin: "http://127.0.0.1:13773",
+                  },
+                }),
+              ),
+            );
+            expect(allowed.status).toBe(204);
+            expect(stop).toHaveBeenCalledTimes(1);
+          }),
+          Effect.promise(() => dispose()),
+        );
+      });
+    },
+  );
 });

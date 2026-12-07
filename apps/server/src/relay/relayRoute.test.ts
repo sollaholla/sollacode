@@ -7,12 +7,14 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import {
   HttpClient,
   HttpClientRequest,
   HttpClientResponse,
   HttpRouter,
+  HttpServerRequest,
 } from "effect/unstable/http";
 import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
@@ -686,5 +688,73 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
       // At most 2 frames (128 bytes) can be accepted before the 3rd trips the byte cap.
       expect(framesAccepted).toBeLessThanOrEqual(2);
     }),
+  );
+
+  effectIt.effect(
+    "rejects relayed WebSocket upgrades when an untrusted peer spoofs X-Forwarded-Proto: https to match an https Origin",
+    () =>
+      Effect.gen(function* () {
+        const relays = Layer.effect(
+          RelayedEnvironments.RelayedEnvironments,
+          Effect.gen(function* () {
+            const service = yield* RelayedEnvironments.make;
+            yield* service.publish([
+              {
+                environmentId: windows,
+                label: "Windows",
+                httpBaseUrl: "http://10.0.0.5:3773/",
+                bearerToken: "host-token",
+              },
+            ]);
+            return service;
+          }),
+        ).pipe(Layer.provide(ServerSettings.layerTest({ shareConnectedComputers: true })));
+
+        const dependencies = Layer.mergeAll(
+          relays,
+          Layer.mock(EnvironmentAuth)({
+            authenticateHttpRequest: () => Effect.fail(new ServerAuthMissingCredentialError()),
+          }),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unused")),
+          ),
+        );
+
+        const webRequest = new Request(
+          `http://192.0.2.10:3773/api/relay/${windows}/ws?wsTicket=test-ticket`,
+          {
+            method: "GET",
+            headers: {
+              host: "192.0.2.10:3773",
+              upgrade: "websocket",
+              origin: "https://192.0.2.10:3773",
+              "x-forwarded-proto": "https",
+            },
+          },
+        );
+        const base = HttpServerRequest.fromWeb(webRequest);
+        const headers = base.headers;
+        const untrustedRequest = Object.create(base, {
+          headers: { value: headers, enumerable: true },
+          method: { value: "GET", enumerable: true },
+          originalUrl: {
+            value: `/api/relay/${windows}/ws?wsTicket=test-ticket`,
+            enumerable: true,
+          },
+          remoteAddress: { value: Option.some("192.0.2.55"), enumerable: true },
+          source: {
+            value: { socket: { encrypted: false, remoteAddress: "192.0.2.55" } },
+            enumerable: true,
+          },
+        }) as HttpServerRequest.HttpServerRequest;
+
+        const httpEffect = yield* HttpRouter.toHttpEffect(relayRouteLayer);
+        const response = yield* httpEffect.pipe(
+          Effect.provide(dependencies),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, untrustedRequest),
+        );
+        expect(response.status).toBe(403);
+      }),
   );
 });

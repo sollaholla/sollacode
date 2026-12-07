@@ -40,6 +40,7 @@ import {
   isTrustedForwardedProxy,
   resolveClientRemoteIp,
   resolvePublicRequestOrigin,
+  resolveTrustedRequestUrl,
 } from "../httpSecurity.ts";
 import { RELAY_HOP_HEADER, RELAY_SCOPES_HEADER } from "./relayHeaders.ts";
 import { RelayedEnvironments } from "./RelayedEnvironments.ts";
@@ -859,9 +860,9 @@ export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGua
       if (request.headers[RELAY_HOP_HEADER] !== undefined) {
         return HttpServerResponse.text("Relay hop limit exceeded.", { status: 508 });
       }
-      const url = HttpServerRequest.toURL(request);
-      const parsed = Option.isSome(url) ? parseRelayPath(url.value.pathname) : null;
-      if (Option.isNone(url) || parsed === null) {
+      const url = resolveTrustedRequestUrl(request);
+      const parsed = url !== null ? parseRelayPath(url.pathname) : null;
+      if (url === null || parsed === null) {
         return HttpServerResponse.text("Not Found", { status: 404 });
       }
       const environmentId = EnvironmentId.make(parsed.environmentId);
@@ -870,9 +871,9 @@ export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGua
         request.method === "GET" &&
         request.headers.upgrade?.toLowerCase() === "websocket"
       ) {
-        return yield* relayWebSocket(request, url.value, environmentId, parsed.path, guardState);
+        return yield* relayWebSocket(request, url, environmentId, parsed.path, guardState);
       }
-      return yield* relayHttp(request, url.value, environmentId, parsed.path, guardState);
+      return yield* relayHttp(request, url, environmentId, parsed.path, guardState);
     }).pipe(
       Effect.provide(Socket.layerWebSocketConstructorGlobal),
       Effect.catchTags({

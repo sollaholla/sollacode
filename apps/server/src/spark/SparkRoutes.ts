@@ -426,7 +426,9 @@ export const sparkRouteLayer = Layer.mergeAll(
     "POST",
     "/threads/:threadId/stop",
     Effect.gen(function* () {
-      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope, {
+        rejectSimpleContentTypes: true,
+      });
       yield* (yield* SparkService).stop(yield* threadIdParam);
       return HttpServerResponse.empty({ status: 204 });
     }),
