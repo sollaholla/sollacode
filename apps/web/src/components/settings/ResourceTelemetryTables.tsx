@@ -115,20 +115,20 @@ function ProcessTreeName({
   const ChevronIcon = collapsed ? ChevronRightIcon : ChevronDownIcon;
   return (
     <div
-      className="grid min-w-0 grid-cols-[1.5rem_0.375rem_minmax(0,1fr)] items-center gap-2"
+      className="grid min-w-0 grid-cols-[1.5rem_0.375rem_minmax(0,1fr)] max-md:grid-cols-[2.75rem_0.375rem_minmax(0,1fr)] pointer-coarse:grid-cols-[2.75rem_0.375rem_minmax(0,1fr)] items-center gap-2"
       style={{ paddingLeft: `${Math.min(process.depth, 7) * 10}px` }}
     >
       {hasChildren ? (
         <button
           type="button"
-          className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => onToggle(process)}
           aria-label={collapsed ? `Expand ${name}` : `Collapse ${name}`}
         >
           <ChevronIcon className="size-3.5" aria-hidden />
         </button>
       ) : (
-        <span className="size-6" aria-hidden />
+        <span className="size-6 max-md:size-11 pointer-coarse:size-11" aria-hidden />
       )}
       <span className={cn("size-1.5 rounded-full", categoryDotClass(process.category))} />
       <Tooltip>
@@ -223,7 +223,6 @@ export function ProcessTable({
     <ScrollArea
       chainVerticalScroll
       scrollFade
-      hideScrollbars
       className="max-h-[min(68vh,48rem)] w-full max-w-full border-t border-border/60"
     >
       <table className="w-full min-w-[1320px] table-fixed text-left text-xs">
@@ -328,20 +327,19 @@ export function HistoryProcessTable({
     <ScrollArea
       chainVerticalScroll
       scrollFade
-      hideScrollbars
       className="max-h-[28rem] w-full max-w-full border-t border-border/60"
     >
-      <table className="w-full min-w-[1020px] table-fixed text-left text-xs">
+      <table className="w-full min-w-[860px] table-fixed text-left text-xs">
         <colgroup>
-          <col className="w-[24%]" />
+          <col className="w-[21%]" />
+          <col className="w-[11%]" />
           <col className="w-[11%]" />
           <col className="w-[10%]" />
+          <col className="w-[11%]" />
+          <col className="w-[9%]" />
+          <col className="w-[9%]" />
           <col className="w-[10%]" />
-          <col className="w-[11%]" />
-          <col className="w-[11%]" />
-          <col className="w-[11%]" />
-          <col className="w-[7%]" />
-          <col className="w-[5%]" />
+          <col className="w-[8%]" />
         </colgroup>
         <thead className="sticky top-0 z-10 border-b border-border/60 bg-card text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
           <tr>

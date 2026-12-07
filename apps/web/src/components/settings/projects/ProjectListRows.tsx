@@ -220,6 +220,7 @@ export function ProjectListRow({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className="max-md:size-11 pointer-coarse:size-11"
                 aria-label={`Actions for ${project.title}`}
               />
             }

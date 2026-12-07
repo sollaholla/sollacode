@@ -40,20 +40,23 @@ function ProcessNameCell({
 
   return (
     <div
-      className="grid min-w-0 grid-cols-[1.5rem_0.375rem_minmax(0,1fr)] items-center gap-2"
+      className="grid min-w-0 grid-cols-[1.5rem_0.375rem_minmax(0,1fr)] max-md:grid-cols-[2.75rem_0.375rem_minmax(0,1fr)] pointer-coarse:grid-cols-[2.75rem_0.375rem_minmax(0,1fr)] items-center gap-2"
       style={{ paddingLeft: `${Math.min(process.depth, 6) * 10}px` }}
     >
       {hasChildren ? (
         <button
           type="button"
-          className="relative inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={isExpanded ? `Collapse ${name}` : `Expand ${name}`}
           onClick={() => onToggle(process.pid)}
         >
           <ChevronIcon className="size-3.5" aria-hidden />
         </button>
       ) : (
-        <span className="size-6 shrink-0" aria-hidden="true" />
+        <span
+          className="size-6 max-md:size-11 pointer-coarse:size-11 shrink-0"
+          aria-hidden="true"
+        />
       )}
       <span className="size-1.5 shrink-0 rounded-full bg-emerald-500/80" />
       <Tooltip>
@@ -166,7 +169,6 @@ export function ProcessDiagnosticsTable({
     <ScrollArea
       chainVerticalScroll
       scrollFade
-      hideScrollbars
       className="max-h-[min(64vh,44rem)] w-full max-w-full rounded-none border-t border-border/60"
     >
       <table className="w-full min-w-[820px] max-md:min-w-[960px] table-fixed text-left text-xs">
@@ -187,7 +189,9 @@ export function ProcessDiagnosticsTable({
             <th className="px-3 py-2 font-semibold">Command</th>
             <th className="px-3 py-2 text-right font-semibold">PID</th>
             <th className="px-3 py-2 font-semibold">Type</th>
-            <th className="p-2 text-right font-semibold sm:pr-4">Kill</th>
+            <th className="sticky right-0 z-20 border-l border-border/50 bg-card p-2 text-right font-semibold sm:pr-4">
+              Kill
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
@@ -232,7 +236,7 @@ export function ProcessDiagnosticsTable({
               <td className="truncate px-3 py-2 align-middle text-muted-foreground">
                 {formatProcessType(process)}
               </td>
-              <td className="p-2 align-middle sm:pr-4">
+              <td className="sticky right-0 z-10 border-l border-border/50 bg-card p-2 align-middle sm:pr-4">
                 <ProcessSignalActions
                   process={process}
                   isSignaling={signalingPid === process.pid}
@@ -376,10 +380,9 @@ export function ProcessResourceHistoryTable({
     <ScrollArea
       chainVerticalScroll
       scrollFade
-      hideScrollbars
       className="max-h-[min(64vh,44rem)] w-full max-w-full border-t border-border/60"
     >
-      <table className="w-full min-w-[980px] table-fixed text-left text-xs">
+      <table className="w-full min-w-[820px] table-fixed text-left text-xs">
         <colgroup>
           <col className="w-[24%]" />
           <col className="w-[10%]" />

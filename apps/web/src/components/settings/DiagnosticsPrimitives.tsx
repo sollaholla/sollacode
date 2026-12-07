@@ -90,7 +90,7 @@ export function StatBlock({
               render={
                 <button
                   type="button"
-                  className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={`${label} details`}
                 >
                   <InfoIcon className="size-3" aria-hidden />
@@ -175,7 +175,7 @@ export function ExpandableText({
         <button
           type="button"
           aria-expanded={expanded}
-          className="relative mt-1 inline-flex min-h-6 items-center rounded-sm px-1 -mx-1 text-[11px] font-medium text-foreground/75 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+          className="relative mt-1 inline-flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm px-1 -mx-1 text-[11px] font-medium text-foreground/75 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Show less" : expandLabel}
@@ -262,7 +262,7 @@ export function TraceIdCell({ traceId }: { traceId: string }) {
           render={
             <button
               type="button"
-              className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-label={copied ? "Copied trace ID" : "Copy trace ID"}
               onClick={() => copyToClipboard(traceId)}
             >
@@ -317,7 +317,7 @@ export function DiagnosticsRefreshButton({
           <Button
             size="icon-xs"
             variant="ghost"
-            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 max-md:size-11 pointer-coarse:size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground"
             disabled={isPending}
             onClick={onClick}
             aria-label={label}

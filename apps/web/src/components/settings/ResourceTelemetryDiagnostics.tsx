@@ -187,7 +187,7 @@ export function ResourceTelemetryDiagnostics() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-9 rounded-sm p-0 md:size-6"
+                    className="size-11 rounded-sm p-0 md:size-6 pointer-coarse:size-11"
                     disabled={telemetry.isPending}
                     onClick={telemetry.refresh}
                     aria-label="Refresh resource telemetry"
@@ -440,7 +440,7 @@ export function ResourceTelemetryDiagnostics() {
             <Button
               size="icon-xs"
               variant="ghost"
-              className="size-6 rounded-sm p-0"
+              className="size-6 max-md:size-11 pointer-coarse:size-11 rounded-sm p-0"
               disabled={history.isPending}
               onClick={history.refresh}
               aria-label="Refresh resource history"
