@@ -1,10 +1,18 @@
+import * as NodeOS from "node:os";
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { HttpRouter, HttpServerRequest } from "effect/unstable/http";
 
-import { fileViewDirectoryResponse } from "./fileViewRoutes.ts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
+import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { fileViewDirectoryResponse, fileViewRouteLayer } from "./fileViewRoutes.ts";
 
 describe("fileViewDirectoryResponse", () => {
   it.effect(
@@ -63,5 +71,85 @@ describe("fileViewDirectoryResponse", () => {
             : "";
         expect(nestedBody).not.toContain("userdata");
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("fileViewRouteLayer workspace authorization", () => {
+  it.effect(
+    "excludes forbidden persisted roots ($HOME, /) and caches dynamic roots per snapshotSequence",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "solla-fileview-auth-" });
+          const workspace = path.join(sandbox, "workspace");
+          const outside = path.join(sandbox, "outside");
+          yield* fs.makeDirectory(workspace, { recursive: true });
+          yield* fs.makeDirectory(outside, { recursive: true });
+          const insideFile = path.join(workspace, "note.txt");
+          const outsideFile = path.join(outside, "other.txt");
+          yield* fs.writeFileString(insideFile, "inside-ok");
+          yield* fs.writeFileString(outsideFile, "outside-denied");
+
+          let listRootsCalls = 0;
+          const depsLayer = Layer.mergeAll(
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+              authenticateHttpRequest: () =>
+                Effect.succeed({
+                  sessionId: "sess-1",
+                  subject: "local",
+                  role: "client" as const,
+                  scopes: [AuthOrchestrationReadScope],
+                  issuedAt: "2026-12-06T00:00:00.000Z",
+                  expiresAt: "2026-12-07T00:00:00.000Z",
+                } as never),
+            }),
+            ServerConfig.ServerConfig.layerTest(workspace, {
+              prefix: "solla-fileview-config-",
+            }).pipe(Layer.provide(NodeServices.layer)),
+            Layer.succeed(ProjectionSnapshotQuery.ProjectionSnapshotQuery, {
+              getSnapshotSequence: () => Effect.succeed({ snapshotSequence: 7 }),
+              listAuthorizedWorkspaceRoots: () =>
+                Effect.sync(() => {
+                  listRootsCalls += 1;
+                  return {
+                    snapshotSequence: 7,
+                    roots: [NodeOS.homedir(), "/", workspace],
+                  };
+                }),
+              listAnyAssistantMessagesMentioning: () => Effect.succeed([]),
+              listAnyFileToolActivitiesMentioning: () => Effect.succeed([]),
+            } as never),
+            NodeHttpPlatform.layer,
+            NodeServices.layer,
+          );
+
+          const handler = yield* HttpRouter.toHttpEffect(fileViewRouteLayer).pipe(
+            Effect.provide(depsLayer),
+          );
+
+          // Outside file must be forbidden even though `$HOME` and `/` were persisted.
+          const outsideResponse = yield* handler.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(new Request(`http://example.test/api/view${outsideFile}`)),
+            ),
+            Effect.provide(depsLayer),
+          );
+          expect(outsideResponse.status).toBe(403);
+
+          // Workspace file is served cleanly and reuses the cached dynamic roots.
+          const insideResponse = yield* handler.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(new Request(`http://example.test/api/view${insideFile}`)),
+            ),
+            Effect.provide(depsLayer),
+          );
+          expect(insideResponse.status).toBe(200);
+          expect(listRootsCalls).toBe(1);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

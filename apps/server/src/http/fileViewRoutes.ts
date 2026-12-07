@@ -10,6 +10,7 @@ import {
 } from "@t3tools/shared/fileView";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import {
@@ -41,6 +42,10 @@ import {
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
+import {
+  canonicalizePathBestEffort,
+  makeDynamicWorkspaceRootsLoader,
+} from "../ws/workspaceAuthorization.ts";
 import { authenticateRawRouteWithScope } from "./auth.ts";
 
 const FILE_VIEW_SNIFF_BYTES = 8192;
@@ -288,170 +293,171 @@ export function missingFileViewStatus(input: {
     : 403;
 }
 
-export const fileViewRouteLayer = HttpRouter.add(
-  "GET",
-  `${FILE_VIEW_ROUTE_PREFIX}/*`,
+export const fileViewRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const url = HttpServerRequest.toURL(request);
-    if (Option.isNone(url)) {
-      return HttpServerResponse.text("Bad Request", { status: 400 });
-    }
-    yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
-
-    const requestedPath = decodeFileViewPath(url.value.pathname);
-    if (
-      requestedPath === null ||
-      requestedPath.startsWith("//") ||
-      requestedPath.startsWith("\\\\")
-    ) {
-      return HttpServerResponse.text("Invalid file path", {
-        status: 400,
-        headers: FILE_VIEW_PAGE_HEADERS,
-      });
-    }
-
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const config = yield* ServerConfig.ServerConfig;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
-    const targetPath = path.normalize(requestedPath);
-    const resolvedTargetPath = path.resolve(targetPath);
     const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions({
       stateDir: config.stateDir,
       baseDir: config.baseDir,
     });
-    // Deny hard-denied sensitive paths before `stat` so callers cannot use
-    // 404 vs 403 responses as an existence oracle for host secrets.
-    if (isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)) {
-      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-    }
-
-    let rawWorkspaceRoots: ReadonlyArray<string>;
-    if (projectionSnapshotQuery.listAuthorizedWorkspaceRoots) {
-      const loaded = yield* projectionSnapshotQuery
-        .listAuthorizedWorkspaceRoots()
-        .pipe(Effect.orElseSucceed(() => null));
-      rawWorkspaceRoots = loaded?.roots ?? [];
-    } else {
-      const shellSnapshot = yield* projectionSnapshotQuery
-        .getShellSnapshot()
-        .pipe(Effect.orElseSucceed(() => null));
-      const candidateRoots = new Set<string>();
-      if (shellSnapshot !== null) {
-        for (const project of shellSnapshot.projects) {
-          if (project.workspaceRoot) candidateRoots.add(project.workspaceRoot);
-        }
-        for (const thread of shellSnapshot.threads) {
-          if (thread.worktreePath) candidateRoots.add(thread.worktreePath);
-        }
-      }
-      rawWorkspaceRoots = [...candidateRoots];
-    }
-    const canonicalRoots = yield* Effect.forEach(
-      rawWorkspaceRoots,
-      (root) => fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => path.resolve(root))),
-      { concurrency: 8 },
-    );
-
-    const info = yield* fileSystem.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
-    if (info === null) {
-      // Never distinguish nonexistent vs unauthorized paths outside authorized
-      // workspace roots; only return 404 inside an authorized workspace.
-      const status = missingFileViewStatus({ resolvedTargetPath, canonicalRoots });
-      return HttpServerResponse.text(status === 404 ? "Not Found" : "Forbidden", {
-        status,
-        headers: FILE_VIEW_PAGE_HEADERS,
-      });
-    }
-
-    const canonicalTarget = yield* fileSystem
-      .realPath(targetPath)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (canonicalTarget === null) {
-      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-    }
-    const homeDir = sensitiveOptions.homeDir;
-    if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
-      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-    }
-    const insideWorkspace = canonicalRoots.some((root) =>
-      isPathWithinCanonicalRoot(canonicalTarget, root),
-    );
-
-    if (!insideWorkspace) {
-      if (info.type !== "File") {
-        return HttpServerResponse.text("Forbidden", {
-          status: 403,
-          headers: FILE_VIEW_PAGE_HEADERS,
-        });
-      }
-      const terms = [
-        ...new Set([
-          ...threadFileMentionTerms(targetPath),
-          ...threadFileMentionTerms(canonicalTarget),
-        ]),
-      ];
-      const [messages, activities] = yield* Effect.all([
-        (
-          projectionSnapshotQuery.listAnyAssistantMessagesMentioning?.(terms) ?? Effect.succeed([])
-        ).pipe(Effect.orElseSucceed(() => [])),
-        (
-          projectionSnapshotQuery.listAnyFileToolActivitiesMentioning?.(terms) ?? Effect.succeed([])
-        ).pipe(Effect.orElseSucceed(() => [])),
-      ]);
-      const referencedInChat =
-        messages.some(
-          (message) =>
-            messageAuthorizesExternalFilePath(message, targetPath, homeDir) ||
-            messageAuthorizesExternalFilePath(message, canonicalTarget, homeDir),
-        ) ||
-        activities.some(
-          (activity) =>
-            activityAuthorizesExternalFilePath(activity, targetPath, path) ||
-            activityAuthorizesExternalFilePath(activity, canonicalTarget, path),
-        );
-      if (!referencedInChat) {
-        return HttpServerResponse.text("Forbidden", {
-          status: 403,
-          headers: FILE_VIEW_PAGE_HEADERS,
-        });
-      }
-    }
-
-    if (info.type === "Directory") {
-      return yield* fileViewDirectoryResponse({
-        targetPath: canonicalTarget,
-        allowedRoots: canonicalRoots,
-        sensitiveOptions,
-      });
-    }
-
-    if (info.type !== "File") {
-      return HttpServerResponse.text("Not a file", {
-        status: 415,
-        headers: FILE_VIEW_PAGE_HEADERS,
-      });
-    }
-
-    return yield* fileViewFileResponse({
-      request,
-      targetPath: canonicalTarget,
-      size: Number(info.size),
-      mode: info.mode,
+    const canonicalizeBestEffort = (target: string) =>
+      canonicalizePathBestEffort(fileSystem, path, target);
+    // Share the sequence-cached, forbidden-root-filtered dynamic root loader
+    // with WorkspaceAuthorizer and ReviewService so `/api/view/*` enforces the
+    // exact same containment policy without re-running realPath per request.
+    const loadDynamicWorkspaceRoots = makeDynamicWorkspaceRootsLoader({
+      projectionSnapshotQuery,
+      canonicalizeRoot: canonicalizeBestEffort,
+      sensitiveHostOptions: sensitiveOptions,
     });
-  }).pipe(
-    Effect.catchTags({
-      EnvironmentAuthInvalidError: () =>
-        Effect.succeed(
-          HttpServerResponse.text(renderFileViewSignInPage(), {
-            status: 401,
-            contentType: "text/html; charset=utf-8",
+
+    return HttpRouter.add(
+      "GET",
+      `${FILE_VIEW_ROUTE_PREFIX}/*`,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const url = HttpServerRequest.toURL(request);
+        if (Option.isNone(url)) {
+          return HttpServerResponse.text("Bad Request", { status: 400 });
+        }
+        yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+
+        const requestedPath = decodeFileViewPath(url.value.pathname);
+        if (
+          requestedPath === null ||
+          requestedPath.startsWith("//") ||
+          requestedPath.startsWith("\\\\")
+        ) {
+          return HttpServerResponse.text("Invalid file path", {
+            status: 400,
             headers: FILE_VIEW_PAGE_HEADERS,
-          }),
-        ),
-      EnvironmentInternalError: HttpServerRespondable.toResponse,
-      EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
-    }),
-  ),
+          });
+        }
+
+        const targetPath = path.normalize(requestedPath);
+        const resolvedTargetPath = yield* canonicalizeBestEffort(targetPath);
+        // Deny hard-denied sensitive paths before `stat` so callers cannot use
+        // 404 vs 403 responses as an existence oracle for host secrets.
+        if (isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)) {
+          return HttpServerResponse.text("Forbidden", {
+            status: 403,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
+
+        const canonicalRoots = yield* loadDynamicWorkspaceRoots();
+
+        const info = yield* fileSystem.stat(targetPath).pipe(Effect.orElseSucceed(() => null));
+        if (info === null) {
+          // Never distinguish nonexistent vs unauthorized paths outside authorized
+          // workspace roots; only return 404 inside an authorized workspace.
+          const status = missingFileViewStatus({ resolvedTargetPath, canonicalRoots });
+          return HttpServerResponse.text(status === 404 ? "Not Found" : "Forbidden", {
+            status,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
+
+        const canonicalTarget = yield* fileSystem
+          .realPath(targetPath)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (canonicalTarget === null) {
+          return HttpServerResponse.text("Forbidden", {
+            status: 403,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
+        const homeDir = sensitiveOptions.homeDir;
+        if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
+          return HttpServerResponse.text("Forbidden", {
+            status: 403,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
+        const insideWorkspace = canonicalRoots.some((root) =>
+          isPathWithinCanonicalRoot(canonicalTarget, root),
+        );
+
+        if (!insideWorkspace) {
+          if (info.type !== "File") {
+            return HttpServerResponse.text("Forbidden", {
+              status: 403,
+              headers: FILE_VIEW_PAGE_HEADERS,
+            });
+          }
+          const terms = [
+            ...new Set([
+              ...threadFileMentionTerms(targetPath),
+              ...threadFileMentionTerms(canonicalTarget),
+            ]),
+          ];
+          const [messages, activities] = yield* Effect.all([
+            (
+              projectionSnapshotQuery.listAnyAssistantMessagesMentioning?.(terms) ??
+              Effect.succeed([])
+            ).pipe(Effect.orElseSucceed(() => [])),
+            (
+              projectionSnapshotQuery.listAnyFileToolActivitiesMentioning?.(terms) ??
+              Effect.succeed([])
+            ).pipe(Effect.orElseSucceed(() => [])),
+          ]);
+          const referencedInChat =
+            messages.some(
+              (message) =>
+                messageAuthorizesExternalFilePath(message, targetPath, homeDir) ||
+                messageAuthorizesExternalFilePath(message, canonicalTarget, homeDir),
+            ) ||
+            activities.some(
+              (activity) =>
+                activityAuthorizesExternalFilePath(activity, targetPath, path) ||
+                activityAuthorizesExternalFilePath(activity, canonicalTarget, path),
+            );
+          if (!referencedInChat) {
+            return HttpServerResponse.text("Forbidden", {
+              status: 403,
+              headers: FILE_VIEW_PAGE_HEADERS,
+            });
+          }
+        }
+
+        if (info.type === "Directory") {
+          return yield* fileViewDirectoryResponse({
+            targetPath: canonicalTarget,
+            allowedRoots: canonicalRoots,
+            sensitiveOptions,
+          });
+        }
+
+        if (info.type !== "File") {
+          return HttpServerResponse.text("Not a file", {
+            status: 415,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
+
+        return yield* fileViewFileResponse({
+          request,
+          targetPath: canonicalTarget,
+          size: Number(info.size),
+          mode: info.mode,
+        });
+      }).pipe(
+        Effect.catchTags({
+          EnvironmentAuthInvalidError: () =>
+            Effect.succeed(
+              HttpServerResponse.text(renderFileViewSignInPage(), {
+                status: 401,
+                contentType: "text/html; charset=utf-8",
+                headers: FILE_VIEW_PAGE_HEADERS,
+              }),
+            ),
+          EnvironmentInternalError: HttpServerRespondable.toResponse,
+          EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
+        }),
+      ),
+    );
+  }),
 );

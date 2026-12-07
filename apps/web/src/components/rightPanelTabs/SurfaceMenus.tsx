@@ -366,7 +366,7 @@ export function SplitSurfaceControl(props: {
               aria-pressed={Boolean(props.secondarySurfaceId)}
               data-right-panel-split-toggle
               className={cn(
-                "inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors [-webkit-app-region:no-drag]",
+                "inline-flex size-7 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]",
                 props.secondarySurfaceId
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -395,7 +395,7 @@ export function SplitSurfaceControl(props: {
             <MenuTrigger
               aria-label="Open surface in split pane"
               data-right-panel-split-toggle
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground [-webkit-app-region:no-drag]"
+              className="inline-flex size-7 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]"
             >
               <Columns2 className="size-3.5" />
             </MenuTrigger>

@@ -4,13 +4,14 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { useThemeColor } from "../../lib/useThemeColor";
 
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { RedactedSensitiveText } from "../../components/RedactedSensitiveText";
+import { createRevealGenerationGuard } from "../../components/redactedSensitiveText.logic";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import type { ConnectedEnvironmentSummary } from "../../state/remote-runtime-types";
@@ -38,14 +39,26 @@ export function ConnectionEnvironmentRow(props: {
   const [label, setLabel] = useState(props.environment.environmentLabel);
   const [url, setUrl] = useState(props.environment.displayUrl);
   const [urlVisible, setUrlVisible] = useState(false);
+  const urlRevealGuardRef = useRef<ReturnType<typeof createRevealGenerationGuard> | null>(null);
+  if (urlRevealGuardRef.current === null) {
+    urlRevealGuardRef.current = createRevealGenerationGuard();
+  }
 
-  // Resync editable draft fields whenever the row collapses/expands or the
-  // backing environment updates externally so stale edits never linger.
+  // Resync editable draft fields and invalidate any in-flight reveal dialog
+  // whenever the row collapses/expands or the backing environment updates.
   useEffect(() => {
+    urlRevealGuardRef.current?.invalidate();
     setLabel(props.environment.environmentLabel);
     setUrl(props.environment.displayUrl);
     setUrlVisible(false);
   }, [props.expanded, props.environment.environmentLabel, props.environment.displayUrl]);
+
+  useEffect(
+    () => () => {
+      urlRevealGuardRef.current?.invalidate();
+    },
+    [],
+  );
 
   const mutedColor = useThemeColor("--color-icon-subtle");
   const primaryFg = useThemeColor("--color-primary-foreground");
@@ -183,15 +196,26 @@ export function ConnectionEnvironmentRow(props: {
                     hitSlop={8}
                     onPress={() => {
                       if (urlVisible) {
+                        urlRevealGuardRef.current?.invalidate();
                         setUrlVisible(false);
                         return;
                       }
+                      const guard = urlRevealGuardRef.current;
+                      if (!guard) return;
+                      const generation = guard.begin();
                       Alert.alert(
                         "Reveal server URL?",
                         "Make sure nobody else can see your screen before revealing the server address.",
                         [
                           { text: "Cancel", style: "cancel" },
-                          { text: "Reveal", onPress: () => setUrlVisible(true) },
+                          {
+                            text: "Reveal",
+                            onPress: () => {
+                              if (guard.isCurrent(generation)) {
+                                setUrlVisible(true);
+                              }
+                            },
+                          },
                         ],
                       );
                     }}

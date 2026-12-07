@@ -82,6 +82,16 @@ function selectRemoteUrl(
 const ALLOWED_CLONE_URL_PROTOCOLS = new Set(["https:", "http:", "ssh:", "git:"]);
 const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s]+$/u;
 
+function hasControlOrWhitespace(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return /\s/u.test(value);
+}
+
 /**
  * Validates a Git clone remote URL against option injection (`-`-prefixed flags)
  * and dangerous remote helpers (`ext::`, `fd::`, `file://`, arbitrary local paths).
@@ -89,7 +99,7 @@ const SCP_LIKE_REMOTE_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.
 export function validateCloneRemoteUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
-  if (/[\u0000-\u001f\u007f\s]/u.test(trimmed)) return null;
+  if (hasControlOrWhitespace(trimmed)) return null;
   if (trimmed.toLowerCase().startsWith("ext::") || trimmed.toLowerCase().startsWith("fd::")) {
     return null;
   }
@@ -101,7 +111,14 @@ export function validateCloneRemoteUrl(rawUrl: string): string | null {
     if (!ALLOWED_CLONE_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
       return null;
     }
-    if (!parsed.hostname || parsed.hostname.startsWith("-")) {
+    const decodedUsername = decodeURIComponent(parsed.username);
+    if (
+      !parsed.hostname ||
+      parsed.hostname.startsWith("-") ||
+      parsed.username.startsWith("-") ||
+      decodedUsername.startsWith("-") ||
+      hasControlOrWhitespace(decodedUsername)
+    ) {
       return null;
     }
     return trimmed;
@@ -226,7 +243,8 @@ export const make = Effect.gen(function* () {
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
     function* (destinationPath: string) {
       const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
-      if (yield* fileSystem.exists(normalizedDestination)) {
+      const destinationExists = yield* fileSystem.exists(normalizedDestination);
+      if (destinationExists) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })
           .pipe(
@@ -247,15 +265,31 @@ export const make = Effect.gen(function* () {
             detail: "Destination path already exists and is not empty.",
           });
         }
-      } else {
-        yield* fileSystem.makeDirectory(path.dirname(normalizedDestination), { recursive: true });
       }
 
       return {
         destinationPath: normalizedDestination,
         parentPath: path.dirname(normalizedDestination),
         directoryName: path.basename(normalizedDestination),
+        destinationExists,
       };
+    },
+  );
+
+  const resolveExistingLookupCwd = Effect.fn("SourceControlRepositoryService.resolveLookupCwd")(
+    function* (candidateDir: string) {
+      let current = candidateDir;
+      while (true) {
+        const exists = yield* fileSystem.exists(current).pipe(Effect.orElseSucceed(() => false));
+        if (exists) {
+          return current;
+        }
+        const parent = path.dirname(current);
+        if (parent === current) {
+          return config.cwd;
+        }
+        current = parent;
+      }
     },
   );
 
@@ -268,10 +302,11 @@ export const make = Effect.gen(function* () {
     let provider: SourceControlProviderKind = input.provider ?? "unknown";
 
     if (input.provider && input.repository) {
+      const lookupCwd = yield* resolveExistingLookupCwd(preparedDestination.parentPath);
       repository = yield* lookupRepository({
         provider: input.provider,
         repository: input.repository,
-        cwd: preparedDestination.parentPath,
+        cwd: lookupCwd,
       });
       remoteUrl = selectRemoteUrl(repository, input.protocol);
       provider = input.provider;
@@ -292,6 +327,11 @@ export const make = Effect.gen(function* () {
         provider,
         detail: "Enter a valid HTTPS, SSH, or Git repository URL.",
       });
+    }
+
+    // Create parent directories only after destination and remote URL validation succeed.
+    if (!preparedDestination.destinationExists) {
+      yield* fileSystem.makeDirectory(preparedDestination.parentPath, { recursive: true });
     }
 
     yield* git.execute({

@@ -414,14 +414,18 @@ it.effect("rejects git option injection, dangerous schemes, and sensitive clone 
         "/tmp/local-repo",
         "git@-oProxyCommand=id:repo",
         "-user@github.com:org/repo",
+        "ssh://-oProxyCommand=id@example.com/repo",
+        "ssh://%2doProxyCommand=id@example.com/repo",
       ]) {
+        const uncreatedParent = `${parent}/never-created-parent`;
         const err = yield* Effect.flip(
           service.cloneRepository({
             remoteUrl: badRemote,
-            destinationPath: `${parent}/safe-repo`,
+            destinationPath: `${uncreatedParent}/safe-repo`,
           }),
         );
         assert.strictEqual(err._tag, "SourceControlRepositoryError");
+        assert.strictEqual(yield* fs.exists(uncreatedParent), false);
       }
 
       const flagDestErr = yield* Effect.flip(

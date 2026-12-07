@@ -1,12 +1,14 @@
 import { assert, it, afterEach, expect, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
-import { VcsProcessExitError } from "@t3tools/contracts";
+import { VcsProcessExitError, VcsProcessSpawnError } from "@t3tools/contracts";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitLabCli from "./GitLabCli.ts";
+import * as GitLabSourceControlProvider from "./GitLabSourceControlProvider.ts";
 
 const mockedRun = vi.fn<VcsProcess.VcsProcess["Service"]["run"]>();
 const layer = it.layer(
@@ -139,8 +141,7 @@ layer("GitLabCli.layer", (it) => {
           args: [
             "mr",
             "list",
-            "--source-branch",
-            "feature/mr-list",
+            "--source-branch=feature/mr-list",
             "--all",
             "--per-page",
             "20",
@@ -383,13 +384,189 @@ layer("GitLabCli.layer", (it) => {
       const badCreateNamespace = yield* glab
         .createRepository({ cwd: "/repo", repository: "-group/repo", visibility: "private" })
         .pipe(Effect.flip);
+      const badListBranch = yield* glab
+        .listMergeRequests({ cwd: "/repo", headSelector: "--repo=evil/repo", state: "open" })
+        .pipe(Effect.flip);
+      const badCreateSourceBranch = yield* glab
+        .createMergeRequest({
+          cwd: "/repo",
+          baseBranch: "main",
+          headSelector: "--evil",
+          title: "Valid MR",
+          bodyFile: "/tmp/body.md",
+        })
+        .pipe(Effect.flip);
+      const badCreateTitle = yield* glab
+        .createMergeRequest({
+          cwd: "/repo",
+          baseBranch: "main",
+          headSelector: "feature/valid",
+          title: "bad\ntitle",
+          bodyFile: "/tmp/body.md",
+        })
+        .pipe(Effect.flip);
 
       expect(badMr._tag).toBe("GitLabCliCommandError");
       expect(badRepo._tag).toBe("GitLabCliCommandError");
       expect(badCheckout._tag).toBe("GitLabCliCommandError");
       expect(badCreateRepo._tag).toBe("GitLabCliCommandError");
       expect(badCreateNamespace._tag).toBe("GitLabCliCommandError");
+      expect(badListBranch._tag).toBe("GitLabCliCommandError");
+      expect(badCreateSourceBranch._tag).toBe("GitLabCliCommandError");
+      expect(badCreateTitle._tag).toBe("GitLabCliCommandError");
       expect(mockedRun).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect(
+    "omits invalid source_project_id when provider parses owner:branch headSelector without a repository path",
+    () =>
+      Effect.gen(function* () {
+        mockedRun.mockReturnValueOnce(Effect.succeed(processOutput("{}")));
+
+        const provider = yield* GitLabSourceControlProvider.make;
+        yield* provider.createChangeRequest({
+          cwd: "/repo",
+          baseRefName: "main",
+          headSelector: "owner:feature/provider",
+          title: "Provider MR",
+          bodyFile: "/tmp/t3-mr-body.md",
+        });
+
+        expect(mockedRun).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: "glab",
+            cwd: "/repo",
+            args: [
+              "api",
+              "--method",
+              "POST",
+              "projects/:fullpath/merge_requests",
+              "--raw-field",
+              "source_branch=feature/provider",
+              "--raw-field",
+              "target_branch=main",
+              "--raw-field",
+              "title=Provider MR",
+              "--field",
+              "description=@/tmp/t3-mr-body.md",
+            ],
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "posts cross-repository fork MRs against the source project with numeric target_project_id",
+    () =>
+      Effect.gen(function* () {
+        mockedRun
+          .mockReturnValueOnce(
+            Effect.succeed(
+              processOutput(
+                // @effect-diagnostics-next-line preferSchemaOverJson:off
+                JSON.stringify({ id: 4242, path_with_namespace: "upstream/t3code" }),
+              ),
+            ),
+          )
+          .mockReturnValueOnce(Effect.succeed(processOutput("{}")));
+
+        const glab = yield* GitLabCli.GitLabCli;
+        yield* glab.createMergeRequest({
+          cwd: "/repo",
+          baseBranch: "main",
+          headSelector: "forker:feature/fork",
+          source: { owner: "forker", repository: "forker/t3code", refName: "feature/fork" },
+          title: "Fork MR",
+          bodyFile: "/tmp/t3-mr-body.md",
+        });
+
+        expect(mockedRun).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            command: "glab",
+            args: ["api", "projects/:fullpath"],
+          }),
+        );
+        expect(mockedRun).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            command: "glab",
+            args: [
+              "api",
+              "--method",
+              "POST",
+              "projects/forker%2Ft3code/merge_requests",
+              "--raw-field",
+              "source_branch=feature/fork",
+              "--raw-field",
+              "target_branch=main",
+              "--raw-field",
+              "target_project_id=4242",
+              "--raw-field",
+              "title=Fork MR",
+              "--field",
+              "description=@/tmp/t3-mr-body.md",
+            ],
+          }),
+        );
+      }),
+  );
+
+  it.effect("classifies non-missing-binary spawn errors as GitLabCliCommandError", () =>
+    Effect.gen(function* () {
+      const chdirCause = new VcsProcessSpawnError({
+        operation: "GitLabCli.execute",
+        command: "glab",
+        cwd: "/missing-repo",
+        cause: PlatformError.systemError({
+          _tag: "NotFound",
+          module: "ChildProcess",
+          method: "spawn",
+          syscall: "chdir",
+          pathOrDescriptor: "/missing-repo",
+          description: "no such directory",
+        }),
+      });
+      const permCause = new VcsProcessSpawnError({
+        operation: "GitLabCli.execute",
+        command: "glab",
+        cwd: "/repo",
+        cause: PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "ChildProcess",
+          method: "spawn",
+          pathOrDescriptor: "glab",
+          description: "permission denied",
+        }),
+      });
+      const missingBinaryCause = new VcsProcessSpawnError({
+        operation: "GitLabCli.execute",
+        command: "glab",
+        cwd: "/repo",
+        cause: PlatformError.systemError({
+          _tag: "NotFound",
+          module: "ChildProcess",
+          method: "spawn",
+          pathOrDescriptor: "glab",
+          description: "not found",
+        }),
+      });
+      mockedRun
+        .mockReturnValueOnce(Effect.fail(chdirCause))
+        .mockReturnValueOnce(Effect.fail(permCause))
+        .mockReturnValueOnce(Effect.fail(missingBinaryCause));
+
+      const glab = yield* GitLabCli.GitLabCli;
+      const err1 = yield* glab
+        .execute({ cwd: "/missing-repo", args: ["version"] })
+        .pipe(Effect.flip);
+      const err2 = yield* glab.execute({ cwd: "/repo", args: ["version"] }).pipe(Effect.flip);
+      const err3 = yield* glab.execute({ cwd: "/repo", args: ["version"] }).pipe(Effect.flip);
+
+      assert.strictEqual(err1._tag, "GitLabCliCommandError");
+      assert.strictEqual(err2._tag, "GitLabCliCommandError");
+      assert.strictEqual(err3._tag, "GitLabCliUnavailableError");
     }),
   );
 });

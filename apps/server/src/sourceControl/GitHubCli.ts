@@ -12,7 +12,10 @@ import {
 } from "@t3tools/contracts";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { sanitizeSourceControlCliOperand } from "./SourceControlProvider.ts";
+import {
+  sanitizeSourceControlCliOperand,
+  sanitizeSourceControlTitle,
+} from "./SourceControlProvider.ts";
 import {
   decodeGitHubPullRequestJson,
   decodeGitHubPullRequestListJson,
@@ -320,14 +323,23 @@ export const make = Effect.gen(function* () {
 
   return GitHubCli.of({
     execute,
-    listOpenPullRequests: (input) =>
-      execute({
+    listOpenPullRequests: (input) => {
+      const safeHeadSelector = sanitizeSourceControlCliOperand(input.headSelector);
+      if (safeHeadSelector === null) {
+        return Effect.fail(
+          new GitHubCliCommandError({
+            command: "gh",
+            cwd: input.cwd,
+            cause: new Error("Invalid pull request head selector."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "pr",
           "list",
-          "--head",
-          input.headSelector,
+          `--head=${safeHeadSelector}`,
           "--state",
           "open",
           "--limit",
@@ -358,7 +370,8 @@ export const make = Effect.gen(function* () {
                 }),
               ),
         ),
-      ),
+      );
+    },
     getPullRequest: (input) => {
       const safeReference = sanitizeSourceControlCliOperand(input.reference);
       if (safeReference === null) {
@@ -457,21 +470,8 @@ export const make = Effect.gen(function* () {
     createPullRequest: (input) => {
       const safeBaseBranch = sanitizeSourceControlCliOperand(input.baseBranch);
       const safeHeadSelector = sanitizeSourceControlCliOperand(input.headSelector);
-      const trimmedTitle = input.title.trim();
-      let hasControlChar = false;
-      for (let index = 0; index < trimmedTitle.length; index += 1) {
-        const code = trimmedTitle.charCodeAt(index);
-        if (code <= 0x1f || code === 0x7f) {
-          hasControlChar = true;
-          break;
-        }
-      }
-      if (
-        safeBaseBranch === null ||
-        safeHeadSelector === null ||
-        trimmedTitle.length === 0 ||
-        hasControlChar
-      ) {
+      const safeTitle = sanitizeSourceControlTitle(input.title);
+      if (safeBaseBranch === null || safeHeadSelector === null || safeTitle === null) {
         return Effect.fail(
           new GitHubCliCommandError({
             command: "gh",
@@ -487,7 +487,7 @@ export const make = Effect.gen(function* () {
           "create",
           `--base=${safeBaseBranch}`,
           `--head=${safeHeadSelector}`,
-          `--title=${trimmedTitle}`,
+          `--title=${safeTitle}`,
           `--body-file=${input.bodyFile}`,
         ],
       }).pipe(Effect.asVoid);

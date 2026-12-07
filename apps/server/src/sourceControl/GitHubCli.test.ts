@@ -390,11 +390,25 @@ describe("GitHubCli.layer", () => {
       const badCheckout = yield* gh
         .checkoutPullRequest({ cwd: "/repo", reference: "--detach" })
         .pipe(Effect.flip);
+      const badListHead = yield* gh
+        .listOpenPullRequests({ cwd: "/repo", headSelector: "--repo=evil/repo" })
+        .pipe(Effect.flip);
+      const badCreateTitle = yield* gh
+        .createPullRequest({
+          cwd: "/repo",
+          baseBranch: "main",
+          headSelector: "feature/pr",
+          title: "bad\ntitle",
+          bodyFile: "/tmp/body.md",
+        })
+        .pipe(Effect.flip);
 
       expect(badPr._tag).toBe("GitHubCliCommandError");
       expect(badRepo._tag).toBe("GitHubCliCommandError");
       expect(badCreate._tag).toBe("GitHubCliCommandError");
       expect(badCheckout._tag).toBe("GitHubCliCommandError");
+      expect(badListHead._tag).toBe("GitHubCliCommandError");
+      expect(badCreateTitle._tag).toBe("GitHubCliCommandError");
       expect(mockRun).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layer)),
   );

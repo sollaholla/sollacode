@@ -3,11 +3,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as DateTime from "effect/DateTime";
 
 import {
+  PositiveInt,
   TrimmedNonEmptyString,
   type SourceControlRepositoryVisibility,
   type VcsError,
@@ -121,7 +123,13 @@ export class GitLabCliCommandError extends Schema.TaggedErrorClass<GitLabCliComm
     error: VcsError,
   ): GitLabCliError {
     return Match.valueTags(error, {
-      VcsProcessSpawnError: (cause) => new GitLabCliUnavailableError({ ...context, cause }),
+      VcsProcessSpawnError: (cause) =>
+        cause.cause instanceof PlatformError.PlatformError &&
+        cause.cause.reason._tag === "NotFound" &&
+        cause.cause.reason.pathOrDescriptor !== context.cwd &&
+        cause.cause.reason.syscall !== "chdir"
+          ? new GitLabCliUnavailableError({ ...context, cause })
+          : new GitLabCliCommandError({ ...context, cause }),
       VcsProcessExitError: (cause) => {
         switch (cause.failureKind) {
           case "authentication":
@@ -180,7 +188,12 @@ export class GitLabRepositoryDecodeError extends Schema.TaggedErrorClass<GitLabR
   "GitLabRepositoryDecodeError",
   {
     ...gitLabCliDecodeErrorContext,
-    operation: Schema.Literals(["getRepositoryCloneUrls", "createRepository", "getDefaultBranch"]),
+    operation: Schema.Literals([
+      "getRepositoryCloneUrls",
+      "createRepository",
+      "getDefaultBranch",
+      "createMergeRequest",
+    ]),
     repository: Schema.optional(Schema.String),
   },
 ) {
@@ -354,10 +367,19 @@ function sourceRefName(input: {
   return input.source?.refName ?? normalizeHeadSelector(input.headSelector);
 }
 
-function sourceProjectIdentifier(
+const RawGitLabProjectIdentitySchema = Schema.Struct({
+  id: PositiveInt,
+  path_with_namespace: Schema.optional(TrimmedNonEmptyString),
+});
+const decodeGitLabProjectIdentity = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RawGitLabProjectIdentitySchema),
+);
+
+function sourceRepositoryPath(
   source: SourceControlProvider.SourceControlRefSelector | undefined,
 ): string | null {
-  return source?.repository ?? source?.owner ?? null;
+  const repository = source?.repository?.trim();
+  return repository && repository.length > 0 ? repository : null;
 }
 
 function toSummaryWithOptionalUpdatedAt(
@@ -429,14 +451,26 @@ export const make = Effect.gen(function* () {
 
   return GitLabCli.of({
     execute,
-    listMergeRequests: (input) =>
-      execute({
+    listMergeRequests: (input) => {
+      const safeSourceBranch = SourceControlProvider.sanitizeSourceControlCliOperand(
+        sourceRefName(input),
+      );
+      if (safeSourceBranch === null) {
+        return Effect.fail(
+          new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid merge request source branch."),
+          }),
+        );
+      }
+      return execute({
         cwd: input.cwd,
         args: [
           "mr",
           "list",
-          "--source-branch",
-          sourceRefName(input),
+          `--source-branch=${safeSourceBranch}`,
           ...stateArgs(input.state),
           "--per-page",
           String(input.limit ?? 20),
@@ -465,7 +499,8 @@ export const make = Effect.gen(function* () {
                 }),
               ),
         ),
-      ),
+      );
+    },
     getMergeRequest: (input) => {
       const safeReference = SourceControlProvider.sanitizeSourceControlCliOperand(input.reference);
       if (safeReference === null) {
@@ -634,27 +669,89 @@ export const make = Effect.gen(function* () {
         Effect.map(normalizeRepositoryCloneUrls),
       );
     },
-    createMergeRequest: (input) => {
-      const sourceProject = sourceProjectIdentifier(input.source);
-      return execute({
-        cwd: input.cwd,
-        args: [
-          "api",
-          "--method",
-          "POST",
-          "projects/:fullpath/merge_requests",
-          "--raw-field",
-          `source_branch=${sourceRefName(input)}`,
-          "--raw-field",
-          `target_branch=${input.target?.refName ?? input.baseBranch}`,
-          ...(sourceProject ? ["--raw-field", `source_project_id=${sourceProject}`] : []),
-          "--raw-field",
-          `title=${input.title}`,
-          "--field",
-          `description=@${input.bodyFile}`,
-        ],
-      }).pipe(Effect.asVoid);
-    },
+    createMergeRequest: (input) =>
+      Effect.gen(function* () {
+        const safeSourceBranch = SourceControlProvider.sanitizeSourceControlCliOperand(
+          sourceRefName(input),
+        );
+        const safeTargetBranch = SourceControlProvider.sanitizeSourceControlCliOperand(
+          input.target?.refName ?? input.baseBranch,
+        );
+        const safeTitle = SourceControlProvider.sanitizeSourceControlTitle(input.title);
+        if (safeSourceBranch === null || safeTargetBranch === null || safeTitle === null) {
+          return yield* new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid merge request creation operand."),
+          });
+        }
+
+        const rawSourceRepository = sourceRepositoryPath(input.source);
+        const safeSourceRepository =
+          rawSourceRepository === null
+            ? null
+            : SourceControlProvider.sanitizeSourceControlCliOperand(rawSourceRepository);
+        if (rawSourceRepository !== null && safeSourceRepository === null) {
+          return yield* new GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: input.cwd,
+            cause: new Error("Invalid merge request source repository."),
+          });
+        }
+
+        // GitLab cross-project fork MRs are posted against the *source* project
+        // with a numeric `target_project_id`; an owner login alone is never valid
+        // as `source_project_id`.
+        let endpoint = "projects/:fullpath/merge_requests";
+        let targetProjectId: number | null = null;
+        if (safeSourceRepository !== null) {
+          const targetProjectRaw = yield* execute({
+            cwd: input.cwd,
+            args: ["api", "projects/:fullpath"],
+          }).pipe(Effect.map((result) => result.stdout.trim()));
+          const targetProject = yield* decodeGitLabProjectIdentity(targetProjectRaw).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitLabRepositoryDecodeError({
+                  operation: "createMergeRequest",
+                  command: "glab",
+                  cwd: input.cwd,
+                  cause,
+                }),
+            ),
+          );
+          if (
+            targetProject.path_with_namespace === undefined ||
+            targetProject.path_with_namespace.toLowerCase() !== safeSourceRepository.toLowerCase()
+          ) {
+            endpoint = `projects/${encodeURIComponent(safeSourceRepository)}/merge_requests`;
+            targetProjectId = targetProject.id;
+          }
+        }
+
+        yield* execute({
+          cwd: input.cwd,
+          args: [
+            "api",
+            "--method",
+            "POST",
+            endpoint,
+            "--raw-field",
+            `source_branch=${safeSourceBranch}`,
+            "--raw-field",
+            `target_branch=${safeTargetBranch}`,
+            ...(targetProjectId !== null
+              ? ["--raw-field", `target_project_id=${targetProjectId}`]
+              : []),
+            "--raw-field",
+            `title=${safeTitle}`,
+            "--field",
+            `description=@${input.bodyFile}`,
+          ],
+        });
+      }),
     getDefaultBranch: (input) =>
       execute({
         cwd: input.cwd,
@@ -666,7 +763,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError(
               (cause) =>
                 new GitLabRepositoryDecodeError({
-                  operation: "getDefaultBranch",
+                  operation: "createMergeRequest",
                   command: "glab",
                   cwd: input.cwd,
                   cause,

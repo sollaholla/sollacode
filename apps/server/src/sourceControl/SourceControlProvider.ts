@@ -71,6 +71,24 @@ export function sanitizeSourceControlCliOperand(value: string): string | null {
   return trimmed;
 }
 
+/**
+ * Validates a pull-request / merge-request title before passing it to a CLI,
+ * rejecting empty strings and ASCII control characters (including NUL and newlines).
+ */
+export function sanitizeSourceControlTitle(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
 export function parseSourceControlOwnerRef(
   headSelector: string,
 ): SourceControlRefSelector | undefined {

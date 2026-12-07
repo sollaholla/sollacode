@@ -181,4 +181,59 @@ describe("ReviewService", () => {
         assert.deepStrictEqual(detectCalls, []);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "accepts worktrees created after service startup when worktreesDir lives under a symlinked parent",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-symlink-wt-" });
+        const realBase = path.join(sandbox, "real-base");
+        const symlinkBase = path.join(sandbox, "link-base");
+        yield* fs.makeDirectory(realBase, { recursive: true });
+        yield* fs.symlink(realBase, symlinkBase);
+        const workspaceRoot = path.join(sandbox, "workspace");
+        yield* fs.makeDirectory(workspaceRoot, { recursive: true });
+        const detectCalls: Array<{ readonly cwd: string }> = [];
+
+        // Construct ReviewService BEFORE `link-base/worktrees` exists on disk.
+        yield* Effect.gen(function* () {
+          const review = yield* ReviewService.ReviewService;
+          const worktreeCwd = path.join(realBase, "worktrees", "repo", "feat");
+          yield* fs.makeDirectory(worktreeCwd, { recursive: true });
+          const result = yield* review.getDiffPreview({ cwd: worktreeCwd });
+          assert.strictEqual(result.cwd, worktreeCwd);
+          assert.deepStrictEqual(detectCalls, [{ cwd: worktreeCwd }]);
+        }).pipe(Effect.provide(makeLayer({ workspaceRoot, baseDir: symlinkBase, detectCalls })));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects non-existent paths beneath an in-workspace symlink pointing outside the workspace",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-symlink-esc-" });
+        const workspaceRoot = path.join(sandbox, "workspace");
+        const outsideRoot = path.join(sandbox, "outside");
+        const baseDir = path.join(sandbox, "base");
+        yield* fs.makeDirectory(workspaceRoot, { recursive: true });
+        yield* fs.makeDirectory(outsideRoot, { recursive: true });
+        yield* fs.makeDirectory(baseDir, { recursive: true });
+        yield* fs.symlink(outsideRoot, path.join(workspaceRoot, "escape-link"));
+        const detectCalls: Array<{ readonly cwd: string }> = [];
+
+        const error = yield* Effect.gen(function* () {
+          const review = yield* ReviewService.ReviewService;
+          return yield* review
+            .getDiffPreview({ cwd: path.join(workspaceRoot, "escape-link", "missing-subdir") })
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(makeLayer({ workspaceRoot, baseDir, detectCalls })));
+
+        assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
+        assert.deepStrictEqual(detectCalls, []);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

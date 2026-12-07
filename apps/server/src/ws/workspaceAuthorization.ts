@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -12,10 +13,78 @@ import {
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
+/**
+ * Resolves `target` to its canonical real path, walking upward to the deepest
+ * existing ancestor when the leaf does not yet exist so symlinked parent paths
+ * (e.g. macOS `/var` -> `/private/var` or in-workspace symlinks) are always
+ * canonicalized consistently.
+ */
+export function canonicalizePathBestEffort(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  target: string,
+): Effect.Effect<string> {
+  return Effect.gen(function* () {
+    const resolved = path.resolve(target);
+    let probe = resolved;
+    const tail: string[] = [];
+    while (true) {
+      const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
+      if (Option.isSome(real)) {
+        return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) {
+        return resolved;
+      }
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  });
+}
+
+/**
+ * Ancestor-walking canonicalization that walks upward only on `NotFound` and
+ * surfaces unexpected `PlatformError` failures (such as invalid NUL bytes or
+ * permission errors) via `mapUnexpectedError`.
+ */
+export function canonicalizePathStrict<E>(
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  target: string,
+  mapUnexpectedError: (resolvedPath: string, cause: PlatformError.PlatformError) => E,
+): Effect.Effect<string, E> {
+  return Effect.gen(function* () {
+    const resolved = path.resolve(target);
+    let probe = resolved;
+    const tail: string[] = [];
+    while (true) {
+      const result = yield* fileSystem.realPath(probe).pipe(
+        Effect.map((real) => ({ _tag: "Found" as const, value: real })),
+        Effect.catchTags({
+          PlatformError: (cause) =>
+            cause.reason._tag === "NotFound"
+              ? Effect.succeed({ _tag: "NotFound" as const })
+              : Effect.fail(mapUnexpectedError(resolved, cause)),
+        }),
+      );
+      if (result._tag === "Found") {
+        return tail.length === 0 ? result.value : path.join(result.value, ...tail.toReversed());
+      }
+      const parent = path.dirname(probe);
+      if (parent === probe) {
+        return resolved;
+      }
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  });
+}
+
 export interface SensitiveHostPathOptions {
   readonly homeDir: string;
-  readonly stateDir: string;
-  readonly baseDir: string;
+  readonly stateDir?: string;
+  readonly baseDir?: string;
 }
 
 /**
@@ -108,34 +177,16 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
 
-  const canonicalizePathBestEffort = (target: string) =>
-    Effect.gen(function* () {
-      const resolved = path.resolve(target);
-      let probe = resolved;
-      const tail: string[] = [];
-      while (true) {
-        const real = yield* fileSystem.realPath(probe).pipe(Effect.option);
-        if (Option.isSome(real)) {
-          return tail.length === 0 ? real.value : path.join(real.value, ...tail.toReversed());
-        }
-        const parent = path.dirname(probe);
-        if (parent === probe) {
-          return resolved;
-        }
-        tail.push(path.basename(probe));
-        probe = parent;
-      }
-    });
+  const canonicalizeBestEffort = (target: string) =>
+    canonicalizePathBestEffort(fileSystem, path, target);
 
-  const canonicalHomeDir = yield* canonicalizePathBestEffort(NodeOS.homedir());
-  const canonicalStateDir = yield* canonicalizePathBestEffort(serverConfig.stateDir);
-  const canonicalBaseDir = yield* canonicalizePathBestEffort(serverConfig.baseDir);
-  const canonicalKeybindingsPath = yield* canonicalizePathBestEffort(
+  const canonicalHomeDir = yield* canonicalizeBestEffort(NodeOS.homedir());
+  const canonicalStateDir = yield* canonicalizeBestEffort(serverConfig.stateDir);
+  const canonicalBaseDir = yield* canonicalizeBestEffort(serverConfig.baseDir);
+  const canonicalKeybindingsPath = yield* canonicalizeBestEffort(
     serverConfig.keybindingsConfigPath,
   );
-  const canonicalLogsDir = yield* canonicalizePathBestEffort(
-    path.join(serverConfig.stateDir, "logs"),
-  );
+  const canonicalLogsDir = yield* canonicalizeBestEffort(path.join(serverConfig.stateDir, "logs"));
   const canonicalReservedRoots = yield* Effect.forEach(
     [
       serverConfig.worktreesDir,
@@ -143,7 +194,7 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
       serverConfig.orchestratorWorkspaceDir,
       serverConfig.quickChatWorkspaceDir,
     ],
-    canonicalizePathBestEffort,
+    canonicalizeBestEffort,
     { concurrency: 4 },
   );
 
@@ -158,7 +209,7 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
 
   const loadDynamicWorkspaceRoots = makeDynamicWorkspaceRootsLoader({
     projectionSnapshotQuery,
-    canonicalizeRoot: canonicalizePathBestEffort,
+    canonicalizeRoot: canonicalizeBestEffort,
     sensitiveHostOptions,
   });
 
@@ -169,7 +220,7 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
 
   const verifyAuthorizedWorkspaceCwd = (cwd: string) =>
     Effect.gen(function* () {
-      const canonicalCwd = yield* canonicalizePathBestEffort(cwd);
+      const canonicalCwd = yield* canonicalizeBestEffort(cwd);
       if (isSensitiveHostPath(canonicalCwd)) {
         return { authorized: false as const, canonicalCwd };
       }
@@ -181,7 +232,7 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
     });
 
   return {
-    canonicalizePathBestEffort,
+    canonicalizePathBestEffort: canonicalizeBestEffort,
     isSensitiveHostPath,
     loadAuthorizedWorkspaceRoots,
     verifyAuthorizedWorkspaceCwd,

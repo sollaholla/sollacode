@@ -24,7 +24,11 @@ import {
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import { makeDynamicWorkspaceRootsLoader } from "../ws/workspaceAuthorization.ts";
+import {
+  canonicalizePathBestEffort,
+  canonicalizePathStrict,
+  makeDynamicWorkspaceRootsLoader,
+} from "../ws/workspaceAuthorization.ts";
 
 export class ReviewService extends Context.Service<
   ReviewService,
@@ -45,35 +49,30 @@ export const make = Effect.gen(function* () {
     ProjectionSnapshotQuery.ProjectionSnapshotQuery,
   );
 
-  const canonicalizePath = (value: string) => {
-    const resolvedPath = path.resolve(value);
-    return fileSystem.realPath(resolvedPath).pipe(
-      Effect.catchTags({
-        PlatformError: (cause) =>
-          cause.reason._tag === "NotFound"
-            ? Effect.succeed(resolvedPath)
-            : Effect.fail(
-                new VcsRepositoryDetectionError({
-                  operation: "ReviewService.assertWorkspaceBoundCwd.canonicalizePath",
-                  cwd: resolvedPath,
-                  detail: "Failed to resolve a path while validating the review workspace.",
-                  cause,
-                }),
-              ),
-      }),
+  const canonicalizePath = (value: string) =>
+    canonicalizePathStrict(
+      fileSystem,
+      path,
+      value,
+      (resolvedPath, cause) =>
+        new VcsRepositoryDetectionError({
+          operation: "ReviewService.assertWorkspaceBoundCwd.canonicalizePath",
+          cwd: resolvedPath,
+          detail: "Failed to resolve a path while validating the review workspace.",
+          cause,
+        }),
     );
-  };
 
-  const canonicalizePathBestEffort = (value: string) =>
-    canonicalizePath(value).pipe(Effect.orElseSucceed(() => path.resolve(value)));
+  const canonicalizeBestEffort = (value: string) =>
+    canonicalizePathBestEffort(fileSystem, path, value);
 
   const [canonicalHomeDir, canonicalStateDir, canonicalBaseDir, workspaceRoot, worktreesRoot] =
     yield* Effect.all([
-      canonicalizePathBestEffort(NodeOS.homedir()),
-      canonicalizePathBestEffort(config.stateDir),
-      canonicalizePathBestEffort(config.baseDir),
-      canonicalizePathBestEffort(config.cwd),
-      canonicalizePathBestEffort(config.worktreesDir),
+      canonicalizeBestEffort(NodeOS.homedir()),
+      canonicalizeBestEffort(config.stateDir),
+      canonicalizeBestEffort(config.baseDir),
+      canonicalizeBestEffort(config.cwd),
+      canonicalizeBestEffort(config.worktreesDir),
     ]);
 
   const sensitiveOptions = {
@@ -85,7 +84,7 @@ export const make = Effect.gen(function* () {
   const loadDynamicWorkspaceRoots = Option.isSome(projectionSnapshotQueryOption)
     ? makeDynamicWorkspaceRootsLoader({
         projectionSnapshotQuery: projectionSnapshotQueryOption.value,
-        canonicalizeRoot: canonicalizePathBestEffort,
+        canonicalizeRoot: canonicalizeBestEffort,
         sensitiveHostOptions: sensitiveOptions,
       })
     : null;
