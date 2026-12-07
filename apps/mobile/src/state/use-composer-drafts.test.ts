@@ -331,4 +331,89 @@ describe("mobile composer drafts", () => {
       vi.useRealTimers();
     }
   });
+
+  it("refuses to overwrite drafts.json after a cold-start read failure and reads live atom state during mergeComposerDraftContent", async () => {
+    vi.useFakeTimers();
+    let shouldFailRead = true;
+    const writes: Array<string> = [];
+    let resolveRecoveredWrite!: () => void;
+    const recoveredWriteDone = new Promise<void>((resolve) => {
+      resolveRecoveredWrite = resolve;
+    });
+    const envId = EnvironmentId.make("environment-recovery");
+
+    vi.resetModules();
+    vi.doMock("expo-file-system", () => ({
+      Paths: { document: "/mock-doc" },
+      Directory: class {
+        create() {}
+      },
+      File: class {
+        exists = true;
+        create() {}
+        text() {
+          if (shouldFailRead) {
+            return Promise.reject(new Error("EIO transient read failure"));
+          }
+          return Promise.resolve(
+            JSON.stringify({
+              schemaVersion: 1,
+              drafts: {
+                [`${envId}:existing`]: { text: "from disk", attachments: [] },
+              },
+            }),
+          );
+        }
+        write(content: string) {
+          writes.push(content);
+          if (writes.length === 1) {
+            resolveRecoveredWrite();
+          }
+        }
+      },
+    }));
+
+    try {
+      const mod = await import("./use-composer-drafts");
+      const { appAtomRegistry: freshRegistry } = await import("./atom-registry");
+
+      // Typing while disk read is failing must NOT clobber drafts.json.
+      mod.setComposerDraftText(`${envId}:typed-during-outage`, "local edit");
+      await vi.advanceTimersByTimeAsync(250);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(writes).toHaveLength(0);
+
+      // Once disk recovers, the next edit retries hydration, merges existing disk
+      // drafts with in-memory edits, and persists both without data loss.
+      shouldFailRead = false;
+      mod.setComposerDraftText(`${envId}:typed-after-recovery`, "second edit");
+      await vi.advanceTimersByTimeAsync(250);
+      await recoveredWriteDone;
+
+      const recoveredDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(Object.keys(recoveredDoc.drafts).sort()).toEqual([
+        `${envId}:existing`,
+        `${envId}:typed-after-recovery`,
+        `${envId}:typed-during-outage`,
+      ]);
+      expect(recoveredDoc.drafts[`${envId}:existing`]?.text).toBe("from disk");
+
+      // Concurrent edit while mergeComposerDraftContent runs must stay in the persisted snapshot.
+      const mergePromise = mod.mergeComposerDraftContent(`${envId}:shared`, {
+        text: "shared text",
+        attachments: [],
+      });
+      mod.setComposerDraftText(`${envId}:concurrent`, "typed concurrently");
+      await mergePromise;
+
+      const latestDoc = JSON.parse(writes.at(-1)!) as { drafts: Record<string, ComposerDraft> };
+      expect(latestDoc.drafts[`${envId}:shared`]?.text).toBe("shared text");
+      expect(latestDoc.drafts[`${envId}:concurrent`]?.text).toBe("typed concurrently");
+      freshRegistry.set(mod.composerDraftsAtom, {});
+    } finally {
+      vi.doUnmock("expo-file-system");
+      vi.useRealTimers();
+    }
+  });
 });

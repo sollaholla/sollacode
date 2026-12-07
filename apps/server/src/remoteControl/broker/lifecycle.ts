@@ -25,8 +25,41 @@ import {
 } from "./types.ts";
 
 export function makeSessionLifecycle(runtime: RemoteControlBrokerRuntime) {
-  const { mediaRelay, state, pointerLockBySession, cursorShapeBySession, legacyWatchersBySession } =
-    runtime;
+  const {
+    mediaRelay,
+    state,
+    pointerLockBySession,
+    hostStatusBySession,
+    cursorShapeBySession,
+    legacyWatchersBySession,
+  } = runtime;
+
+  const deleteFromMapRef = <V>(
+    mapRef: Ref.Ref<Map<string, V>>,
+    sessionIds: ReadonlyArray<string>,
+  ) =>
+    Ref.update(mapRef, (current) => {
+      let next: Map<string, V> | null = null;
+      for (const sessionId of sessionIds) {
+        if (!current.has(sessionId)) continue;
+        next ??= new Map(current);
+        next.delete(sessionId);
+      }
+      return next ?? current;
+    });
+
+  const clearSessionEphemeralState = (sessionIds: ReadonlyArray<string>) =>
+    sessionIds.length === 0
+      ? Effect.void
+      : Effect.all(
+          [
+            deleteFromMapRef(legacyWatchersBySession, sessionIds),
+            deleteFromMapRef(pointerLockBySession, sessionIds),
+            deleteFromMapRef(hostStatusBySession, sessionIds),
+            deleteFromMapRef(cursorShapeBySession, sessionIds),
+          ],
+          { discard: true },
+        );
 
   const announceVideoDemand = Effect.fn("RemoteControlBroker.announceVideoDemand")(function* (
     record: RemoteControlSessionRecord,
@@ -92,12 +125,7 @@ export function makeSessionLifecycle(runtime: RemoteControlBrokerRuntime) {
         remoteControlMediaTopic(record.session.sessionId),
         "The remote-control session ended.",
       );
-      yield* Ref.update(legacyWatchersBySession, (current) => {
-        if (!current.has(String(record.session.sessionId))) return current;
-        const next = new Map(current);
-        next.delete(String(record.session.sessionId));
-        return next;
-      });
+      yield* clearSessionEphemeralState([String(record.session.sessionId)]);
     }
     yield* PubSub.publish(record.changes, event);
   });
@@ -186,6 +214,7 @@ export function makeSessionLifecycle(runtime: RemoteControlBrokerRuntime) {
         }
         return [removed, { ...current, sessions }] as const;
       });
+      yield* clearSessionEphemeralState(removed.map((record) => String(record.session.sessionId)));
       yield* Effect.forEach(
         removed,
         (record) =>

@@ -69,6 +69,7 @@ export const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({}).p
 );
 
 let loadPromise: Promise<void> | null = null;
+let hydrationState: "idle" | "loading" | "ready" | "failed" = "idle";
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 const persistenceQueue = new SerializedAsyncQueue();
 
@@ -83,17 +84,19 @@ async function getComposerDraftsFile() {
   return new File(directory, COMPOSER_DRAFTS_FILE);
 }
 
-async function loadPersistedComposerDrafts(): Promise<Record<string, ComposerDraft>> {
+async function loadPersistedComposerDrafts(): Promise<
+  { readonly ok: true; readonly drafts: Record<string, ComposerDraft> } | { readonly ok: false }
+> {
   let operation: ComposerDraftPersistenceError["operation"] = "open";
   try {
     const file = await getComposerDraftsFile();
     if (!file.exists) {
-      return {};
+      return { ok: true, drafts: {} };
     }
     operation = "read";
     const raw = await file.text();
     operation = "decode";
-    return decodePersistedComposerDrafts(JSON.parse(raw) as unknown);
+    return { ok: true, drafts: decodePersistedComposerDrafts(JSON.parse(raw) as unknown) };
   } catch (cause) {
     console.warn(
       "[composer-drafts] ignored persisted draft failure",
@@ -104,7 +107,7 @@ async function loadPersistedComposerDrafts(): Promise<Record<string, ComposerDra
         cause,
       }),
     );
-    return {};
+    return { ok: false };
   }
 }
 
@@ -137,6 +140,11 @@ async function saveLatestPersistedComposerDrafts(): Promise<void> {
     if (loadPromise !== null) {
       await loadPromise;
     }
+    if (hydrationState !== "ready") {
+      // Refuse to clobber `drafts.json` when initial hydration failed due to a
+      // transient read/decode error; in-memory edits stay alive and retry later.
+      return;
+    }
     await persistenceQueue.run(() =>
       writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
     );
@@ -157,18 +165,27 @@ function schedulePersistComposerDrafts(): void {
 }
 
 export function ensureComposerDraftsLoaded(): void {
-  if (loadPromise !== null) {
+  if (hydrationState === "ready" || loadPromise !== null) {
     return;
   }
+  hydrationState = "loading";
   loadPromise = loadPersistedComposerDrafts()
-    .then((persistedDrafts) => {
+    .then((result) => {
+      if (!result.ok) {
+        hydrationState = "failed";
+        loadPromise = null;
+        return;
+      }
       const current = appAtomRegistry.get(composerDraftsAtom);
-      const next = hydrateComposerDraftsState(persistedDrafts, current);
+      const next = hydrateComposerDraftsState(result.drafts, current);
       if (next !== current) {
         appAtomRegistry.set(composerDraftsAtom, next);
       }
+      hydrationState = "ready";
     })
     .catch((cause) => {
+      hydrationState = "failed";
+      loadPromise = null;
       console.warn(
         "[composer-drafts] failed to hydrate drafts",
         new ComposerDraftPersistenceError({
@@ -259,6 +276,14 @@ export async function mergeComposerDraftContent(
   if (loadPromise !== null) {
     await loadPromise;
   }
+  if (hydrationState !== "ready") {
+    throw new ComposerDraftPersistenceError({
+      operation: "hydrate",
+      directory: COMPOSER_DRAFTS_DIRECTORY,
+      fileName: COMPOSER_DRAFTS_FILE,
+      cause: new Error("Composer drafts could not be hydrated from disk."),
+    });
+  }
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
@@ -272,11 +297,13 @@ export async function mergeComposerDraftContent(
   );
   // Publish the content and its import receipt together before the filesystem
   // await. Typing during persistence then builds on the receipt-bearing state,
-  // and its debounced write is serialized after this transaction.
+  // and reading the live atom inside the queue prevents overwriting newer edits.
   if (next !== current) {
     appAtomRegistry.set(composerDraftsAtom, next);
   }
-  await persistenceQueue.run(() => writePersistedComposerDrafts(next));
+  await persistenceQueue.run(() =>
+    writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
+  );
   return { skippedAttachmentCount };
 }
 
@@ -288,6 +315,14 @@ export async function restoreComposerDraftSnapshot(
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {
     await loadPromise;
+  }
+  if (hydrationState !== "ready") {
+    throw new ComposerDraftPersistenceError({
+      operation: "hydrate",
+      directory: COMPOSER_DRAFTS_DIRECTORY,
+      fileName: COMPOSER_DRAFTS_FILE,
+      cause: new Error("Composer drafts could not be hydrated from disk."),
+    });
   }
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
@@ -328,6 +363,9 @@ export async function clearComposerDraftsEnvironment(environmentId: EnvironmentI
     persistTimer = null;
   }
   appAtomRegistry.set(composerDraftsAtom, next);
+  if (hydrationState !== "ready") {
+    return;
+  }
   await persistenceQueue.run(() =>
     writePersistedComposerDrafts(appAtomRegistry.get(composerDraftsAtom)),
   );

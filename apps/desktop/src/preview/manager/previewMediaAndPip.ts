@@ -11,6 +11,7 @@ import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import { PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL } from "../../ipc/channels.ts";
+import { attachAuxiliaryWebContentsGuards } from "../../window/DesktopWindowSecurity.ts";
 import { PreviewActivityConsumer } from "../ActivityLeases.ts";
 import {
   createScreencastPacer,
@@ -657,6 +658,7 @@ export function makePreviewMediaOperations(
             webContentsId: wc.id,
           },
           () => {
+            attachAuxiliaryWebContentsGuards(pictureInPictureWindow.webContents);
             pictureInPictureWindow.once("closed", onClosed);
             pictureInPictureWindow.setAlwaysOnTop(
               true,

@@ -299,6 +299,14 @@ export const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
+    if (parsed === null && databaseResult._tag === "Failure") {
+      // Do not substitute `{}` when SQLite is transiently unreadable and no
+      // fallback exists; a subsequent read-modify-write `update()` would write a
+      // newer single-field fallback that overwrites all SQLite preferences upon
+      // recovery.
+      return yield* databaseResult.failure;
+    }
+
     return parsed === null ? {} : sanitizePreferences(parsed);
   });
 

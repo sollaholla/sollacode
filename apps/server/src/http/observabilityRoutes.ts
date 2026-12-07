@@ -77,7 +77,9 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
       Effect.result,
     );
     if (Result.isFailure(rawTextResult)) {
-      return HttpServerResponse.text("Trace payload too large.", { status: 413 });
+      return rawTextResult.failure === "too_large"
+        ? HttpServerResponse.text("Trace payload too large.", { status: 413 })
+        : HttpServerResponse.text("Invalid OTLP trace payload.", { status: 400 });
     }
     const decodedPayload = decodeOtlpTraceJson(rawTextResult.success);
     if (Option.isNone(decodedPayload)) {

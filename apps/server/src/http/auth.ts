@@ -99,8 +99,7 @@ function readBoundedUtf8Text(
 export const readBoundedText = (
   request: HttpServerRequest.HttpServerRequest,
   maxBytes: number,
-): Effect.Effect<string, "too_large"> =>
-  readBoundedUtf8Text(request, maxBytes).pipe(Effect.mapError(() => "too_large" as const));
+): Effect.Effect<string, BoundedJsonError> => readBoundedUtf8Text(request, maxBytes);
 
 /**
  * Reads and decodes a JSON request body while enforcing `maxBytes` across both

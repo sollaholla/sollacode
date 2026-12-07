@@ -139,21 +139,26 @@ const SECRET_NAME =
 const MAX_COMMAND_LENGTH = 300;
 
 /**
- * Splits a command line into words. Double quotes group, as Windows writes
- * them; `ps` writes none, so a path with spaces needs {@link executableEnd}.
+ * Splits a command line into words. Double and single quotes group words;
+ * `ps` writes no quotes, so a path with spaces needs {@link executableEnd}.
  */
 export function splitCommandLine(line: string): string[] {
   const words: string[] = [];
   let current = "";
-  let quoted = false;
+  let quoteChar: '"' | "'" | null = null;
   let started = false;
   for (const char of line) {
-    if (char === '"') {
-      quoted = !quoted;
+    if (quoteChar === null && (char === '"' || char === "'")) {
+      quoteChar = char;
       started = true;
       continue;
     }
-    if (!quoted && /\s/u.test(char)) {
+    if (quoteChar !== null && char === quoteChar) {
+      quoteChar = null;
+      started = true;
+      continue;
+    }
+    if (quoteChar === null && /\s/u.test(char)) {
       if (started) words.push(current);
       current = "";
       started = false;
@@ -287,10 +292,24 @@ const BRACKETED_IPV6_RE = /\[([0-9A-Fa-f:]+(?:%[^\]\s]+)?)\]/gu;
 const QUERY_SECRET_PARAM_RE =
   /([?&#])((?:[A-Za-z0-9._-]*?(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|access[-_]?key|auth|credential|cookie|bearer)|key|sig|signature))=([^&#\s]+)/giu;
 const BARE_TOKEN_RE =
-  /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
+  /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
 const INLINE_BEARER_RE = /(\b(?:Bearer|Basic)\s+)[^\s"']+/giu;
 const AUTH_SCHEME_WORD = /^(?:bearer|basic|token)$/iu;
-const AUTH_HEADER_WORD = /^authorization:?$/iu;
+const AUTH_HEADER_WORD =
+  /^(?:(?:proxy-)?authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token):?$/iu;
+const SENSITIVE_HEADER_VALUE_RE =
+  /^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token)\s*:\s*(.+)$/iu;
+const HEADER_FLAGS = new Set(["-H", "--header"]);
+const USER_AUTH_FLAGS = new Set(["--user"]);
+
+function maskHeaderValue(value: string): string {
+  const headerMatch = SENSITIVE_HEADER_VALUE_RE.exec(value.trim());
+  if (headerMatch) {
+    const schemeMatch = /^(Bearer|Basic)\s+\S+/iu.exec(headerMatch[2]!.trim());
+    return schemeMatch ? `${headerMatch[1]}: ${schemeMatch[1]} •••` : `${headerMatch[1]}: •••`;
+  }
+  return redactIpAndEmailLiterals(value);
+}
 
 function redactIpAndEmailLiterals(word: string): string {
   let sanitized = word
@@ -318,7 +337,30 @@ function redactIpAndEmailLiterals(word: string): string {
 export function maskSecrets(words: ReadonlyArray<string>): string[] {
   const masked: string[] = [];
   let maskNext = false;
+  let maskNextHeader = false;
+  let maskNextBasicUser = false;
   for (const word of words) {
+    if (maskNextHeader && !word.startsWith("-")) {
+      maskNextHeader = false;
+      if (AUTH_HEADER_WORD.test(word)) {
+        maskNext = true;
+        masked.push(word);
+        continue;
+      }
+      masked.push(maskHeaderValue(word));
+      continue;
+    }
+    maskNextHeader = false;
+    if (maskNextBasicUser && !word.startsWith("-")) {
+      maskNextBasicUser = false;
+      // Only mask `-u user:pass` basic-auth pairs; keep `python3 -u script.py`
+      // and URL args like `redis-cli -u redis://...` (masked via URL redaction) intact.
+      if (!word.includes("://") && word.includes(":")) {
+        masked.push("•••");
+        continue;
+      }
+    }
+    maskNextBasicUser = false;
     if (maskNext && !word.startsWith("-")) {
       // Preserve auth scheme keyword (`Authorization: Bearer <secret>`) and mask the token after it.
       if (AUTH_SCHEME_WORD.test(word)) {
@@ -330,8 +372,13 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
       continue;
     }
     maskNext = false;
+    const headerFlag = /^(-H|--header)=(.*)$/u.exec(word);
+    if (headerFlag) {
+      masked.push(`${headerFlag[1]}=${maskHeaderValue(headerFlag[2]!)}`);
+      continue;
+    }
     const flag = /^(--?[\w.-]+)(=)(.*)$/u.exec(word);
-    if (flag && SECRET_NAME.test(flag[1]!)) {
+    if (flag && (SECRET_NAME.test(flag[1]!) || USER_AUTH_FLAGS.has(flag[1]!) || flag[1] === "-u")) {
       masked.push(`${flag[1]}=•••`);
       continue;
     }
@@ -340,8 +387,22 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
       masked.push(`${assignment[1]}=•••`);
       continue;
     }
+    if (SENSITIVE_HEADER_VALUE_RE.test(word.trim())) {
+      masked.push(maskHeaderValue(word));
+      continue;
+    }
+    if (HEADER_FLAGS.has(word)) {
+      maskNextHeader = true;
+      masked.push(word);
+      continue;
+    }
+    if (word === "-u") {
+      maskNextBasicUser = true;
+      masked.push(word);
+      continue;
+    }
     if (
-      (/^--?[\w.-]+$/u.test(word) && SECRET_NAME.test(word)) ||
+      (/^--?[\w.-]+$/u.test(word) && (SECRET_NAME.test(word) || USER_AUTH_FLAGS.has(word))) ||
       AUTH_SCHEME_WORD.test(word) ||
       AUTH_HEADER_WORD.test(word)
     ) {

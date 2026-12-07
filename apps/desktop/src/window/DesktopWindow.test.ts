@@ -44,6 +44,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { MENU_ACTION_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
+import { attachAuxiliaryWebContentsGuards } from "./DesktopWindowSecurity.ts";
 import type { BrowserAccountTracker } from "../preview/browserAccounts.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 
@@ -124,6 +125,7 @@ function makeFakeBrowserWindow() {
     setAutoHideCursor: window.setAutoHideCursor,
     setPermissionRequestHandler: webContents.session.setPermissionRequestHandler,
     setPermissionCheckHandler: webContents.session.setPermissionCheckHandler,
+    setWindowOpenHandler: webContents.setWindowOpenHandler,
     webContentsListeners,
     windowListeners,
   };
@@ -1412,5 +1414,35 @@ describe("DesktopWindow", () => {
     );
     assert.equal(badPartition.allowed, false);
     assert.equal(badPartition.prevented, true);
+  });
+
+  it("denies popups, webviews, and arbitrary navigations on auxiliary Electron windows", () => {
+    const fake = makeFakeBrowserWindow();
+    const blockedUrls: Array<string> = [];
+
+    attachAuxiliaryWebContentsGuards(fake.window.webContents, {
+      onBlockedNavigation: (url) => {
+        blockedUrls.push(url);
+      },
+    });
+
+    const openHandler = fake.setWindowOpenHandler.mock.calls[0]?.[0] as
+      | ((details: { url: string }) => { action: string })
+      | undefined;
+    assert.isDefined(openHandler);
+    assert.deepEqual(openHandler!({ url: "https://evil.example" }), { action: "deny" });
+
+    const webviewEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-attach-webview")?.(
+      webviewEvent,
+      {},
+      { src: "https://evil.example" },
+    );
+    assert.equal(webviewEvent.preventDefault.mock.calls.length, 1);
+
+    const navEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(navEvent, "https://evil.example/phish");
+    assert.equal(navEvent.preventDefault.mock.calls.length, 1);
+    assert.deepEqual(blockedUrls, ["https://evil.example/phish"]);
   });
 });

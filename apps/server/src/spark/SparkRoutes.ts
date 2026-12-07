@@ -149,7 +149,10 @@ const threadIdParam = HttpRouter.params.pipe(Effect.map((params) => params.threa
 
 const beforeParam = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const before = new URL(request.url, "http://spark.local").searchParams.get("before");
+  const before = Option.match(HttpServerRequest.toURL(request), {
+    onNone: () => null,
+    onSome: (url) => url.searchParams.get("before"),
+  });
   return before === null || before.length === 0 ? undefined : before;
 });
 

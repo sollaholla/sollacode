@@ -27,6 +27,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
@@ -459,13 +460,15 @@ export const orchestratorRunCommandRouteLayer = HttpRouter.add(
     }
 
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const rawTextOption = yield* readBoundedText(request, JSON_CONTROL_ROUTE_MAX_BODY_BYTES).pipe(
-      Effect.option,
+    const rawTextResult = yield* readBoundedText(request, JSON_CONTROL_ROUTE_MAX_BODY_BYTES).pipe(
+      Effect.result,
     );
-    if (Option.isNone(rawTextOption)) {
-      return HttpServerResponse.text("Request body is too large.", { status: 413 });
+    if (Result.isFailure(rawTextResult)) {
+      return rawTextResult.failure === "too_large"
+        ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+        : HttpServerResponse.text("Invalid JSON request body.", { status: 400 });
     }
-    const parsedBody = decodeJsonObject(rawTextOption.value);
+    const parsedBody = decodeJsonObject(rawTextResult.success);
     if (Option.isNone(parsedBody)) {
       return HttpServerResponse.text("Invalid JSON request body.", { status: 400 });
     }

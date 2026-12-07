@@ -15,13 +15,19 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SynchronizedRef from "effect/SynchronizedRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Socket from "effect/unstable/socket/Socket";
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as MediaRelay from "../media/MediaRelay.ts";
 import * as RemoteControlBroker from "./RemoteControlBroker.ts";
+import { makeSessionLifecycle } from "./broker/lifecycle.ts";
+import type { RemoteControlBrokerState } from "./broker/types.ts";
+import { RemoteControlSessionId } from "@t3tools/contracts";
 
 const TestServices = Layer.provideMerge(MediaRelay.layer, NodeServices.layer);
 const makeBroker = RemoteControlBroker.make.pipe(Effect.provide(TestServices));
@@ -1332,4 +1338,80 @@ it.effect(
         ).toBe(true);
       }),
     ),
+);
+
+it.effect(
+  "evicts per-session pointer-lock, cursor-shape, host-status, and watcher maps on session end and prune",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* MediaRelay.MediaRelay;
+        const pointerLockBySession = yield* Ref.make(new Map<string, boolean>());
+        const hostStatusBySession = yield* Ref.make(new Map<string, string>());
+        const cursorShapeBySession = yield* Ref.make(new Map<string, string>());
+        const legacyWatchersBySession = yield* Ref.make(new Map<string, number>());
+        const state = yield* SynchronizedRef.make<RemoteControlBrokerState>({
+          host: null,
+          sessions: new Map(),
+        });
+        const lifecycle = makeSessionLifecycle({
+          crypto: { randomUUID: () => "uuid-1" } as never,
+          mediaRelay: relay,
+          state,
+          pointerLockBySession,
+          hostStatusBySession,
+          cursorShapeBySession,
+          legacyWatchersBySession,
+        });
+
+        const sessionId = RemoteControlSessionId.make("rc-session-leak-check");
+        const sessionKey = String(sessionId);
+        const record = {
+          session: {
+            sessionId,
+            requestId: "req-1" as never,
+            environmentId: host.environmentId,
+            hostClientId: host.clientId,
+            requesterClientId: "controller-client",
+            requestedCapabilities: ["screen", "pointer"],
+            grantedCapabilities: ["screen", "pointer"],
+            status: "approved" as const,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+          hostConnectionId: "conn-1",
+          hostQueue: yield* Queue.unbounded(),
+          hostSessionId,
+          controllerSessionId,
+          changes: yield* PubSub.unbounded(),
+          frames: yield* PubSub.unbounded(),
+          videoChunks: yield* PubSub.unbounded(),
+        } as never;
+
+        yield* lifecycle.publishPointerLockIfChanged(record, true);
+        yield* lifecycle.publishCursorShapeIfChanged(record, "pointer");
+        yield* Ref.update(hostStatusBySession, (m) => new Map(m).set(sessionKey, "ok"));
+        yield* Ref.update(legacyWatchersBySession, (m) => new Map(m).set(sessionKey, 1));
+
+        expect((yield* Ref.get(pointerLockBySession)).size).toBe(1);
+        expect((yield* Ref.get(cursorShapeBySession)).size).toBe(1);
+        expect((yield* Ref.get(hostStatusBySession)).size).toBe(1);
+        expect((yield* Ref.get(legacyWatchersBySession)).size).toBe(1);
+
+        // Terminal transition through publishSession must evict all four per-session Maps.
+        const endedRecord = {
+          ...(record as Record<string, unknown>),
+          session: {
+            ...(record as { session: Record<string, unknown> }).session,
+            status: "ended",
+          },
+        } as never;
+        yield* lifecycle.publishSession(endedRecord);
+
+        expect((yield* Ref.get(pointerLockBySession)).size).toBe(0);
+        expect((yield* Ref.get(cursorShapeBySession)).size).toBe(0);
+        expect((yield* Ref.get(hostStatusBySession)).size).toBe(0);
+        expect((yield* Ref.get(legacyWatchersBySession)).size).toBe(0);
+      }),
+    ).pipe(Effect.provide(TestServices)),
 );

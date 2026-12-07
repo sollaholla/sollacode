@@ -671,6 +671,21 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
         expect(streamErr).toBe("too_large");
         // Must abort as soon as cumulative bytes cross 2 KiB (~3-4 chunks), not read all 100 chunks.
         expect(streamChunksPulled).toBeLessThanOrEqual(5);
+
+        const brokenStream = new ReadableStream<Uint8Array>({
+          pull() {
+            return Promise.reject(new Error("connection reset"));
+          },
+        });
+        const brokenReq = HttpServerRequest.fromWeb(
+          new Request("http://studio.test/bounded", {
+            method: "POST",
+            body: brokenStream,
+            duplex: "half",
+          }),
+        );
+        const brokenErr = yield* Effect.flip(readBoundedText(brokenReq, 2_048));
+        expect(brokenErr).toBe("invalid");
       }),
   );
 });

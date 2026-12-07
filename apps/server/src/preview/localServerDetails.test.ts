@@ -257,6 +257,37 @@ describe("maskSecrets", () => {
       "redis://•••@redis:6379",
     ]);
   });
+
+  it("masks quoted sensitive headers, curl basic auth, single-quoted tokens, and bare xAI/Google keys while preserving python -u", () => {
+    const xaiKey = ["xai", "a".repeat(24)].join("-");
+    const googleKey = ["AIza", "B".repeat(28)].join("");
+    expect(
+      maskSecrets(
+        splitCommandLine(
+          `curl -H "Cookie: session=super-secret" -H 'X-API-Key: top-secret-val' --header="Authorization: Bearer tok123" -u admin:pass123 --user alice:pw456 --key=${xaiKey} ${googleKey} https://api.example.test`,
+        ),
+      ),
+    ).toEqual([
+      "curl",
+      "-H",
+      "Cookie: •••",
+      "-H",
+      "X-API-Key: •••",
+      "--header=Authorization: Bearer •••",
+      "-u",
+      "•••",
+      "--user",
+      "•••",
+      "--key=•••",
+      "•••",
+      "https://api.example.test",
+    ]);
+    expect(maskSecrets(splitCommandLine("python3 -u bot/dashboard.py"))).toEqual([
+      "python3",
+      "-u",
+      "bot/dashboard.py",
+    ]);
+  });
 });
 
 describe("parsers", () => {

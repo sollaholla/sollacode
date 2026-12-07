@@ -385,3 +385,24 @@ export function attachMainWindowWebContentsPolicies(input: {
     }
   });
 }
+
+/**
+ * Hardens self-contained auxiliary Electron windows (splash, recovery modal,
+ * preview PiP) so they can never open popups, attach webviews, or navigate
+ * away from their static host document.
+ */
+export function attachAuxiliaryWebContentsGuards(
+  webContents: Electron.WebContents,
+  options?: {
+    readonly onBlockedNavigation?: ((url: string) => void) | undefined;
+  },
+): void {
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+  webContents.on("will-navigate", (event, navigationUrl) => {
+    event.preventDefault();
+    options?.onBlockedNavigation?.(navigationUrl);
+  });
+}

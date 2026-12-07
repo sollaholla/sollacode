@@ -10,6 +10,7 @@ import { resolveDatabaseCompactionLaunch } from "../backend/databaseCompactionLa
 import type * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { getInitialWindowBackgroundColor } from "./DesktopWindowGeometry.ts";
+import { attachAuxiliaryWebContentsGuards } from "./DesktopWindowSecurity.ts";
 import { SPLASH_LOGO_DATA_URL } from "./splashLogo.ts";
 
 const RECOVERY_RESTART_URL = "solla-recovery://restart";
@@ -191,14 +192,16 @@ export function makeDesktopWindowOverlays(deps: DesktopWindowOverlaysDeps) {
     recovery.once("ready-to-show", () => {
       if (!recovery.isDestroyed()) recovery.show();
     });
-    recovery.webContents.on("will-navigate", (event, navigationUrl) => {
-      if (navigationUrl !== RECOVERY_RESTART_URL && navigationUrl !== RECOVERY_WAIT_URL) return;
-      event.preventDefault();
-      if (navigationUrl === RECOVERY_RESTART_URL) {
-        requestRecoveryRestart();
-        return;
-      }
-      if (!recovery.isDestroyed()) recovery.close();
+    attachAuxiliaryWebContentsGuards(recovery.webContents, {
+      onBlockedNavigation: (navigationUrl) => {
+        if (navigationUrl === RECOVERY_RESTART_URL) {
+          requestRecoveryRestart();
+          return;
+        }
+        if (navigationUrl === RECOVERY_WAIT_URL && !recovery.isDestroyed()) {
+          recovery.close();
+        }
+      },
     });
     yield* Effect.tryPromise({
       try: () =>
@@ -271,6 +274,7 @@ export function makeDesktopWindowOverlays(deps: DesktopWindowOverlaysDeps) {
     // quits the app - so revealing the real main window would immediately kill
     // the process that just finished starting.
     yield* electronWindow.markAuxiliary(splash);
+    attachAuxiliaryWebContentsGuards(splash.webContents);
     yield* Ref.set(splashWindowRef, Option.some(splash));
     splash.once("closed", () => {
       void runPromise(Ref.set(splashWindowRef, Option.none()));
