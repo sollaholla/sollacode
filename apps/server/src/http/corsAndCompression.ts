@@ -20,7 +20,7 @@ import {
   browserApiCorsAllowedMethods,
   browserApiCorsExposedHeaders,
 } from "../httpCors.ts";
-import { DESKTOP_RENDERER_ORIGINS } from "../httpSecurity.ts";
+import { DESKTOP_RENDERER_ORIGINS, normalizeSecurityRoutePath } from "../httpSecurity.ts";
 
 const GZIP_MIN_BYTES = 1024;
 
@@ -105,7 +105,14 @@ export const AUTH_ROUTE_MAX_BODY_BYTES = 64 * 1024;
 export const DEFAULT_HTTP_MAX_BODY_BYTES = 32 * 1024 * 1024;
 
 function resolveHttpRequestMaxBodyBytes(pathname: string): number {
-  if (pathname.startsWith("/api/auth/") || pathname === "/oauth/token") {
+  const normalizedPath = normalizeSecurityRoutePath(pathname);
+  if (
+    normalizedPath === null ||
+    normalizedPath === "/api/auth" ||
+    normalizedPath.startsWith("/api/auth/") ||
+    normalizedPath === "/oauth" ||
+    normalizedPath.startsWith("/oauth/")
+  ) {
     return AUTH_ROUTE_MAX_BODY_BYTES;
   }
   return DEFAULT_HTTP_MAX_BODY_BYTES;
@@ -233,10 +240,14 @@ const CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES: ReadonlyArray<string> = [
  * `/api/auth/logout`) and SPA HTML never emit `Access-Control-Allow-Origin: *`.
  */
 export function isCrossOriginRemoteApiPath(pathname: string): boolean {
-  if (CROSS_ORIGIN_REMOTE_API_EXACT_PATHS.has(pathname)) {
+  const normalizedPath = normalizeSecurityRoutePath(pathname);
+  if (normalizedPath === null) return false;
+  if (CROSS_ORIGIN_REMOTE_API_EXACT_PATHS.has(normalizedPath)) {
     return true;
   }
-  return CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  return CROSS_ORIGIN_REMOTE_API_PATH_PREFIXES.some(
+    (prefix) => normalizedPath === prefix.slice(0, -1) || normalizedPath.startsWith(prefix),
+  );
 }
 
 export const browserApiCorsLayer = Layer.unwrap(

@@ -80,6 +80,24 @@ export const makeDeviceAndStreamServerHandlers = (ctx: WsRpcSessionContext) =>
           WS_METHODS.subscribeDiscoveredLocalServers,
           Stream.callback<DiscoveredLocalServerList>((queue) =>
             Effect.gen(function* () {
+              // Subscribe before retaining and scanning so updates triggered
+              // while the initial scan is in flight are buffered and delivered
+              // right after the initial snapshot instead of dropped.
+              let initialReady = false;
+              let pendingLatest: DiscoveredLocalServerList | null = null;
+              yield* portDiscovery.subscribe((servers) =>
+                Effect.gen(function* () {
+                  const item: DiscoveredLocalServerList = {
+                    servers,
+                    scannedAt: DateTime.formatIso(yield* DateTime.now),
+                  };
+                  if (!initialReady) {
+                    pendingLatest = item;
+                    return;
+                  }
+                  yield* Queue.offer(queue, item);
+                }),
+              );
               yield* portDiscovery.retain;
               const initial = yield* portDiscovery.scan();
               const initialScannedAt = DateTime.formatIso(yield* DateTime.now);
@@ -87,12 +105,13 @@ export const makeDeviceAndStreamServerHandlers = (ctx: WsRpcSessionContext) =>
                 servers: initial,
                 scannedAt: initialScannedAt,
               });
-              yield* portDiscovery.subscribe((servers) =>
-                Effect.gen(function* () {
-                  const scannedAt = DateTime.formatIso(yield* DateTime.now);
-                  yield* Queue.offer(queue, { servers, scannedAt });
-                }),
-              );
+              for (;;) {
+                const next = pendingLatest;
+                if (next === null) break;
+                pendingLatest = null;
+                yield* Queue.offer(queue, next);
+              }
+              initialReady = true;
             }),
           ),
           { "rpc.aggregate": "preview" },

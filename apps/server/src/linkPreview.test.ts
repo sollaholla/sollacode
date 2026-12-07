@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 import * as NodeHttp from "node:http";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
@@ -7,6 +9,8 @@ import {
   fetchLinkPreviewHeroImage,
   fetchLinkPreviewMetadata,
   fetchWithPinnedIp,
+  getLinkPreview,
+  getLinkPreviewImage,
   isPrivateOrDisallowedIp,
   isPublicPreviewHostname,
   parseHtmlLinkPreview,
@@ -226,4 +230,66 @@ describe("linkPreview", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("returns clean fallback without throwing or caching failure when fetch permits are saturated", async () => {
+    const lookup = async () => [{ address: "93.184.216.34" }];
+    let releaseHold!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+    let overflowAttempts = 0;
+
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const target = String(input);
+      if (target.includes("/overflow")) {
+        overflowAttempts += 1;
+        return new Response(
+          '<html><head><meta property="og:title" content="Recovered After Saturation"></head></html>',
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      await hold;
+      return new Response('<html><head><meta property="og:title" content="Held"></head></html>', {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }) as unknown as typeof fetch;
+
+    // Occupy all 8 active permits + 64 queued waiters = 72 permits saturated.
+    const heldRequests = Array.from({ length: 72 }, (_, index) =>
+      fetchLinkPreviewMetadata(`https://example.com/held-${index}`, { fetchImpl, lookup }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Additional request beyond the permit queue cap must resolve cleanly to fallback.
+    const saturated = await fetchLinkPreviewMetadata("https://example.com/overflow", {
+      fetchImpl,
+      lookup,
+    });
+    expect(saturated.title).toBeNull();
+    expect(saturated.host).toBe("example.com");
+    expect(overflowAttempts).toBe(0);
+
+    // Release held requests and confirm /overflow was NOT poisoned in the failure cache.
+    releaseHold();
+    await Promise.all(heldRequests);
+
+    const recovered = await fetchLinkPreviewMetadata("https://example.com/overflow", {
+      fetchImpl,
+      lookup,
+    });
+    expect(recovered.title).toBe("Recovered After Saturation");
+    expect(overflowAttempts).toBe(1);
+  });
+
+  effectIt.effect(
+    "getLinkPreview and getLinkPreviewImage never die on blocked or fallback URLs",
+    () =>
+      Effect.gen(function* () {
+        const preview = yield* getLinkPreview("http://127.0.0.1/blocked");
+        expect(preview.title).toBeNull();
+        const image = yield* getLinkPreviewImage("http://127.0.0.1/blocked");
+        expect(image).toBeNull();
+      }),
+  );
 });

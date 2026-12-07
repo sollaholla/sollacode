@@ -5,7 +5,8 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { EnvironmentAuthInvalidError } from "@t3tools/contracts";
+import { EnvironmentAuthInvalidError, EnvironmentId } from "@t3tools/contracts";
+import * as Layer from "effect/Layer";
 import {
   bootstrapRemoteBearerSession,
   exchangeRemoteDpopAccessToken,
@@ -17,6 +18,7 @@ import {
   RemoteEnvironmentAuthTimeoutError,
   resolveRemoteWebSocketConnectionUrl,
 } from "./remote.ts";
+import * as RemoteAuthorizationService from "./service.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
 
@@ -473,5 +475,95 @@ describe("remote environment authorization", () => {
 
       expect(url).toBe("wss://remote.example.com/ws?wsTicket=ws-ticket");
     }),
+  );
+
+  it.effect(
+    "preserves transient renewal transport/503 errors as ConnectionTransientError while keeping 401 failures blocked",
+    () =>
+      Effect.gen(function* () {
+        const expectedEnvironmentId = EnvironmentId.make("env-remote-renew");
+        const descriptorResponse = () =>
+          Response.json(
+            {
+              environmentId: expectedEnvironmentId,
+              label: "Studio Mac",
+              platform: { os: "darwin", arch: "arm64" },
+              serverVersion: "1.0.0",
+              capabilities: { repositoryIdentity: true },
+            },
+            { status: 200 },
+          );
+        const expiredTicketResponse = () =>
+          Response.json(
+            {
+              _tag: "EnvironmentAuthInvalidError",
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace-expired",
+            },
+            { status: 401 },
+          );
+
+        const transientFetch = recordedFetch(
+          descriptorResponse(),
+          expiredTicketResponse(),
+          new Response("Service Unavailable", { status: 503 }),
+        );
+        const transientError = yield* Effect.gen(function* () {
+          const auth = yield* RemoteAuthorizationService.RemoteEnvironmentAuthorization;
+          return yield* auth.authorizeBearer({
+            expectedEnvironmentId,
+            httpBaseUrl: "https://remote.example.com/",
+            wsBaseUrl: "wss://remote.example.com/",
+            bearerToken: "expired-token",
+            onCredentialRenewed: () => Effect.void,
+          });
+        }).pipe(
+          Effect.provide(
+            RemoteAuthorizationService.layer.pipe(
+              Layer.provide(remoteHttpClientLayer(transientFetch.fetchFn)),
+            ),
+          ),
+          Effect.flip,
+        );
+        expect(transientFetch.calls).toHaveLength(3);
+        expect(transientError._tag).toBe("ConnectionTransientError");
+
+        const revokedFetch = recordedFetch(
+          descriptorResponse(),
+          expiredTicketResponse(),
+          Response.json(
+            {
+              _tag: "EnvironmentAuthInvalidError",
+              code: "auth_invalid",
+              reason: "invalid_credential",
+              traceId: "trace-revoked",
+            },
+            { status: 401 },
+          ),
+        );
+        const blockedError = yield* Effect.gen(function* () {
+          const auth = yield* RemoteAuthorizationService.RemoteEnvironmentAuthorization;
+          return yield* auth.authorizeBearer({
+            expectedEnvironmentId,
+            httpBaseUrl: "https://remote.example.com/",
+            wsBaseUrl: "wss://remote.example.com/",
+            bearerToken: "revoked-token",
+            onCredentialRenewed: () => Effect.void,
+          });
+        }).pipe(
+          Effect.provide(
+            RemoteAuthorizationService.layer.pipe(
+              Layer.provide(remoteHttpClientLayer(revokedFetch.fetchFn)),
+            ),
+          ),
+          Effect.flip,
+        );
+        expect(revokedFetch.calls).toHaveLength(3);
+        expect(blockedError._tag).toBe("ConnectionBlockedError");
+        if (blockedError._tag === "ConnectionBlockedError") {
+          expect(blockedError.reason).toBe("authentication");
+        }
+      }),
   );
 });

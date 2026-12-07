@@ -537,7 +537,10 @@ export function fetchWithPinnedIp(
             callback(null, target.address, target.family);
           }
         }) as NodeHttp.RequestOptions["lookup"],
-        ...(isHttps ? { servername: target.url.hostname } : {}),
+        // RFC 6066 forbids IP literals (IPv4 or IPv6) in TLS SNI servername.
+        ...(isHttps && NodeNet.isIP(target.url.hostname.replace(/^\[|\]$/g, "")) === 0
+          ? { servername: target.url.hostname }
+          : {}),
       },
       (res) => {
         if (settled) {
@@ -755,61 +758,72 @@ export async function fetchLinkPreviewMetadata(
     siteName: null,
     imageUrl: null,
   };
-  const promise = withLinkFetchPermit(async (): Promise<LinkPreviewMetadata> => {
+  const promise = (async (): Promise<LinkPreviewMetadata> => {
     try {
-      const fetched = await fetchFollowingSafeRedirects(
-        normalized.url,
-        "text/html,application/xhtml+xml,image/*;q=0.5,*/*;q=0.1",
-        PREVIEW_TIMEOUT_MS,
-        options,
-      );
-      if (!fetched) {
-        setCachedPreview(normalized.url, {
-          value: fallback,
-          expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
-        });
-        return fallback;
-      }
-      const contentType = (fetched.response.headers.get("content-type") ?? "").toLowerCase();
-      if (contentType.startsWith("image/") && !contentType.includes("svg")) {
-        await fetched.response.body?.cancel().catch(() => undefined);
-        const pathname = new URL(fetched.finalUrl).pathname;
-        const filename = pathname.split("/").findLast((segment) => segment.length > 0) ?? null;
-        const value: LinkPreviewMetadata = {
-          url: normalized.url,
-          host: normalized.host,
-          title: filename ? safeDecodeUriComponent(filename) : normalized.host,
-          description: null,
-          siteName: normalized.host,
-          imageUrl: fetched.finalUrl,
-        };
-        setCachedPreview(normalized.url, { value, expiresAt: now() + PREVIEW_SUCCESS_TTL_MS });
-        return value;
-      }
-      if (!contentType.includes("html") && !contentType.includes("xhtml")) {
-        await fetched.response.body?.cancel().catch(() => undefined);
-        setCachedPreview(normalized.url, {
-          value: fallback,
-          expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
-        });
-        return fallback;
-      }
-      const html = await readHtmlPrefix(fetched.response, MAX_HTML_BYTES);
-      const parsed = parseHtmlLinkPreview(html, fetched.finalUrl);
-      const value: LinkPreviewMetadata = {
-        ...parsed,
-        url: normalized.url,
-      };
-      setCachedPreview(normalized.url, { value, expiresAt: now() + PREVIEW_SUCCESS_TTL_MS });
-      return value;
-    } catch {
-      setCachedPreview(normalized.url, {
-        value: fallback,
-        expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+      return await withLinkFetchPermit(async (): Promise<LinkPreviewMetadata> => {
+        try {
+          const fetched = await fetchFollowingSafeRedirects(
+            normalized.url,
+            "text/html,application/xhtml+xml,image/*;q=0.5,*/*;q=0.1",
+            PREVIEW_TIMEOUT_MS,
+            options,
+          );
+          if (!fetched) {
+            setCachedPreview(normalized.url, {
+              value: fallback,
+              expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+            });
+            return fallback;
+          }
+          const contentType = (fetched.response.headers.get("content-type") ?? "").toLowerCase();
+          if (contentType.startsWith("image/") && !contentType.includes("svg")) {
+            await fetched.response.body?.cancel().catch(() => undefined);
+            const pathname = new URL(fetched.finalUrl).pathname;
+            const filename = pathname.split("/").findLast((segment) => segment.length > 0) ?? null;
+            const value: LinkPreviewMetadata = {
+              url: normalized.url,
+              host: normalized.host,
+              title: filename ? safeDecodeUriComponent(filename) : normalized.host,
+              description: null,
+              siteName: normalized.host,
+              imageUrl: fetched.finalUrl,
+            };
+            setCachedPreview(normalized.url, {
+              value,
+              expiresAt: now() + PREVIEW_SUCCESS_TTL_MS,
+            });
+            return value;
+          }
+          if (!contentType.includes("html") && !contentType.includes("xhtml")) {
+            await fetched.response.body?.cancel().catch(() => undefined);
+            setCachedPreview(normalized.url, {
+              value: fallback,
+              expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+            });
+            return fallback;
+          }
+          const html = await readHtmlPrefix(fetched.response, MAX_HTML_BYTES);
+          const parsed = parseHtmlLinkPreview(html, fetched.finalUrl);
+          const value: LinkPreviewMetadata = {
+            ...parsed,
+            url: normalized.url,
+          };
+          setCachedPreview(normalized.url, { value, expiresAt: now() + PREVIEW_SUCCESS_TTL_MS });
+          return value;
+        } catch {
+          setCachedPreview(normalized.url, {
+            value: fallback,
+            expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+          });
+          return fallback;
+        }
       });
+    } catch {
+      // Local permit saturation / wait timeout: return fallback without
+      // poisoning the failure cache so a subsequent retry can succeed.
       return fallback;
     }
-  }).finally(() => {
+  })().finally(() => {
     if (inFlightMetadata.get(normalized.url) === promise) {
       inFlightMetadata.delete(normalized.url);
     }
@@ -843,15 +857,49 @@ export async function fetchLinkPreviewHeroImage(
       });
       return null;
     }
-    return withLinkFetchPermit(async () => {
-      try {
-        const fetched = await fetchFollowingSafeRedirects(
-          meta.imageUrl!,
-          "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8",
-          IMAGE_TIMEOUT_MS,
-          options,
-        );
-        if (!fetched) {
+    try {
+      return await withLinkFetchPermit(async () => {
+        try {
+          const fetched = await fetchFollowingSafeRedirects(
+            meta.imageUrl!,
+            "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8",
+            IMAGE_TIMEOUT_MS,
+            options,
+          );
+          if (!fetched) {
+            setCachedHeroImage(normalized.url, {
+              value: null,
+              bytesLength: 0,
+              expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+            });
+            return null;
+          }
+          const bytes = await readBoundedBytes(fetched.response, MAX_HERO_IMAGE_BYTES);
+          if (!bytes || bytes.byteLength === 0) {
+            setCachedHeroImage(normalized.url, {
+              value: null,
+              bytesLength: 0,
+              expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+            });
+            return null;
+          }
+          const contentType = detectSparkImageMimeType(bytes);
+          if (!contentType || contentType === "image/vnd.microsoft.icon") {
+            setCachedHeroImage(normalized.url, {
+              value: null,
+              bytesLength: 0,
+              expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
+            });
+            return null;
+          }
+          const value: LinkPreviewImage = { bytes, contentType };
+          setCachedHeroImage(normalized.url, {
+            value,
+            bytesLength: bytes.byteLength,
+            expiresAt: now() + PREVIEW_SUCCESS_TTL_MS,
+          });
+          return value;
+        } catch {
           setCachedHeroImage(normalized.url, {
             value: null,
             bytesLength: 0,
@@ -859,40 +907,11 @@ export async function fetchLinkPreviewHeroImage(
           });
           return null;
         }
-        const bytes = await readBoundedBytes(fetched.response, MAX_HERO_IMAGE_BYTES);
-        if (!bytes || bytes.byteLength === 0) {
-          setCachedHeroImage(normalized.url, {
-            value: null,
-            bytesLength: 0,
-            expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
-          });
-          return null;
-        }
-        const contentType = detectSparkImageMimeType(bytes);
-        if (!contentType || contentType === "image/vnd.microsoft.icon") {
-          setCachedHeroImage(normalized.url, {
-            value: null,
-            bytesLength: 0,
-            expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
-          });
-          return null;
-        }
-        const value: LinkPreviewImage = { bytes, contentType };
-        setCachedHeroImage(normalized.url, {
-          value,
-          bytesLength: bytes.byteLength,
-          expiresAt: now() + PREVIEW_SUCCESS_TTL_MS,
-        });
-        return value;
-      } catch {
-        setCachedHeroImage(normalized.url, {
-          value: null,
-          bytesLength: 0,
-          expiresAt: now() + PREVIEW_FAILURE_TTL_MS,
-        });
-        return null;
-      }
-    });
+      });
+    } catch {
+      // Local permit saturation / wait timeout: return null without poisoning the failure cache.
+      return null;
+    }
   })().finally(() => {
     if (inFlightHeroImages.get(normalized.url) === promise) {
       inFlightHeroImages.delete(normalized.url);
@@ -903,10 +922,13 @@ export async function fetchLinkPreviewHeroImage(
 }
 
 export const getLinkPreview = (url: string) =>
-  Effect.promise(() => fetchLinkPreviewMetadata(url)).pipe(Effect.map(toLinkPreviewWirePayload));
+  Effect.tryPromise(() => fetchLinkPreviewMetadata(url)).pipe(
+    Effect.orElseSucceed(() => fallbackPreview(url)),
+    Effect.map(toLinkPreviewWirePayload),
+  );
 
 export const getLinkPreviewImage = (url: string) =>
-  Effect.promise(() => fetchLinkPreviewHeroImage(url));
+  Effect.tryPromise(() => fetchLinkPreviewHeroImage(url)).pipe(Effect.orElseSucceed(() => null));
 
 /** Exposed for unit tests to isolate cache state. */
 export function clearLinkPreviewCaches(): void {

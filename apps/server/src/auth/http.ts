@@ -43,6 +43,7 @@ import { verifyRequestDpopProof } from "./dpop.ts";
 import {
   enforceMutatingRouteSecurity,
   isTrustedForwardedProxy,
+  normalizeSecurityRoutePath,
   resolveClientRemoteIp,
   resolveTrustedRequestUrl,
   rightmostForwardedHeaderValue,
@@ -129,8 +130,9 @@ const appendDpopChallengeHeader = HttpEffect.appendPreResponseHandler((_request,
 const appendDpopChallengeOnUnauthorized = (error: EnvironmentAuthInvalidError) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    const normalizedOriginalPath = normalizeSecurityRoutePath(request.originalUrl);
     const usesDpop =
-      (request.originalUrl.startsWith("/oauth/token") && request.headers.dpop !== undefined) ||
+      (normalizedOriginalPath === "/oauth/token" && request.headers.dpop !== undefined) ||
       request.headers.authorization?.startsWith("DPoP ") === true;
     if (usesDpop) {
       yield* appendDpopChallengeHeader;

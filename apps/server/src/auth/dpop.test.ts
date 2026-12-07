@@ -183,6 +183,62 @@ describe("verifyRequestDpopProof", () => {
           replayCache,
         }).pipe(Effect.result);
         expect(trustedProxyResult._tag).toBe("Success");
+
+        // Loopback proxy that preserves local Host while setting X-Forwarded-Host:
+        // rightmost forwarded host must match the DPoP htu claim.
+        const forwardedHostProof = signDpopProof({
+          method: "POST",
+          url: "https://studio.example.ts.net/oauth/token",
+          iat,
+          jti: "trusted-proxy-forwarded-host-proof",
+          privateKey,
+          publicJwk,
+        });
+        const forwardedHostRequest = makeSocketRequest({
+          webRequest: new Request("http://127.0.0.1:3773/oauth/token", {
+            method: "POST",
+            headers: {
+              host: "127.0.0.1:3773",
+              "x-forwarded-host": "spoof.example, studio.example.ts.net",
+              "x-forwarded-proto": "https",
+              dpop: forwardedHostProof,
+            },
+          }),
+          originalUrl: "/oauth/token",
+          remoteAddress: "127.0.0.1",
+        });
+        const forwardedHostResult = yield* verifyRequestDpopProof({
+          request: forwardedHostRequest,
+          replayCache,
+        }).pipe(Effect.result);
+        expect(forwardedHostResult._tag).toBe("Success");
+
+        // Untrusted non-loopback peer sending X-Forwarded-Host must NOT match the spoofed host.
+        const spoofedForwardedHostProof = signDpopProof({
+          method: "POST",
+          url: "http://spoof.example/oauth/token",
+          iat,
+          jti: "untrusted-forwarded-host-proof",
+          privateKey,
+          publicJwk,
+        });
+        const spoofedForwardedHostRequest = makeSocketRequest({
+          webRequest: new Request("http://192.0.2.10:3773/oauth/token", {
+            method: "POST",
+            headers: {
+              host: "192.0.2.10:3773",
+              "x-forwarded-host": "spoof.example",
+              dpop: spoofedForwardedHostProof,
+            },
+          }),
+          originalUrl: "/oauth/token",
+          remoteAddress: "192.0.2.55",
+        });
+        const spoofedForwardedHostResult = yield* verifyRequestDpopProof({
+          request: spoofedForwardedHostRequest,
+          replayCache,
+        }).pipe(Effect.result);
+        expect(spoofedForwardedHostResult._tag).toBe("Failure");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

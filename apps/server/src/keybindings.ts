@@ -275,6 +275,17 @@ export class Keybindings extends Context.Service<
     readonly streamChanges: Stream.Stream<KeybindingsChangeEvent>;
 
     /**
+     * Acquire a keybindings change subscription synchronously in the current
+     * fiber. Use this before reading a snapshot when changes between the
+     * snapshot and a lazily started stream must not be lost.
+     */
+    readonly subscribeChanges: Effect.Effect<
+      Stream.Stream<KeybindingsChangeEvent>,
+      never,
+      Scope.Scope
+    >;
+
+    /**
      * Upsert a keybinding rule and persist the resulting configuration.
      *
      * Writes config atomically and enforces the max rule count by truncating
@@ -706,6 +717,9 @@ const make = Effect.gen(function* () {
     getSnapshot: loadConfigStateFromCacheOrDisk,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(Effect.map(Stream.fromSubscription));
     },
     upsertKeybindingRule: (input) =>
       upsertSemaphore.withPermits(1)(

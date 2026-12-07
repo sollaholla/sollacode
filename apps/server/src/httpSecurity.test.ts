@@ -8,6 +8,7 @@ import { isSecureHttpRequest } from "./auth/http.ts";
 import {
   enforceMutatingRouteSecurity,
   isAllowedCookieBrowserOrigin,
+  normalizeSecurityRoutePath,
   resolveClientRemoteIp,
   resolvePublicRequestOrigin,
   resolveTrustedRequestUrl,
@@ -192,4 +193,26 @@ describe("resolveTrustedRequestUrl and isSecureHttpRequest", () => {
       expect(rejected._tag).toBe("Failure");
     }),
   );
+});
+
+describe("normalizeSecurityRoutePath", () => {
+  it("canonicalizes mixed case, percent-encoded path characters, query strings, and trailing slashes", () => {
+    expect(normalizeSecurityRoutePath("/API/Auth/Renew/?foo=1#bar")).toBe("/api/auth/renew");
+    expect(normalizeSecurityRoutePath("/%6fauth/%74oken")).toBe("/oauth/token");
+    expect(normalizeSecurityRoutePath("/api/%61uth/pairing-token/")).toBe(
+      "/api/auth/pairing-token",
+    );
+    expect(normalizeSecurityRoutePath("/WS/%4dedia?token=abc")).toBe("/ws/media");
+    expect(normalizeSecurityRoutePath("/")).toBe("/");
+  });
+
+  it("fails closed on malformed percent-encoding, encoded separators, null bytes, and dot segments", () => {
+    expect(normalizeSecurityRoutePath("/api/%ZZ/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api%2fauth/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api/%5cauth/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api/%00auth/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api/../auth/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api/%2e%2e/auth/renew")).toBeNull();
+    expect(normalizeSecurityRoutePath("/api/./auth/renew")).toBeNull();
+  });
 });

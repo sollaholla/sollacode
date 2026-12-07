@@ -251,7 +251,17 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
       const oversizedPayload = JSON.stringify({
         credential: "a".repeat(AUTH_ROUTE_MAX_BODY_BYTES + 128),
       });
-      for (const path of ["/api/auth/browser-session", "/oauth/token", "/api/auth/renew"]) {
+      for (const path of [
+        "/api/auth/browser-session",
+        "/API/AUTH/browser-session",
+        "/api/%61uth/browser-session",
+        "/oauth/token",
+        "/OAUTH/token",
+        "/%6fauth/token",
+        "/api/auth/renew",
+        "/api/AUTH/renew",
+        "/api/%61uth/renew",
+      ]) {
         const response = await app.handler(
           new Request(`http://studio.test${path}`, {
             method: "POST",

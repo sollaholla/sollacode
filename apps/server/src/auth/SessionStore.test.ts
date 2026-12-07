@@ -458,19 +458,42 @@ it.layer(NodeServices.layer)("SessionStore.layer", (it) => {
           subject: "rotating-device",
           ttl: Duration.days(1),
         });
-        const renewed = yield* sessions.renew(bearerIssued.token);
+        const [renewed, parallelRetry] = yield* Effect.all(
+          [sessions.renew(bearerIssued.token), sessions.renew(bearerIssued.token)],
+          { concurrency: "unbounded" },
+        );
         expect(renewed.sessionId).not.toBe(bearerIssued.sessionId);
+        // Immediate retries within the 60s idempotency window return the exact
+        // same replacement without minting duplicate active rows.
+        expect(parallelRetry.sessionId).toBe(renewed.sessionId);
+        expect(parallelRetry.token).toBe(renewed.token);
 
-        // Superseded session must be revoked so one token cannot mint unbounded sessions.
-        const replayError = yield* Effect.flip(sessions.renew(bearerIssued.token));
-        expect(replayError._tag).toBe("SessionTokenRevokedError");
+        const immediateRetry = yield* sessions.renew(bearerIssued.token);
+        expect(immediateRetry.sessionId).toBe(renewed.sessionId);
+        expect(immediateRetry.token).toBe(renewed.token);
 
         const oldVerifyError = yield* Effect.flip(sessions.verify(bearerIssued.token));
         expect(oldVerifyError._tag).toBe("SessionTokenRevokedError");
 
         const active = yield* sessions.listActive();
         expect(active.map((entry) => entry.sessionId)).not.toContain(bearerIssued.sessionId);
-        expect(active.map((entry) => entry.sessionId)).toContain(renewed.sessionId);
+        expect(active.filter((entry) => entry.sessionId === renewed.sessionId)).toHaveLength(1);
+
+        // Once the 60s idempotency window closes, replaying the superseded token fails.
+        yield* TestClock.adjust(Duration.seconds(61));
+        const replayAfterWindowError = yield* Effect.flip(sessions.renew(bearerIssued.token));
+        expect(replayAfterWindowError._tag).toBe("SessionTokenRevokedError");
+
+        // Revoking the replacement immediately cancels even an in-window retry.
+        const secondIssued = yield* sessions.issue({
+          method: "bearer-access-token",
+          subject: "revoked-replacement-device",
+          ttl: Duration.days(1),
+        });
+        const secondRenewed = yield* sessions.renew(secondIssued.token);
+        yield* sessions.revoke(secondRenewed.sessionId);
+        const revokedReplacementRetry = yield* Effect.flip(sessions.renew(secondIssued.token));
+        expect(revokedReplacementRetry._tag).toBe("SessionTokenRevokedError");
       }).pipe(Effect.provide(Layer.merge(makeSessionStoreLayer(), TestClock.layer()))),
   );
 

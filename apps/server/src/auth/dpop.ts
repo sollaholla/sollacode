@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Encoding from "effect/Encoding";
 import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
-import { resolveTrustedRequestUrl } from "../httpSecurity.ts";
+import { resolvePublicRequestOrigin, resolveTrustedRequestUrl } from "../httpSecurity.ts";
 
 import {
   ServerAuthDpopReplayKeyCalculationError,
@@ -88,11 +88,16 @@ export const verifyRequestDpopProof = (input: {
         diagnostic: "Invalid DPoP request URL.",
       });
     }
+    // Behind a trusted loopback reverse proxy (e.g. Tailscale Serve or Vite dev
+    // proxy with changeOrigin), the client signs the public origin in `htu`.
+    // Untrusted non-loopback peers ignore forwarded headers via both helpers.
+    const publicOrigin = resolvePublicRequestOrigin(input.request, url);
+    const dpopUrl = `${publicOrigin}${url.pathname}${url.search}`;
     const now = yield* DateTime.now;
     const result = verifyDpopProof({
       proof,
       method: input.request.method,
-      url: url.href,
+      url: dpopUrl,
       nowEpochSeconds: Math.floor(now.epochMilliseconds / 1_000),
       ...(input.expectedThumbprint ? { expectedThumbprint: input.expectedThumbprint } : {}),
       ...(input.expectedAccessToken ? { expectedAccessToken: input.expectedAccessToken } : {}),

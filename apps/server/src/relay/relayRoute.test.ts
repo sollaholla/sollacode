@@ -124,16 +124,25 @@ describe("relay paths", () => {
     for (const path of [
       "/api/spark/web-session",
       "/api/spark/web-session/",
+      "/api/SPARK/web-session",
+      "/api/%73park/web-session",
       "/api/spark/sign-out",
       "/api/spark/sign-out/",
+      "/api/spark/SIGN-OUT",
       "/api/spark/device",
       "/api/spark/device/remove",
+      "/api/AUTH/renew",
+      "/api/%61uth/renew",
+      "/OAUTH/token",
+      "/%6fauth/token",
+      "/api/RELAY/other-env/api/orchestration/shell",
+      "/api/%72elay/other-env/api/orchestration/shell",
     ]) {
-      expect(authorizeRelayPath(path, "POST", [...AuthAdministrativeScopes])).toEqual({
+      expect(authorizeRelayPath(path, "POST", [...AuthAdministrativeScopes]), path).toEqual({
         ok: false,
         kind: "forbidden",
       });
-      expect(authorizeRelayPath(path, "POST", [...AuthStandardClientScopes])).toEqual({
+      expect(authorizeRelayPath(path, "POST", [...AuthStandardClientScopes]), path).toEqual({
         ok: false,
         kind: "forbidden",
       });
@@ -141,6 +150,15 @@ describe("relay paths", () => {
     expect(authorizeRelayPath("/api/spark/home", "GET", [...AuthStandardClientScopes])).toEqual({
       ok: true,
     });
+    expect(parseRelayPath("/API/RELAY/windows-env/api/orchestration/shell")).toEqual({
+      environmentId: "windows-env",
+      path: "/api/orchestration/shell",
+    });
+    expect(relayPathIsPublic("/.WELL-KNOWN/t3/environment", "GET")).toBe(true);
+    expect(isMediaChannelUpgradeUrl("/WS/MEDIA?token=1")).toBe(true);
+    expect(isMediaChannelUpgradeUrl("/ws/%6dedia?token=1")).toBe(true);
+    expect(isMediaChannelUpgradeUrl("/api/relay/windows-env/%77s/MEDIA")).toBe(true);
+    expect(isMediaChannelUpgradeUrl("/api/relay/windows-env/ws")).toBe(false);
   });
 
   it("drops cookies and encodings the relay cannot vouch for", () => {

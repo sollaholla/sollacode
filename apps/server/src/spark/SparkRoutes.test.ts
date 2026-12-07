@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpRouter } from "effect/unstable/http";
 import { vi } from "vite-plus/test";
 
@@ -266,5 +267,87 @@ describe("Spark session route hardening", () => {
         );
       });
     },
+  );
+
+  it.effect(
+    "terminates GET /stream immediately when the session is revoked during authentication handshake",
+    () =>
+      Effect.gen(function* () {
+        const changesPubSub = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+        const revokedSessionId = AuthSessionId.make("spark-handshake-revoked");
+
+        const dependencies = Layer.mergeAll(
+          Layer.mock(EnvironmentAuth)({
+            authenticateHttpRequest: () =>
+              PubSub.publish(changesPubSub, {
+                type: "clientRemoved",
+                sessionId: revokedSessionId,
+              }).pipe(
+                Effect.as({
+                  sessionId: revokedSessionId,
+                  subject: "phone",
+                  scopes: [...AuthAdministrativeScopes],
+                  method: "bearer-access-token" as const,
+                }),
+              ),
+          }),
+          Layer.mock(SparkService)({
+            lookup: Effect.succeed({ agents: [], byThreadId: () => undefined } as never),
+          }),
+          Layer.mock(SparkPush)({}),
+          Layer.mock(SparkInbox)({}),
+          Layer.effect(
+            SparkSummaries,
+            Effect.map(PubSub.unbounded(), (changes) => ({ changes }) as never),
+          ),
+          Layer.mock(AgentModeAutoAnswers)({}),
+          Layer.mock(ServerSettingsService)({}),
+          Layer.mock(SessionStore.SessionStore)({
+            cookieName: "t3_session",
+            subscribeChanges: PubSub.subscribe(changesPubSub),
+            streamChanges: Stream.fromPubSub(changesPubSub),
+          }),
+          Layer.mock(AgentCalls)({
+            changes: Stream.never,
+            snapshot: Effect.succeed({ type: "snapshot", calls: [] }),
+          }),
+          Layer.mock(VmAgentStore)({}),
+          Layer.mock(VmAgentWorkspace)({}),
+          Layer.mock(OrchestrationEngineService)({
+            streamDomainEvents: Stream.never,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({}),
+          SqlitePersistenceMemory,
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unused")),
+          ),
+          WorkspacePaths.layer,
+          NodeHttpPlatform.layer,
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-spark-stream-revoke-test-" }),
+        ).pipe(Layer.provideMerge(NodeServices.layer));
+
+        const routeLayer = sparkRouteLayer.pipe(HttpRouter.provideRequest(dependencies));
+        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const response = yield* Effect.promise(() =>
+              handler(
+                new Request(`http://127.0.0.1:13773${SPARK_API_PREFIX}/stream`, {
+                  method: "GET",
+                  headers: { authorization: "Bearer revoked-phone" },
+                }),
+              ),
+            );
+            expect(response.status).toBe(200);
+            // Stream must end cleanly instead of hanging because subscribeChanges
+            // captured the revocation published during authenticateHttpRequest.
+            const bodyText = yield* Effect.promise(() => response.text());
+            expect(typeof bodyText).toBe("string");
+          }),
+          Effect.promise(() => dispose()),
+        );
+      }),
   );
 });

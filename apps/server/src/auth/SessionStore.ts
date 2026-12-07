@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -123,9 +124,10 @@ export class SessionStore extends Context.Service<
     }) => Effect.Effect<IssuedSession, SessionCredentialInternalError>;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
     /**
-     * Trade a lapsed device credential for a fresh one. The old credential is
-     * left to run out on its own rather than revoked, so a client that fails to
-     * store the replacement still has the one it arrived with.
+     * Trade a lapsed device bearer credential for a fresh one. Atomically
+     * rotates the superseded session after issuing its replacement, while
+     * caching the replacement for a short idempotency window so a client whose
+     * response dropped in transit can safely retry without minting extra rows.
      */
     readonly renew: (token: string) => Effect.Effect<IssuedSession, SessionCredentialError>;
     readonly issueWebSocketToken: (
@@ -174,6 +176,43 @@ export const make = Effect.gen(function* () {
   const signingSecret = yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32);
   const connectedSessionsRef = yield* Ref.make(new Map<string, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
+  const renewSemaphore = yield* Semaphore.make(1);
+  const RECENT_RENEWAL_IDEMPOTENCY_TTL_MS = Duration.toMillis(Duration.seconds(60));
+  const MAX_RECENT_RENEWALS = 1_024;
+  const recentRenewals = new Map<
+    AuthSessionId,
+    { readonly issued: IssuedSession; readonly expiresAtMs: number }
+  >();
+  const getRecentRenewal = (sessionId: AuthSessionId, nowMs: number): IssuedSession | null => {
+    const entry = recentRenewals.get(sessionId);
+    if (entry === undefined) return null;
+    if (entry.expiresAtMs <= nowMs) {
+      recentRenewals.delete(sessionId);
+      return null;
+    }
+    return entry.issued;
+  };
+  const rememberRecentRenewal = (
+    supersededSessionId: AuthSessionId,
+    issued: IssuedSession,
+    nowMs: number,
+  ): void => {
+    recentRenewals.delete(supersededSessionId);
+    recentRenewals.set(supersededSessionId, {
+      issued,
+      expiresAtMs: nowMs + RECENT_RENEWAL_IDEMPOTENCY_TTL_MS,
+    });
+    if (recentRenewals.size <= MAX_RECENT_RENEWALS) return;
+    for (const [key, entry] of recentRenewals) {
+      if (entry.expiresAtMs <= nowMs) {
+        recentRenewals.delete(key);
+      }
+    }
+    for (const oldestKey of recentRenewals.keys()) {
+      if (recentRenewals.size <= MAX_RECENT_RENEWALS) break;
+      recentRenewals.delete(oldestKey);
+    }
+  };
   const cookieName = resolveSessionCookieName({
     mode: serverConfig.mode,
     port: serverConfig.port,
@@ -441,49 +480,82 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      const row = yield* authSessions
-        .getById({ sessionId: claims.sid })
-        .pipe(
-          Effect.mapError(
-            (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
-          ),
-        );
-      if (Option.isNone(row)) {
-        return yield* new UnknownSessionTokenError({ sessionId: claims.sid });
-      }
-      if (row.value.method !== "bearer-access-token") {
-        return yield* new InvalidSessionTokenPayloadError({
-          cause: "Only bearer access tokens can be renewed.",
-        });
-      }
-      // Revocation is the one thing renewal must never undo.
-      if (row.value.revokedAt !== null) {
-        return yield* new SessionTokenRevokedError({
-          sessionId: claims.sid,
-          revokedAt: row.value.revokedAt,
-        });
-      }
+      return yield* renewSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const row = yield* authSessions
+            .getById({ sessionId: claims.sid })
+            .pipe(
+              Effect.mapError(
+                (cause) => new SessionCredentialVerificationError({ sessionId: claims.sid, cause }),
+              ),
+            );
+          if (Option.isNone(row)) {
+            return yield* new UnknownSessionTokenError({ sessionId: claims.sid });
+          }
+          if (row.value.method !== "bearer-access-token") {
+            return yield* new InvalidSessionTokenPayloadError({
+              cause: "Only bearer access tokens can be renewed.",
+            });
+          }
 
-      // Atomically rotate the superseded session so one credential cannot mint
-      // unbounded active session rows in auth_sessions.
-      const revoked = yield* revoke(claims.sid);
-      if (!revoked) {
-        return yield* new SessionTokenRevokedError({
-          sessionId: claims.sid,
-          revokedAt: observedAt,
-        });
-      }
+          // If a recent renewal rotated this credential and its response was
+          // lost in transit, return the same replacement idempotently while the
+          // replacement itself remains active (never undoing a revocation).
+          if (row.value.revokedAt !== null) {
+            const cached = getRecentRenewal(claims.sid, observedAt.epochMilliseconds);
+            if (cached !== null) {
+              const replacementRow = yield* authSessions
+                .getById({ sessionId: cached.sessionId })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new SessionCredentialVerificationError({
+                        sessionId: cached.sessionId,
+                        cause,
+                      }),
+                  ),
+                );
+              if (Option.isSome(replacementRow) && replacementRow.value.revokedAt === null) {
+                return cached;
+              }
+              recentRenewals.delete(claims.sid);
+            }
+            return yield* new SessionTokenRevokedError({
+              sessionId: claims.sid,
+              revokedAt: row.value.revokedAt,
+            });
+          }
 
-      return yield* issueSession({
-        kind: "random",
-        subject: claims.sub,
-        method: "bearer-access-token",
-        // A signed token proves identity; its grants can predate a migration
-        // or a restriction. Renewal must retain the same authoritative grants
-        // that verification and WebSocket tickets use.
-        scopes: row.value.scopes,
-        client: toClientMetadata(row.value.client),
-      });
+          // Issue the replacement BEFORE revoking the superseded session so a
+          // failed DB write never leaves the client stranded with a revoked token.
+          const issued = yield* issueSession({
+            kind: "random",
+            subject: claims.sub,
+            method: "bearer-access-token",
+            // A signed token proves identity; its grants can predate a migration
+            // or a restriction. Renewal must retain the same authoritative grants
+            // that verification and WebSocket tickets use.
+            scopes: row.value.scopes,
+            client: toClientMetadata(row.value.client),
+          });
+
+          const revoked = yield* revoke(claims.sid).pipe(
+            Effect.tapError(() => revoke(issued.sessionId).pipe(Effect.ignoreCause({ log: true }))),
+          );
+          if (!revoked) {
+            // The superseded session was concurrently revoked before rotation
+            // completed; roll back the unused replacement so no orphan row remains.
+            yield* revoke(issued.sessionId).pipe(Effect.ignoreCause({ log: true }));
+            return yield* new SessionTokenRevokedError({
+              sessionId: claims.sid,
+              revokedAt: observedAt,
+            });
+          }
+
+          rememberRecentRenewal(claims.sid, issued, observedAt.epochMilliseconds);
+          return issued;
+        }),
+      );
     },
   );
 

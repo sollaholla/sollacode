@@ -1,5 +1,5 @@
-import { replayOrBootstrapTurn } from "../orchestration/bootstrapReplay.ts";
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
+import { makeOrchestrationCommandLifecycleDispatcher } from "../orchestration/dispatchCommandWithLifecycle.ts";
 import {
   assembleProjectStatistics,
   attachmentBytesByThreadSegment,
@@ -14,8 +14,6 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import {
   AuthTerminalOperateScope,
-  CommandId,
-  type OrchestrationCommand,
   OrchestrationDispatchCommandError,
   type OrchestrationEvent,
   type OrchestrationThreadStreamItem,
@@ -52,7 +50,6 @@ import {
   coalesceThreadStream,
   coalesceThreadStreamItems,
   isThreadDetailEvent,
-  nowIso,
 } from "./helpers.ts";
 import { makeBootstrapTurnStartDispatcher } from "./orchestrationBootstrapTurn.ts";
 import {
@@ -113,83 +110,22 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
       workspaceAuth,
     });
 
-    const dispatchNormalizedCommand = (
-      normalizedCommand: OrchestrationCommand,
-    ): Effect.Effect<{ readonly sequence: number }, OrchestrationDispatchCommandError> => {
-      const dispatchEffect =
-        normalizedCommand.type === "thread.turn.start" && normalizedCommand.bootstrap
-          ? replayOrBootstrapTurn(
-              normalizedCommand.commandId,
-              dispatchBootstrapTurnStart(normalizedCommand),
-            ).pipe(Effect.provideService(OrchestrationCommandReceiptRepository, commandReceipts))
-          : orchestrationEngine
-              .dispatch(normalizedCommand)
-              .pipe(
-                Effect.mapError((cause) =>
-                  toDispatchCommandError(cause, "Failed to dispatch orchestration command"),
-                ),
-              );
-
-      return startup
-        .enqueueCommand(dispatchEffect)
-        .pipe(
-          Effect.mapError((cause) =>
-            toDispatchCommandError(cause, "Failed to dispatch orchestration command"),
-          ),
-        );
-    };
+    const { dispatchNormalizedCommand, dispatchNormalizedCommandWithLifecycle } =
+      makeOrchestrationCommandLifecycleDispatcher({
+        projectionSnapshotQuery,
+        orchestrationEngine,
+        startup,
+        terminalManager,
+        commandReceipts,
+        dispatchBootstrapTurnStart,
+        toDispatchCommandError,
+      });
 
     const handlers: OrchestrationWsHandlers = {
       [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) => {
         const executeDispatch = Effect.gen(function* () {
           const normalizedCommand = yield* normalizeDispatchCommand(command);
-          const shouldStopSessionAfterArchive =
-            normalizedCommand.type === "thread.archive"
-              ? yield* projectionSnapshotQuery.getThreadShellById(normalizedCommand.threadId).pipe(
-                  Effect.map(
-                    Option.match({
-                      onNone: () => false,
-                      onSome: (thread) =>
-                        thread.session !== null && thread.session.status !== "stopped",
-                    }),
-                  ),
-                  Effect.orElseSucceed(() => false),
-                )
-              : false;
-          const result = yield* dispatchNormalizedCommand(normalizedCommand);
-          if (normalizedCommand.type === "thread.archive") {
-            if (shouldStopSessionAfterArchive) {
-              yield* Effect.gen(function* () {
-                const stopCommand = yield* normalizeDispatchCommand({
-                  type: "thread.session.stop",
-                  commandId: CommandId.make(
-                    `session-stop-for-archive:${normalizedCommand.commandId}`,
-                  ),
-                  threadId: normalizedCommand.threadId,
-                  createdAt: yield* nowIso,
-                });
-
-                yield* dispatchNormalizedCommand(stopCommand);
-              }).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("failed to stop provider session during archive", {
-                    threadId: normalizedCommand.threadId,
-                    cause,
-                  }),
-                ),
-              );
-            }
-
-            yield* terminalManager.close({ threadId: normalizedCommand.threadId }).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("failed to close thread terminals after archive", {
-                  threadId: normalizedCommand.threadId,
-                  error: error.message,
-                }),
-              ),
-            );
-          }
-          return result;
+          return yield* dispatchNormalizedCommandWithLifecycle(normalizedCommand);
         }).pipe(
           Effect.mapError((cause) =>
             isOrchestrationDispatchCommandError(cause)
@@ -408,7 +344,9 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
               capacity: PROJECTION_LIVE_BUFFER_CAPACITY,
               resyncItem: { kind: "resync-required" },
             });
-            yield* Effect.forkScoped(liveStream.pipe(Stream.runForEach(liveBuffer.offer)));
+            yield* Effect.forkScoped(liveStream.pipe(Stream.runForEach(liveBuffer.offer)), {
+              startImmediately: true,
+            });
             const bufferedLiveStream = coalesceThreadStream(liveBuffer.stream);
             const synchronizedThenLive =
               input.requestCompletionMarker === true

@@ -3,7 +3,7 @@
  * Spark got from pairing; reads need `orchestration:read`, sending and
  * answering `orchestration:operate`, and calls `vm:operate`.
  */
-import { Effect, FileSystem, Layer, Option, Schema, Stream } from "effect";
+import { Effect, Exit, FileSystem, Layer, Option, Schema, Scope, Stream } from "effect";
 import {
   HttpIncomingMessage,
   HttpRouter,
@@ -463,30 +463,38 @@ export const sparkRouteLayer = Layer.mergeAll(
     "GET",
     "/stream",
     Effect.gen(function* () {
-      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
       const sessions = yield* SessionStore.SessionStore;
-      // Revoking the phone ends the feed it has open, not only its next request.
-      const revoked = sessions.streamChanges.pipe(
-        Stream.filter(
-          (change) => change.type === "clientRemoved" && change.sessionId === session.sessionId,
-        ),
-        Stream.runHead,
-      );
-      const events = yield* sparkStream;
-      return HttpServerResponse.stream(
-        events.pipe(
-          Stream.interruptWhen(revoked),
-          Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
-          // Keeps proxies and the phone's idle timer from closing a quiet feed.
-          Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
-            haltStrategy: "left",
-          }),
-        ),
-        {
-          contentType: "application/x-ndjson",
-          headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
-        },
-      );
+      // Subscribe before authenticating so revoking the phone during handshake
+      // or stream setup still closes the feed immediately.
+      const revocationScope = yield* Scope.make();
+      const closeRevocationScope = Scope.close(revocationScope, Exit.void);
+      return yield* Effect.gen(function* () {
+        const sessionChanges = yield* Scope.provide(sessions.subscribeChanges, revocationScope);
+        const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+        // Revoking the phone ends the feed it has open, not only its next request.
+        const revoked = Stream.fromSubscription(sessionChanges).pipe(
+          Stream.filter(
+            (change) => change.type === "clientRemoved" && change.sessionId === session.sessionId,
+          ),
+          Stream.runHead,
+        );
+        const events = yield* sparkStream;
+        return HttpServerResponse.stream(
+          events.pipe(
+            Stream.interruptWhen(revoked),
+            Stream.map((event) => encoder.encode(`${JSON.stringify(event)}\n`)),
+            // Keeps proxies and the phone's idle timer from closing a quiet feed.
+            Stream.merge(Stream.tick("15 seconds").pipe(Stream.map(() => encoder.encode("\n"))), {
+              haltStrategy: "left",
+            }),
+            Stream.ensuring(closeRevocationScope),
+          ),
+          {
+            contentType: "application/x-ndjson",
+            headers: { "cache-control": "no-store", "x-accel-buffering": "no" },
+          },
+        );
+      }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeRevocationScope : Effect.void)));
     }),
   ),
   route(

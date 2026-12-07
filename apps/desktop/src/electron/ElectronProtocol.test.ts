@@ -837,6 +837,14 @@ describe("ElectronProtocol", () => {
           "default-src 'none'; sandbox",
         );
         assert.equal(relayedViewRes.headers.get("x-content-type-options"), "nosniff");
+
+        // Mixed-case, percent-encoded, and malformed file-proxy paths must all fail closed.
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/API/VIEW"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/%76iew"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/API/ASSETS/tok/index.html"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/RELAY/env-1/%61pi/view"));
+        assert.isTrue(ElectronProtocol.isUntrustedFileProxyPath("/api/%ZZ/anything"));
+        assert.isFalse(ElectronProtocol.isUntrustedFileProxyPath("/api/orchestration/shell"));
       }).pipe(Effect.provide(ElectronProtocol.layer)),
   );
 });

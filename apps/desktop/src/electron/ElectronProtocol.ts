@@ -195,7 +195,32 @@ function withRemoteAssetCachePolicy(response: Response, requestUrl: URL): Respon
 }
 
 /** Untrusted user/workspace files directly or via relay that must never inherit app CSP. */
-const UNTRUSTED_FILE_PROXY_PATH_PATTERN = /^(?:\/api\/relay\/[^/]+)?\/api\/(?:assets|view)\//u;
+const UNTRUSTED_FILE_PROXY_PATH_PATTERN =
+  /^(?:\/api\/relay\/[^/]+)?\/api\/(?:assets|view)(?:\/|$)/u;
+
+function normalizeDesktopProxyPath(rawPathname: string): string | null {
+  if (!rawPathname.startsWith("/")) return null;
+  const segments: Array<string> = [];
+  for (const segment of rawPathname.split("/")) {
+    if (segment.length === 0) continue;
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (decoded.includes("/") || decoded.includes("\\") || decoded.includes("\0")) {
+        return null;
+      }
+      segments.push(decoded.toLowerCase());
+    } catch {
+      return null;
+    }
+  }
+  return segments.length === 0 ? "/" : `/${segments.join("/")}`;
+}
+
+export function isUntrustedFileProxyPath(pathname: string): boolean {
+  const normalized = normalizeDesktopProxyPath(pathname);
+  // Fail closed on malformed/encoded-separator paths so they never inherit the app CSP.
+  return normalized === null || UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(normalized);
+}
 
 function withUntrustedFileSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
@@ -554,7 +579,7 @@ async function proxyRequest(
   // or `/api/relay/<env>/api/(assets|view)/*` must preserve a sandboxed
   // upstream CSP (or fail closed into a strict sandbox) and never inherit the
   // privileged Electron renderer CSP.
-  if (UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(requestUrl.pathname)) {
+  if (isUntrustedFileProxyPath(requestUrl.pathname)) {
     return withUntrustedFileSecurityHeaders(response);
   }
   return withPreservedOrDefaultContentSecurityPolicy(response, contentSecurityPolicy);

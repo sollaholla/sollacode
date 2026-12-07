@@ -646,6 +646,7 @@ const buildAppUnderTest = (options?: {
               issues: [],
             }),
             streamChanges: Stream.empty,
+            subscribeChanges: Effect.succeed(Stream.empty),
             ...options?.layers?.keybindings,
           }),
         ),

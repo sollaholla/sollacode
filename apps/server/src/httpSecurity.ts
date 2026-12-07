@@ -19,6 +19,40 @@ const CORS_SAFELISTED_MEDIA_TYPES = new Set([
   "multipart/form-data",
 ]);
 
+/**
+ * Canonicalizes a URL pathname for security checks (relay denylists, body-size
+ * tiers, media WS upgrade caps, CORS allowlists) to match Effect's
+ * case-insensitive, percent-decoded router semantics.
+ *
+ * Returns `null` when a segment has malformed percent-encoding, an encoded path
+ * separator (`/` or `\`), a null byte, or dot-segment traversal (`.` / `..`).
+ */
+export function normalizeSecurityRoutePath(rawPath: string): string | null {
+  const withoutQuery = rawPath.split(/[?#]/, 1)[0] ?? "";
+  if (withoutQuery.length === 0 || !withoutQuery.startsWith("/")) return null;
+  const decodedSegments: Array<string> = [];
+  for (const segment of withoutQuery.split("/")) {
+    if (segment.length === 0) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.includes("\0")
+    ) {
+      return null;
+    }
+    decodedSegments.push(decoded.toLowerCase());
+  }
+  return decodedSegments.length === 0 ? "/" : `/${decodedSegments.join("/")}`;
+}
+
 export function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname
     .trim()

@@ -13,6 +13,7 @@ import type * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import type * as NodeStream from "node:stream";
 
+import { normalizeSecurityRoutePath } from "../httpSecurity.ts";
 import { MEDIA_RELAY_MAX_INBOUND_FRAME_BYTES } from "../media/MediaRelay.ts";
 import { parseRelayPath } from "../relay/relayRoute.ts";
 
@@ -30,7 +31,10 @@ export function isMediaChannelUpgradeUrl(rawUrl: string | undefined): boolean {
   if (!rawUrl) return false;
   const queryIndex = rawUrl.indexOf("?");
   const pathname = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl;
-  return pathname === MEDIA_CHANNEL_PATH || parseRelayPath(pathname)?.path === MEDIA_CHANNEL_PATH;
+  const normalizedPath = normalizeSecurityRoutePath(pathname);
+  if (normalizedPath === MEDIA_CHANNEL_PATH) return true;
+  const relayed = parseRelayPath(pathname);
+  return relayed !== null && normalizeSecurityRoutePath(relayed.path) === MEDIA_CHANNEL_PATH;
 }
 
 const makeBoundedWebSocketServer = (

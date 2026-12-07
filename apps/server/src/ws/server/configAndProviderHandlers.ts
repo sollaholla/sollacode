@@ -312,7 +312,8 @@ export const makeConfigAndProviderServerHandlers = (
             // next unrelated settings change or reconnect.
             const subscribedSettingsChanges = yield* serverSettings.subscribeChanges;
             const subscribedProviderChanges = yield* providerRegistry.subscribeChanges;
-            const keybindingsUpdates = keybindings.streamChanges.pipe(
+            const subscribedKeybindingsChanges = yield* keybindings.subscribeChanges;
+            const keybindingsUpdates = subscribedKeybindingsChanges.pipe(
               Stream.map((event) => ({
                 version: 1 as const,
                 type: "keybindingsUpdated" as const,

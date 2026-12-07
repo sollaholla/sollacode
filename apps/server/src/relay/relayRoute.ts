@@ -38,6 +38,7 @@ import {
   enforceMutatingRouteSecurity,
   isAllowedCookieBrowserOrigin,
   isTrustedForwardedProxy,
+  normalizeSecurityRoutePath,
   resolveClientRemoteIp,
   resolvePublicRequestOrigin,
   resolveTrustedRequestUrl,
@@ -86,16 +87,43 @@ function hasTraversalOrEncodedSeparator(path: string): boolean {
 }
 
 export function parseRelayPath(pathname: string): RelayRequestPath | null {
-  const prefix = `${RELAY_ROUTE_PREFIX}/`;
-  if (!pathname.startsWith(prefix)) return null;
-  const suffix = pathname.slice(prefix.length);
-  const separator = suffix.indexOf("/");
-  const environmentId = separator < 0 ? suffix : suffix.slice(0, separator);
-  if (environmentId.length === 0) return null;
-  const path = separator < 0 ? "/" : suffix.slice(separator);
-  if (path.includes("//") || hasTraversalOrEncodedSeparator(path)) return null;
-  // Block multi-hop/cyclic relay chaining (`/api/relay/<A>/api/relay/<B>/...`).
-  if (path === RELAY_ROUTE_PREFIX || path.startsWith(`${RELAY_ROUTE_PREFIX}/`)) return null;
+  if (!pathname.startsWith("/") || pathname.includes("//")) return null;
+  const rawSegments = pathname.slice(1).split("/");
+  if (rawSegments.length < 3) return null;
+  let firstSegment: string;
+  let secondSegment: string;
+  let environmentId: string;
+  try {
+    firstSegment = decodeURIComponent(rawSegments[0] ?? "").toLowerCase();
+    secondSegment = decodeURIComponent(rawSegments[1] ?? "").toLowerCase();
+    environmentId = decodeURIComponent(rawSegments[2] ?? "");
+  } catch {
+    return null;
+  }
+  if (firstSegment !== "api" || secondSegment !== "relay") return null;
+  if (
+    environmentId.length === 0 ||
+    environmentId === "." ||
+    environmentId === ".." ||
+    environmentId.includes("/") ||
+    environmentId.includes("\\") ||
+    environmentId.includes("\0")
+  ) {
+    return null;
+  }
+  const restSegments = rawSegments.slice(3);
+  const path = restSegments.length === 0 ? "/" : `/${restSegments.join("/")}`;
+  if (hasTraversalOrEncodedSeparator(path)) return null;
+  const normalizedPath = normalizeSecurityRoutePath(path);
+  if (normalizedPath === null) return null;
+  // Block multi-hop/cyclic relay chaining (`/api/relay/<A>/api/relay/<B>/...`),
+  // including mixed-case or percent-encoded variants.
+  if (
+    normalizedPath === RELAY_ROUTE_PREFIX ||
+    normalizedPath.startsWith(`${RELAY_ROUTE_PREFIX}/`)
+  ) {
+    return null;
+  }
   return { environmentId, path };
 }
 
@@ -109,7 +137,11 @@ export function relayPathIsPublic(path: string, method = "GET"): boolean {
   const upper = method.toUpperCase();
   if (upper !== "GET" && upper !== "HEAD") return false;
   if (path.includes("//")) return false;
-  return path === "/.well-known/t3/environment" || path.startsWith("/api/assets/");
+  const normalizedPath = normalizeSecurityRoutePath(path);
+  if (normalizedPath === null) return false;
+  return (
+    normalizedPath === "/.well-known/t3/environment" || normalizedPath.startsWith("/api/assets/")
+  );
 }
 
 const FORWARDED_REQUEST_HEADERS = [
@@ -141,11 +173,16 @@ export function authorizeRelayPath(
   method: string,
   callerScopes: ReadonlyArray<AuthEnvironmentScope>,
 ): RelayPathAuthorization {
-  const collapsedPath = path.replace(/\/+/gu, "/");
-  const normalizedPath =
-    collapsedPath.length > 1 && collapsedPath.endsWith("/")
-      ? collapsedPath.slice(0, -1)
-      : collapsedPath;
+  const normalizedPath = normalizeSecurityRoutePath(path);
+  if (normalizedPath === null) {
+    return { ok: false, kind: "forbidden" };
+  }
+  if (
+    normalizedPath === RELAY_ROUTE_PREFIX ||
+    normalizedPath.startsWith(`${RELAY_ROUTE_PREFIX}/`)
+  ) {
+    return { ok: false, kind: "forbidden" };
+  }
   const upper = method.toUpperCase();
   if (normalizedPath === "/oauth" || normalizedPath.startsWith("/oauth/")) {
     return { ok: false, kind: "forbidden" };
