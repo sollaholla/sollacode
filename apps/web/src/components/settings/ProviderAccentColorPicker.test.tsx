@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ProviderCustomColorPanel } from "./ProviderAccentColorPicker";
+import { ProviderAccentColorPicker, ProviderCustomColorPanel } from "./ProviderAccentColorPicker";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -99,5 +99,31 @@ describe("ProviderCustomColorPanel", () => {
     expect(Number(plane!.getAttribute("aria-valuenow"))).toBe(0);
     expect(onCommit.mock.calls.length).toBe(commitCountAfterHue + 1);
     expect(onCommit).toHaveBeenLastCalledWith("#ffffff");
+  });
+
+  it("omits the clear button when no accent color is set and keeps the hex input full-width", () => {
+    const onCommit = vi.fn();
+    act(() => {
+      root.render(<ProviderAccentColorPicker displayName="Codex" value="" onCommit={onCommit} />);
+    });
+    expect(container.querySelector('button[aria-label="Clear accent color for Codex"]')).toBeNull();
+
+    act(() => {
+      root.render(
+        <ProviderAccentColorPicker displayName="Codex" value="#7c3aed" onCommit={onCommit} />,
+      );
+    });
+    expect(
+      container.querySelector('button[aria-label="Clear accent color for Codex"]'),
+    ).not.toBeNull();
+
+    act(() => {
+      root.render(<ProviderCustomColorPanel value="#2563eb" onCommit={onCommit} />);
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Custom hex accent color"]',
+    );
+    expect(input?.className).toContain("w-full");
+    expect(input?.className).toContain("min-w-0");
   });
 });

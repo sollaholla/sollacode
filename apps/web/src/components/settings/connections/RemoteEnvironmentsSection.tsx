@@ -959,7 +959,7 @@ export function RemoteEnvironmentsSection({
                     <Button
                       size="xs"
                       variant="ghost"
-                      className="h-5 gap-1 rounded-sm px-1 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+                      className="h-6 gap-1 rounded-sm px-1 text-[11px] font-normal text-muted-foreground hover:text-foreground"
                       aria-label="Add environment"
                     >
                       <PlusIcon className="size-3" />

@@ -113,7 +113,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   const navigate = useNavigate();
   const router = useRouter();
   const preloadSettings = useCallback(() => {
-    void router.preloadRoute({ to: "/settings/general" }).catch(() => {});
+    void router.preloadRoute({ to: "/settings" }).catch(() => {});
   }, [router]);
   const { isMobile, setOpenMobile } = useSidebar();
   const handleSettingsClick = useCallback(
@@ -135,7 +135,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
         closeMobileSidebar: () => setOpenMobile(false),
         startTransition,
         navigate: () => {
-          void navigate({ to: "/settings/general" });
+          void navigate({ to: "/settings" });
         },
       });
     },
@@ -151,7 +151,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
           <SidebarMenuButton
             render={
               <Link
-                to="/settings/general"
+                to="/settings"
                 onClick={handleSettingsClick}
                 onPointerEnter={preloadSettings}
                 onPointerDown={preloadSettings}

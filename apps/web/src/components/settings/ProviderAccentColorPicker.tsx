@@ -106,6 +106,17 @@ function parseHexColorInput(
   return null;
 }
 
+function isLightHexColor(hex: string): boolean {
+  const normalized = normalizeProviderAccentColor(hex) ?? FALLBACK_ACCENT_COLOR;
+  const numeric = Number.parseInt(normalized.slice(1), 16);
+  const red = (numeric >> 16) & 255;
+  const green = (numeric >> 8) & 255;
+  const blue = numeric & 255;
+  // Relative luminance (WCAG sRGB threshold ~0.55 keeps dark ink on yellow/pastel fills).
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance > 0.62;
+}
+
 export function ProviderCustomColorPanel(props: {
   readonly value: string;
   readonly onCommit: (value: string) => void;
@@ -281,7 +292,7 @@ export function ProviderCustomColorPanel(props: {
           style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%` }}
         />
       </div>
-      <div className="grid gap-3 p-3">
+      <div className="grid min-w-0 gap-3 p-3">
         <div
           role="slider"
           tabIndex={0}
@@ -331,7 +342,7 @@ export function ProviderCustomColorPanel(props: {
               commitHexDraftOrReset(event.currentTarget.value);
             }
           }}
-          className="h-11 rounded-md border border-input bg-background px-2 font-mono text-base text-foreground outline-none transition-colors focus:border-ring sm:h-8 sm:text-xs pointer-coarse:h-11 pointer-coarse:text-base"
+          className="h-11 w-full min-w-0 rounded-md border border-input bg-background px-2 font-mono text-base text-foreground outline-none transition-colors focus:border-ring sm:h-8 sm:text-xs pointer-coarse:h-11 pointer-coarse:text-base"
           aria-label="Custom hex accent color"
           spellCheck={false}
         />
@@ -361,17 +372,30 @@ function ProviderCustomColorPicker(props: {
             aria-label={`Choose custom accent color for ${props.displayName}`}
           >
             <span
-              className="flex size-6 items-center justify-center rounded-full"
-              style={{
-                backgroundColor: normalized,
-                ...(props.selected
+              className={cn(
+                "flex size-6 items-center justify-center rounded-full transition-colors",
+                !props.selected && "border border-border/80 bg-muted text-foreground",
+              )}
+              style={
+                props.selected
                   ? {
+                      backgroundColor: normalized,
                       boxShadow: `inset 0 0 0 2px var(--card), 0 0 0 2px ${normalized}`,
                     }
-                  : {}),
-              }}
+                  : undefined
+              }
             >
-              <PipetteIcon className="size-3 text-foreground/25" aria-hidden />
+              <PipetteIcon
+                className={cn(
+                  "size-3",
+                  props.selected
+                    ? isLightHexColor(normalized)
+                      ? "text-zinc-900"
+                      : "text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.4)]"
+                    : "text-foreground/80",
+                )}
+                aria-hidden
+              />
             </span>
           </button>
         }
@@ -479,21 +503,18 @@ export function ProviderAccentColorPicker(props: {
           onColorSelect={commitAccentColor}
           className="flex-wrap gap-1.5 max-md:gap-5 pointer-coarse:gap-5"
         />
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className={cn(
-            "size-7 shrink-0 text-muted-foreground transition-opacity max-md:size-11 pointer-coarse:size-11",
-            normalized ? "opacity-100" : "pointer-events-none opacity-0",
-          )}
-          onClick={() => commitAccentColor("")}
-          aria-label={`Clear accent color for ${displayName}`}
-          aria-hidden={!normalized}
-          tabIndex={normalized ? 0 : -1}
-        >
-          <XIcon className="size-3.5" aria-hidden />
-        </Button>
+        {normalized ? (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="size-7 shrink-0 text-muted-foreground max-md:size-11 pointer-coarse:size-11"
+            onClick={() => commitAccentColor("")}
+            aria-label={`Clear accent color for ${displayName}`}
+          >
+            <XIcon className="size-3.5" aria-hidden />
+          </Button>
+        ) : null}
       </div>
       {description ? <span className="text-xs text-muted-foreground">{description}</span> : null}
     </div>

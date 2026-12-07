@@ -152,14 +152,19 @@ export function useComposerAttachmentsAndTransfer(
   } = params;
 
   const pendingImageDropsRef = useRef(new Map<string, PendingImageDrop>());
+  const currentDraftKeyRef = useRef(draftKey);
+  currentDraftKeyRef.current = draftKey;
+  const isMountedRef = useRef(true);
   const [pendingImageDrops, setPendingImageDrops] = useState<ReadonlyMap<string, PendingImageDrop>>(
     () => new Map(),
   );
   const currentImageDrops = [...pendingImageDrops].filter(([, drop]) => drop.draftKey === draftKey);
   const hasPendingImageDrops = currentImageDrops.length > 0;
   useEffect(() => {
+    isMountedRef.current = true;
     const drops = pendingImageDropsRef.current;
     return () => {
+      isMountedRef.current = false;
       for (const drop of drops.values()) drop.controller.abort();
       drops.clear();
     };
@@ -642,7 +647,11 @@ export function useComposerAttachmentsAndTransfer(
     // fails, insert the text ourselves and report the missing images rather
     // than silently delivering half a cut.
     event.preventDefault();
+    const pasteDraftKey = draftKey;
     void resolveComposerTransferFromClipboard(clipboardData, clipboardFiles).then((transfer) => {
+      if (!isMountedRef.current || currentDraftKeyRef.current !== pasteDraftKey) {
+        return;
+      }
       const plan = planComposerPaste({ transfer, clipboardText, clipboardFiles });
       if (plan.handled) {
         applyPastePlan(plan);

@@ -27,7 +27,11 @@ import {
   deriveProviderUsageReports,
   deriveProviderUsageSummaries,
 } from "../../chat/ProviderUsageBar";
-import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
+import {
+  usePrimaryServerSettingsHydrated,
+  usePrimarySettings,
+  useUpdatePrimarySettings,
+} from "../../../hooks/useSettings";
 import { resolveAppModelSelectionState } from "../../../modelSelection";
 import { primaryServerProvidersAtom, serverEnvironment } from "../../../state/server";
 import { usePrimaryEnvironment } from "../../../state/environments";
@@ -140,6 +144,7 @@ function ProviderLastChecked({ lastCheckedAt }: { lastCheckedAt: string | null }
 
 export function ProviderSettingsPanel() {
   const settings = usePrimarySettings();
+  const serverSettingsHydrated = usePrimaryServerSettingsHydrated();
   const updateSettings = useUpdatePrimarySettings();
   const showProviderUsageBar = useUiStateStore((state) => state.showProviderUsageBar);
   const setShowProviderUsageBar = useUiStateStore((state) => state.setShowProviderUsageBar);
@@ -632,179 +637,213 @@ export function ProviderSettingsPanel() {
           Connect an AI account to start coding. Install a provider if needed, then sign in with
           your existing account. Solla Code does not require a separate account.
         </p>
-        <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card">
-          {rows.map((row) => {
-            const driverOption = getDriverOption(row.driver);
-            const liveProvider = serverProviders.find(
-              (candidate) => candidate.instanceId === row.instanceId,
-            );
-            const updateCandidate = liveProvider
-              ? providerUpdateCandidateByInstanceId.get(liveProvider.instanceId)
-              : undefined;
-            const isDriverUpdateRunning =
-              updateCandidate !== undefined &&
-              (updatingProviderDrivers.has(updateCandidate.driver) ||
-                serverProviders.some(
-                  (provider) =>
-                    provider.driver === updateCandidate.driver && isProviderUpdateActive(provider),
-                ));
-            const showInlineUpdateButton =
-              updateCandidate !== undefined &&
-              hasOneClickUpdateProviderCandidate(updateCandidate, serverProviders);
-            const canRunInlineUpdate =
-              updateCandidate !== undefined &&
-              canOneClickUpdateProviderCandidate(updateCandidate, serverProviders) &&
-              !updatingProviderDrivers.has(updateCandidate.driver);
-            const modelPreferences = settings.providerModelPreferences?.[row.instanceId] ?? {
-              hiddenModels: [],
-              modelOrder: [],
-            };
-            const favoriteModels = Arr.filterMap(settings.favorites ?? [], (favorite) =>
-              favorite.provider === row.instanceId
-                ? Result.succeed(favorite.model)
-                : Result.failVoid,
-            );
-            const resetLabel = driverOption?.label ?? String(row.driver);
-            const headerAction =
-              row.isDefault && row.isDirty ? (
-                <SettingResetButton
-                  label={`${resetLabel} provider settings`}
-                  onClick={() => resetDefaultInstance(row.driver)}
-                />
-              ) : null;
-            const providerUsageSummary = providerUsageSummaryByInstanceId.get(row.instanceId);
-            const providerUsageRefreshState =
-              providerUsageRefreshStates[String(row.instanceId)] ??
-              IDLE_PROVIDER_USAGE_REFRESH_STATE;
-            const providerDisplayName =
-              row.instance.displayName?.trim() ||
-              driverOption?.label ||
-              liveProvider?.displayName?.trim() ||
-              String(row.driver);
-            return (
-              <ProviderInstanceCard
-                key={row.instanceId}
-                instanceId={row.instanceId}
-                instance={row.instance}
-                apiKeyAccounts={
-                  row.driver === "deepcode" && primaryEnvironment ? (
-                    <ProviderApiKeyAccountsSettings
-                      environmentId={primaryEnvironment.environmentId}
-                      instanceId={row.instanceId}
+        <div
+          className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card"
+          aria-busy={primaryEnvironment !== null && !serverSettingsHydrated}
+        >
+          {primaryEnvironment !== null && !serverSettingsHydrated
+            ? rows.map((row) => (
+                <div
+                  key={row.instanceId}
+                  className="flex min-h-[72px] items-center justify-between gap-4 px-3 py-3 sm:px-4"
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="h-3.5 w-28 rounded bg-muted/60" />
+                    <div className="h-3 w-48 max-w-full rounded bg-muted/40" />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div className="h-7 w-20 rounded-md bg-muted/40" />
+                    <div className="h-5 w-9 rounded-full bg-muted/50" />
+                  </div>
+                </div>
+              ))
+            : rows.map((row) => {
+                const driverOption = getDriverOption(row.driver);
+                const liveProvider = serverProviders.find(
+                  (candidate) => candidate.instanceId === row.instanceId,
+                );
+                const updateCandidate = liveProvider
+                  ? providerUpdateCandidateByInstanceId.get(liveProvider.instanceId)
+                  : undefined;
+                const isDriverUpdateRunning =
+                  updateCandidate !== undefined &&
+                  (updatingProviderDrivers.has(updateCandidate.driver) ||
+                    serverProviders.some(
+                      (provider) =>
+                        provider.driver === updateCandidate.driver &&
+                        isProviderUpdateActive(provider),
+                    ));
+                const showInlineUpdateButton =
+                  updateCandidate !== undefined &&
+                  hasOneClickUpdateProviderCandidate(updateCandidate, serverProviders);
+                const canRunInlineUpdate =
+                  updateCandidate !== undefined &&
+                  canOneClickUpdateProviderCandidate(updateCandidate, serverProviders) &&
+                  !updatingProviderDrivers.has(updateCandidate.driver);
+                const modelPreferences = settings.providerModelPreferences?.[row.instanceId] ?? {
+                  hiddenModels: [],
+                  modelOrder: [],
+                };
+                const favoriteModels = Arr.filterMap(settings.favorites ?? [], (favorite) =>
+                  favorite.provider === row.instanceId
+                    ? Result.succeed(favorite.model)
+                    : Result.failVoid,
+                );
+                const resetLabel = driverOption?.label ?? String(row.driver);
+                const headerAction =
+                  row.isDefault && row.isDirty ? (
+                    <SettingResetButton
+                      label={`${resetLabel} provider settings`}
+                      onClick={() => resetDefaultInstance(row.driver)}
                     />
-                  ) : undefined
-                }
-                driverOption={driverOption}
-                liveProvider={liveProvider}
-                isExpanded={openInstanceDetails[row.instanceId] ?? false}
-                onExpandedChange={(open) =>
-                  setOpenInstanceDetails((existing) => ({
-                    ...existing,
-                    [row.instanceId]: open,
-                  }))
-                }
-                onUpdate={(next) => {
-                  const wasEnabled = row.instance.enabled ?? true;
-                  const isDisabling = next.enabled === false && wasEnabled;
-                  const shouldClearTextGen = isDisabling && textGenInstanceId === row.instanceId;
-                  if (shouldClearTextGen) {
-                    updateProviderInstance(row, next, {
-                      textGenerationModelSelection:
-                        DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
-                    });
-                  } else {
-                    updateProviderInstance(row, next);
-                  }
-                }}
-                onDelete={row.isDefault ? undefined : () => deleteProviderInstance(row.instanceId)}
-                headerAction={headerAction}
-                hiddenModels={modelPreferences.hiddenModels}
-                favoriteModels={favoriteModels}
-                modelOrder={modelPreferences.modelOrder}
-                onHiddenModelsChange={(hiddenModels) =>
-                  updateProviderModelPreferences(row.instanceId, {
-                    ...modelPreferences,
-                    hiddenModels,
-                  })
-                }
-                onFavoriteModelsChange={(favoriteModels) =>
-                  updateProviderFavoriteModels(row.instanceId, favoriteModels)
-                }
-                onModelOrderChange={(modelOrder) =>
-                  updateProviderModelPreferences(row.instanceId, {
-                    ...modelPreferences,
-                    modelOrder,
-                  })
-                }
-                onRunUpdate={
-                  showInlineUpdateButton && updateCandidate
-                    ? () => {
-                        if (!canRunInlineUpdate) {
-                          return;
-                        }
-                        void runProviderUpdate(updateCandidate);
+                  ) : null;
+                const providerUsageSummary = providerUsageSummaryByInstanceId.get(row.instanceId);
+                const providerUsageRefreshState =
+                  providerUsageRefreshStates[String(row.instanceId)] ??
+                  IDLE_PROVIDER_USAGE_REFRESH_STATE;
+                const providerDisplayName =
+                  row.instance.displayName?.trim() ||
+                  driverOption?.label ||
+                  liveProvider?.displayName?.trim() ||
+                  String(row.driver);
+                return (
+                  <ProviderInstanceCard
+                    key={row.instanceId}
+                    instanceId={row.instanceId}
+                    instance={row.instance}
+                    apiKeyAccounts={
+                      row.driver === "deepcode" && primaryEnvironment ? (
+                        <ProviderApiKeyAccountsSettings
+                          environmentId={primaryEnvironment.environmentId}
+                          instanceId={row.instanceId}
+                        />
+                      ) : undefined
+                    }
+                    driverOption={driverOption}
+                    liveProvider={liveProvider}
+                    isExpanded={openInstanceDetails[row.instanceId] ?? false}
+                    onExpandedChange={(open) =>
+                      setOpenInstanceDetails((existing) => ({
+                        ...existing,
+                        [row.instanceId]: open,
+                      }))
+                    }
+                    onUpdate={(next) => {
+                      const wasEnabled = row.instance.enabled ?? true;
+                      const isDisabling = next.enabled === false && wasEnabled;
+                      const shouldClearTextGen =
+                        isDisabling && textGenInstanceId === row.instanceId;
+                      if (shouldClearTextGen) {
+                        updateProviderInstance(row, next, {
+                          textGenerationModelSelection:
+                            DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+                        });
+                      } else {
+                        updateProviderInstance(row, next);
                       }
-                    : undefined
-                }
-                isUpdating={showInlineUpdateButton ? isDriverUpdateRunning : undefined}
-                onRunInstall={
-                  liveProvider && !liveProvider.installed && !driverInstalledSet.has(row.driver)
-                    ? () => {
-                        if (updatingProviderDrivers.has(row.driver)) return;
-                        void runProviderUpdate(
-                          { driver: row.driver, instanceId: row.instanceId },
-                          "install",
-                        );
-                      }
-                    : undefined
-                }
-                isInstalling={
-                  updatingProviderDrivers.has(row.driver) || isProviderInstallActive(liveProvider)
-                }
-                onRunUninstall={
-                  liveProvider?.installed
-                    ? () => {
-                        if (updatingProviderDrivers.has(row.driver)) return;
-                        void runProviderUpdate(
-                          { driver: row.driver, instanceId: row.instanceId },
-                          "uninstall",
-                        );
-                      }
-                    : undefined
-                }
-                isUninstalling={
-                  updatingProviderDrivers.has(row.driver) || isProviderUninstallActive(liveProvider)
-                }
-                hostLabel={primaryEnvironment?.label ?? null}
-                driverInstalled={driverInstalledSet.has(row.driver)}
-                sharedAccountCount={instanceCountByDriver.get(row.driver) ?? 1}
-                usageBadge={<ProviderUsageBadge summary={providerUsageSummary} />}
-                usage={
-                  row.instance.enabled !== false &&
-                  shouldShowProviderSettingsUsage(row.driver, providerUsageSummary) ? (
-                    <>
-                      <ProviderSettingsUsage
-                        displayName={providerDisplayName}
-                        driverKind={row.driver}
-                        provider={liveProvider}
-                        summary={providerUsageSummary}
-                        refreshState={providerUsageRefreshState}
-                        onRefresh={
-                          liveProvider ? () => requestProviderUsageRefresh(liveProvider) : undefined
-                        }
-                        {...(liveProvider
-                          ? {
-                              onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
-                                redeemProviderUsageReset(liveProvider, creditId, idempotencyKey),
+                    }}
+                    onDelete={
+                      row.isDefault ? undefined : () => deleteProviderInstance(row.instanceId)
+                    }
+                    headerAction={headerAction}
+                    hiddenModels={modelPreferences.hiddenModels}
+                    favoriteModels={favoriteModels}
+                    modelOrder={modelPreferences.modelOrder}
+                    onHiddenModelsChange={(hiddenModels) =>
+                      updateProviderModelPreferences(row.instanceId, {
+                        ...modelPreferences,
+                        hiddenModels,
+                      })
+                    }
+                    onFavoriteModelsChange={(favoriteModels) =>
+                      updateProviderFavoriteModels(row.instanceId, favoriteModels)
+                    }
+                    onModelOrderChange={(modelOrder) =>
+                      updateProviderModelPreferences(row.instanceId, {
+                        ...modelPreferences,
+                        modelOrder,
+                      })
+                    }
+                    onRunUpdate={
+                      showInlineUpdateButton && updateCandidate
+                        ? () => {
+                            if (!canRunInlineUpdate) {
+                              return;
                             }
-                          : {})}
-                      />
-                    </>
-                  ) : undefined
-                }
-              />
-            );
-          })}
+                            void runProviderUpdate(updateCandidate);
+                          }
+                        : undefined
+                    }
+                    isUpdating={showInlineUpdateButton ? isDriverUpdateRunning : undefined}
+                    onRunInstall={
+                      liveProvider && !liveProvider.installed && !driverInstalledSet.has(row.driver)
+                        ? () => {
+                            if (updatingProviderDrivers.has(row.driver)) return;
+                            void runProviderUpdate(
+                              { driver: row.driver, instanceId: row.instanceId },
+                              "install",
+                            );
+                          }
+                        : undefined
+                    }
+                    isInstalling={
+                      updatingProviderDrivers.has(row.driver) ||
+                      isProviderInstallActive(liveProvider)
+                    }
+                    onRunUninstall={
+                      liveProvider?.installed
+                        ? () => {
+                            if (updatingProviderDrivers.has(row.driver)) return;
+                            void runProviderUpdate(
+                              { driver: row.driver, instanceId: row.instanceId },
+                              "uninstall",
+                            );
+                          }
+                        : undefined
+                    }
+                    isUninstalling={
+                      updatingProviderDrivers.has(row.driver) ||
+                      isProviderUninstallActive(liveProvider)
+                    }
+                    hostLabel={primaryEnvironment?.label ?? null}
+                    driverInstalled={driverInstalledSet.has(row.driver)}
+                    sharedAccountCount={instanceCountByDriver.get(row.driver) ?? 1}
+                    usageBadge={<ProviderUsageBadge summary={providerUsageSummary} />}
+                    usage={
+                      row.instance.enabled !== false &&
+                      shouldShowProviderSettingsUsage(row.driver, providerUsageSummary) ? (
+                        <>
+                          <ProviderSettingsUsage
+                            displayName={providerDisplayName}
+                            driverKind={row.driver}
+                            provider={liveProvider}
+                            summary={providerUsageSummary}
+                            refreshState={providerUsageRefreshState}
+                            onRefresh={
+                              liveProvider
+                                ? () => requestProviderUsageRefresh(liveProvider)
+                                : undefined
+                            }
+                            {...(liveProvider
+                              ? {
+                                  onUseReset: (
+                                    creditId: string | undefined,
+                                    idempotencyKey: string,
+                                  ) =>
+                                    redeemProviderUsageReset(
+                                      liveProvider,
+                                      creditId,
+                                      idempotencyKey,
+                                    ),
+                                }
+                              : {})}
+                          />
+                        </>
+                      ) : undefined
+                    }
+                  />
+                );
+              })}
         </div>
         <SettingsRow
           title={

@@ -29,7 +29,11 @@ import { APP_STAGE_LABEL } from "~/branding";
 import { resolveSidebarV2Enabled } from "~/branding.logic";
 import { ensureLocalApi } from "~/localApi";
 import * as Struct from "effect/Struct";
-import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
+import {
+  primaryServerConfigAtom,
+  primaryServerSettingsAtom,
+  serverEnvironment,
+} from "~/state/server";
 import { usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -277,6 +281,11 @@ export function usePrimarySettings<T = UnifiedSettings>(
   selector?: (settings: UnifiedSettings) => T,
 ): T {
   return useMergedSettings(useAtomValue(primaryServerSettingsAtom), selector);
+}
+
+/** Whether primary server settings have hydrated from the server config snapshot. */
+export function usePrimaryServerSettingsHydrated(): boolean {
+  return useAtomValue(primaryServerConfigAtom) !== null;
 }
 
 /**
