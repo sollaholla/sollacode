@@ -339,7 +339,7 @@ function ArtifactDefinition({ definition }: { readonly definition: VmAgentArtifa
         <div className="flex flex-col gap-2">
           {keyedByContent(definition.items).map(({ key, value: item }) => (
             <div key={key} className="flex items-center gap-2 rounded-xl border p-3 text-sm">
-              <span className={item.checked ? "text-success" : "text-muted-foreground"}>
+              <span className={item.checked ? "text-success-foreground" : "text-muted-foreground"}>
                 {item.checked ? "✓" : "○"}
               </span>
               {item.label}

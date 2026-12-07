@@ -50,7 +50,7 @@ function getEmptyStateMessage(query: string, error: string | null, isPending: bo
   return isSearching ? "No matching files." : "No files found.";
 }
 
-function EmptyProjectFilePicker() {
+function EmptyProjectFilePicker(props: ProjectFilePickerProps) {
   return (
     <CommandPaletteContent
       aria-label="File picker"
@@ -58,6 +58,7 @@ function EmptyProjectFilePicker() {
       footerActionLabel="Open file"
       inputProps={{ disabled: true, placeholder: "Search files…" }}
       mode="none"
+      onClose={() => props.setOpen(false)}
       testId="project-file-picker"
       value=""
     >
@@ -116,6 +117,7 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
       footerActionLabel="Open file"
       inputProps={{ placeholder: "Search files…" }}
       mode="none"
+      onClose={() => props.setOpen(false)}
       onItemHighlighted={(value) => {
         setHighlightedItemValue(typeof value === "string" ? value : null);
       }}
@@ -149,7 +151,7 @@ export function ProjectFilePicker(props: ProjectFilePickerProps) {
   const target = useActiveProjectTarget();
 
   if (!target) {
-    return <EmptyProjectFilePicker />;
+    return <EmptyProjectFilePicker setOpen={props.setOpen} />;
   }
 
   return <OpenProjectFilePicker setOpen={props.setOpen} target={target} />;

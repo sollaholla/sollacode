@@ -64,7 +64,7 @@ function SearchOptionButton(props: {
       aria-pressed={props.active}
       title={props.label}
       className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background max-md:size-11 pointer-coarse:size-11",
+        "flex size-7 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         props.active && "bg-accent text-foreground shadow-sm",
       )}
       onClick={props.onClick}
@@ -74,7 +74,7 @@ function SearchOptionButton(props: {
   );
 }
 
-function EmptyContentSearchDialog() {
+function EmptyContentSearchDialog(props: { readonly onOpenChange: (open: boolean) => void }) {
   return (
     <CommandPaletteContent
       aria-label="Search project contents"
@@ -82,6 +82,7 @@ function EmptyContentSearchDialog() {
       footerActionLabel="Open file"
       inputProps={{ disabled: true, placeholder: "Search project contents…" }}
       mode="none"
+      onClose={() => props.onOpenChange(false)}
       panelClassName="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground"
       testId="project-content-search"
       value=""
@@ -157,38 +158,44 @@ function OpenContentSearchDialog(props: {
   const showSearchStatus =
     search.hasQuery || search.isPending || search.error !== null || search.invalidRegex;
 
+  const searchOptions = (
+    <div className="flex shrink-0 items-center gap-0.5 rounded-md border bg-muted/30 p-0.5">
+      <SearchOptionButton
+        active={caseSensitive}
+        label="Match case"
+        onClick={() => setCaseSensitive((current) => !current)}
+      >
+        Aa
+      </SearchOptionButton>
+      <SearchOptionButton
+        active={wholeWord}
+        label="Match whole word"
+        onClick={() => setWholeWord((current) => !current)}
+      >
+        <span className="underline decoration-2 underline-offset-2">ab</span>
+      </SearchOptionButton>
+      <SearchOptionButton
+        active={useRegex}
+        label="Use regular expression"
+        onClick={() => setUseRegex((current) => !current)}
+      >
+        .*
+      </SearchOptionButton>
+    </div>
+  );
+
   return (
     <CommandPaletteContent
       aria-label={`Search file contents in ${target.projectName}`}
       escapeLabel="Back"
       footerActionLabel="Open file"
       inputAccessory={
-        <div className="absolute inset-e-2.5 top-1/2 flex shrink-0 -translate-y-1/2 items-center gap-0.5 rounded-md border bg-muted/30 p-0.5">
-          <SearchOptionButton
-            active={caseSensitive}
-            label="Match case"
-            onClick={() => setCaseSensitive((current) => !current)}
-          >
-            Aa
-          </SearchOptionButton>
-          <SearchOptionButton
-            active={wholeWord}
-            label="Match whole word"
-            onClick={() => setWholeWord((current) => !current)}
-          >
-            <span className="underline decoration-2 underline-offset-2">ab</span>
-          </SearchOptionButton>
-          <SearchOptionButton
-            active={useRegex}
-            label="Use regular expression"
-            onClick={() => setUseRegex((current) => !current)}
-          >
-            .*
-          </SearchOptionButton>
+        <div className="absolute inset-e-2.5 top-1/2 hidden -translate-y-1/2 sm:flex">
+          {searchOptions}
         </div>
       }
       inputProps={{
-        className: "pe-30 max-md:pe-42 pointer-coarse:pe-42",
+        className: "sm:pe-28",
         placeholder: `Search in ${target.projectName}`,
         "aria-controls": matches.length > 0 ? listboxId : undefined,
         "aria-activedescendant": activeOptionId,
@@ -217,11 +224,16 @@ function OpenContentSearchDialog(props: {
         },
       }}
       mode="none"
+      onClose={() => props.onOpenChange(false)}
       onValueChange={setQuery}
       panelClassName="flex min-h-0 flex-1 flex-col"
       testId="project-content-search"
       value={query}
     >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 sm:hidden">
+        <span className="text-xs text-muted-foreground">Options</span>
+        {searchOptions}
+      </div>
       {showSearchStatus ? (
         <div
           role="status"
@@ -289,7 +301,7 @@ function OpenContentSearchDialog(props: {
                       key={`${match.path}:${match.lineNumber}:${match.resultIndex}`}
                       data-content-search-result={match.resultIndex}
                       className={cn(
-                        "flex min-h-7 w-full min-w-0 items-center gap-3 px-3 py-1 text-left font-mono text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none max-md:min-h-11 pointer-coarse:min-h-11",
+                        "flex min-h-7 w-full min-w-0 items-center gap-3 px-3 py-1 text-left font-mono text-xs outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none max-md:min-h-8 pointer-coarse:min-h-8",
                         match.resultIndex === selectedIndex && "bg-accent text-accent-foreground",
                       )}
                       disabled={!canOpenMatches}
@@ -334,6 +346,6 @@ export function ProjectContentSearchDialog(props: ProjectContentSearchDialogProp
       target={target}
     />
   ) : (
-    <EmptyContentSearchDialog />
+    <EmptyContentSearchDialog onOpenChange={props.onOpenChange} />
   );
 }

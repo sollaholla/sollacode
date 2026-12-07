@@ -112,7 +112,10 @@ export function DeleteProjectDialog({
             </p>
           ) : (
             <p className="flex items-start gap-2 rounded-lg border border-[var(--line)] bg-surface-tile px-3 py-2.5 text-foreground">
-              <FolderCheckIcon className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+              <FolderCheckIcon
+                className="mt-0.5 size-4 shrink-0 text-success-foreground"
+                aria-hidden
+              />
               <span>
                 Nothing in{" "}
                 <span className="font-mono text-xs break-all">{project?.workspaceRoot}</span>

@@ -107,7 +107,7 @@ export function RemoteControlHostOverlays({
           </DialogHeader>
           <DialogPanel>
             <div className="flex gap-3 rounded-lg border bg-muted/30 p-3 text-sm">
-              <ShieldCheckIcon className="mt-0.5 size-5 shrink-0 text-success" />
+              <ShieldCheckIcon className="mt-0.5 size-5 shrink-0 text-success-foreground" />
               <div className="space-y-1">
                 <p className="font-medium">You choose the access level</p>
                 <p className="text-muted-foreground">

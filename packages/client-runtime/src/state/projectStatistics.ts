@@ -42,6 +42,8 @@ export {
   joinProjectStatistics,
   projectStatisticsStatus,
   projectStorageBytes,
+  projectWindowTokens,
+  projectWindowTotalTokens,
   sollaOwnStorageBytes,
   sortProjectOverviews,
   storageCleanupThreads,

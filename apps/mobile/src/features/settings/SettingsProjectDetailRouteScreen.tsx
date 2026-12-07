@@ -5,6 +5,7 @@ import {
   formatTokenCount,
   formatUsdAmount,
   projectStorageBytes,
+  projectWindowTokens,
   providerUsageRows,
   storageSegments,
   tokenSegments,
@@ -303,6 +304,8 @@ function TokenUsage(props: {
   readonly trackingSince: string | null;
 }) {
   const { allTime, last30Days, daily, byProvider } = props.statistics.tokens;
+  const last30DaysTokens = projectWindowTokens(props.statistics, "last30Days");
+  const allTimeTokens = projectWindowTokens(props.statistics, "allTime");
   const series = useMemo(
     () => (props.generatedAt === null ? [] : dailyTokenSeries(daily, props.generatedAt)),
     [daily, props.generatedAt],
@@ -323,9 +326,10 @@ function TokenUsage(props: {
           <View>
             <Text className="text-xs text-foreground-muted">Last 30 days</Text>
             <Text className="text-2xl font-t3-bold text-foreground">
-              {formatTokenCount(totalTokens(last30Days))}
+              {formatTokenCount(last30DaysTokens.total)}
             </Text>
             <Text className="text-xs text-foreground-muted">
+              {last30DaysTokens.estimated > 0 ? "incl. est. · " : ""}
               {plural(last30Days.turns, "turn")}
               {last30Days.costUsd > 0 ? ` · ${formatUsdAmount(last30Days.costUsd)}` : ""}
             </Text>
@@ -333,7 +337,8 @@ function TokenUsage(props: {
           <View className="items-end">
             <Text className="text-xs text-foreground-muted">All time</Text>
             <Text className="text-sm font-t3-medium text-foreground">
-              {formatTokenCount(totalTokens(allTime))}
+              {formatTokenCount(allTimeTokens.total)}
+              {allTimeTokens.estimated > 0 ? " (incl. est.)" : ""}
               {allTime.costUsd > 0 ? ` · ${formatUsdAmount(allTime.costUsd)}` : ""}
             </Text>
           </View>

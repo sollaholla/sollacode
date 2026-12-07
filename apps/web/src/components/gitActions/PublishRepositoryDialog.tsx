@@ -631,7 +631,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                 {publishResult ? (
                   <>
                     <div className="flex flex-col items-center gap-2 py-1 text-center">
-                      <span className="grid size-8 place-items-center rounded-full bg-success/15 text-success">
+                      <span className="grid size-8 place-items-center rounded-full bg-success/15 text-success-foreground">
                         <CheckIcon className="size-4" aria-hidden />
                       </span>
                       <h3 className="text-sm font-semibold text-foreground">

@@ -80,7 +80,7 @@ describe("ProjectContentSearchDialog", () => {
 
       const input = container.querySelector<HTMLInputElement>("input")!;
       expect(input).not.toBeNull();
-      expect(input.closest("[class*='max-md:pe-42']")).not.toBeNull();
+      expect(input.closest("[class*='sm:pe-28']")).not.toBeNull();
 
       // Trigger a query so the live status region mounts.
       await act(async () => {
@@ -103,7 +103,7 @@ describe("ProjectContentSearchDialog", () => {
       expect(options).toHaveLength(1);
       expect(options[0]!.getAttribute("aria-selected")).toBe("true");
       expect(options[0]!.getAttribute("tabindex")).toBe("-1");
-      expect(options[0]!.className).toContain("max-md:min-h-11");
+      expect(options[0]!.className).toContain("max-md:min-h-8");
       expect(input.getAttribute("aria-controls")).toBe(listbox!.id);
       expect(input.getAttribute("aria-activedescendant")).toBe(options[0]!.id);
     } finally {

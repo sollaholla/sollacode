@@ -17,7 +17,7 @@ const PROVIDER_UPDATE_PILL_STYLES = {
   loading:
     "bg-primary/15 text-primary group-has-[button.provider-update-main:hover]/provider-update:bg-primary/22",
   success:
-    "bg-success/12 text-success group-has-[button.provider-update-main:hover]/provider-update:bg-success/18",
+    "bg-success/12 text-success-foreground group-has-[button.provider-update-main:hover]/provider-update:bg-success/18",
   warning:
     "bg-warning/12 text-warning group-has-[button.provider-update-main:hover]/provider-update:bg-warning/18",
   error:

@@ -104,6 +104,11 @@ export function ProjectsSettingsPanel() {
             id="setting-project-tokens"
             label="Tokens · 30 days"
             value={hasStatistics ? formatTokenCount(summary.tokensLast30Days) : "—"}
+            detail={
+              hasStatistics && summary.tokensLast30DaysIncludesEstimate
+                ? "Incl. estimated"
+                : undefined
+            }
           />
           <StatTile
             label="Cost · 30 days"

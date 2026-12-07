@@ -221,7 +221,7 @@ const WorkEntryWindowedDiff = memo(function WorkEntryWindowedDiff(props: {
                   aria-hidden
                   className={cn(
                     "w-4 shrink-0 select-none text-center font-semibold",
-                    isAdd && "text-success",
+                    isAdd && "text-success-foreground",
                     isDel && "text-destructive",
                     !isAdd && !isDel && "text-muted-foreground",
                   )}

@@ -168,7 +168,9 @@ export function CommitChangesDialog({
                                   <span className="text-muted-foreground">Excluded</span>
                                 ) : (
                                   <>
-                                    <span className="text-success">+{file.insertions}</span>
+                                    <span className="text-success-foreground">
+                                      +{file.insertions}
+                                    </span>
                                     <span className="text-muted-foreground"> / </span>
                                     <span className="text-destructive">-{file.deletions}</span>
                                   </>
@@ -181,7 +183,7 @@ export function CommitChangesDialog({
                     </div>
                   </ScrollArea>
                   <div className="flex justify-end font-mono">
-                    <span className="text-success">
+                    <span className="text-success-foreground">
                       +{selectedFiles.reduce((sum, f) => sum + f.insertions, 0)}
                     </span>
                     <span className="text-muted-foreground"> / </span>

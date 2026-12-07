@@ -37,7 +37,7 @@ function fileChangeBadge(type: FileDiffMetadata["type"]): {
     case "new":
       return {
         letter: "A",
-        className: "text-success bg-success/12",
+        className: "text-success-foreground bg-success/12",
         label: "Added",
       };
     case "deleted":
@@ -146,7 +146,7 @@ export function DiffFileListRail({ files, activeFileKey, onSelectFile }: DiffFil
                     </span>
                     <span className="shrink-0 font-mono text-[10px] tabular-nums">
                       {stat.additions > 0 ? (
-                        <span className="text-success">+{stat.additions}</span>
+                        <span className="text-success-foreground">+{stat.additions}</span>
                       ) : null}
                       {stat.additions > 0 && stat.deletions > 0 ? " " : null}
                       {stat.deletions > 0 ? (

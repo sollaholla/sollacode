@@ -332,4 +332,91 @@ describe("UsageAnalyticsSection per-provider breakdown", () => {
       container.remove();
     }
   });
+
+  it("keeps MacStyleUsageBar role=img bars purely presentational while placing interactive controls in the legend", async () => {
+    const alphaId = ProjectId.make("alpha");
+    const alphaWindow: OrchestrationUsageAnalyticsWindow = {
+      ...claudeSlice,
+      byProvider: [claudeSlice],
+    };
+    const environments: ReadonlyArray<ProjectStatisticsEnvironmentState> = [
+      {
+        environmentId,
+        result: {
+          generatedAt: "2026-10-10T12:00:00.000Z",
+          tokenTrackingSince: "2026-10-01T00:00:00.000Z",
+          projects: [
+            {
+              projectId: alphaId,
+              activeThreads: 1,
+              archivedThreads: 0,
+              turns: 10,
+              messages: 20,
+              lastActivityAt: "2026-10-10T10:00:00.000Z",
+              storage: { historyBytes: 0, attachmentBytes: 0, artifactBytes: 0, worktrees: 0 },
+              tokens: {
+                allTime: claudeSlice.totals,
+                last30Days: claudeSlice.totals,
+                daily: [],
+                byProvider: [],
+              },
+              threads: [],
+              analytics: { allTime: alphaWindow, last30Days: alphaWindow },
+            },
+          ],
+          analytics: { allTime: combinedWindow, last30Days: combinedWindow },
+        },
+        folders: null,
+        agentFolders: [],
+        error: null,
+        isLoading: false,
+      },
+    ];
+    const overviews = joinProjectStatistics(
+      [
+        {
+          id: alphaId,
+          environmentId,
+          title: "Alpha",
+          workspaceRoot: "/Users/me/code/alpha",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-10-10T10:00:00.000Z",
+        },
+      ],
+      environments,
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <UsageAnalyticsSection
+            environments={environments}
+            overviews={overviews}
+            onOpenProject={vi.fn()}
+          />,
+        );
+      });
+
+      const imgBars = [...container.querySelectorAll<HTMLElement>('[role="img"]')];
+      expect(imgBars.length).toBeGreaterThanOrEqual(2);
+      for (const bar of imgBars) {
+        expect(bar.querySelector("button")).toBeNull();
+        expect(bar.querySelector("[tabindex]")).toBeNull();
+      }
+      const legendButtons = [...container.querySelectorAll<HTMLButtonElement>("ul button")];
+      expect(legendButtons.length).toBeGreaterThanOrEqual(1);
+      for (const button of legendButtons) {
+        expect(button.className).toContain("min-h-7");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

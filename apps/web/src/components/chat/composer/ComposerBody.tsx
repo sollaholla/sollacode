@@ -825,7 +825,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
               ? EMPTY_PROVIDER_SLASH_COMMANDS
               : (props.selectedProviderStatus?.slashCommands ?? EMPTY_PROVIDER_SLASH_COMMANDS)
           }
-          className={props.showComposerCutButton ? "pr-20 sm:pr-16" : "pr-9 sm:pr-8"}
+          className={props.showComposerCutButton ? "pr-24 sm:pr-24" : "pr-10 sm:pr-9"}
           onRemoveTerminalContext={props.onRemoveTerminalContext}
           onChange={props.onPromptChange}
           onTextPresenceChange={props.onTextPresenceChange}
@@ -853,13 +853,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 variant="ghost"
                 data-chat-composer-cut="true"
                 className={cn(
-                  "h-7 shrink-0 gap-1 rounded-md bg-background/90 px-2 text-xs text-muted-foreground  ring-1 ring-border transition-opacity duration-150 hover:text-foreground",
-                  // Matches the emoji picker beside it: both float over
-                  // the same text, so they have to recede together or the
-                  // row reads as half-faded.
-                  props.currentEditorHasText
-                    ? "opacity-75 hover:opacity-100 focus-visible:opacity-100 active:opacity-100 max-sm:opacity-60"
-                    : "opacity-100",
+                  "h-7 shrink-0 gap-1 rounded-md bg-background/95 px-2 text-xs text-foreground/80 ring-1 ring-border transition-colors duration-150 hover:text-foreground",
                 )}
                 disabled={props.isCuttingComposerContents}
                 aria-label="Cut draft text and attachments"

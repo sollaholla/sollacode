@@ -508,7 +508,7 @@ function AgentSidebarRow(props: {
             aria-label={`Return to the call with ${agent.name}`}
             title={`On a call with ${agent.name}`}
             data-testid="agent-sidebar-on-call"
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-success hover:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-success-foreground hover:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation();

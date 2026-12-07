@@ -213,43 +213,17 @@ export function MacStyleUsageBar({
             const dimmed =
               (activeKey !== null && activeKey !== item.key) ||
               (activeKey === null && hasSelection && !item.selected);
-            const sharedClass = cn(
-              "h-full min-w-[4px] transition-opacity duration-150 first:rounded-l-[4px] last:rounded-r-[4px]",
-              BAR_SLOT_CLASS[item.colorSlot],
-              dimmed ? "opacity-30" : "opacity-100",
-              item.onClick &&
-                "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card",
-            );
-            const style = { width: `${item.fraction * 100}%` };
-            if (item.onClick) {
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={item.onClick}
-                  onPointerEnter={() => setActiveKey(item.key)}
-                  onFocus={() => setActiveKey(item.key)}
-                  onBlur={() => setActiveKey((current) => (current === item.key ? null : current))}
-                  aria-label={`${item.label}: ${formatTokenCount(item.tokens)} tokens (${formatPercent(item.fraction)})`}
-                  aria-pressed={item.selected}
-                  className={sharedClass}
-                  style={style}
-                />
-              );
-            }
             return (
-              <div
+              <span
                 key={item.key}
-                tabIndex={0}
+                aria-hidden="true"
                 onPointerEnter={() => setActiveKey(item.key)}
-                onFocus={() => setActiveKey(item.key)}
-                onBlur={() => setActiveKey((current) => (current === item.key ? null : current))}
-                aria-label={`${item.label}: ${formatTokenCount(item.tokens)} tokens (${formatPercent(item.fraction)})`}
                 className={cn(
-                  sharedClass,
-                  "outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "h-full min-w-[4px] transition-opacity duration-150 first:rounded-l-[4px] last:rounded-r-[4px]",
+                  BAR_SLOT_CLASS[item.colorSlot],
+                  dimmed ? "opacity-30" : "opacity-100",
                 )}
-                style={style}
+                style={{ width: `${item.fraction * 100}%` }}
               />
             );
           })}
@@ -305,7 +279,7 @@ export function MacStyleUsageBar({
                     }
                     aria-pressed={item.selected}
                     className={cn(
-                      "flex w-full items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex min-h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       item.selected && "bg-surface-hover ring-1 ring-inset ring-[var(--line)]",
                     )}
                   >
@@ -342,7 +316,7 @@ export function SelectedProviderChip({
         <button
           type="button"
           onClick={onClear}
-          className="inline-flex min-h-11 items-center rounded-sm px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-0 pointer-coarse:min-h-11"
+          className="inline-flex min-h-7 items-center rounded-sm px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-6 sm:px-0.5"
           aria-label={`Show all providers instead of ${providerDisplayLabel(undefined, provider)}`}
         >
           · All

@@ -144,7 +144,7 @@ export function CacheUsageCard({
                       aria-pressed={selected}
                       onClick={() => handleSelectProvider(selected ? null : entry.provider)}
                       className={cn(
-                        "flex w-full items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex min-h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         selected && "bg-surface-hover ring-1 ring-inset ring-[var(--line)]",
                         dimmed && "opacity-60 hover:opacity-100",
                       )}
@@ -343,7 +343,7 @@ export function AdeInjectionCard({
                       aria-pressed={selected}
                       onClick={() => handleSelectProvider(selected ? null : entry.provider)}
                       className={cn(
-                        "flex w-full items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex min-h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         selected && "bg-surface-hover ring-1 ring-inset ring-[var(--line)]",
                         dimmed && "opacity-60 hover:opacity-100",
                       )}

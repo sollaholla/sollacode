@@ -263,7 +263,7 @@ function itemSummary({
   return <span>Available</span>;
 }
 
-function DiscoveryItemRow({
+export function DiscoveryItemRow({
   item,
   children,
 }: {
@@ -311,7 +311,7 @@ function DiscoveryItemRow({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 gap-1 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 gap-1 px-2 max-md:min-h-8 pointer-coarse:min-h-8 text-xs text-muted-foreground hover:text-foreground"
                 onClick={() => setIsExpanded((open) => !open)}
                 aria-expanded={isExpanded}
                 aria-label={`Configure ${item.label}`}
@@ -325,7 +325,11 @@ function DiscoveryItemRow({
             ) : null}
             {!isVcsNotReady(item) ? (
               <Badge variant={enabled ? "success" : "secondary"} size="sm">
-                {enabled ? "Available" : "Not installed"}
+                {enabled
+                  ? "Available"
+                  : item.status === "available"
+                    ? "Installed"
+                    : "Not installed"}
               </Badge>
             ) : null}
           </div>

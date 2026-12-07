@@ -297,7 +297,7 @@ export function QuickConnectDevice({
               role="status"
               className="flex min-h-72 flex-col items-center justify-center gap-4 text-center"
             >
-              <CheckCircle2Icon aria-hidden className="size-12 text-success" />
+              <CheckCircle2Icon aria-hidden className="size-12 text-success-foreground" />
               <div>
                 <p className="text-base font-medium text-foreground">Device connected</p>
                 <p className="mt-1 text-sm text-muted-foreground">

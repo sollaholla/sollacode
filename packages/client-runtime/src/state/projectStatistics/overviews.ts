@@ -12,6 +12,7 @@ import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
 import { parseArchivedThreadsEnvironmentKey } from "../archivedThreads.ts";
 import type { EnvironmentProject } from "../models.ts";
+import { estimatedTokensOfWindow } from "./analyticsMerge.ts";
 import { totalStorageBytes, totalTokens } from "./formatting.ts";
 import type {
   AgentOverview,
@@ -19,6 +20,7 @@ import type {
   ProjectSortKey,
   ProjectStatisticsEnvironmentState,
   ProjectStatisticsSummary,
+  UsageAnalyticsWindowKey,
 } from "./types.ts";
 
 /** One environment's statistics and folder sizes per key from `makeArchivedThreadsEnvironmentKey`. */
@@ -246,6 +248,34 @@ const lastActivityOf = (entry: ProjectOverview) =>
   entry.statistics?.lastActivityAt ?? entry.project.updatedAt;
 
 /** Built-in projects sink below the user's own; ties fall back to name. */
+/**
+ * Reported plus estimated tokens for one project and window, matching the
+ * Usage Analytics bar breakdown so KPI tiles, project rows, and charts agree.
+ */
+export function projectWindowTokens(
+  statistics: OrchestrationProjectStatistics,
+  window: UsageAnalyticsWindowKey,
+): {
+  readonly reported: number;
+  readonly estimated: number;
+  readonly total: number;
+} {
+  const reported = totalTokens(statistics.tokens[window]);
+  const estimated = estimatedTokensOfWindow(statistics.analytics?.[window]);
+  return {
+    reported,
+    estimated,
+    total: reported + estimated,
+  };
+}
+
+export function projectWindowTotalTokens(
+  statistics: OrchestrationProjectStatistics,
+  window: UsageAnalyticsWindowKey,
+): number {
+  return projectWindowTokens(statistics, window).total;
+}
+
 export function sortProjectOverviews(
   entries: ReadonlyArray<ProjectOverview>,
   key: ProjectSortKey,
@@ -260,7 +290,7 @@ export function sortProjectOverviews(
         : projectStorageBytes(entry);
     }
     if (entry.statistics === null) return -1;
-    return totalTokens(entry.statistics.tokens.last30Days);
+    return projectWindowTotalTokens(entry.statistics, "last30Days");
   };
   return entries.toSorted((left, right) => {
     if (left.builtIn !== right.builtIn) return left.builtIn ? 1 : -1;
@@ -290,11 +320,14 @@ export function summarizeProjectOverviews(
 ): ProjectStatisticsSummary {
   let storageBytes = 0;
   let tokensLast30Days = 0;
+  let tokensLast30DaysEstimated = 0;
   let costLast30DaysUsd = 0;
   for (const { statistics } of entries) {
     if (statistics === null) continue;
+    const windowTokens = projectWindowTokens(statistics, "last30Days");
     storageBytes += totalStorageBytes(statistics.storage);
-    tokensLast30Days += totalTokens(statistics.tokens.last30Days);
+    tokensLast30Days += windowTokens.total;
+    tokensLast30DaysEstimated += windowTokens.estimated;
     costLast30DaysUsd += statistics.tokens.last30Days.costUsd;
   }
   storageBytes += distinctFolderBytes(entries);
@@ -302,6 +335,7 @@ export function summarizeProjectOverviews(
     projects: entries.filter((entry) => !entry.builtIn).length,
     storageBytes,
     tokensLast30Days,
+    tokensLast30DaysIncludesEstimate: tokensLast30DaysEstimated > 0,
     costLast30DaysUsd,
   };
 }

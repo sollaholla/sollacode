@@ -13,7 +13,7 @@ import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 
 import { estimatedTokensOfWindow } from "./analyticsMerge.ts";
 import { shares, totalTokens } from "./formatting.ts";
-import { isStorageCleanupProject } from "./overviews.ts";
+import { isStorageCleanupProject, projectWindowTokens } from "./overviews.ts";
 import type {
   AdeInjectionBucketKey,
   AdeInjectionRow,
@@ -256,10 +256,10 @@ export function projectUsageBarSegments(
     let estimated = 0;
     let costUsd = 0;
     if (selectedProvider === null) {
-      const usage = entry.statistics.tokens[window];
-      reported = totalTokens(usage);
-      estimated = estimatedTokensOfWindow(entry.statistics.analytics?.[window]);
-      costUsd = usage.costUsd;
+      const windowTokens = projectWindowTokens(entry.statistics, window);
+      reported = windowTokens.reported;
+      estimated = windowTokens.estimated;
+      costUsd = entry.statistics.tokens[window].costUsd;
     } else {
       const providerSlice = entry.statistics.analytics?.[window]?.byProvider?.find(
         (candidate) => candidate.provider === selectedProvider,

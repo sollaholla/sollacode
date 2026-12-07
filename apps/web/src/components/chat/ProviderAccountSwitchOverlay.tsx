@@ -101,7 +101,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
           <div className="flex shrink-0 items-center gap-2">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
               {succeeded ? (
-                <CheckCircle2Icon className="size-6 text-success" aria-hidden />
+                <CheckCircle2Icon className="size-6 text-success-foreground" aria-hidden />
               ) : props.state.status === "failed" ? (
                 <TriangleAlertIcon className="size-6 text-destructive" aria-hidden />
               ) : (

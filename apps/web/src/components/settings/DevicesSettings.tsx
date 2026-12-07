@@ -262,7 +262,7 @@ function DeviceRow(props: {
         <p className="truncate text-sm font-medium">{device.name}</p>
         <p className="truncate text-xs text-muted-foreground">
           {detail ? `${detail} · ` : ""}
-          <span className={device.state === "on" ? "text-success" : undefined}>
+          <span className={device.state === "on" ? "text-success-foreground" : undefined}>
             {deviceStateLabel(device.state)}
           </span>
         </p>

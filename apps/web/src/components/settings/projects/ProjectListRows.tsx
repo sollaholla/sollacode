@@ -3,6 +3,7 @@ import {
   formatByteSize,
   formatTokenCount,
   projectStorageBytes,
+  projectWindowTokens,
   totalStorageBytes,
   totalTokens,
   type AgentOverview,
@@ -205,9 +206,17 @@ export function ProjectListRow({
           </div>
           <div className="hidden w-[5.5rem] min-w-0 sm:block">
             <div className="text-[11px] text-muted-foreground">Tokens · 30d</div>
-            <div className="text-sm font-medium text-foreground tabular-nums">
-              {statistics ? formatTokenCount(totalTokens(statistics.tokens.last30Days)) : "—"}
-            </div>
+            {(() => {
+              const tokens = statistics ? projectWindowTokens(statistics, "last30Days") : null;
+              return (
+                <div
+                  className="text-sm font-medium text-foreground tabular-nums"
+                  title={tokens && tokens.estimated > 0 ? "Includes estimated tokens" : undefined}
+                >
+                  {tokens ? formatTokenCount(tokens.total) : "—"}
+                </div>
+              );
+            })()}
           </div>
         </div>
         <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />

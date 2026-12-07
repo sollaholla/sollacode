@@ -241,7 +241,7 @@ export function ProviderUsageBadge({
         <span
           className={`font-medium tabular-nums ${
             compactUsedPercent === null
-              ? "text-muted-foreground/70"
+              ? "text-muted-foreground"
               : usageValueClass(compactUsedPercent)
           }`}
         >

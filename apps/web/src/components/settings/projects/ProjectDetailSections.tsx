@@ -5,6 +5,7 @@ import {
   formatTokenCount,
   formatUsdAmount,
   projectStorageBytes,
+  projectWindowTokens,
   providerUsageRows,
   storageSegments,
   tokenSegments,
@@ -41,6 +42,8 @@ export function TokenUsageSection({
   trackingSince: string | null;
 }) {
   const { allTime, last30Days, daily, byProvider } = statistics.tokens;
+  const last30DaysTokens = projectWindowTokens(statistics, "last30Days");
+  const allTimeTokens = projectWindowTokens(statistics, "allTime");
   const series = useMemo(
     () => (generatedAt === null ? [] : dailyTokenSeries(daily, generatedAt)),
     [daily, generatedAt],
@@ -58,9 +61,10 @@ export function TokenUsageSection({
           <div>
             <div className="text-xs text-muted-foreground">Last 30 days</div>
             <div className="text-2xl font-semibold tracking-[-0.03em] text-foreground tabular-nums">
-              {formatTokenCount(totalTokens(last30Days))}
+              {formatTokenCount(last30DaysTokens.total)}
               <span className="ms-2 text-sm font-normal text-muted-foreground">
-                tokens · {plural(last30Days.turns, "turn")}
+                tokens{last30DaysTokens.estimated > 0 ? " (incl. est.)" : ""} ·{" "}
+                {plural(last30Days.turns, "turn")}
                 {last30Days.costUsd > 0 ? ` · ${formatUsdAmount(last30Days.costUsd)}` : ""}
               </span>
             </div>
@@ -68,7 +72,8 @@ export function TokenUsageSection({
           <div className="text-right">
             <div className="text-xs text-muted-foreground">All time</div>
             <div className="text-sm font-medium text-foreground tabular-nums">
-              {formatTokenCount(totalTokens(allTime))} tokens
+              {formatTokenCount(allTimeTokens.total)} tokens
+              {allTimeTokens.estimated > 0 ? " (incl. est.)" : ""}
               {allTime.costUsd > 0 ? ` · ${formatUsdAmount(allTime.costUsd)}` : ""}
             </div>
           </div>

@@ -107,7 +107,7 @@ export function AgentCallButton(props: {
       }}
       className={cn(
         onThisCall
-          ? "border-success text-success hover:border-success"
+          ? "border-success text-success-foreground hover:border-success"
           : "text-muted-foreground hover:text-foreground",
         !onThisCall && elsewhere === null && !available && "opacity-60",
       )}

@@ -237,6 +237,11 @@ describe("linkPreview", () => {
     const hold = new Promise<void>((resolve) => {
       releaseHold = resolve;
     });
+    let activeEntered = 0;
+    let markAllActiveEntered!: () => void;
+    const allActiveEntered = new Promise<void>((resolve) => {
+      markAllActiveEntered = resolve;
+    });
     let overflowAttempts = 0;
 
     const fetchImpl = (async (input: string | URL | Request) => {
@@ -248,6 +253,10 @@ describe("linkPreview", () => {
           { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
         );
       }
+      activeEntered += 1;
+      if (activeEntered === 8) {
+        markAllActiveEntered();
+      }
       await hold;
       return new Response('<html><head><meta property="og:title" content="Held"></head></html>', {
         status: 200,
@@ -256,10 +265,12 @@ describe("linkPreview", () => {
     }) as unknown as typeof fetch;
 
     // Occupy all 8 active permits + 64 queued waiters = 72 permits saturated.
+    // Permit acquisition runs synchronously before the first await, and waiting
+    // on the 8th fetch entry guarantees all active permits are held without sleeps.
     const heldRequests = Array.from({ length: 72 }, (_, index) =>
       fetchLinkPreviewMetadata(`https://example.com/held-${index}`, { fetchImpl, lookup }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await allActiveEntered;
 
     // Additional request beyond the permit queue cap must resolve cleanly to fallback.
     const saturated = await fetchLinkPreviewMetadata("https://example.com/overflow", {

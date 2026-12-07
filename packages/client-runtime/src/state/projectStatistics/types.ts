@@ -59,6 +59,7 @@ export interface ProjectStatisticsSummary {
   readonly projects: number;
   readonly storageBytes: number;
   readonly tokensLast30Days: number;
+  readonly tokensLast30DaysIncludesEstimate: boolean;
   readonly costLast30DaysUsd: number;
 }
 
