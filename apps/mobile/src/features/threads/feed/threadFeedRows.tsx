@@ -53,10 +53,10 @@ export function FoldedThoughtRow(props: {
     props.expanded || hasHiddenContent || excerpt.length > SHORT_INLINE_THOUGHT_MAX_CHARS;
   if (!canExpand) {
     return (
-      <View className="mb-2 px-1">
+      <View className="mb-1.5 px-1">
         <View
           accessibilityLabel={`Thought: ${excerpt}`}
-          className="min-h-9 flex-row items-center gap-1.5"
+          className="min-h-7 flex-row items-center gap-1.5"
         >
           <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
           {excerpt.length > 0 ? (
@@ -70,7 +70,7 @@ export function FoldedThoughtRow(props: {
   }
   if (props.expanded) {
     return (
-      <View className="mb-2 px-1">
+      <View className="mb-1.5 px-1">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Hide thought"
@@ -117,14 +117,14 @@ export function FoldedThoughtRow(props: {
     );
   }
   return (
-    <View className="mb-2 px-1">
+    <View className="mb-1.5 px-1">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Thought: ${excerpt}`}
         accessibilityState={{ expanded: false }}
         onPress={props.onToggle}
-        hitSlop={4}
-        className="min-h-9 flex-row items-center gap-2"
+        hitSlop={6}
+        className="min-h-7 flex-row items-center gap-2"
       >
         <View className="flex-row items-center gap-1">
           <SymbolView name="brain" size={14} tintColor={props.iconSubtleColor} type="monochrome" />
@@ -167,7 +167,7 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
   const durationLabel = formatElapsed(props.startedAt, new Date(nowMs).toISOString()) ?? "0s";
 
   return (
-    <View className="mb-4 flex-row items-center gap-2 px-1.5 py-1">
+    <View className="mb-2.5 flex-row items-center gap-2 px-1.5 py-0.5">
       <View className="flex-row items-center gap-1">
         <View className="h-1 w-1 rounded-full bg-neutral-400 dark:bg-neutral-500" />
         <View className="h-1 w-1 rounded-full bg-neutral-400/80 dark:bg-neutral-500/80" />

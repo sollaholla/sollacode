@@ -271,7 +271,7 @@ export function ThreadComposerExpandedToolbar(props: {
   return (
     // Toolbar row — matches draft page layout (expanded only)
     <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)}>
-      <ComposerToolbarRow paddingBottom={8} paddingHorizontal={0} paddingTop={8}>
+      <ComposerToolbarRow paddingBottom={6} paddingHorizontal={0} paddingTop={6}>
         <ComposerToolbarScroller
           fadeOpaque={props.toolbarFadeOpaque}
           fadeTransparent={props.toolbarFadeTransparent}

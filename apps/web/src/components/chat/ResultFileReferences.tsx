@@ -156,12 +156,14 @@ export function ResultFileReferences(props: {
   return (
     <section
       className={
-        props.standalone ? "mt-3 rounded-[10px] border border-[var(--line)] px-4 py-4" : "px-2 py-2"
+        props.standalone
+          ? "mt-2 sm:mt-3 rounded-[10px] border border-[var(--line)] px-3 py-2.5 sm:px-4 sm:py-4"
+          : "px-2 py-1.5 sm:py-2"
       }
       data-result-summary={props.standalone ? "references" : undefined}
       aria-label="Referenced files"
     >
-      <p className="mb-2 text-[11px] font-medium text-muted-foreground">
+      <p className="mb-1.5 sm:mb-2 text-[11px] font-medium text-muted-foreground">
         Referenced files · {references.length}
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -214,7 +216,7 @@ export function ResultFileReferences(props: {
               title={reference.path}
               aria-label={`Preview ${reference.name}`}
               onClick={() => setSelected(reference)}
-              className="relative inline-flex min-h-11 sm:min-h-0 max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="relative inline-flex min-h-8 sm:min-h-0 max-w-full items-center gap-1.5 rounded-lg border border-input bg-transparent px-2 py-1 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Icon className="size-3.5 shrink-0" />
               <span className="max-w-56 truncate">{reference.name}</span>
@@ -222,7 +224,7 @@ export function ResultFileReferences(props: {
           ) : (
             <div
               key={reference.path}
-              className="min-w-0 max-w-full text-xs [&_a.chat-markdown-file-link]:max-md:min-h-11 [&_a.chat-markdown-file-link]:max-md:px-2.5 [&_a.chat-markdown-file-link]:max-md:py-2"
+              className="min-w-0 max-w-full text-xs [&_a.chat-markdown-file-link]:max-md:min-h-7 [&_a.chat-markdown-file-link]:max-md:px-2 [&_a.chat-markdown-file-link]:max-md:py-1"
             >
               <ChatMarkdown
                 text={`[${reference.name.replace(/[\u005b\u005d]/gu, "")}](<${reference.path.replaceAll(">", "%3E")}>)`}
@@ -241,7 +243,7 @@ export function ResultFileReferences(props: {
         {references.length > 6 && (
           <button
             type="button"
-            className="inline-flex items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11"
+            className="inline-flex items-center rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-8"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >

@@ -107,7 +107,7 @@ export function ComposerEmojiPicker(props: {
       data-chat-composer-emoji-picker="true"
       data-chat-composer-emoji-underlay={props.hasTextUnderlay ? "true" : "false"}
       className={cn(
-        "flex min-h-7 max-sm:min-h-11 pointer-coarse:min-h-11 items-center rounded-md px-0.5 shadow-sm ring-1 ring-border/50 transition-opacity duration-150",
+        "flex min-h-7 items-center rounded-md px-0.5 shadow-sm ring-1 ring-border/50 transition-opacity duration-150",
         quickDrawerOpen ? "bg-background" : "bg-background/90",
         // Fades only while draft text runs underneath it. 12% was effectively
         // invisible on a pointer device — you had to already know it was there
@@ -153,7 +153,7 @@ export function ComposerEmojiPicker(props: {
             <button
               key={emoji}
               type="button"
-              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none max-sm:size-11 pointer-coarse:size-11 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded text-sm leading-none max-sm:size-8 pointer-coarse:size-8 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label={`Insert ${emoji}`}
               title={`Insert ${emoji}`}
@@ -173,7 +173,7 @@ export function ComposerEmojiPicker(props: {
             }}
           >
             <PopoverTrigger
-              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors max-sm:size-11 pointer-coarse:size-11 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              className="relative flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors max-sm:size-8 pointer-coarse:size-8 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
               disabled={props.disabled}
               aria-label="Open searchable emoji picker"
               title="More emoji"
@@ -210,7 +210,7 @@ export function ComposerEmojiPicker(props: {
                   }}
                   placeholder="Search emoji"
                   aria-label="Search emoji"
-                  className="h-11 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-base outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring sm:h-9 sm:text-sm"
+                  className="h-9 w-full rounded-md border border-zinc-500 bg-background pl-8 pr-3 text-base outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring sm:text-sm"
                 />
               </div>
               <div
@@ -257,10 +257,10 @@ export function ComposerEmojiPicker(props: {
       <button
         type="button"
         className={cn(
-          "relative flex size-11 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40",
+          "relative flex size-7 sm:size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40",
           quickDrawerOpen
-            ? "pointer-coarse:size-11"
-            : "pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",
+            ? "pointer-coarse:size-8"
+            : "pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
         )}
         disabled={props.disabled}
         aria-label={quickDrawerOpen ? "Close emoji shortcuts" : "Open emoji shortcuts"}

@@ -43,10 +43,10 @@ export function ControlPill(props: {
     variant === "circle" || variant === "danger" || (variant === "primary" && !props.label);
   const containerClassName = cn(
     isCircle
-      ? "h-11 w-11 items-center justify-center rounded-full"
+      ? "h-9 w-9 items-center justify-center rounded-full"
       : variant === "primary"
-        ? "h-11 flex-row items-center justify-center gap-2 rounded-full px-5"
-        : "h-11 flex-row items-center justify-center gap-2 rounded-full px-3.5",
+        ? "h-9 flex-row items-center justify-center gap-1.5 rounded-full px-4"
+        : "h-9 flex-row items-center justify-center gap-1.5 rounded-full px-3",
     variant === "primary"
       ? props.disabled
         ? "bg-subtle-strong"
@@ -68,6 +68,7 @@ export function ControlPill(props: {
     <Pressable
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityRole="button"
+      hitSlop={4}
       onPress={props.onPress}
       disabled={props.disabled}
       className={containerClassName}

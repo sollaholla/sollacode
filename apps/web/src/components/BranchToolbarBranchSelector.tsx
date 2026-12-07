@@ -730,7 +730,7 @@ export function BranchToolbarBranchSelector({
                   aria-label={branchPrTooltip}
                   onClick={(event) => openPrLink(event, branchPrStatus.url)}
                   className={cn(
-                    "relative inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium tabular-nums transition-colors max-md:min-h-11 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "relative inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium tabular-nums transition-colors max-md:min-h-8 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     branchPrStatus.colorClass,
                   )}
                 />
@@ -752,7 +752,7 @@ export function BranchToolbarBranchSelector({
           <ComboboxTrigger
             render={<Button variant="ghost" size="xs" />}
             aria-label={`Git branch: ${triggerLabel}`}
-            className="min-w-0 max-w-full text-muted-foreground hover:text-foreground/90 max-md:h-11"
+            className="min-w-0 max-w-full text-muted-foreground hover:text-foreground/90 max-md:h-8"
             disabled={isInitialBranchesLoadPending || isBranchActionPending}
           >
             <GitBranchIcon aria-hidden="true" className="size-3 shrink-0 opacity-70" />
@@ -770,7 +770,7 @@ export function BranchToolbarBranchSelector({
             />
             <ComboboxInput
               aria-label="Search Git refs"
-              className="[&_input]:h-11 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-11 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5 pointer-coarse:[&_input]:h-11 pointer-coarse:[&_input]:leading-11"
+              className="[&_input]:h-9 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-9 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5 pointer-coarse:[&_input]:h-9 pointer-coarse:[&_input]:leading-9"
               inputClassName="rounded-none bg-transparent text-base sm:text-sm"
               placeholder="Search refs..."
               showTrigger={false}

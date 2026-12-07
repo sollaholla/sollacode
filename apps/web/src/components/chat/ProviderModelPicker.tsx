@@ -217,7 +217,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         "min-w-0 justify-between whitespace-nowrap",
         isActiveProviderUnavailable && "text-muted-foreground",
         props.iconOnly
-          ? "size-11 sm:size-8 shrink-0 justify-center px-0"
+          ? "size-8 shrink-0 justify-center px-0"
           : props.compact
             ? "max-w-42 shrink-0"
             : "max-w-48 shrink-0 sm:max-w-56",

@@ -86,7 +86,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 className={cn(
                   "font-medium",
                   props.iconOnly &&
-                    "size-11 sm:size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
+                    "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   props.interactionMode !== "default" &&
                     "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300",
                 )}
@@ -152,7 +152,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 className={cn(
                   "font-medium",
                   props.iconOnly &&
-                    "size-11 sm:size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
+                    "size-8 justify-center px-0 [&_[data-slot=select-icon]]:hidden [&_[data-slot=select-value]]:hidden",
                   runtimeModeIsDangerous && runtimeModeDangerClasses.control,
                 )}
                 aria-label={`Runtime mode: ${runtimeModeOption.label}`}
@@ -237,7 +237,7 @@ const ComposerFooterModeControls = memo(function ComposerFooterModeControls(prop
                 <ComposerControl
                   className={cn(
                     "shrink-0 whitespace-nowrap",
-                    props.iconOnly && "size-11 sm:size-8 justify-center px-0",
+                    props.iconOnly && "size-8 justify-center px-0",
                     props.planSidebarOpen
                       ? "bg-gold-500/10 text-gold-700 hover:bg-gold-500/15 hover:text-gold-800 dark:text-gold-400 dark:hover:text-gold-300"
                       : "text-muted-foreground hover:text-foreground/90",
@@ -510,14 +510,14 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
         props.composerFooterLayoutMode === "overflow" ? "true" : "false"
       }
       className={cn(
-        "flex min-w-0 flex-nowrap items-center justify-between gap-2 overflow-visible px-2.5 pb-2.5 sm:px-3 sm:pb-3",
+        "flex min-w-0 flex-nowrap items-center justify-between gap-2 overflow-visible px-2 pb-2 sm:px-3 sm:pb-3",
         props.hasPendingComposerCard && "shrink-0",
         props.pendingUserInputsCount > 0 && "pt-2",
         props.composerFooterLayoutMode === "full" ? "gap-2 sm:gap-0" : "gap-1.5",
         props.showMobilePendingAnswerActions && "hidden sm:flex",
       )}
     >
-      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-2 max-md:min-h-11 max-md:gap-1.5 max-md:px-0 max-md:py-2 pointer-coarse:mx-0 pointer-coarse:-my-2 pointer-coarse:min-h-11 pointer-coarse:gap-1.5 pointer-coarse:px-0 pointer-coarse:py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 max-md:mx-0 max-md:-my-1 max-md:min-h-8 max-md:gap-1 max-md:px-0 max-md:py-1 pointer-coarse:mx-0 pointer-coarse:-my-1 pointer-coarse:min-h-8 pointer-coarse:gap-1 pointer-coarse:px-0 pointer-coarse:py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {!props.canOpenProviderModelPicker ? (
           <Button
             type="button"
@@ -534,7 +534,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
               props.composerFooterLayoutMode === "full"
                 ? "px-2 sm:px-3"
-                : "max-sm:h-11 max-sm:gap-1 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
+                : "max-sm:h-8 max-sm:gap-1 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
             )}
           >
             <CircleAlertIcon className="size-3.5 shrink-0 sm:size-4" />

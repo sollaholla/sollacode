@@ -730,8 +730,8 @@ export default function GitActionsControl({
         </>
       ) : isMobile ? (
         // On phone widths, combine the split quick-action + chevron into a
-        // single menu trigger so adjacent header buttons keep full 44px touch
-        // separation without crowding the thread title.
+        // single compact menu trigger so header controls stay sleek without
+        // crowding the thread title.
         <Menu onOpenChange={handleGitMenuOpenChange}>
           <MenuTrigger
             render={
@@ -739,7 +739,7 @@ export default function GitActionsControl({
                 aria-label="Git actions"
                 className={cn(
                   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
-                  "max-sm:h-11 max-sm:w-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                  "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
                 )}
               />
             }

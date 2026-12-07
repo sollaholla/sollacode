@@ -152,7 +152,7 @@ export function renderFeedMessageEntry(
     if (parsedShipIt !== null) {
       return (
         <Animated.View
-          className="mb-4 items-end"
+          className="mb-2.5 items-end"
           {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
         >
           <ShipItMessageChipRow
@@ -173,7 +173,7 @@ export function renderFeedMessageEntry(
     if (parsedEdit !== null) {
       return (
         <Animated.View
-          className="mb-4 items-end"
+          className="mb-2.5 items-end"
           {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
         >
           <EditedMessageChipRow
@@ -221,8 +221,8 @@ export function renderFeedMessageEntry(
       <View
         className={
           message.senderThreadId
-            ? "mt-1 flex-row items-center gap-1"
-            : "mt-1 flex-row flex-wrap items-center justify-end gap-1 pr-0.5"
+            ? "mt-0.5 flex-row items-center gap-1"
+            : "mt-0.5 flex-row flex-wrap items-center justify-end gap-1 pr-0.5"
         }
       >
         {latestEdit !== null ? (
@@ -272,7 +272,7 @@ export function renderFeedMessageEntry(
         <Text className="font-t3-medium text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
           {timestampLabel}
         </Text>
-        <View className="flex-row items-center gap-4">
+        <View className="flex-row items-center gap-2.5">
           {canEditUserMessage ? (
             <EditMessageButton
               onPress={() =>
@@ -309,7 +309,7 @@ export function renderFeedMessageEntry(
     if (automaticChip !== null) {
       return (
         <Animated.View
-          className="mb-4 items-end"
+          className="mb-2.5 items-end"
           {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
         >
           <AutomaticMessageChipRow
@@ -339,7 +339,7 @@ export function renderFeedMessageEntry(
     }
     return (
       <Animated.View
-        className={message.senderThreadId ? "mb-5 items-start" : "mb-5 items-end"}
+        className={message.senderThreadId ? "mb-3 items-start" : "mb-3 items-end"}
         {...(enterAnimated ? { entering: FadeInUp.duration(220) } : {})}
       >
         <View
@@ -437,7 +437,7 @@ export function renderFeedMessageEntry(
   const enterAnimated = isFreshTimestamp(message.createdAt);
   return (
     <Animated.View
-      className={cn(showAssistantMeta ? "mb-5 px-1" : "mb-2 px-1")}
+      className={cn(showAssistantMeta ? "mb-3 px-1" : "mb-1.5 px-1")}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
       {message.replyTo ? (
@@ -499,7 +499,7 @@ export function renderFeedMessageEntry(
         />
       ) : null}
       {showAssistantMeta ? (
-        <View className="mt-1 flex-row items-center gap-4">
+        <View className="mt-0.5 flex-row items-center gap-2.5">
           {props.onReplyToMessage !== undefined && assistantText.trim().length > 0 ? (
             <ReplyMessageButton
               onPress={() => props.onReplyToMessage!(assistantText)}

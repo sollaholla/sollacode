@@ -302,7 +302,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           <button
             type="button"
             className={cn(
-              "relative flex h-11 w-11 touch-none select-none items-center justify-center rounded-full border border-zinc-500 text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30 sm:h-8 sm:w-8",
+              "relative flex h-8 w-8 touch-none select-none items-center justify-center rounded-full border border-zinc-500 text-foreground/80 transition-colors duration-150 [-webkit-touch-callout:none] [-webkit-user-select:none] pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background enabled:cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-30",
               pushToTalkActive
                 ? "border-destructive/70 bg-destructive/15 text-destructive"
                 : "bg-surface-row hover:bg-surface-hover hover:text-foreground",
@@ -358,8 +358,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               size="sm"
               variant="outline"
               className={cn(
-                "h-9 shrink-0 touch-manipulation select-none rounded-full sm:h-8 [-webkit-touch-callout:none]",
-                compact ? "w-9 px-0 sm:w-8" : "px-3",
+                "h-8 shrink-0 touch-manipulation select-none rounded-full [-webkit-touch-callout:none]",
+                compact ? "w-8 px-0" : "px-3",
               )}
               disabled={settingsDisabled}
               onPointerDown={startSettingsHold}
@@ -410,7 +410,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <Button
           type="button"
           variant="ghost"
-          className="min-h-11 w-full justify-start"
+          className="min-h-9 w-full justify-start"
           onClick={() => {
             setSettingsResetOpen(false);
             onRevertSettings();
@@ -478,12 +478,12 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
 
   if (isRunning && !sendWhileRunning) {
     return (
-      <div className="flex items-center justify-end gap-1.5 max-md:gap-3 pointer-coarse:gap-3">
+      <div className="flex items-center justify-end gap-1.5">
         {settingsUpdateAction}
         {microphoneAction}
         <button
           type="button"
-          className="relative flex size-11 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-[background-color,transform,box-shadow] duration-150 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none sm:h-8 sm:w-8"
+          className="relative flex size-8 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-destructive/24 inset-shadow-[0_1px_--theme(--color-white/16%)] transition-[background-color,transform,box-shadow] duration-150 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-destructive hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:inset-shadow-[0_1px_--theme(--color-black/8%)] active:shadow-none"
           {...pointerFocusProps}
           onClick={onInterrupt}
           disabled={isInterrupting}
@@ -505,12 +505,12 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     // Anything to send (text, an image, a context) is a message, not "implement".
     if (promptHasText || hasSendableContent) {
       return (
-        <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
+        <div className="flex items-center justify-end gap-1.5">
           {microphoneAction}
           <Button
             type="submit"
             size="sm"
-            className={cn("rounded-full", compact ? "h-11 px-3 sm:h-8" : "h-11 px-4 sm:h-8")}
+            className={cn("rounded-full", compact ? "h-8 px-3" : "h-8 px-3.5")}
             {...pointerFocusProps}
             disabled={
               isSendBusy ||
@@ -527,13 +527,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     }
 
     return (
-      <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
+      <div className="flex items-center justify-end gap-1.5">
         {microphoneAction}
         <div data-chat-composer-implement-actions="true" className="flex items-center justify-end">
           <Button
             type="submit"
             size="sm"
-            className="h-11 rounded-l-full rounded-r-none px-4 sm:h-8"
+            className="h-8 rounded-l-full rounded-r-none px-3.5"
             {...pointerFocusProps}
             disabled={
               isSendBusy ||
@@ -551,7 +551,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
                 <Button
                   size="sm"
                   variant="default"
-                  className="h-11 rounded-l-none rounded-r-full border-l-white/12 px-2 sm:h-8"
+                  className="h-8 rounded-l-none rounded-r-full border-l-white/12 px-2"
                   aria-label="Implementation actions"
                   {...pointerFocusProps}
                   disabled={
@@ -591,7 +591,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       : undefined;
 
   return (
-    <div className="flex items-center justify-end gap-1.5 max-md:gap-2 pointer-coarse:gap-2">
+    <div className="flex items-center justify-end gap-1.5">
       {settingsUpdateAction}
       {microphoneAction}
 
@@ -605,7 +605,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           // When sending cannot succeed (no provider, no project, or
           // disconnected), mute the button visually instead of advertising a
           // glowing active CTA, while keeping it clickable to explain why.
-          "relative isolate flex h-11 w-11 items-center justify-center rounded-[10px] transition-[background-color,box-shadow,color] duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none sm:h-8 sm:w-8",
+          "relative isolate flex h-8 w-8 items-center justify-center rounded-[9px] transition-[background-color,box-shadow,color] duration-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none",
           isSendVisuallyUnavailable
             ? "cursor-not-allowed border border-input bg-muted/90 text-muted-foreground hover:bg-muted disabled:opacity-60"
             : "bg-gold-500 text-(--gold-500-foreground) enabled:cursor-pointer enabled:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_35%,transparent),0_0_18px_-2px_color-mix(in_srgb,var(--gold-500)_60%,transparent)] enabled:hover:bg-gold-400 enabled:hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--gold-500)_50%,transparent),0_0_24px_-2px_color-mix(in_srgb,var(--gold-500)_80%,transparent)] disabled:text-(--gold-500-foreground)/45",

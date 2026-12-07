@@ -222,12 +222,12 @@ function ClaudeAccountRow(props: {
             aria-hidden
           />
         ) : signedOut ? (
-          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1 max-md:gap-2">
+          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1 max-md:gap-1.5">
             <Button
               type="button"
               size="xs"
               variant="outline"
-              className="relative h-6 max-md:min-h-11 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+              className="relative h-6 max-md:min-h-8 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
               onClick={props.onSignIn}
             >
               Sign in
@@ -235,7 +235,7 @@ function ClaudeAccountRow(props: {
             {props.onRemove ? (
               <button
                 type="button"
-                className="relative flex size-6 max-md:size-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+                className="relative flex size-6 max-md:size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
                 aria-label={`Remove ${accountName(provider)}`}
                 title="Remove"
                 onClick={() => props.onRemove?.()}
@@ -318,7 +318,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         {props.onManageAccounts ? (
           <button
             type="button"
-            className="relative flex min-h-6 max-md:min-h-11 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="relative flex min-h-6 max-md:min-h-8 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             onClick={() => {
               props.close();
               props.onManageAccounts?.();
@@ -403,7 +403,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         {active && active.auth.status !== "unauthenticated" ? (
           <button
             type="button"
-            className="relative self-center min-h-6 max-md:min-h-11 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="relative self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             disabled={signingInId !== null}
             onClick={() => {
               props.close();
@@ -442,7 +442,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             type="button"
             data-chat-provider-account-switcher="true"
             className={cn(
-              "relative flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:h-8 sm:min-w-8",
+              "relative flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               open && "bg-muted/70 text-foreground",
             )}
             aria-label={triggerLabel}

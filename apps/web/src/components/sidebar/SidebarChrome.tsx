@@ -54,14 +54,14 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
       <SidebarTrigger
         className={cn(
-          "relative z-10 size-11 sm:size-11 md:hidden",
+          "relative z-10 size-8 sm:size-8 md:hidden",
           stageBackdropTriggerClassName(backdropVariant),
         )}
       />
       <Link
         aria-label="Solla Code home"
         className={cn(
-          "relative z-10 ml-1.5 flex h-8 max-md:min-h-11 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 md:hidden",
+          "relative z-10 ml-1.5 flex h-8 max-md:min-h-8 min-w-0 shrink-0 items-center gap-2 rounded-md pr-1 outline-hidden ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10 focus-visible:ring-2 md:hidden",
           stageBackdropBrandTextClassName(backdropVariant),
         )}
         to="/"

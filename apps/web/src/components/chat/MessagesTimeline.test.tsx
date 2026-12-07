@@ -617,7 +617,7 @@ describe("MessagesTimeline", () => {
     );
 
     expect(markup).toContain(
-      "mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1.5 text-xs tabular-nums",
+      "mt-1.5 sm:mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1 text-xs tabular-nums",
     );
     expect(markup).toContain("ml-auto");
     expect(markup).toContain("Not sent");
@@ -942,9 +942,9 @@ describe("MessagesTimeline", () => {
       <MessagesTimeline {...buildProps()} timelineEntries={timelineEntries} topFadeEnabled />,
     );
 
-    expect(compactMarkup).toContain('class="py-3 sm:py-4"');
+    expect(compactMarkup).toContain('class="py-2 sm:py-4"');
     expect(compactMarkup).not.toContain("chat-timeline-scroll-fade");
-    expect(fadedMarkup).toContain('class="pb-3 pt-10 sm:pt-12"');
+    expect(fadedMarkup).toContain('class="pb-2 pt-8 sm:pb-3 sm:pt-12"');
     expect(fadedMarkup).toContain("chat-timeline-scroll-fade");
   });
 
@@ -1334,7 +1334,7 @@ describe("MessagesTimeline", () => {
       />,
     );
 
-    expect(markup).toContain("rounded-t-[14px] rounded-tl-[5px] border-t pt-3");
+    expect(markup).toContain("rounded-t-[14px] rounded-tl-[5px] border-t pt-2 sm:pt-3");
   });
 
   it("collapses the synthetic Agent continuation into an inline fast-forward chip", () => {
@@ -1503,7 +1503,7 @@ describe("MessagesTimeline", () => {
         timelineEntries={[buildUserTimelineEntry("Always visible user metadata")]}
       />,
     );
-    expect(userMarkup).toContain('class="flex shrink-0 items-center gap-2"');
+    expect(userMarkup).toContain('class="flex shrink-0 items-center gap-1.5 sm:gap-2"');
     expect(userMarkup).not.toContain(
       'class="flex shrink-0 items-center gap-2 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100"',
     );
@@ -1530,7 +1530,7 @@ describe("MessagesTimeline", () => {
       />,
     );
     expect(assistantMarkup).toContain(
-      'class="mt-1.5 flex items-center gap-2 max-md:-ml-3 max-md:gap-0 pointer-coarse:-ml-3 pointer-coarse:gap-0 text-xs tabular-nums"',
+      'class="mt-0.5 sm:mt-1.5 flex items-center gap-1 sm:gap-2 max-md:-ml-1.5 pointer-coarse:-ml-1.5 text-xs tabular-nums"',
     );
     expect(assistantMarkup).not.toContain(
       'class="mt-1.5 flex items-center gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/assistant:opacity-100"',

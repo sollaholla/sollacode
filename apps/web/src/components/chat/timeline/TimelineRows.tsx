@@ -85,10 +85,10 @@ export const TimelineRowContent = memo(function TimelineRowContent({ row }: { ro
               row.kind === "work" ||
               row.kind === "thought" ||
               row.kind === "work-toggle"
-            ? "pb-2"
-            : "pb-4",
-        inCard && drawsTop ? "rounded-t-[14px] rounded-tl-[5px] border-t pt-3" : null,
-        inCard && drawsBottom ? "rounded-b-[14px] border-b pb-3" : null,
+            ? "pb-1.5 sm:pb-2"
+            : "pb-2 sm:pb-4",
+        inCard && drawsTop ? "rounded-t-[14px] rounded-tl-[5px] border-t pt-2 sm:pt-3" : null,
+        inCard && drawsBottom ? "rounded-b-[14px] border-b pb-2 sm:pb-3" : null,
         // Rows of one card have to meet without a seam, and nothing a row
         // paints can cover one: the list clips every row to its own box. So
         // the seam is prevented where rows are placed. Our @legendapp/list
@@ -232,7 +232,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
       >
         <button
           type="button"
-          className="relative flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-sm px-0.5 py-0.5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="relative flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-sm px-0.5 py-0.5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 pointer-coarse:min-w-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
           aria-expanded
           aria-controls={bodyId}
           aria-label="Hide thought"
@@ -263,7 +263,7 @@ function FoldedThoughtTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
     <div className="min-w-0 px-1 py-0.5" data-timeline-thought data-folded>
       <button
         type="button"
-        className="group flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="group flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={false}
         aria-controls={bodyId}
         // The brain says what the row is; the name is for screen readers.
@@ -391,13 +391,13 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const Icon = row.expanded ? ChevronDownIcon : ChevronRightIcon;
 
   return (
-    <div className="pb-2 pt-1">
+    <div className="pb-1 pt-0.5 sm:pb-2 sm:pt-1">
       <button
         type="button"
         aria-expanded={row.expanded}
         data-scroll-anchor-ignore
         onClick={() => ctx.onToggleTurnFold(row.turnIds)}
-        className="flex min-h-6 cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors hover:text-foreground max-sm:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex min-h-6 cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors hover:text-foreground max-sm:min-h-7 pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <span>{row.label}</span>
         <Icon className="size-3.5" />
@@ -499,13 +499,13 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           </div>
         ) : null}
         {row.showAssistantMeta ? (
-          <div className="mt-1.5 flex items-center gap-2 max-md:-ml-3 max-md:gap-0 pointer-coarse:-ml-3 pointer-coarse:gap-0 text-xs tabular-nums">
+          <div className="mt-0.5 sm:mt-1.5 flex items-center gap-1 sm:gap-2 max-md:-ml-1.5 pointer-coarse:-ml-1.5 text-xs tabular-nums">
             <AssistantCopyButton row={row} />
             {!row.message.streaming && (
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <p className="text-muted-foreground text-xs tabular-nums max-md:ml-2 pointer-coarse:ml-2" />
+                    <p className="text-muted-foreground text-xs tabular-nums max-md:ml-1 pointer-coarse:ml-1" />
                   }
                 >
                   {formatShortTimestamp(row.message.updatedAt, ctx.timestampFormat)}
@@ -742,7 +742,7 @@ function WorkGroupToggleTimelineRow({
       {/* Plain inline text, like a link: the row is a quiet way back into the log. */}
       <button
         type="button"
-        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-[12px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="inline-flex min-h-6 cursor-pointer items-center rounded-sm py-0.5 text-left text-[12px] leading-5 text-muted-foreground transition-colors duration-150 hover:text-foreground pointer-coarse:min-h-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         aria-expanded={row.expanded}
         onClick={() => ctx.onToggleWorkGroup(row.groupId)}
       >

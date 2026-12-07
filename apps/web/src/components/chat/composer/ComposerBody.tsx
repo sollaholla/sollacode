@@ -779,7 +779,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 type="button"
                 size="xs"
                 variant="outline"
-                className="h-11 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+                className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
                 onClick={props.onOpenModelPicker}
               >
                 <span className="sm:hidden">Choose</span>
@@ -790,7 +790,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
               type="button"
               size="xs"
               variant="outline"
-              className="h-11 px-2.5 text-xs sm:h-6 sm:px-2 sm:text-[11px]"
+              className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
               onClick={props.onManageProviderAccounts}
             >
               <span className="sm:hidden">Configure</span>
@@ -825,7 +825,7 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
               ? EMPTY_PROVIDER_SLASH_COMMANDS
               : (props.selectedProviderStatus?.slashCommands ?? EMPTY_PROVIDER_SLASH_COMMANDS)
           }
-          className={props.showComposerCutButton ? "pr-24 sm:pr-16" : "pr-12 sm:pr-8"}
+          className={props.showComposerCutButton ? "pr-20 sm:pr-16" : "pr-9 sm:pr-8"}
           onRemoveTerminalContext={props.onRemoveTerminalContext}
           onChange={props.onPromptChange}
           onTextPresenceChange={props.onTextPresenceChange}

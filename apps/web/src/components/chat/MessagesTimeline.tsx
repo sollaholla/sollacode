@@ -67,7 +67,7 @@ export {
 } from "./timeline/TimelineUserMessageParts";
 export { ToolOutputViewer } from "./timeline/TimelineWorkEntryRow";
 
-const TIMELINE_LIST_FOOTER = <div className="h-3 sm:h-4" data-timeline-footer />;
+const TIMELINE_LIST_FOOTER = <div className="h-2 sm:h-4" data-timeline-footer />;
 
 // ---------------------------------------------------------------------------
 // Props (public API)
@@ -363,7 +363,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   const listHeader = useMemo(
     () => (
-      <div className={topFadeEnabled ? "pb-3 pt-10 sm:pt-12" : "py-3 sm:py-4"}>
+      <div className={topFadeEnabled ? "pb-2 pt-8 sm:pb-3 sm:pt-12" : "py-2 sm:py-4"}>
         {hasOlderHistory ? (
           <button
             type="button"
@@ -626,7 +626,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           "mx-auto w-full min-w-0 max-w-3xl overflow-x-clip",
           // Keep the gap inside the measured row when an incoming message
           // splits a work card. A bottom margin can collapse out of the row.
-          (item.cardEdge === "end" || item.cardEdge === "solo") && "pb-4",
+          (item.cardEdge === "end" || item.cardEdge === "solo") && "pb-2 sm:pb-4",
         )}
         data-timeline-root="true"
       >
@@ -712,7 +712,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               onMouseDown={handleMouseDown}
               onMouseUp={handlePointerEnd}
               className={cn(
-                "scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-3 [overflow-anchor:none] sm:px-5",
+                "scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-2.5 [overflow-anchor:none] sm:px-5",
                 topFadeEnabled && "chat-timeline-scroll-fade",
               )}
               ListHeaderComponent={listHeader}

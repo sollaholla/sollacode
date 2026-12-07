@@ -135,7 +135,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
     <Menu>
       <MenuTrigger
         render={<Button variant="ghost" size="xs" />}
-        className="min-w-0 max-w-[60%] shrink justify-start text-xs text-muted-foreground hover:text-foreground/90 max-md:h-11 md:hidden"
+        className="min-w-0 max-w-[60%] shrink justify-start text-xs text-muted-foreground hover:text-foreground/90 max-md:h-8 md:hidden"
       >
         {triggerContent}
         <ChevronDownIcon className="size-3 shrink-0 opacity-50" />

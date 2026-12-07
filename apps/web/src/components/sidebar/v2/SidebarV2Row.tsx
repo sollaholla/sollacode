@@ -314,7 +314,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                 data-testid="sidebar-v2-row-slim"
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 max-md:h-11 pointer-coarse:h-11 items-center gap-2.5 px-2.5",
+                  "flex h-9 items-center gap-2.5 px-2.5",
                   swipeRowClassName,
                 )}
                 style={swipeStyle}
@@ -416,7 +416,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                       type="button"
                       aria-label="Wake thread now"
                       onClick={handleUnsnoozeClick}
-                      className="pointer-events-none absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
+                      className="pointer-events-none absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-9 max-md:min-w-8 pointer-coarse:h-9 pointer-coarse:min-w-8 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
                     >
                       <AlarmClockOffIcon className="size-3" />
                     </button>
@@ -426,7 +426,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     type="button"
                     aria-label="Un-settle thread"
                     onClick={handleUnsettleClick}
-                    className="pointer-events-none absolute inset-y-0 right-0 z-10 -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
+                    className="pointer-events-none absolute inset-y-0 right-0 z-10 -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:h-9 max-md:min-w-8 pointer-coarse:h-9 pointer-coarse:min-w-8 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
                   >
                     <Undo2Icon className="mb-px size-3.5" />
                   </button>
@@ -488,7 +488,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                   setBranchTooltipOpen((open) => !open);
                 }}
                 className={cn(
-                  "pointer-events-auto relative z-10 inline-flex size-6 max-md:size-11 max-md:-my-2.5 max-md:-mr-1.5 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+                  "pointer-events-auto relative z-10 inline-flex size-6 max-md:size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                   branchMismatch ? "text-warning" : "text-sidebar-muted-foreground",
                 )}
               />
@@ -724,7 +724,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                           type="button"
                           aria-label="Settle thread"
                           onClick={handleSettleClick}
-                          className="relative -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="relative -mr-1 max-md:mr-0 pointer-coarse:mr-0 inline-flex min-h-6 min-w-6 max-md:min-h-7 max-md:min-w-7 cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <CheckIcon className="size-3.5" />
                           Settle

@@ -337,14 +337,14 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         <div className="flex flex-wrap items-center justify-end gap-2 pe-1">{repliesControl}</div>
       ) : null;
     const expandedFooter = (
-      <div className="flex w-full max-w-[80%] flex-wrap items-center justify-end gap-1.5 pe-1 text-xs tabular-nums">
+      <div className="flex w-full max-w-[85%] sm:max-w-[80%] flex-wrap items-center justify-end gap-1 sm:gap-1.5 pe-1 text-xs tabular-nums">
         {repliesControl}
         {repliesControl !== null ? (
           <span aria-hidden className="text-muted-foreground/50">
             ·
           </span>
         ) : null}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <Tooltip>
             <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
               {formatShortTimestamp(row.message.createdAt, ctx.timestampFormat)}
@@ -353,7 +353,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
+          <div className="flex items-center gap-0.5">
             <MessageCopyButton text={parsedShipIt.prompt} variant="ghost" />
             <DeleteMessageButton messageId={row.message.id} />
           </div>
@@ -459,7 +459,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         </div>
       ) : null;
     const expandedFooter = (
-      <div className="flex w-full max-w-[80%] flex-wrap items-center justify-end gap-1.5 pe-1 text-xs tabular-nums">
+      <div className="flex w-full max-w-[85%] sm:max-w-[80%] flex-wrap items-center justify-end gap-1 sm:gap-1.5 pe-1 text-xs tabular-nums">
         {originalLink}
         {newerEditLink}
         {repliesControl}
@@ -468,7 +468,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             ·
           </span>
         ) : null}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <Tooltip>
             <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
               {formatShortTimestamp(row.message.createdAt, ctx.timestampFormat)}
@@ -477,7 +477,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
               {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
             </TooltipPopup>
           </Tooltip>
-          <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
+          <div className="flex items-center gap-0.5">
             {ctx.onEditUserMessage !== undefined && parsedEdit.editedText.trim().length > 0 ? (
               <EditUserMessageButton onClick={() => setEditing(true)} />
             ) : null}
@@ -546,8 +546,8 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
     <div
       className={
         row.message.senderThreadId
-          ? "mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1.5 text-xs tabular-nums"
-          : "flex w-full max-w-[80%] flex-wrap items-center justify-end gap-1.5 pe-1 text-xs tabular-nums"
+          ? "mt-1.5 sm:mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1 text-xs tabular-nums"
+          : "flex w-full max-w-[85%] sm:max-w-[80%] flex-wrap items-center justify-end gap-1 sm:gap-1.5 pe-1 text-xs tabular-nums"
       }
     >
       {latestEdit !== null ? (
@@ -589,7 +589,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           ))}
         </MessageRepliesButton>
       ) : null}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <Tooltip>
           <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
             {formatShortTimestamp(row.message.createdAt, ctx.timestampFormat)}
@@ -598,7 +598,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
             {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
           </TooltipPopup>
         </Tooltip>
-        <div className="flex items-center gap-0.5 max-md:gap-0 pointer-coarse:gap-0">
+        <div className="flex items-center gap-0.5">
           {canRevertAgentWork && <RevertUserMessageButton messageId={row.message.id} />}
           {canEditUserMessage ? <EditUserMessageButton onClick={() => setEditing(true)} /> : null}
           {Boolean(row.message.senderThreadId) && displayedUserMessage.copyText ? (
@@ -658,7 +658,9 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
   return (
     <div
       className={
-        senderThreadId ? "group flex items-start gap-2.5" : "group flex flex-col items-end gap-1"
+        senderThreadId
+          ? "group flex items-start gap-2 sm:gap-2.5"
+          : "group flex flex-col items-end gap-0.5 sm:gap-1"
       }
       style={senderThreadId ? senderHueStyle(senderThreadId) : undefined}
     >
@@ -679,7 +681,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         className={cn(
           senderThreadId
             ? `${SENDER_BUBBLE_CLASS_NAME} max-w-[min(90%,calc(100%-2.625rem))]`
-            : "relative max-w-[80%] rounded-[14px] rounded-tr-[5px] border border-[var(--gold-line)] bg-[var(--gold-tint)] px-3.5 py-3 transition-shadow",
+            : "relative max-w-[85%] sm:max-w-[80%] rounded-[14px] rounded-tr-[5px] border border-[var(--gold-line)] bg-[var(--gold-tint)] px-3 py-2 sm:px-3.5 sm:py-3 transition-shadow",
           isHighlighted && "ring-2 ring-ring/70 ring-offset-1 ring-offset-background",
         )}
       >
@@ -921,7 +923,7 @@ function RevertUserMessageButton({ messageId }: { messageId: MessageId }) {
             disabled={activity.isRevertingCheckpoint || activity.isWorking}
             onClick={() => ctx.onRevertUserMessage(messageId)}
             aria-label="Revert to this message"
-            className="max-md:min-h-11 max-md:min-w-11"
+            className="max-md:size-7 max-md:px-0 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-7"
           />
         }
       >
@@ -947,7 +949,7 @@ export function ReplyToMessageButton({ text }: { text: string }) {
             variant="ghost"
             onClick={() => onReply(text)}
             aria-label="Reply to message"
-            className="max-md:min-h-11 max-md:min-w-11"
+            className="max-md:size-7 max-md:px-0 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-7"
           />
         }
       >
@@ -975,7 +977,7 @@ export function DeleteMessageButton({ messageId }: { messageId: MessageId }) {
             disabled={activity.isWorking}
             onClick={() => onDelete(messageId)}
             aria-label="Delete message"
-            className="max-md:min-h-11 max-md:min-w-11"
+            className="max-md:size-7 max-md:px-0 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-7"
           />
         }
       >

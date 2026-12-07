@@ -44,7 +44,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             <ToolbarControl
               size="icon-xs"
               className={cn(
-                "shrink-0 [-webkit-app-region:no-drag] max-sm:h-11 max-sm:w-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                "shrink-0 [-webkit-app-region:no-drag] max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
                 !isSheetClose &&
                   rightPanelOpen &&
                   "sm:border-gold-600 sm:bg-[var(--gold-tint-strong)] sm:dark:border-gold-500",

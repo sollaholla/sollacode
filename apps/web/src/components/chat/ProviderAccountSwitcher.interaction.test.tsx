@@ -217,31 +217,31 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
     expect(removeButton).not.toBeNull();
     expect(removeButton?.closest('[role="radio"]')).toBeNull();
     expect(removeButton?.className).toContain("focus-visible:ring-2");
-    expect(removeButton?.className).toContain("pointer-coarse:after:min-h-11");
-    expect(removeButton?.className).toContain("max-md:size-11");
+    expect(removeButton?.className).toContain("pointer-coarse:after:min-h-10");
+    expect(removeButton?.className).toContain("max-md:size-8");
     const signInButton = [...document.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Sign in",
     );
     expect(signInButton).not.toBeNull();
     expect(signInButton?.closest('[role="radio"]')).toBeNull();
-    expect(signInButton?.className).toContain("max-md:min-h-11");
-    expect(signInButton?.className).toContain("pointer-coarse:after:min-h-11");
+    expect(signInButton?.className).toContain("max-md:min-h-8");
+    expect(signInButton?.className).toContain("pointer-coarse:after:min-h-10");
     const manageButton = [...document.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Manage",
     );
     expect(manageButton).not.toBeNull();
     expect(manageButton?.className).toContain("min-h-6");
-    expect(manageButton?.className).toContain("max-md:min-h-11");
+    expect(manageButton?.className).toContain("max-md:min-h-8");
     expect(manageButton?.className).toContain("focus-visible:ring-2");
-    expect(manageButton?.className).toContain("pointer-coarse:after:min-h-11");
+    expect(manageButton?.className).toContain("pointer-coarse:after:min-h-10");
     const switchLoginButton = [...document.querySelectorAll("button")].find((button) =>
       button.textContent?.includes("with a different login"),
     );
     expect(switchLoginButton).not.toBeNull();
     expect(switchLoginButton?.className).toContain("min-h-6");
-    expect(switchLoginButton?.className).toContain("max-md:min-h-11");
+    expect(switchLoginButton?.className).toContain("max-md:min-h-8");
     expect(switchLoginButton?.className).toContain("focus-visible:ring-2");
-    expect(switchLoginButton?.className).toContain("pointer-coarse:after:min-h-11");
+    expect(switchLoginButton?.className).toContain("pointer-coarse:after:min-h-10");
 
     // Roving tabindex: only the active radio starts with tabIndex=0.
     expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);

@@ -359,7 +359,7 @@ export function SidebarV2ThreadsList(props: SidebarV2ThreadsListProps) {
                         disabled={clearingSettled}
                         data-testid="sidebar-v2-settled-shelf-clear"
                         title={`Archive all ${settledThreads.length} settled threads`}
-                        className="relative inline-flex min-h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+                        className="relative inline-flex min-h-6 min-w-6 max-md:min-h-7 max-md:min-w-7 shrink-0 cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
                       >
                         {clearingSettled ? "Clearing…" : "Clear"}
                       </button>
@@ -372,7 +372,7 @@ export function SidebarV2ThreadsList(props: SidebarV2ThreadsListProps) {
                           <button
                             type="button"
                             onClick={showMoreSettled}
-                            className="flex h-9 max-md:h-11 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <PlusIcon aria-hidden className="size-4 shrink-0" />
                             Show {Math.min(hiddenSettledCount, SETTLED_TAIL_PAGE_COUNT)} more
