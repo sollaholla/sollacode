@@ -766,12 +766,12 @@ export function BranchToolbarBranchSelector({
           <div className="relative -translate-y-px border-b border-border/70 pb-1.5 transition-colors focus-within:border-ring">
             <SearchIcon
               aria-hidden="true"
-              className="pointer-events-none absolute top-1.5 left-0 size-4 shrink-0 text-muted-foreground"
+              className="pointer-events-none absolute top-1/2 left-0 size-4 shrink-0 -translate-y-1/2 text-muted-foreground"
             />
             <ComboboxInput
               aria-label="Search Git refs"
-              className="[&_input]:h-6.5 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-6.5"
-              inputClassName="rounded-none bg-transparent text-sm"
+              className="[&_input]:h-11 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-11 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5 pointer-coarse:[&_input]:h-11 pointer-coarse:[&_input]:leading-11"
+              inputClassName="rounded-none bg-transparent text-base sm:text-sm"
               placeholder="Search refs..."
               showTrigger={false}
               size="sm"

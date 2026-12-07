@@ -7,6 +7,7 @@ import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   Columns2Icon,
+  EllipsisIcon,
   PanelLeftIcon,
   PilcrowIcon,
   Rows3Icon,
@@ -123,7 +124,7 @@ export function DiffPanelHeader({
       <div className="flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
         <DropdownMenu>
           <DropdownMenuTrigger
-            className="inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative inline-flex h-6 max-sm:h-9 pointer-coarse:h-9 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             aria-label={`Diff scope: ${selectedScopeLabel}`}
           >
             <span className="truncate">{selectedScopeLabel}</span>
@@ -210,7 +211,7 @@ export function DiffPanelHeader({
               }}
             >
               <ComboboxTrigger
-                className="inline-flex min-w-0 max-w-48 items-center gap-1 overflow-hidden rounded-md px-1.5 py-1 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="relative inline-flex min-w-0 max-w-48 items-center gap-1 rounded-md px-1.5 py-1 max-sm:min-h-9 pointer-coarse:min-h-9 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 aria-label={`Change comparison target. Currently ${selectedGitSource.baseRef}`}
               >
                 <span className="min-w-0 truncate">{selectedGitSource.baseRef}</span>
@@ -224,11 +225,11 @@ export function DiffPanelHeader({
                   <div className="relative -translate-y-px border-b border-border/70 pb-1.5 transition-colors focus-within:border-ring">
                     <SearchIcon
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-1.5 left-0 size-4 shrink-0 text-muted-foreground/55"
+                      className="pointer-events-none absolute top-1/2 left-0 size-4 shrink-0 -translate-y-1/2 text-muted-foreground/55"
                     />
                     <ComboboxInput
-                      className="[&_input]:h-6.5 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-6.5"
-                      inputClassName="rounded-none bg-transparent text-sm"
+                      className="[&_input]:h-11 [&_input]:ps-5 [&_input]:font-sans [&_input]:leading-11 sm:[&_input]:h-6.5 sm:[&_input]:leading-6.5 pointer-coarse:[&_input]:h-11 pointer-coarse:[&_input]:leading-11"
+                      inputClassName="rounded-none bg-transparent text-base sm:text-sm"
                       placeholder="Search refs..."
                       showTrigger={false}
                       size="sm"
@@ -248,7 +249,7 @@ export function DiffPanelHeader({
                 <ComboboxEmpty>No matching refs.</ComboboxEmpty>
                 <ComboboxList className="max-h-64 min-w-0 overflow-x-hidden">
                   <ComboboxItem
-                    className="h-8 w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)] py-0"
+                    className="min-h-11 sm:min-h-8 sm:h-8 pointer-coarse:min-h-11 w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)] py-0"
                     contentClassName="w-full min-w-0 overflow-hidden"
                     value={AUTOMATIC_BASE_REF}
                   >
@@ -261,7 +262,7 @@ export function DiffPanelHeader({
                     return (
                       <ComboboxItem
                         key={choice.id}
-                        className="h-8 w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)] py-0"
+                        className="min-h-11 sm:min-h-8 sm:h-8 pointer-coarse:min-h-11 w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)] py-0"
                         contentClassName="w-full min-w-0 overflow-hidden"
                         value={item}
                       >
@@ -303,12 +304,12 @@ export function DiffPanelHeader({
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+      <div className="flex shrink-0 items-center gap-1 max-md:gap-3 pointer-coarse:gap-3 [-webkit-app-region:no-drag]">
         {fileCount > 0 && (
           <DiffStatLabel
             additions={diffLineStat.additions}
             deletions={diffLineStat.deletions}
-            className="mr-1 text-[11px]"
+            className="mr-1 hidden text-[11px] sm:inline-flex"
             layout="inline"
           />
         )}
@@ -318,6 +319,7 @@ export function DiffPanelHeader({
               <TooltipTrigger
                 render={
                   <Toggle
+                    className="max-sm:size-8 pointer-coarse:size-8"
                     aria-label={
                       fileRailOpen ? "Hide changed files list" : "Show changed files list"
                     }
@@ -341,6 +343,7 @@ export function DiffPanelHeader({
               <TooltipTrigger
                 render={
                   <Toggle
+                    className="max-sm:size-8 pointer-coarse:size-8"
                     aria-label={findOpen ? "Close find in diff" : "Find in diff"}
                     variant="outline"
                     size="xs"
@@ -366,6 +369,7 @@ export function DiffPanelHeader({
                     type="button"
                     size="icon-xs"
                     variant="outline"
+                    className="hidden sm:inline-flex pointer-coarse:size-8"
                     aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
                     onClick={onToggleAllDiffFilesCollapsed}
                   />
@@ -384,7 +388,7 @@ export function DiffPanelHeader({
           </>
         )}
         <ToggleGroup
-          className="shrink-0"
+          className="hidden shrink-0 sm:inline-flex"
           variant="outline"
           size="xs"
           value={[diffRenderMode]}
@@ -395,10 +399,18 @@ export function DiffPanelHeader({
             }
           }}
         >
-          <Toggle aria-label="Stacked diff view" value="stacked">
+          <Toggle
+            className="pointer-coarse:min-w-11 pointer-coarse:h-9"
+            aria-label="Stacked diff view"
+            value="stacked"
+          >
             <Rows3Icon className="size-3" />
           </Toggle>
-          <Toggle aria-label="Split diff view" value="split">
+          <Toggle
+            className="pointer-coarse:min-w-11 pointer-coarse:h-9"
+            aria-label="Split diff view"
+            value="split"
+          >
             <Columns2Icon className="size-3" />
           </Toggle>
         </ToggleGroup>
@@ -406,6 +418,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
+                className="hidden sm:inline-flex pointer-coarse:size-8"
                 aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"}
                 variant="outline"
                 size="xs"
@@ -426,6 +439,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
+                className="hidden sm:inline-flex pointer-coarse:size-8"
                 aria-label={
                   diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"
                 }
@@ -444,6 +458,61 @@ export function DiffPanelHeader({
             {diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"}
           </TooltipPopup>
         </Tooltip>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="outline"
+                className="sm:hidden pointer-coarse:size-8"
+                aria-label="Diff display options"
+              />
+            }
+          >
+            <EllipsisIcon className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuItem onClick={() => onDiffRenderModeChange("stacked")}>
+              <Rows3Icon className="size-3.5 text-muted-foreground" />
+              <span>Stacked diff view</span>
+              {diffRenderMode === "stacked" ? (
+                <CheckIcon className="ml-auto size-3.5 text-foreground" />
+              ) : null}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onDiffRenderModeChange("split")}>
+              <Columns2Icon className="size-3.5 text-muted-foreground" />
+              <span>Split diff view</span>
+              {diffRenderMode === "split" ? (
+                <CheckIcon className="ml-auto size-3.5 text-foreground" />
+              ) : null}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onWordWrapChange(!wordWrap)}>
+              <TextWrapIcon className="size-3.5 text-muted-foreground" />
+              <span>{wordWrap ? "Disable line wrapping" : "Enable line wrapping"}</span>
+              {wordWrap ? <CheckIcon className="ml-auto size-3.5 text-foreground" /> : null}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onDiffIgnoreWhitespaceChange(!diffIgnoreWhitespace)}>
+              <PilcrowIcon className="size-3.5 text-muted-foreground" />
+              <span>
+                {diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"}
+              </span>
+              {diffIgnoreWhitespace ? (
+                <CheckIcon className="ml-auto size-3.5 text-foreground" />
+              ) : null}
+            </DropdownMenuItem>
+            {fileCount > 0 ? (
+              <DropdownMenuItem onClick={onToggleAllDiffFilesCollapsed}>
+                {allDiffFilesCollapsed ? (
+                  <ChevronsUpDownIcon className="size-3.5 text-muted-foreground" />
+                ) : (
+                  <ChevronsDownUpIcon className="size-3.5 text-muted-foreground" />
+                )}
+                <span>{allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}</span>
+              </DropdownMenuItem>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </>
   );

@@ -256,14 +256,14 @@ function ProjectSortMenu({
               step={1}
               value={threadPreviewCount}
             >
-              <NumberFieldGroup className="h-7 rounded-md sm:h-6.5">
+              <NumberFieldGroup className="h-11 rounded-md sm:h-6.5 pointer-coarse:h-11">
                 <NumberFieldDecrement
                   aria-label="Decrease visible thread count"
                   className="px-2 sm:px-2 [&_svg]:size-3.5"
                 />
                 <NumberFieldInput
                   aria-label="Visible thread count"
-                  className="h-7 w-9 grow-0 px-0 text-xs leading-7 sm:h-6.5 sm:leading-6.5"
+                  className="h-11 w-12 grow-0 px-0 text-base leading-11 sm:h-6.5 sm:w-9 sm:text-xs sm:leading-6.5 pointer-coarse:h-11 pointer-coarse:leading-11"
                   inputMode="numeric"
                   onKeyDownCapture={(event) => {
                     event.stopPropagation();

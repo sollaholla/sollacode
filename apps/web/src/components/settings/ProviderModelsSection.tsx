@@ -393,6 +393,9 @@ export function ProviderModelsSection({
 
       {allowCustomModels ? (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+          <label htmlFor={`provider-instance-${instanceId}-custom-model`} className="sr-only">
+            Custom model slug
+          </label>
           <Input
             id={`provider-instance-${instanceId}-custom-model`}
             value={input}

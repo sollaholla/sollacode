@@ -171,14 +171,23 @@ export function PreviewChromeRow({
 
   return (
     <div className="relative @container/preview-chrome">
-      <form onSubmit={submit} className="surface-subheader gap-1 px-2" data-surface-subheader>
-        <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Navigation">
+      <form
+        onSubmit={submit}
+        className="surface-subheader gap-1 max-md:gap-3 pointer-coarse:gap-3 px-2"
+        data-surface-subheader
+      >
+        <div
+          className="flex shrink-0 items-center gap-0.5 max-md:gap-3 pointer-coarse:gap-3"
+          role="group"
+          aria-label="Navigation"
+        >
           <Tooltip>
             <TooltipTrigger
               render={
                 <Button
                   variant="ghost"
                   size="icon-xs"
+                  className="pointer-coarse:size-8"
                   onClick={canGoBack ? onBack : NOOP}
                   disabled={!canGoBack}
                   aria-label="Back"
@@ -196,6 +205,7 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
+                  className="pointer-coarse:size-8"
                   onClick={canGoForward ? onForward : NOOP}
                   disabled={!canGoForward}
                   aria-label="Forward"
@@ -213,6 +223,7 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
+                  className="pointer-coarse:size-8"
                   onClick={refreshDisabled ? NOOP : onRefresh}
                   disabled={refreshDisabled}
                   aria-label={loading ? "Stop" : "Refresh"}
@@ -287,7 +298,7 @@ export function PreviewChromeRow({
         </InputGroup>
 
         <div
-          className="flex shrink-0 items-center gap-0.5"
+          className="flex shrink-0 items-center gap-0.5 max-md:gap-3 pointer-coarse:gap-3"
           role="group"
           aria-label="Developer tools"
         >
@@ -298,6 +309,7 @@ export function PreviewChromeRow({
                   <Button
                     variant={pickActive ? "secondary" : "ghost"}
                     size="icon-xs"
+                    className="pointer-coarse:size-8"
                     onClick={onPickElement}
                     disabled={pickDisabled}
                     aria-label={pickActive ? "Cancel annotation" : "Annotate preview"}
@@ -394,7 +406,7 @@ export function PreviewChromeRow({
                     }
                     aria-pressed={diagnosticsOpen ? "true" : "false"}
                     type="button"
-                    className="relative"
+                    className="relative pointer-coarse:size-8"
                   />
                 }
               >
@@ -456,7 +468,7 @@ export function PreviewChromeRow({
                     onClick={(event) => onCapture(onRecord ? false : event.shiftKey)}
                     aria-label={!onRecord && recording ? "Stop recording" : "Capture screenshot"}
                     type="button"
-                    className="relative hidden @[360px]/preview-chrome:inline-flex"
+                    className="relative hidden @[430px]/preview-chrome:inline-flex pointer-coarse:size-8"
                     disabled={captureDisabled}
                   />
                 }
@@ -487,8 +499,8 @@ export function PreviewChromeRow({
                     aria-pressed={recording ? "true" : "false"}
                     type="button"
                     className={cn(
-                      "relative",
-                      !recording && "hidden @[360px]/preview-chrome:inline-flex",
+                      "relative pointer-coarse:size-8",
+                      !recording && "hidden @[430px]/preview-chrome:inline-flex",
                     )}
                     disabled={captureDisabled}
                   />
