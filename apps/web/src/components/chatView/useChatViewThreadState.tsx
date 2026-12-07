@@ -71,6 +71,7 @@ import {
   resolveThreadProviderAuthStatus,
 } from "../chat/providerAuthPause";
 import { isHostRepairEligibleThreadError } from "../chat/ThreadErrorBanner";
+import type { PendingClaudeAccountLogin } from "../chat/useChatProviderAccountSwitch";
 import { type PushToTalkTerminalTarget } from "../chat/useChatPushToTalk";
 import { useChatThreadHistory } from "../chat/useChatThreadHistory";
 import {
@@ -174,7 +175,7 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
     reportFailure: false,
   });
   /** An account added from the composer whose first sign-in is still open. */
-  const newClaudeAccountLoginRef = useRef<ProviderInstanceId | null>(null);
+  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
   const requestProviderAccountSwitchRef = useRef<(instanceId: ProviderInstanceId) => void>(
     () => undefined,
   );

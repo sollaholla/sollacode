@@ -19,11 +19,16 @@ import {
   reconcileProviderAccountSwitch,
 } from "./providerAccountSwitchState";
 
+export interface PendingClaudeAccountLogin {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+}
+
 export interface UseChatProviderAccountSwitchInput {
   readonly environmentId: EnvironmentId;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly activeProviderStatus: ServerProvider | null;
-  readonly newClaudeAccountLoginRef: RefObject<ProviderInstanceId | null>;
+  readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
 }
 
 export interface ChatProviderAccountSwitchController {
@@ -415,7 +420,8 @@ export function useChatProviderAccountSwitch(
     }
     const finished = providerAccountSwitch;
     if (
-      newClaudeAccountLoginRef.current === finished.instanceId &&
+      newClaudeAccountLoginRef.current?.environmentId === environmentId &&
+      newClaudeAccountLoginRef.current.instanceId === finished.instanceId &&
       finished.status === "succeeded"
     ) {
       return;
@@ -436,6 +442,7 @@ export function useChatProviderAccountSwitch(
     setProviderAccountSwitchHidden(false);
     setProviderAccountSwitch(null);
   }, [
+    environmentId,
     newClaudeAccountLoginRef,
     providerAccountSwitch,
     providerAccountSwitchHidden,

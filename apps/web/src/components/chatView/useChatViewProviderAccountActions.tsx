@@ -93,7 +93,8 @@ export function useChatViewProviderAccountActions(
   const [addedClaudeAccountId, setAddedClaudeAccountId] = useState<ProviderInstanceId | null>(null);
   useEffect(() => {
     setAddedClaudeAccountId(null);
-  }, [environmentId]);
+    newClaudeAccountLoginRef.current = null;
+  }, [environmentId, newClaudeAccountLoginRef]);
 
   const addClaudeAccount = useCallback(() => {
     if (addedClaudeAccountId !== null) return;
@@ -128,7 +129,10 @@ export function useChatViewProviderAccountActions(
     }
     if (providerStatuses.some((provider) => provider.instanceId === addedClaudeAccountId)) {
       setAddedClaudeAccountId(null);
-      newClaudeAccountLoginRef.current = addedClaudeAccountId;
+      newClaudeAccountLoginRef.current = {
+        environmentId,
+        instanceId: addedClaudeAccountId,
+      };
       void beginProviderAccountSwitch(addedClaudeAccountId);
       return;
     }
@@ -141,6 +145,7 @@ export function useChatViewProviderAccountActions(
   }, [
     addedClaudeAccountId,
     beginProviderAccountSwitch,
+    environmentId,
     newClaudeAccountLoginRef,
     providerStatuses,
   ]);
@@ -309,8 +314,15 @@ export function useChatViewProviderAccountActions(
   // happens to it: signed in, this chat uses it; cancelled, it was never
   // wanted and leaves the list. A failure keeps it so "Try again" still works.
   useEffect(() => {
-    const instanceId = newClaudeAccountLoginRef.current;
-    if (instanceId === null || providerAccountSwitch?.instanceId !== instanceId) return;
+    const pendingLogin = newClaudeAccountLoginRef.current;
+    if (
+      pendingLogin === null ||
+      pendingLogin.environmentId !== environmentId ||
+      providerAccountSwitch?.instanceId !== pendingLogin.instanceId
+    ) {
+      return;
+    }
+    const { instanceId } = pendingLogin;
     if (providerAccountSwitch.status === "cancelled") {
       newClaudeAccountLoginRef.current = null;
       removeClaudeAccount(instanceId);
@@ -330,6 +342,7 @@ export function useChatViewProviderAccountActions(
     if (model !== undefined) onProviderModelSelect(instanceId, model);
   }, [
     clearProviderAccountSwitchState,
+    environmentId,
     newClaudeAccountLoginRef,
     onProviderModelSelect,
     providerAccountSwitch,

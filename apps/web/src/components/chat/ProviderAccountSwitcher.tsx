@@ -13,7 +13,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -100,6 +100,10 @@ function ClaudeAccountRow(props: {
   readonly active: boolean;
   readonly signingIn: boolean;
   readonly duplicateOf: string | null;
+  readonly tabIndex: 0 | -1;
+  readonly radioRef: (node: HTMLButtonElement | null) => void;
+  readonly onRadioFocus: () => void;
+  readonly onRadioKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
   readonly onSelect: () => void;
   readonly onShowSignIn: (() => void) | undefined;
   readonly onSignIn: () => void;
@@ -109,31 +113,56 @@ function ClaudeAccountRow(props: {
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
   const plan = accountPlan(provider);
+  const shortPlan = plan
+    ? plan.replace(/^Claude\s+/iu, "").replace(/\s+subscription$/iu, "")
+    : null;
   const selectable = signedIn && !props.active && !props.signingIn;
   const reopensSignIn = props.signingIn && props.onShowSignIn !== undefined;
   const activate = reopensSignIn ? props.onShowSignIn : selectable ? props.onSelect : undefined;
+  const statusLabel = props.active
+    ? "In use"
+    : props.signingIn
+      ? reopensSignIn
+        ? "Finish signing in"
+        : "Signing in"
+      : signedOut
+        ? "Not signed in"
+        : signedIn
+          ? "Signed in"
+          : "Checking sign-in";
+  const radioAriaLabel = [accountName(provider), shortPlan, statusLabel].filter(Boolean).join(", ");
+
   return (
     <div
-      role="radio"
-      aria-checked={props.active}
-      aria-disabled={activate === undefined && !props.active}
-      tabIndex={activate === undefined ? -1 : 0}
-      data-claude-account={provider.instanceId}
-      onClick={activate}
-      onKeyDown={(event) => {
-        if (activate === undefined || (event.key !== "Enter" && event.key !== " ")) return;
-        event.preventDefault();
-        activate();
-      }}
       className={cn(
-        "group flex flex-col gap-2 rounded-xl border px-3 py-2.5 outline-none transition-colors",
+        "group relative flex flex-col gap-2 rounded-xl border px-3 py-2.5 transition-colors",
         props.active ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
-        activate !== undefined &&
-          "cursor-pointer hover:border-border hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
+        activate !== undefined && "hover:border-border hover:bg-muted/50",
+        "has-[[role=radio]:focus-visible]:ring-2 has-[[role=radio]:focus-visible]:ring-ring",
       )}
     >
+      {/* Keep the radio control a DOM sibling of secondary actions (reveal,
+          Sign in, Remove) so interactive buttons are never nested inside
+          role="radio". */}
+      <button
+        ref={props.radioRef}
+        type="button"
+        role="radio"
+        aria-checked={props.active}
+        aria-disabled={activate === undefined && !props.active}
+        aria-label={radioAriaLabel}
+        tabIndex={props.tabIndex}
+        data-claude-account={provider.instanceId}
+        onFocus={props.onRadioFocus}
+        onClick={activate}
+        onKeyDown={props.onRadioKeyDown}
+        className={cn(
+          "absolute inset-0 z-0 rounded-[inherit] bg-transparent outline-none",
+          activate !== undefined ? "cursor-pointer" : "cursor-default",
+        )}
+      />
       {/* An open reveal confirmation makes the row tall; keep the icon by the name. */}
-      <div className="flex min-w-0 items-center gap-2.5 has-[[role=group]]:items-start">
+      <div className="pointer-events-none relative z-10 flex min-w-0 items-center gap-2.5 has-[[role=group]]:items-start">
         <ProviderInstanceIcon
           driverKind={provider.driver}
           displayName={accountName(provider)}
@@ -146,21 +175,16 @@ function ClaudeAccountRow(props: {
             <span className="truncate text-sm font-medium text-foreground">
               {accountName(provider)}
             </span>
-            {plan ? (
+            {shortPlan ? (
               <span className="shrink-0 rounded-full border border-border/70 px-1.5 py-px text-[10px] leading-tight text-muted-foreground">
-                {plan.replace(/^Claude\s+/iu, "").replace(/\s+subscription$/iu, "")}
+                {shortPlan}
               </span>
             ) : null}
           </span>
           {signedIn && provider.auth.email?.trim() && !props.signingIn ? (
-            // Blurred like every account shown in the app; revealing it must
-            // not also pick the account. Only as wide as the email: stretched
-            // across the row, it swallowed clicks on the empty space beside it.
-            <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-2 self-start"
-              onClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => event.stopPropagation()}
-            >
+            // Blurred like every account shown in the app; revealing it sits
+            // above the sibling radio hit area without triggering selection.
+            <span className="pointer-events-auto relative z-10 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-2 self-start">
               <RedactedSensitiveText
                 value={provider.auth.email}
                 ariaLabel={`Toggle ${accountName(provider)} account visibility`}
@@ -191,36 +215,30 @@ function ClaudeAccountRow(props: {
           )}
         </div>
         {props.active ? (
-          <CheckIcon className="size-4 shrink-0 text-gold-500" aria-label="In use" />
+          <CheckIcon className="size-4 shrink-0 text-gold-500" aria-hidden />
         ) : props.signingIn ? (
           <LoaderCircleIcon
             className="size-4 shrink-0 animate-spin text-muted-foreground"
             aria-hidden
           />
         ) : signedOut ? (
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1">
             <Button
               type="button"
               size="xs"
               variant="outline"
               className="h-6 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10"
-              onClick={(event) => {
-                event.stopPropagation();
-                props.onSignIn();
-              }}
+              onClick={props.onSignIn}
             >
               Sign in
             </Button>
             {props.onRemove ? (
               <button
                 type="button"
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 aria-label={`Remove ${accountName(provider)}`}
                 title="Remove"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onRemove?.();
-                }}
+                onClick={() => props.onRemove?.()}
               >
                 <XIcon className="size-3.5" aria-hidden />
               </button>
@@ -228,7 +246,11 @@ function ClaudeAccountRow(props: {
           </span>
         ) : null}
       </div>
-      {signedIn && props.summary ? <ProviderUsageAccountMeters summary={props.summary} /> : null}
+      {signedIn && props.summary ? (
+        <div className="pointer-events-none relative z-10">
+          <ProviderUsageAccountMeters summary={props.summary} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -270,6 +292,23 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
     return earlier ? accountName(earlier) : null;
   };
   const active = accounts.find((provider) => provider.instanceId === props.activeInstanceId);
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeAccountIndex = accounts.findIndex(
+    (provider) => provider.instanceId === props.activeInstanceId,
+  );
+  const [focusedRadioIndex, setFocusedRadioIndex] = useState<number | null>(null);
+  const resolvedTabStopIndex =
+    focusedRadioIndex !== null && focusedRadioIndex >= 0 && focusedRadioIndex < accounts.length
+      ? focusedRadioIndex
+      : activeAccountIndex >= 0
+        ? activeAccountIndex
+        : 0;
+  const moveRadioFocus = (nextIndex: number) => {
+    if (accounts.length === 0) return;
+    const bounded = ((nextIndex % accounts.length) + accounts.length) % accounts.length;
+    setFocusedRadioIndex(bounded);
+    radioRefs.current[bounded]?.focus();
+  };
   return (
     <div className="flex flex-col gap-3" data-claude-accounts-panel>
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -291,7 +330,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         ) : null}
       </div>
       <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Claude accounts">
-        {accounts.map((provider) => (
+        {accounts.map((provider, index) => (
           <ClaudeAccountRow
             key={provider.instanceId}
             provider={provider}
@@ -299,6 +338,26 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             active={provider.instanceId === props.activeInstanceId}
             signingIn={signingInId === provider.instanceId}
             duplicateOf={duplicateOf(provider)}
+            tabIndex={index === resolvedTabStopIndex ? 0 : -1}
+            radioRef={(node) => {
+              radioRefs.current[index] = node;
+            }}
+            onRadioFocus={() => setFocusedRadioIndex(index)}
+            onRadioKeyDown={(event) => {
+              if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                event.preventDefault();
+                moveRadioFocus(index + 1);
+              } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                moveRadioFocus(index - 1);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                moveRadioFocus(0);
+              } else if (event.key === "End") {
+                event.preventDefault();
+                moveRadioFocus(accounts.length - 1);
+              }
+            }}
             onShowSignIn={
               props.onShowAccountSwitch
                 ? () => {

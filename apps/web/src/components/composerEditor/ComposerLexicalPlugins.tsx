@@ -80,12 +80,8 @@ export function ComposerCommandKeyPlugin(props: {
   ) => boolean;
 }) {
   const [editor] = useLexicalComposerContext();
-
-  useEffect(() => {
-    const handleCommand = (
-      key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
-      event: KeyboardEvent | null,
-    ): boolean => {
+  const handleCommand = useEffectEvent(
+    (key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab", event: KeyboardEvent | null): boolean => {
       if (!props.onCommandKeyDown || !event) {
         return false;
       }
@@ -101,8 +97,10 @@ export function ComposerCommandKeyPlugin(props: {
         event.stopPropagation();
       }
       return handled;
-    };
+    },
+  );
 
+  useEffect(() => {
     const unregisterArrowDown = editor.registerCommand(
       KEY_ARROW_DOWN_COMMAND,
       (event) => handleCommand("ArrowDown", event),
@@ -130,7 +128,7 @@ export function ComposerCommandKeyPlugin(props: {
       unregisterEnter();
       unregisterTab();
     };
-  }, [editor, props]);
+  }, [editor]);
 
   return null;
 }

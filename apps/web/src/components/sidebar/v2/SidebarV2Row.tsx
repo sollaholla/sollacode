@@ -708,6 +708,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     <span
                       className={cn(
                         "pointer-events-none absolute inset-y-0 right-0 z-10 flex items-stretch gap-1 opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:static focus-within:opacity-100 group-hover/v2-row:pointer-events-auto group-hover/v2-row:static group-hover/v2-row:opacity-100",
+                        showBranchIndicator && "max-md:mr-16",
                         snoozeMenuOpen && "pointer-events-auto static opacity-100",
                       )}
                     >

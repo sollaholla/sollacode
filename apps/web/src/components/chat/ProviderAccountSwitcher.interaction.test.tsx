@@ -152,3 +152,103 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps role=radio free of nested interactive controls and supports roving tabindex with Arrow/Home/End keys", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const model = { slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null };
+  const signedIn: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_2"),
+    displayName: "Claude 2",
+    auth: { status: "authenticated", label: "Claude Max", email: "home@example.com" },
+    models: [model],
+  };
+  const signedOut: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("claude_account_3"),
+    displayName: "Claude 3",
+    auth: { status: "unauthenticated" },
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ProviderAccountSwitcher
+          providers={[provider, signedIn, signedOut]}
+          activeInstanceId={provider.instanceId}
+          activeSwitch={null}
+          activeModel="claude-opus"
+          onSwitchUser={() => undefined}
+          onUseAccount={() => undefined}
+          onSignInAccount={() => undefined}
+          onRemoveAccount={() => undefined}
+        />,
+      ),
+    );
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Provider account and switch-user controls"]',
+    );
+    if (!trigger) throw new Error("Missing switcher trigger");
+    await act(async () => trigger.click());
+
+    const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios).toHaveLength(3);
+
+    // Zero nested buttons or interactive elements inside any role="radio".
+    for (const radio of radios) {
+      expect(radio.tagName).toBe("BUTTON");
+      expect(radio.querySelectorAll("button, a, input, [tabindex]")).toHaveLength(0);
+    }
+
+    // Secondary buttons (reveal, Sign in, Remove) exist as siblings outside role="radio".
+    const revealButtons = [...document.querySelectorAll("button")].filter((button) =>
+      button.getAttribute("aria-label")?.includes("account visibility"),
+    );
+    expect(revealButtons.length).toBeGreaterThanOrEqual(2);
+    for (const button of revealButtons) {
+      expect(button.closest('[role="radio"]')).toBeNull();
+    }
+    const removeButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove Claude 3"]',
+    );
+    expect(removeButton).not.toBeNull();
+    expect(removeButton?.closest('[role="radio"]')).toBeNull();
+    expect(removeButton?.className).toContain("focus-visible:ring-2");
+    expect(removeButton?.className).toContain("pointer-coarse:after:min-h-11");
+
+    // Roving tabindex: only the active radio starts with tabIndex=0.
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
+
+    // ArrowDown, End, Home, ArrowUp move focus and roving tabIndex across radios.
+    await act(async () => {
+      radios[0]!.focus();
+      radios[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[1]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
+
+    await act(async () => {
+      radios[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[2]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1, 0]);
+
+    await act(async () => {
+      radios[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[0]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
+
+    await act(async () => {
+      radios[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[2]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1, 0]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

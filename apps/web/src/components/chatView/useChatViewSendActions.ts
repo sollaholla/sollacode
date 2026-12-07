@@ -724,21 +724,32 @@ export function useChatViewSendActions(
       releaseSavedDraft();
       return true;
     }
+    sendInFlightRef.current = true;
     let interruptedTaskTitles: ReadonlyArray<string> = [];
     if (sendInterruption !== null) {
-      if (
-        !(await confirmInApp(describeSendOverRunningTasks(runningBackgroundTasks.length), {
-          confirmLabel: "Send anyway",
-        }))
-      )
+      let confirmed = false;
+      try {
+        confirmed = await confirmInApp(
+          describeSendOverRunningTasks(runningBackgroundTasks.length),
+          {
+            confirmLabel: "Send anyway",
+          },
+        );
+      } catch {
+        confirmed = false;
+      }
+      if (!confirmed || !ownsComposer()) {
+        if (ownsComposer()) {
+          sendInFlightRef.current = false;
+        }
         return;
+      }
       interruptedTaskTitles = runningBackgroundTasks.map(
         (task) => task.title || task.taskType || "Background task",
       );
       for (const task of runningBackgroundTasks) onStopProviderTask(task.taskId);
     }
 
-    sendInFlightRef.current = true;
     const shouldBootstrapCreateThread = isLocalDraftThread && !isServerThread;
     if (isDraftHeroState && activeThreadKey) {
       let resolveDockStarted: (() => void) | undefined;
