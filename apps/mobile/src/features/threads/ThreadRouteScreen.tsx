@@ -911,6 +911,10 @@ function ThreadRouteContent(
           onSwitchPausedModel={composer.onSwitchPausedModel}
           otherPausedThreadCount={composer.otherPausedThreadCount}
           onResumeAllPaused={composer.onResumeAllPaused}
+          activeBulkResume={composer.activeBulkResume}
+          isStoppingBulkResume={composer.isStoppingBulkResume}
+          onStopResumingThreads={composer.onStopResumingThreads}
+          onDismissBulkResume={composer.onDismissBulkResume}
           pendingUsageLockedSwitch={composer.pendingUsageLockedSwitch}
           onConfirmUsageLockedSwitch={composer.onConfirmUsageLockedSwitch}
           onCancelUsageLockedSwitch={composer.onCancelUsageLockedSwitch}

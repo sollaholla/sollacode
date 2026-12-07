@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo } from "react";
 import { View, type AccessibilityActionEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -19,7 +20,7 @@ type SymbolName = ComponentProps<typeof SymbolView>["name"];
 
 const THUMB_SIZE = 26;
 const TRACK_HEIGHT = 4;
-const SNAP_ANIMATION = { duration: 120 } as const;
+const SNAP_ANIMATION = { duration: 120, reduceMotion: ReduceMotion.System } as const;
 
 function clampFraction(value: number): number {
   "worklet";

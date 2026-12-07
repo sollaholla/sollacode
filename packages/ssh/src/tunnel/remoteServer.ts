@@ -105,7 +105,11 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
           }),
       ),
     );
-    if (!Number.isInteger(parsed.remotePort)) {
+    if (
+      !Number.isInteger(parsed.remotePort) ||
+      parsed.remotePort < 1 ||
+      parsed.remotePort > 65_535
+    ) {
       return yield* new SshLaunchError({
         message: `SSH launch returned an invalid remote port: ${String(parsed.remotePort)}.`,
         stdout: result.stdout,
@@ -149,7 +153,7 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
   if (!getLastNonEmptyOutputLine(result.stdout)) {
     return yield* new SshPairingError({
       message: "SSH pairing did not return a credential.",
-      stdout: result.stdout,
+      stdout: "",
     });
   }
   const parsed = yield* decodeRemotePairingOutput(result.stdout).pipe(
@@ -157,7 +161,7 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
       (cause) =>
         new SshPairingError({
           message: "SSH pairing returned unparseable output.",
-          stdout: result.stdout,
+          stdout: "",
           cause,
         }),
     ),
@@ -165,7 +169,7 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
   if (parsed.credential.trim().length === 0) {
     return yield* new SshPairingError({
       message: "SSH pairing command returned an invalid credential.",
-      stdout: result.stdout,
+      stdout: "",
     });
   }
   yield* Effect.logDebug("ssh.remoteServer.pairingToken.created", {

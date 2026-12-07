@@ -428,6 +428,75 @@ describe("ssh tunnel scripts", () => {
     }).pipe(Effect.provide(processLayer));
   });
 
+  it.effect("rejects out-of-range remote ports returned by SSH launch", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeSuccessfulProcess('{"remotePort":70000}\n')),
+    );
+    const processLayer = Layer.merge(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    return Effect.gen(function* () {
+      const outcome = yield* Effect.result(launchOrReuseRemoteServer(target));
+      assert.isTrue(Result.isFailure(outcome));
+      if (Result.isFailure(outcome)) {
+        assert.include(outcome.failure.message, "invalid remote port");
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
+  it.effect("redacts raw stdout in SshPairingError when pairing output is malformed", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const leakedToken = "SECRET_PAIR_TOKEN_999";
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeSuccessfulProcess(`not valid json {"credential":"${leakedToken}"`)),
+    );
+    const processLayer = Layer.merge(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    return Effect.gen(function* () {
+      const outcome = yield* Effect.result(issueRemotePairingToken(target));
+      assert.isTrue(Result.isFailure(outcome));
+      if (Result.isFailure(outcome)) {
+        assert.equal(outcome.failure._tag, "SshPairingError");
+        if (outcome.failure._tag === "SshPairingError") {
+          assert.equal(outcome.failure.stdout, "");
+          assert.notInclude(outcome.failure.stdout, leakedToken);
+        }
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
+  it("hardens remote launch and pairing scripts with umask 077, mode 700, and atomic runner writes", () => {
+    const target = {
+      alias: "devbox",
+      hostname: "devbox.example.com",
+      username: "acme",
+      port: 2222,
+    } as const;
+    const launchScript = buildRemoteLaunchScript();
+    const pairingScript = buildRemotePairingScript(target);
+
+    assert.include(launchScript, "umask 077");
+    assert.include(launchScript, 'chmod 700 "$STATE_DIR"');
+    assert.include(pairingScript, "umask 077");
+    assert.include(pairingScript, 'chmod 700 "$STATE_DIR"');
+    assert.include(pairingScript, 'RUNNER_NEXT="$STATE_DIR/run-t3.next.$$"');
+    assert.include(pairingScript, 'mv "$RUNNER_NEXT" "$RUNNER_FILE"');
+  });
+
   it.effect.each(["successful stop", "failed stop"] as const)(
     "closes the tunnel scope and starts fresh after a %s",
     (mode) => {

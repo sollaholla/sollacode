@@ -15,6 +15,8 @@ import {
   classifyThreadPause,
   describeThreadPause,
   findUsageLockedSwitchTargets,
+  formatUsageLockedSwitchChoices,
+  groupUsageLockedChoicesByEnvironment,
   isUsageLockedPauseReason,
   otherThreadsPausedOn,
 } from "@t3tools/client-runtime/state/thread-activity";
@@ -137,27 +139,11 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         configsByEnvironment: allServerConfigs,
         ...(excludeKeys ? { excludeKeys } : {}),
       });
-      return targets.map((target) => {
-        const envProviders =
-          allServerConfigs.get(target.environmentId)?.providers ?? providerStatuses;
-        const instanceId =
-          target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
-        const provider = envProviders.find((entry) => entry.instanceId === instanceId);
-        const providerLabel = provider ? providerUsageName(provider) : String(instanceId);
-        const modelLabel =
-          provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)
-            ?.name ?? target.thread.modelSelection.model;
-        const baseLabel = `${providerLabel} · ${modelLabel}`;
-        return {
-          id: `${target.environmentId}:${target.thread.id}`,
-          environmentId: target.environmentId,
-          threadId: target.thread.id,
-          targetSelection: target.targetSelection,
-          title: target.thread.title,
-          currentModelLabel: target.environmentLabel
-            ? `${target.environmentLabel} · ${baseLabel}`
-            : baseLabel,
-        };
+      return formatUsageLockedSwitchChoices({
+        targets,
+        configsByEnvironment: allServerConfigs,
+        fallbackProviders: providerStatuses,
+        formatProviderLabel: providerUsageName,
       });
     },
     [allServerConfigs, environmentId, providerStatuses],
@@ -226,34 +212,21 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
   const resumeUsageLockedChoices = useCallback(
     async (choices: ReadonlyArray<PendingUsageLockedChoice>) => {
       if (choices.length === 0) return;
-      const byEnvironment = new Map<
-        EnvironmentId,
-        { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
-      >();
       for (const choice of choices) {
         setComposerDraftModelSelection(
           { environmentId: choice.environmentId, threadId: choice.threadId },
           choice.targetSelection,
           { replaceOptions: true },
         );
-        const existing = byEnvironment.get(choice.environmentId);
-        if (existing) {
-          existing.threadIds.push(choice.threadId);
-        } else {
-          byEnvironment.set(choice.environmentId, {
-            targetSelection: choice.targetSelection,
-            threadIds: [choice.threadId],
-          });
-        }
       }
-      const envEntries = [...byEnvironment.entries()];
+      const batches = groupUsageLockedChoicesByEnvironment(choices);
       const results = await Promise.all(
-        envEntries.map(([targetEnvId, group]) =>
+        batches.map((group) =>
           resumePausedThreadsOnServer({
-            environmentId: targetEnvId,
+            environmentId: group.environmentId,
             input: {
-              threadIds: group.threadIds,
-              ...(targetEnvId === environmentId && activeServerThread
+              threadIds: [...group.threadIds],
+              ...(group.environmentId === environmentId && activeServerThread
                 ? { afterThreadId: activeServerThread.id }
                 : {}),
               modelSelection: group.targetSelection,
@@ -272,7 +245,7 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         );
         return;
       }
-      const targetEnvs = envEntries.map(([targetEnvId]) => targetEnvId);
+      const targetEnvs = batches.map((group) => group.environmentId);
       toastManager.add(
         stackedThreadToast({
           type: "info",

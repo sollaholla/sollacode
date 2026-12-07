@@ -19,6 +19,8 @@ import {
   classifyThreadPause,
   describeThreadPause,
   findUsageLockedSwitchTargets,
+  formatUsageLockedSwitchChoices,
+  groupUsageLockedChoicesByEnvironment,
   isSideChatSessionPreparing,
   isThreadSessionWorking,
   isThreadUsageLocked,
@@ -831,6 +833,144 @@ describe("shared pending approvals and user inputs", () => {
         requestId: "req-1",
         requestKind: "command",
         createdAt: "2026-12-05T10:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("formats and groups usage-locked bulk switch choices consistently across environments", () => {
+    const localEnv = EnvironmentId.make("env-local");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const codexInstance = ProviderInstanceId.make("codex-default");
+    const claudeInstance = ProviderInstanceId.make("claude-default");
+    const makeConfig = (
+      envId: EnvironmentId,
+      label: string,
+      providers: ServerConfig["providers"],
+    ): ServerConfig =>
+      ({
+        environment: {
+          id: envId,
+          label,
+          capabilities: { pausedThreadBulkResume: true },
+        },
+        providers,
+        settings: {},
+      }) as unknown as ServerConfig;
+
+    const configsByEnvironment = new Map<EnvironmentId, ServerConfig>([
+      [
+        localEnv,
+        makeConfig(localEnv, "Studio Mac", [
+          {
+            instanceId: codexInstance,
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "Codex",
+            models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+          } as unknown as ServerConfig["providers"][number],
+        ]),
+      ],
+      [
+        remoteEnv,
+        makeConfig(remoteEnv, "Build Box", [
+          {
+            instanceId: claudeInstance,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "Claude",
+            models: [{ slug: "claude-sonnet-4-6", name: "Sonnet 4.6" }],
+          } as unknown as ServerConfig["providers"][number],
+        ]),
+      ],
+    ]);
+
+    const threadA = {
+      id: ThreadId.make("thread-a"),
+      environmentId: localEnv,
+      projectId: ProjectId.make("proj-1"),
+      title: "Fix shader",
+      modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+      session: { status: "error", providerInstanceId: codexInstance },
+    } as unknown as EnvironmentThreadShell;
+    const threadB = {
+      id: ThreadId.make("thread-b"),
+      environmentId: localEnv,
+      projectId: ProjectId.make("proj-1"),
+      title: "Fix tests",
+      modelSelection: { instanceId: codexInstance, model: "gpt-5.4" },
+      session: { status: "error", providerInstanceId: codexInstance },
+    } as unknown as EnvironmentThreadShell;
+    const threadC = {
+      id: ThreadId.make("thread-c"),
+      environmentId: remoteEnv,
+      projectId: ProjectId.make("proj-2"),
+      title: "Remote build",
+      modelSelection: { instanceId: claudeInstance, model: "claude-sonnet-4-6" },
+      session: { status: "error", providerInstanceId: claudeInstance },
+    } as unknown as EnvironmentThreadShell;
+
+    const targetLocal = { instanceId: claudeInstance, model: "claude-opus-4-6" };
+    const targetRemote = { instanceId: claudeInstance, model: "claude-opus-4-6" };
+
+    const choices = formatUsageLockedSwitchChoices({
+      targets: [
+        {
+          environmentId: localEnv,
+          thread: threadA,
+          targetSelection: targetLocal,
+          environmentLabel: null,
+        },
+        {
+          environmentId: remoteEnv,
+          thread: threadC,
+          targetSelection: targetRemote,
+          environmentLabel: "Build Box",
+        },
+        {
+          environmentId: localEnv,
+          thread: threadB,
+          targetSelection: targetLocal,
+          environmentLabel: null,
+        },
+      ],
+      configsByEnvironment,
+    });
+
+    expect(choices).toEqual([
+      {
+        id: `${localEnv}:${threadA.id}`,
+        environmentId: localEnv,
+        threadId: threadA.id,
+        targetSelection: targetLocal,
+        title: "Fix shader",
+        currentModelLabel: "Codex · GPT-5.4",
+      },
+      {
+        id: `${remoteEnv}:${threadC.id}`,
+        environmentId: remoteEnv,
+        threadId: threadC.id,
+        targetSelection: targetRemote,
+        title: "Remote build",
+        currentModelLabel: "Build Box · Claude · Sonnet 4.6",
+      },
+      {
+        id: `${localEnv}:${threadB.id}`,
+        environmentId: localEnv,
+        threadId: threadB.id,
+        targetSelection: targetLocal,
+        title: "Fix tests",
+        currentModelLabel: "Codex · GPT-5.4",
+      },
+    ]);
+
+    expect(groupUsageLockedChoicesByEnvironment(choices)).toEqual([
+      {
+        environmentId: localEnv,
+        targetSelection: targetLocal,
+        threadIds: [threadA.id, threadB.id],
+      },
+      {
+        environmentId: remoteEnv,
+        targetSelection: targetRemote,
+        threadIds: [threadC.id],
       },
     ]);
   });

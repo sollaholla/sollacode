@@ -254,13 +254,15 @@ export function useSidebarV2ThreadPartition(input: UseSidebarV2ThreadPartitionIn
   const setSidebarV2ViewMode = useUiStateStore((state) => state.setSidebarV2ViewMode);
   const sidebarV2GroupExpanded = useUiStateStore((state) => state.sidebarV2GroupExpanded);
   const setSidebarV2GroupExpanded = useUiStateStore((state) => state.setSidebarV2GroupExpanded);
-  const groupedUnreadWokeSignature = useUiStateStore((state) => {
-    if (state.sidebarV2ViewMode !== "grouped") return "";
-    const visits = state.threadLastVisitedAtById;
+  const groupedThreadLastVisitedAtById = useUiStateStore((state) =>
+    state.sidebarV2ViewMode === "grouped" ? state.threadLastVisitedAtById : null,
+  );
+  const groupedUnreadWokeSignature = useMemo(() => {
+    if (groupedThreadLastVisitedAtById === null) return "";
     let signature = "";
     for (const thread of activeThreads) {
       const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-      const lastVisitedAt = visits[key];
+      const lastVisitedAt = groupedThreadLastVisitedAtById[key];
       const unread = hasUnseenCompletion({ ...thread, lastVisitedAt });
       const wokeAt = threadWokeAt(thread, { now: snoozeNow });
       const lastVisitedDate =
@@ -273,7 +275,7 @@ export function useSidebarV2ThreadPartition(input: UseSidebarV2ThreadPartitionIn
       }
     }
     return signature;
-  });
+  }, [activeThreads, groupedThreadLastVisitedAtById, snoozeNow]);
   const renderedSettledThreads = useMemo(() => {
     if (settledShelfExpanded) return visibleSettledThreads;
     if (routeThreadKey === null) return [];

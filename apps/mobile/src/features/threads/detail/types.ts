@@ -110,6 +110,13 @@ export interface ThreadDetailScreenProps {
   /** Other chats in this environment stopped on the same model. */
   readonly otherPausedThreadCount: number;
   readonly onResumeAllPaused: () => Promise<void>;
+  readonly activeBulkResume?: {
+    readonly count: number;
+    readonly mode: "resume" | "switch";
+  } | null;
+  readonly isStoppingBulkResume?: boolean;
+  readonly onStopResumingThreads?: () => Promise<void>;
+  readonly onDismissBulkResume?: () => void;
   readonly pendingUsageLockedSwitch?: {
     readonly targetModelName: string;
     readonly threads: ReadonlyArray<MobileUsageLockedThreadChoice>;

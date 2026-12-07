@@ -709,12 +709,12 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
     if (!revision) return null;
     return {
       _tag: "artifact-revision",
-      threadId,
+      threadId: artifact?.threadId ?? threadId,
       artifactId,
       revision: pinnedRevision,
       path: revision.entryPath,
     };
-  }, [artifactId, detail.data, pinnedRevision, revision, summary, threadId]);
+  }, [artifact?.threadId, artifactId, detail.data, pinnedRevision, revision, summary, threadId]);
   const uri = useHeldArtifactUrl(environmentId, resource, `${artifactId}/${pinnedRevision}`);
   const archive = useAtomCommand(threadArtifactEnvironment.archive, { reportFailure: false });
   const restore = useAtomCommand(threadArtifactEnvironment.restore, { reportFailure: false });

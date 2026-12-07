@@ -5,6 +5,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   canResumeFailedThreadSession,
   findUsageLockedSwitchTargets,
+  formatUsageLockedSwitchChoices,
+  groupUsageLockedChoicesByEnvironment,
   otherThreadsPausedOn,
   runResumeIncompleteTurn,
 } from "@t3tools/client-runtime/state/thread-activity";
@@ -19,7 +21,7 @@ import {
 } from "@t3tools/contracts";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { MobileUsageLockedThreadChoice } from "../../features/threads/SwitchUsageLockedThreadsModal";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
@@ -33,6 +35,9 @@ import { threadEnvironment } from "../threads";
 import { useAtomCommand } from "../use-atom-command";
 import { getComposerDraftSnapshot, updateComposerDraftSettings } from "../use-composer-drafts";
 import { setPendingConnectionError } from "../use-remote-environment-registry";
+import { defaultBulkResumeStore, type ActiveBulkResumeNotice } from "./bulkResumeState";
+
+export type { ActiveBulkResumeNotice };
 
 type MobilePendingUsageLockedChoice = MobileUsageLockedThreadChoice & {
   readonly environmentId: EnvironmentId;
@@ -70,9 +75,18 @@ export function usePausedThreadRecovery(input: {
   const resumePausedThreadsOnServer = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
     reportFailure: false,
   });
+  const stopResumingThreadsOnServer = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
+    reportFailure: false,
+  });
   const stopThreadSession = useAtomCommand(threadEnvironment.stopSession, {
     reportFailure: false,
   });
+  const activeBulkResume = useSyncExternalStore(
+    defaultBulkResumeStore.subscribe,
+    defaultBulkResumeStore.getSnapshot,
+    defaultBulkResumeStore.getSnapshot,
+  );
+  const [isStoppingBulkResume, setIsStoppingBulkResume] = useState(false);
 
   const modelSelectionSyncRef = useRef(Promise.resolve());
   const observedModelSelections = useRef(new Map<string, string>());
@@ -169,29 +183,10 @@ export function usePausedThreadRecovery(input: {
         threads: readThreadShells(),
         configsByEnvironment: allServerConfigs,
       });
-      return targets.map((target) => {
-        const providers =
-          allServerConfigs.get(target.environmentId)?.providers ??
-          environmentServerConfig?.providers ??
-          [];
-        const instanceId =
-          target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
-        const provider = providers.find((entry) => entry.instanceId === instanceId);
-        const providerLabel = provider?.displayName ?? provider?.driver ?? String(instanceId);
-        const modelLabel =
-          provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)
-            ?.name ?? target.thread.modelSelection.model;
-        const baseLabel = `${providerLabel} · ${modelLabel}`;
-        return {
-          id: `${target.environmentId}:${target.thread.id}`,
-          environmentId: target.environmentId,
-          threadId: target.thread.id,
-          targetSelection: target.targetSelection,
-          title: target.thread.title,
-          currentModelLabel: target.environmentLabel
-            ? `${target.environmentLabel} · ${baseLabel}`
-            : baseLabel,
-        };
+      return formatUsageLockedSwitchChoices({
+        targets,
+        configsByEnvironment: allServerConfigs,
+        fallbackProviders: environmentServerConfig?.providers,
       });
     },
     [allServerConfigs, environmentServerConfig, selectedThreadShell],
@@ -239,31 +234,20 @@ export function usePausedThreadRecovery(input: {
   const switchOtherUsageLockedThreads = useCallback(
     async (choices: ReadonlyArray<MobilePendingUsageLockedChoice>, afterThreadId?: ThreadId) => {
       if (!selectedThreadShell || choices.length === 0) return;
-      const byEnvironment = new Map<
-        EnvironmentId,
-        { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
-      >();
       for (const choice of choices) {
         updateComposerDraftSettings(scopedThreadKey(choice.environmentId, choice.threadId), {
           modelSelection: choice.targetSelection,
         });
-        const existing = byEnvironment.get(choice.environmentId);
-        if (existing) {
-          existing.threadIds.push(choice.threadId);
-        } else {
-          byEnvironment.set(choice.environmentId, {
-            targetSelection: choice.targetSelection,
-            threadIds: [choice.threadId],
-          });
-        }
       }
+      const batches = groupUsageLockedChoicesByEnvironment(choices);
       const results = await Promise.all(
-        [...byEnvironment.entries()].map(([targetEnvId, group]) =>
+        batches.map((group) =>
           resumePausedThreadsOnServer({
-            environmentId: targetEnvId,
+            environmentId: group.environmentId,
             input: {
-              threadIds: group.threadIds,
-              ...(afterThreadId !== undefined && targetEnvId === selectedThreadShell.environmentId
+              threadIds: [...group.threadIds],
+              ...(afterThreadId !== undefined &&
+              group.environmentId === selectedThreadShell.environmentId
                 ? { afterThreadId }
                 : {}),
               modelSelection: group.targetSelection,
@@ -271,6 +255,18 @@ export function usePausedThreadRecovery(input: {
           }),
         ),
       );
+      const succeededBatches = batches.filter((_, index) => results[index]?._tag !== "Failure");
+      if (succeededBatches.length > 0) {
+        const queuedCount = succeededBatches.reduce(
+          (sum, batch) => sum + batch.threadIds.length,
+          0,
+        );
+        defaultBulkResumeStore.start({
+          count: queuedCount,
+          mode: "switch",
+          environmentIds: succeededBatches.map((batch) => batch.environmentId),
+        });
+      }
       if (results.some((result) => result._tag === "Failure")) {
         setPendingConnectionError("Could not switch some other chats. Open them to switch them.");
       }
@@ -360,7 +356,13 @@ export function usePausedThreadRecovery(input: {
     });
     if (result._tag === "Failure") {
       setPendingConnectionError("Could not resume the other chats. This chat is resuming.");
+      return;
     }
+    defaultBulkResumeStore.start({
+      count: otherPausedThreads.length,
+      mode: "resume",
+      environmentIds: [selectedThreadShell.environmentId],
+    });
   }, [
     onResumeSession,
     onSwitchPausedModel,
@@ -422,12 +424,38 @@ export function usePausedThreadRecovery(input: {
     ],
   );
 
+  const onStopResumingThreads = useCallback(async () => {
+    setIsStoppingBulkResume(true);
+    try {
+      const outcome = await defaultBulkResumeStore.stop(async (targetEnvId) => {
+        const result = await stopResumingThreadsOnServer({
+          environmentId: targetEnvId,
+          input: {},
+        });
+        return result._tag !== "Failure";
+      });
+      if (!outcome.allSucceeded) {
+        setPendingConnectionError("Could not stop resuming some other chats. Try again.");
+      }
+    } finally {
+      setIsStoppingBulkResume(false);
+    }
+  }, [stopResumingThreadsOnServer]);
+
+  const onDismissBulkResume = useCallback(() => {
+    defaultBulkResumeStore.dismiss();
+  }, []);
+
   return {
     onResumeSession,
     onResetSession,
     onSwitchPausedModel,
     otherPausedThreadCount: otherPausedThreads.length,
     onResumeAllPaused,
+    activeBulkResume,
+    isStoppingBulkResume,
+    onStopResumingThreads,
+    onDismissBulkResume,
     pendingUsageLockedSwitch,
     onConfirmUsageLockedSwitch,
     onCancelUsageLockedSwitch,

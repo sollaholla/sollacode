@@ -1,5 +1,5 @@
 import { formatRedactedSensitivePlaceholder } from "@t3tools/shared/sensitiveTextRedaction";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -26,16 +26,25 @@ export function RedactedSensitiveText(props: {
 }) {
   const [revealed, setRevealed] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const revealGenerationRef = useRef(0);
   const value = props.value?.trim();
   const redacted = value ? formatRedactedSensitivePlaceholder(value) : "";
 
   // Re-redact whenever the underlying sensitive value changes (for example,
   // switching provider accounts or environments) so a new secret never leaks
-  // without explicit confirmation.
+  // without explicit confirmation, and invalidate any in-flight dialog reveal.
   useEffect(() => {
+    revealGenerationRef.current += 1;
     setRevealed(false);
     setConfirming(false);
   }, [value]);
+
+  useEffect(
+    () => () => {
+      revealGenerationRef.current += 1;
+    },
+    [],
+  );
 
   if (!value) return null;
 
@@ -53,6 +62,7 @@ export function RedactedSensitiveText(props: {
               )}
               onClick={() => {
                 if (revealed) {
+                  revealGenerationRef.current += 1;
                   setRevealed(false);
                   return;
                 }
@@ -60,8 +70,11 @@ export function RedactedSensitiveText(props: {
                   setConfirming(true);
                   return;
                 }
+                const generation = ++revealGenerationRef.current;
                 void confirmSensitiveReveal(props.confirmationMessage).then((confirmed) => {
-                  if (confirmed) setRevealed(true);
+                  if (confirmed && revealGenerationRef.current === generation) {
+                    setRevealed(true);
+                  }
                 });
               }}
               aria-label={props.ariaLabel}

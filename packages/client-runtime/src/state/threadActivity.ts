@@ -481,6 +481,90 @@ export function findUsageLockedSwitchTargets(input: {
   return [...preferredSameEnv, ...otherSameEnv, ...remoteEnv];
 }
 
+export interface UsageLockedSwitchChoice {
+  readonly id: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly targetSelection: ModelSelection;
+  readonly title: string;
+  readonly currentModelLabel: string;
+}
+
+export interface UsageLockedEnvironmentBatch {
+  readonly environmentId: EnvironmentId;
+  readonly targetSelection: ModelSelection;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+}
+
+/**
+ * Formats discovered usage-locked switch targets into user-facing choices
+ * shared by web and mobile dialogs.
+ */
+export function formatUsageLockedSwitchChoices(input: {
+  readonly targets: ReadonlyArray<UsageLockedSwitchTarget>;
+  readonly configsByEnvironment: ReadonlyMap<EnvironmentId, ServerConfig>;
+  readonly fallbackProviders?: ReadonlyArray<ServerProvider> | undefined;
+  readonly formatProviderLabel?: ((provider: ServerProvider) => string) | undefined;
+}): ReadonlyArray<UsageLockedSwitchChoice> {
+  return input.targets.map((target) => {
+    const envProviders =
+      input.configsByEnvironment.get(target.environmentId)?.providers ??
+      input.fallbackProviders ??
+      [];
+    const instanceId =
+      target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
+    const provider = envProviders.find((entry) => entry.instanceId === instanceId);
+    const providerLabel = provider
+      ? (input.formatProviderLabel?.(provider) ?? provider.displayName ?? provider.driver)
+      : String(instanceId);
+    const modelLabel =
+      provider?.models.find((entry) => entry.slug === target.thread.modelSelection.model)?.name ??
+      target.thread.modelSelection.model;
+    const baseLabel = `${providerLabel} · ${modelLabel}`;
+    return {
+      id: `${target.environmentId}:${target.thread.id}`,
+      environmentId: target.environmentId,
+      threadId: target.thread.id,
+      targetSelection: target.targetSelection,
+      title: target.thread.title,
+      currentModelLabel: target.environmentLabel
+        ? `${target.environmentLabel} · ${baseLabel}`
+        : baseLabel,
+    };
+  });
+}
+
+/**
+ * Groups selected usage-locked switch choices by target environment so each
+ * host receives one ordered bulk-resume request.
+ */
+export function groupUsageLockedChoicesByEnvironment(
+  choices: ReadonlyArray<
+    Pick<UsageLockedSwitchChoice, "environmentId" | "threadId" | "targetSelection">
+  >,
+): ReadonlyArray<UsageLockedEnvironmentBatch> {
+  const byEnvironment = new Map<
+    EnvironmentId,
+    { readonly targetSelection: ModelSelection; readonly threadIds: ThreadId[] }
+  >();
+  for (const choice of choices) {
+    const existing = byEnvironment.get(choice.environmentId);
+    if (existing) {
+      existing.threadIds.push(choice.threadId);
+    } else {
+      byEnvironment.set(choice.environmentId, {
+        targetSelection: choice.targetSelection,
+        threadIds: [choice.threadId],
+      });
+    }
+  }
+  return [...byEnvironment.entries()].map(([environmentId, group]) => ({
+    environmentId,
+    targetSelection: group.targetSelection,
+    threadIds: group.threadIds,
+  }));
+}
+
 export async function runResumeIncompleteTurn(input: {
   readonly inFlightRef: { current: boolean };
   readonly send: (message: typeof RESUME_PROMPT) => Promise<void>;

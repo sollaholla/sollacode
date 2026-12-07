@@ -20,6 +20,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import {
+  ReduceMotion,
   useSharedValue,
   withTiming,
   type LayoutAnimationsValues,
@@ -127,7 +128,10 @@ export function useThreadFeedSettleAndScroll(input: {
   const feedItemLayoutTransition = useMemo(() => {
     return (values: LayoutAnimationsValues) => {
       "worklet";
-      const duration = followingListEnd.value ? FEED_ITEM_LAYOUT_DURATION_MS : 0;
+      const timingConfig = {
+        duration: followingListEnd.value ? FEED_ITEM_LAYOUT_DURATION_MS : 0,
+        reduceMotion: ReduceMotion.System,
+      };
       return {
         initialValues: {
           originX: values.currentOriginX,
@@ -136,10 +140,10 @@ export function useThreadFeedSettleAndScroll(input: {
           height: values.currentHeight,
         },
         animations: {
-          originX: withTiming(values.targetOriginX, { duration }),
-          originY: withTiming(values.targetOriginY, { duration }),
-          width: withTiming(values.targetWidth, { duration }),
-          height: withTiming(values.targetHeight, { duration }),
+          originX: withTiming(values.targetOriginX, timingConfig),
+          originY: withTiming(values.targetOriginY, timingConfig),
+          width: withTiming(values.targetWidth, timingConfig),
+          height: withTiming(values.targetHeight, timingConfig),
         },
       };
     };

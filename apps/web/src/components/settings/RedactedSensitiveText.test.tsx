@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import * as appConfirm from "../ui/appConfirm";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 
 describe("RedactedSensitiveText", () => {
@@ -82,5 +83,77 @@ describe("RedactedSensitiveText", () => {
     expect(updatedTrigger.textContent).not.toContain("second@example.com");
     expect(updatedTrigger.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[role="group"]')).toBeNull();
+  });
+
+  it("ignores stale async dialog confirmations when value changes before resolution", async () => {
+    let resolveFirst!: (confirmed: boolean) => void;
+    let resolveSecond!: (confirmed: boolean) => void;
+    const confirmSpy = vi
+      .spyOn(appConfirm, "confirmInApp")
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    await act(async () => {
+      root.render(
+        <RedactedSensitiveText
+          value="first@example.com"
+          ariaLabel="Account email"
+          revealTooltip="Reveal email"
+          hideTooltip="Hide email"
+        />,
+      );
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Account email"]',
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+    // Swap value while the first confirmation dialog is still pending.
+    await act(async () => {
+      root.render(
+        <RedactedSensitiveText
+          value="second@example.com"
+          ariaLabel="Account email"
+          revealTooltip="Reveal email"
+          hideTooltip="Hide email"
+        />,
+      );
+    });
+
+    // Late confirmation of the old prompt must NOT reveal the new secret.
+    await act(async () => {
+      resolveFirst(true);
+      await Promise.resolve();
+    });
+    const afterSwapTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Account email"]',
+    )!;
+    expect(afterSwapTrigger.textContent).not.toContain("second@example.com");
+    expect(afterSwapTrigger.getAttribute("aria-pressed")).toBe("false");
+
+    // A fresh confirmation for the new value still reveals it cleanly.
+    await act(async () => {
+      afterSwapTrigger.click();
+    });
+    await act(async () => {
+      resolveSecond(true);
+      await Promise.resolve();
+    });
+    expect(afterSwapTrigger.textContent).toBe("second@example.com");
+    expect(afterSwapTrigger.getAttribute("aria-pressed")).toBe("true");
   });
 });

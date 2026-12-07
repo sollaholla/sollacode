@@ -145,6 +145,56 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
           />
         ) : null}
 
+        {screenProps.activeBulkResume && screenProps.onStopResumingThreads ? (
+          <View className="mb-2 items-center px-3">
+            <View className="max-w-full flex-row items-center gap-2 rounded-full border border-border bg-card py-1 pl-3 pr-1">
+              <Text
+                numberOfLines={1}
+                className="min-w-0 shrink font-t3-medium text-xs text-foreground"
+              >
+                {screenProps.activeBulkResume.count === 1
+                  ? screenProps.activeBulkResume.mode === "switch"
+                    ? "1 other chat switches next"
+                    : "1 other chat resumes next"
+                  : screenProps.activeBulkResume.mode === "switch"
+                    ? `${screenProps.activeBulkResume.count} other chats switch next`
+                    : `${screenProps.activeBulkResume.count} other chats resume next`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  screenProps.activeBulkResume.mode === "switch"
+                    ? "Stop switching other chats"
+                    : "Stop resuming other chats"
+                }
+                accessibilityState={{ disabled: screenProps.isStoppingBulkResume === true }}
+                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                disabled={screenProps.isStoppingBulkResume === true}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  void screenProps.onStopResumingThreads?.();
+                }}
+                className="min-h-8 flex-row items-center justify-center rounded-full border border-border bg-secondary px-3 py-1 active:opacity-80 disabled:opacity-50"
+              >
+                <Text className="font-t3-semibold text-xs text-foreground">
+                  {screenProps.isStoppingBulkResume ? "Stopping…" : "Stop"}
+                </Text>
+              </Pressable>
+              {screenProps.onDismissBulkResume ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss bulk resume status"
+                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                  onPress={screenProps.onDismissBulkResume}
+                  className="h-8 w-8 items-center justify-center rounded-full active:opacity-60"
+                >
+                  <SymbolView name="xmark" size={12} tintColor="#737373" type="monochrome" />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
         {screenProps.takenOverPreviewTabs &&
         screenProps.takenOverPreviewTabs.length > 0 &&
         screenProps.onHandBackPreviewTabs ? (
