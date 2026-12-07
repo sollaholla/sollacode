@@ -12,6 +12,7 @@ import * as Cause from "effect/Cause";
 import * as Scope from "effect/Scope";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Semaphore from "effect/Semaphore";
 import * as TxQueue from "effect/TxQueue";
 import * as TxRef from "effect/TxRef";
 
@@ -116,77 +117,87 @@ export const makeKeyedDrainableWorker = <K, A, E, R>(
   Effect.gen(function* () {
     const parentScope = yield* Effect.scope;
     const context = yield* Effect.context<R>();
-    const entries = new Map<
-      K,
-      {
-        readonly worker: DrainableWorker<A>;
-        readonly scope: Scope.Closeable;
-        readonly incrementPending: () => void;
-      }
-    >();
-
-    const getOrCreate = (key: K) =>
-      Effect.gen(function* () {
-        const existing = entries.get(key);
-        if (existing) return existing;
-        const childScope = yield* Scope.fork(parentScope);
-        let pending = 0;
-        const worker = yield* makeDrainableWorker((item: A) =>
-          Effect.suspend(() => process(item)).pipe(
-            // Any scoped work forked by `process` belongs to `parentScope`,
-            // not this ephemeral per-key worker's idle-evicted child scope.
-            Scope.provide(parentScope),
-            Effect.ensuring(
-              Effect.suspend(() => {
-                pending -= 1;
-                if (pending === 0 && entries.get(key) === entry) {
-                  entries.delete(key);
-                  return Scope.close(childScope, Exit.void).pipe(
-                    Effect.forkIn(parentScope),
-                    Effect.asVoid,
-                  );
-                }
-                return Effect.void;
-              }),
-            ),
-          ),
-        ).pipe(Scope.provide(childScope), Effect.provide(context));
-        const entry = {
-          worker,
-          scope: childScope,
-          incrementPending: () => {
-            pending += 1;
-          },
-        };
-        entries.set(key, entry);
-        return entry;
-      });
+    const mapLock = yield* Semaphore.make(1);
+    type Entry = {
+      readonly worker: DrainableWorker<A>;
+      readonly scope: Scope.Closeable;
+      readonly incrementPending: () => void;
+    };
+    const entries = new Map<K, Entry>();
 
     const enqueue = (key: K, item: A): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        const entry = yield* getOrCreate(key);
-        entry.incrementPending();
-        yield* entry.worker.enqueue(item);
-      });
+      mapLock.withPermit(
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            let entry = entries.get(key);
+            if (!entry) {
+              const childScope = yield* Scope.fork(parentScope);
+              let pending = 0;
+              let createdEntry: Entry | undefined;
+              const worker = yield* makeDrainableWorker((workItem: A) =>
+                Effect.suspend(() => process(workItem)).pipe(
+                  // Any scoped work forked by `process` belongs to `parentScope`,
+                  // not this ephemeral per-key worker's idle-evicted child scope.
+                  Scope.provide(parentScope),
+                  Effect.ensuring(
+                    mapLock.withPermit(
+                      Effect.suspend(() => {
+                        pending -= 1;
+                        if (pending === 0 && entries.get(key) === createdEntry) {
+                          entries.delete(key);
+                          return Scope.close(childScope, Exit.void).pipe(
+                            Effect.forkIn(parentScope),
+                            Effect.asVoid,
+                          );
+                        }
+                        return Effect.void;
+                      }),
+                    ),
+                  ),
+                ),
+              ).pipe(Scope.provide(childScope), Effect.provide(context));
+              createdEntry = {
+                worker,
+                scope: childScope,
+                incrementPending: () => {
+                  pending += 1;
+                },
+              };
+              entry = createdEntry;
+              entries.set(key, entry);
+            }
+            entry.incrementPending();
+            yield* entry.worker.enqueue(item);
+          }),
+        ),
+      );
 
     const closeKey = (key: K): Effect.Effect<void> =>
-      Effect.suspend(() => {
-        const existing = entries.get(key);
-        if (!existing) return Effect.void;
-        entries.delete(key);
-        return Scope.close(existing.scope, Exit.void);
-      });
+      mapLock
+        .withPermit(
+          Effect.sync(() => {
+            const existing = entries.get(key);
+            if (!existing) return undefined;
+            entries.delete(key);
+            return existing.scope;
+          }),
+        )
+        .pipe(Effect.flatMap((scope) => (scope ? Scope.close(scope, Exit.void) : Effect.void)));
 
-    const drain: Effect.Effect<void> = Effect.suspend(() => {
-      const active = [...entries.values()];
-      if (active.length === 0) return Effect.void;
-      return Effect.forEach(active, (entry) => entry.worker.drain, {
-        concurrency: "unbounded",
-        discard: true,
-      });
-    });
+    const drain: Effect.Effect<void> = mapLock
+      .withPermit(Effect.sync(() => [...entries.values()]))
+      .pipe(
+        Effect.flatMap((active) =>
+          active.length === 0
+            ? Effect.void
+            : Effect.forEach(active, (entry) => entry.worker.drain, {
+                concurrency: "unbounded",
+                discard: true,
+              }),
+        ),
+      );
 
-    const activeKeyCount = Effect.sync(() => entries.size);
+    const activeKeyCount = mapLock.withPermit(Effect.sync(() => entries.size));
 
     return { enqueue, closeKey, drain, activeKeyCount } satisfies KeyedDrainableWorker<K, A>;
   });

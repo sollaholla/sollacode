@@ -1375,4 +1375,51 @@ describe("CheckpointReactor", () => {
       beforeContent,
     );
   });
+
+  it("refuses checkpoint revert on a non-git workspace without calling provider rollbackConversation", async () => {
+    const nonGitDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-checkpoint-nongit-"));
+    tempDirs.push(nonGitDir);
+    const harness = await createHarness({
+      projectWorkspaceRoot: nonGitDir,
+      providerSessionCwd: nonGitDir,
+    });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        yield* harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("cmd-nongit-session-set"),
+          threadId: ThreadId.make("thread-1"),
+          session: {
+            threadId: ThreadId.make("thread-1"),
+            status: "ready",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.checkpoint.revert",
+          commandId: CommandId.make("cmd-revert-nongit-turn-0"),
+          threadId: ThreadId.make("thread-1"),
+          turnCount: 0,
+          createdAt,
+        });
+      }),
+    );
+
+    const thread = await waitForThread(harness.readModel, (entry) =>
+      entry.activities.some((activity) => activity.kind === "checkpoint.revert.failed"),
+    );
+
+    const failure = thread.activities.find(
+      (activity) => activity.kind === "checkpoint.revert.failed",
+    ) as { readonly payload?: { readonly detail?: string } } | undefined;
+    expect(failure?.payload?.detail).toContain("not a git repository");
+    expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
+  });
 });

@@ -362,7 +362,12 @@ export function orchestrationCommandRequiresTerminalScope(
     return command.worktreePath !== undefined && command.worktreePath !== null;
   }
   if (command.type === "thread.turn.start") {
-    return "bootstrap" in command && command.bootstrap?.runSetupScript === true;
+    return (
+      "bootstrap" in command &&
+      (command.bootstrap?.runSetupScript === true ||
+        (command.bootstrap?.createThread?.worktreePath !== undefined &&
+          command.bootstrap.createThread.worktreePath !== null))
+    );
   }
   return false;
 }

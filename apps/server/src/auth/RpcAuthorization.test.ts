@@ -278,6 +278,68 @@ describe("RPC authorization scopes", () => {
     expect(
       orchestrationCommandRequiresTerminalScope({
         type: "thread.turn.start",
+        commandId: CommandId.make("cmd-5b"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: MessageId.make("msg-1"),
+          role: "user",
+          text: "Hello",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        bootstrap: {
+          createThread: {
+            projectId: ProjectId.make("proj-1"),
+            title: "Bootstrapped worktree thread",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "feature/test",
+            worktreePath: "/tmp/external-host-dir",
+            createdAt: "2026-12-06T00:00:00.000Z",
+          },
+        },
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(true);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-5c"),
+        threadId: ThreadId.make("thread-1"),
+        message: {
+          messageId: MessageId.make("msg-1"),
+          role: "user",
+          text: "Hello",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        bootstrap: {
+          createThread: {
+            projectId: ProjectId.make("proj-1"),
+            title: "Bootstrapped project-root thread",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-12-06T00:00:00.000Z",
+          },
+        },
+        createdAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toBe(false);
+    expect(
+      orchestrationCommandRequiresTerminalScope({
+        type: "thread.turn.start",
         commandId: CommandId.make("cmd-6"),
         threadId: ThreadId.make("thread-1"),
         message: {

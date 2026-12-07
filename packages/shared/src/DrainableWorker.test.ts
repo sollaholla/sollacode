@@ -179,4 +179,51 @@ describe("makeKeyedDrainableWorker", () => {
       }),
     ),
   );
+
+  it.effect(
+    "serializes concurrent cold-key enqueue calls onto a single worker and evicts cleanly",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let inFlight = 0;
+          let maxConcurrency = 0;
+          const workerFibers = new Set<Fiber.Fiber<unknown, unknown>>();
+          const processed: number[] = [];
+
+          const pool = yield* makeKeyedDrainableWorker<string, number, never, never>((item) =>
+            Effect.gen(function* () {
+              workerFibers.add(yield* Effect.fiber);
+              inFlight += 1;
+              maxConcurrency = Math.max(maxConcurrency, inFlight);
+              yield* Effect.yieldNow;
+              processed.push(item);
+              inFlight -= 1;
+            }),
+          );
+
+          const items = Array.from({ length: 16 }, (_, index) => index);
+          yield* Effect.forEach(items, (item) => pool.enqueue("cold-key", item), {
+            concurrency: "unbounded",
+            discard: true,
+          });
+          yield* pool.drain;
+
+          expect(maxConcurrency).toBe(1);
+          expect(processed).toHaveLength(16);
+          expect(workerFibers.size).toBe(1);
+          expect(yield* pool.activeKeyCount).toBe(0);
+          for (const fiber of workerFibers) {
+            expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+          }
+
+          // Racing closeKey with concurrent enqueue must not deadlock or leave leaked entries.
+          yield* Effect.all(
+            [pool.enqueue("race-key", 1), pool.closeKey("race-key"), pool.enqueue("race-key", 2)],
+            { concurrency: "unbounded", discard: true },
+          );
+          yield* pool.drain;
+          expect(yield* pool.activeKeyCount).toBe(0);
+        }),
+      ),
+  );
 });

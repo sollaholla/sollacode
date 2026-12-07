@@ -276,5 +276,6 @@ export class PythonBdbDebugSession implements ActiveDebugSession {
     this.settlePendingEvals("Session stopped.");
     terminateDebugChildProcess(this.proc);
     this.proc = null;
+    this.notifyStateChange();
   }
 }
