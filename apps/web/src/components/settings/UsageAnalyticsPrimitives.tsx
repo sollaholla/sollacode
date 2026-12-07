@@ -72,7 +72,7 @@ export function ProviderFilterBar({
         aria-pressed={selectedProvider === null}
         onClick={() => onSelectProvider(null)}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-2.5 pointer-coarse:min-h-11",
           selectedProvider === null
             ? "border-foreground/20 bg-foreground text-background"
             : "border-[var(--line)] bg-card text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -90,7 +90,7 @@ export function ProviderFilterBar({
             aria-pressed={active}
             onClick={() => onSelectProvider(active ? null : entry.provider)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-2.5 pointer-coarse:min-h-11",
               active
                 ? "border-foreground/20 bg-foreground text-background"
                 : "border-[var(--line)] bg-card text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -120,7 +120,7 @@ export function ProviderFilterBar({
           type="button"
           aria-pressed
           onClick={() => onSelectProvider(null)}
-          className="inline-flex items-center gap-1.5 rounded-full border border-foreground/20 bg-foreground px-2.5 py-1 text-xs font-medium text-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-foreground/20 bg-foreground px-3 py-1 text-xs font-medium text-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-2.5 pointer-coarse:min-h-11"
         >
           <span>{providerDisplayLabel(undefined, selectedProvider)}</span>
           <span className="text-background/75">0%</span>
@@ -342,7 +342,7 @@ export function SelectedProviderChip({
         <button
           type="button"
           onClick={onClear}
-          className="text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex min-h-11 items-center rounded-sm px-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-0 pointer-coarse:min-h-11"
           aria-label={`Show all providers instead of ${providerDisplayLabel(undefined, provider)}`}
         >
           · All
@@ -380,7 +380,7 @@ export function WindowToggle({
             aria-selected={active}
             onClick={() => onChange(key)}
             className={cn(
-              "rounded-[6px] px-2.5 py-1 font-medium transition-colors",
+              "inline-flex min-h-11 items-center rounded-[6px] px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-2.5 pointer-coarse:min-h-11",
               active
                 ? "bg-card text-foreground shadow-2xs"
                 : "text-muted-foreground hover:text-foreground",

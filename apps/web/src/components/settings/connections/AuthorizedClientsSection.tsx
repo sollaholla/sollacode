@@ -7,7 +7,7 @@ import {
   type AdvertisedEndpoint,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
-import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
+import { canWriteTextToClipboard, useCopyToClipboard } from "../../../hooks/useCopyToClipboard";
 import { formatElapsedDurationLabel, formatExpiresInLabel } from "../../../timestampFormat";
 import {
   createServerPairingCredential,
@@ -193,10 +193,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   const revealValue = shareablePairingUrl ?? pairingLink.credential;
   const isShareableHostedAppPairingUrl =
     shareablePairingUrl !== null && isHostedAppPairingUrl(shareablePairingUrl);
-  const canCopyToClipboard =
-    typeof window !== "undefined" &&
-    window.isSecureContext &&
-    navigator.clipboard?.writeText != null;
+  const canCopyToClipboard = canWriteTextToClipboard();
 
   const { copyToClipboard } = useCopyToClipboard<"code" | "hosted-link" | "link">({
     onCopy: (kind) => {

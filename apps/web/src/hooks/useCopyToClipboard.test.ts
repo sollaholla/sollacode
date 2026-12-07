@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  canWriteTextToClipboard,
   ClipboardApiUnavailableError,
   ClipboardReadError,
   ClipboardWriteError,
@@ -120,6 +121,20 @@ describe("writeTextToClipboard", () => {
     await expect(writeTextToClipboard("fallback text", "table")).resolves.toBe(true);
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(fakeTextarea.remove).toHaveBeenCalled();
+  });
+
+  it("reports clipboard write capability on plain HTTP when execCommand('copy') is available", () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("document", undefined);
+    expect(canWriteTextToClipboard()).toBe(false);
+
+    vi.stubGlobal("document", {
+      body: {},
+      createElement: vi.fn(),
+      execCommand: vi.fn(),
+    });
+    expect(canWriteTextToClipboard()).toBe(true);
   });
 });
 

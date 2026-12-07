@@ -99,11 +99,24 @@ function tryLegacyCopyText(value: string): boolean {
   }
 }
 
-export async function writeTextToClipboard(value: string, target = "text") {
-  const hasAsyncClipboard =
+function hasAsyncWriteClipboard(): boolean {
+  return (
     typeof window !== "undefined" &&
     typeof navigator !== "undefined" &&
-    typeof navigator.clipboard?.writeText === "function";
+    typeof navigator.clipboard?.writeText === "function"
+  );
+}
+
+/**
+ * Whether `writeTextToClipboard` has either the async Clipboard API or the
+ * plain-HTTP `document.execCommand("copy")` fallback available.
+ */
+export function canWriteTextToClipboard(): boolean {
+  return hasAsyncWriteClipboard() || hasLegacyCopyCommand();
+}
+
+export async function writeTextToClipboard(value: string, target = "text") {
+  const hasAsyncClipboard = hasAsyncWriteClipboard();
   const hasLegacyClipboard = hasLegacyCopyCommand();
 
   if (!hasAsyncClipboard && !hasLegacyClipboard) {

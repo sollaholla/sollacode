@@ -263,7 +263,7 @@ export function UsageAnalyticsSection({
       </div>
 
       {/* Secondary detail cards: cache breakdown & ADE injections */}
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <CacheUsageCard
           analytics={scopedAnalytics}
           id="setting-cache-usage"
@@ -358,7 +358,7 @@ export function ProjectAnalyticsBreakdown({
         </div>
       ) : null}
 
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <CacheUsageCard
           analytics={scopedAnalytics}
           providerBreakdowns={providerSegments}

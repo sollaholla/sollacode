@@ -81,7 +81,7 @@ export function ThreadModelPolicyDialog(props: {
             Apply to
             <select
               aria-label="Restriction scope"
-              className="rounded-md border border-border bg-background p-2"
+              className="h-11 rounded-md border border-border bg-background px-2.5 text-base sm:h-auto sm:p-2 sm:text-sm"
               value={scope}
               onChange={(event) => setScope(event.target.value as "chat" | "parent")}
             >

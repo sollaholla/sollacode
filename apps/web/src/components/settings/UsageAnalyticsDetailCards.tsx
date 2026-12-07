@@ -52,7 +52,7 @@ export function CacheUsageCard({
   return (
     <div
       id={id}
-      className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--line)] bg-card p-4 sm:p-5"
+      className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-[var(--line)] bg-card p-4 sm:p-5"
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -127,7 +127,7 @@ export function CacheUsageCard({
                 <button
                   type="button"
                   onClick={() => handleSelectProvider(null)}
-                  className="text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground"
+                  className="rounded-sm text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Show all
                 </button>
@@ -252,7 +252,7 @@ export function AdeInjectionCard({
   return (
     <div
       id={id}
-      className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--line)] bg-card p-4 sm:p-5"
+      className="flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-[var(--line)] bg-card p-4 sm:p-5"
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -311,7 +311,9 @@ export function AdeInjectionCard({
                   }}
                 />
               </div>
-              <p className="truncate text-[11px] text-muted-foreground">{row.detail}</p>
+              <p className="text-[11px] leading-snug text-muted-foreground sm:truncate">
+                {row.detail}
+              </p>
             </li>
           ))}
         </ul>
@@ -324,7 +326,7 @@ export function AdeInjectionCard({
                 <button
                   type="button"
                   onClick={() => handleSelectProvider(null)}
-                  className="text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground"
+                  className="rounded-sm text-[11px] font-medium text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Show all
                 </button>

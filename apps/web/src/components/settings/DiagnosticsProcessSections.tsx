@@ -343,8 +343,9 @@ export function ResourceHistoryWindowSelector({
         <button
           key={option.windowMs}
           type="button"
+          aria-pressed={selectedWindowMs === option.windowMs}
           className={cn(
-            "h-6 rounded-sm px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground",
+            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:min-w-0 sm:h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
             selectedWindowMs === option.windowMs && "bg-muted text-foreground",
           )}
           onClick={() => onSelect(option.windowMs)}

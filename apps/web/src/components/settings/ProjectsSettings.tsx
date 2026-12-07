@@ -134,7 +134,7 @@ export function ProjectsSettingsPanel() {
         ) : null}
 
         <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2 text-[13px] text-foreground focus-within:border-[var(--gold-line)]">
+          <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--line)] bg-surface-row px-2.5 text-base text-foreground focus-within:border-[var(--gold-line)] sm:min-h-0 sm:h-8 sm:px-2 sm:text-[13px] pointer-coarse:min-h-11 pointer-coarse:text-base">
             <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <input
               type="search"

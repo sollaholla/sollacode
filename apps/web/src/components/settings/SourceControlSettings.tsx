@@ -122,7 +122,7 @@ function BackgroundPolicyTooltip({ children }: { readonly children: string }) {
         render={
           <button
             type="button"
-            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="inline-flex size-6 max-md:size-11 pointer-coarse:size-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label="Background policy details"
           >
             <InfoIcon className="size-3.5" />
