@@ -140,7 +140,7 @@ function AssignmentSelect({
           render={
             <SelectTrigger
               size="sm"
-              className="min-w-0 text-xs"
+              className="min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 text-xs"
               aria-label={`${label}: ${selectedLabel}`}
             />
           }
@@ -201,7 +201,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       >
         <TooltipTrigger
           render={
-            <PopoverTrigger className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
+            <PopoverTrigger className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 w-full min-w-0 items-center gap-1.5 rounded-sm text-left font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring" />
           }
         >
           <span ref={labelRef} className="min-w-0 truncate">
@@ -214,7 +214,7 @@ function AssignmentChatTitle({ title, row }: { title: string; row: EnvironmentTh
       <PopoverPopup align="start" className="w-72">
         <p className="mb-2 [overflow-wrap:anywhere] text-sm font-medium">{title}</p>
         <Link
-          className="inline-flex min-h-6 items-center text-xs text-primary hover:underline"
+          className="inline-flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center text-xs text-primary hover:underline"
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(row.environmentId, row.id))}
         >
@@ -626,7 +626,7 @@ export function ThreadProviderAssignments() {
                       variant="ghost"
                       size="xs"
                       className={cn(
-                        "-ml-2 gap-1.5 px-2 text-xs",
+                        "-ml-2 gap-1.5 px-2 max-md:min-h-11 pointer-coarse:min-h-11 text-xs",
                         !active && "text-muted-foreground",
                       )}
                       onClick={() => {

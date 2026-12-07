@@ -123,6 +123,7 @@ export function DatabaseStorageSettingsSection() {
       <Button
         size="xs"
         variant="outline"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         disabled={busy !== null || !view.reclaimable}
         onClick={() => void schedule()}
       >
@@ -131,13 +132,19 @@ export function DatabaseStorageSettingsSection() {
     ) : (
       <>
         {relaunch === undefined ? null : (
-          <Button size="xs" disabled={busy !== null} onClick={() => void restartNow()}>
+          <Button
+            size="xs"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            disabled={busy !== null}
+            onClick={() => void restartNow()}
+          >
             {busy === "restart" ? "Restarting…" : "Restart now"}
           </Button>
         )}
         <Button
           size="xs"
           variant="outline"
+          className="max-md:min-h-11 pointer-coarse:min-h-11"
           disabled={busy !== null}
           onClick={() =>
             void run("cancel", cancelCompaction, "Could not cancel the scheduled compaction")

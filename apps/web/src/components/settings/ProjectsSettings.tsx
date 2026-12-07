@@ -149,14 +149,14 @@ export function ProjectsSettingsPanel() {
               }}
               placeholder="Filter by name or folder"
               aria-label="Filter projects"
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+              className="min-h-11 min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground sm:min-h-0 pointer-coarse:min-h-11 [&::-webkit-search-cancel-button]:hidden"
             />
             {query.length > 0 ? (
               <button
                 type="button"
                 aria-label="Clear filter"
                 onClick={() => setQuery("")}
-                className="relative flex size-6 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="relative flex size-6 max-md:size-11 pointer-coarse:size-11 items-center justify-center rounded-md text-muted-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <XIcon className="size-3" aria-hidden />
               </button>
