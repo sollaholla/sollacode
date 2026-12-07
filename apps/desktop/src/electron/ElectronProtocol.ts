@@ -271,11 +271,46 @@ const REMOTE_ASSET_PATH_PATTERN = /^(?:\/api\/relay\/[^/]+)?\/api\/assets\//u;
 const REMOTE_ARTIFACT_ROOT_PATTERN =
   /^(?:\/api\/relay\/[^/]+)?\/api\/assets\/[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+\/$/u;
 
+function hasSafeProxyTargetPathname(rawPathname: string): boolean {
+  if (!rawPathname.startsWith("/") || /^\/[/\\]/u.test(rawPathname)) return false;
+  for (const segment of rawPathname.split("/")) {
+    if (segment.length === 0) continue;
+    let decoded = segment;
+    for (let pass = 0; pass < 2; pass += 1) {
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        return false;
+      }
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("/") ||
+        decoded.includes("\\") ||
+        decoded.includes("\0")
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function extractRawHttpPathname(rawUrl: string): string | null {
+  const match = /^https?:\/\/[^/?#]+(\/[^?#]*)/iu.exec(rawUrl);
+  return match?.[1] ?? null;
+}
+
 export function resolveRemoteAssetProxyTarget(requestUrl: URL): URL | null {
   if (requestUrl.pathname !== DESKTOP_REMOTE_ASSET_PROXY_PATH) return null;
 
   const targetValue = requestUrl.searchParams.get("url");
   if (!targetValue) return null;
+
+  const rawPathname = extractRawHttpPathname(targetValue);
+  if (rawPathname === null || !hasSafeProxyTargetPathname(rawPathname)) {
+    return null;
+  }
 
   try {
     const target = new URL(targetValue);
@@ -283,6 +318,7 @@ export function resolveRemoteAssetProxyTarget(requestUrl: URL): URL | null {
       (target.protocol !== "http:" && target.protocol !== "https:") ||
       target.username.length > 0 ||
       target.password.length > 0 ||
+      !hasSafeProxyTargetPathname(target.pathname) ||
       !REMOTE_ASSET_PATH_PATTERN.test(target.pathname)
     ) {
       return null;
@@ -321,8 +357,13 @@ function artifactProxyParts(
 export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
   const parts = artifactProxyParts(requestUrl);
   if (parts === null) return null;
+  if (!hasSafeProxyTargetPathname(`/${parts.relativePath}`)) return null;
   const rootValue = decodeBase64Url(parts.encodedRoot);
   if (rootValue === null) return null;
+  const rawRootPathname = extractRawHttpPathname(rootValue);
+  if (rawRootPathname === null || !hasSafeProxyTargetPathname(rawRootPathname)) {
+    return null;
+  }
 
   try {
     const root = new URL(rootValue);
@@ -330,6 +371,7 @@ export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
       (root.protocol !== "http:" && root.protocol !== "https:") ||
       root.username.length > 0 ||
       root.password.length > 0 ||
+      !hasSafeProxyTargetPathname(root.pathname) ||
       !REMOTE_ARTIFACT_ROOT_PATTERN.test(root.pathname) ||
       root.search.length > 0 ||
       root.hash.length > 0
@@ -339,7 +381,13 @@ export function resolveRemoteArtifactProxyTarget(requestUrl: URL): URL | null {
 
     const target = new URL(parts.relativePath, root);
     target.search = requestUrl.search;
-    if (target.origin !== root.origin || !target.pathname.startsWith(root.pathname)) return null;
+    if (
+      target.origin !== root.origin ||
+      !hasSafeProxyTargetPathname(target.pathname) ||
+      !target.pathname.startsWith(root.pathname)
+    ) {
+      return null;
+    }
     return target;
   } catch {
     return null;

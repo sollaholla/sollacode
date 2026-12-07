@@ -120,6 +120,9 @@ describe("shell executable and sensitive path guards", () => {
       "/Users/me/.solla-code/userdata/saved-environments.json",
       "/Users/me/.solla-code/userdata/unknown-runtime-file.json",
       "/etc/SHADOW",
+      "/private/etc/master.passwd",
+      "/private/etc/shadow",
+      "/private/etc/gshadow",
     ]) {
       expect(isHardDeniedSensitiveHostPath(denied, opts), denied).toBe(true);
     }

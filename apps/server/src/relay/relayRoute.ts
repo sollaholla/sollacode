@@ -394,6 +394,7 @@ export interface RelayGuardState {
     now: number,
   ) => boolean;
   readonly revokeSession: (sessionId: AuthSessionId) => void;
+  readonly revokeEnvironment: (environmentId: string) => void;
 }
 
 /**
@@ -448,6 +449,20 @@ export function createRelayGuardState(): RelayGuardState {
     }
     for (const [ticketKey, entry] of issuedRelayMediaTickets) {
       if (entry.sessionId === sessionId) {
+        issuedRelayMediaTickets.delete(ticketKey);
+      }
+    }
+  };
+
+  const revokeEnvironment = (environmentId: string): void => {
+    const prefix = `${environmentId}\0`;
+    for (const ticketKey of issuedRelayWsTickets.keys()) {
+      if (ticketKey.startsWith(prefix)) {
+        issuedRelayWsTickets.delete(ticketKey);
+      }
+    }
+    for (const ticketKey of issuedRelayMediaTickets.keys()) {
+      if (ticketKey.startsWith(prefix)) {
         issuedRelayMediaTickets.delete(ticketKey);
       }
     }
@@ -552,6 +567,7 @@ export function createRelayGuardState(): RelayGuardState {
     consumeIssuedMediaTicket,
     verifyMediaTicketForSession,
     revokeSession,
+    revokeEnvironment,
   };
 }
 
@@ -1187,13 +1203,42 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
           onRightMessage: mediaTicketObserver.onUpstreamMessage,
         }),
   });
-  if (sessionChanges !== null) {
-    yield* withSessionLifetime(authorizedSessionId, sessionChanges, pipe);
-  } else {
-    yield* pipe;
-  }
+  const withShareLifetime = <A, E, R>(
+    operation: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    if (relays.list === undefined) return operation;
+    return withRelayShareLifetime(environmentId, relays.list, operation);
+  };
+  const guardedPipe =
+    sessionChanges !== null
+      ? withSessionLifetime(authorizedSessionId, sessionChanges, withShareLifetime(pipe))
+      : withShareLifetime(pipe);
+  yield* guardedPipe;
   return HttpServerResponse.empty();
 });
+
+/**
+ * Tears down an active relayed WebSocket pipe as soon as `environmentId` is
+ * unshared (either removed from published sources or `shareConnectedComputers`
+ * is toggled off).
+ */
+export const withRelayShareLifetime = <A, E, R>(
+  environmentId: EnvironmentId,
+  shareList: Stream.Stream<{
+    readonly environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  }>,
+  operation: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.raceFirst(
+    operation,
+    shareList.pipe(
+      Stream.filter(
+        (list) => !list.environments.some((entry) => entry.environmentId === environmentId),
+      ),
+      Stream.runHead,
+      Effect.flatMap(Option.match({ onNone: () => Effect.never, onSome: () => Effect.interrupt })),
+    ),
+  );
 
 export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGuardState()) {
   return Layer.unwrap(
@@ -1206,6 +1251,28 @@ export function makeRelayRouteLayer(guardState: RelayGuardState = createRelayGua
               change.type === "clientRemoved"
                 ? Effect.sync(() => guardState.revokeSession(change.sessionId))
                 : Effect.void,
+            ),
+          ),
+          { startImmediately: true },
+        );
+      }
+      const relaysOption = yield* Effect.serviceOption(RelayedEnvironments);
+      if (Option.isSome(relaysOption) && relaysOption.value.list !== undefined) {
+        let previousSharedIds = new Set<string>();
+        yield* Effect.forkScoped(
+          relaysOption.value.list.pipe(
+            Stream.runForEach((list) =>
+              Effect.sync(() => {
+                const currentSharedIds = new Set<string>(
+                  list.environments.map((entry) => String(entry.environmentId)),
+                );
+                for (const id of previousSharedIds) {
+                  if (!currentSharedIds.has(id)) {
+                    guardState.revokeEnvironment(id);
+                  }
+                }
+                previousSharedIds = currentSharedIds;
+              }),
             ),
           ),
           { startImmediately: true },

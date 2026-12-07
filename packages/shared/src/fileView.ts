@@ -156,7 +156,14 @@ const SENSITIVE_NESTED_STATE_DIR_RE = /\/(?:\.t3|\.solla-code)\/(?:userdata|dev)
  */
 const ALLOWED_STATE_DIR_WORKSPACE_ENTRIES = ["agents", "orchestrator", "quick-chat"] as const;
 
-const SENSITIVE_SYSTEM_PATHS = ["/etc/shadow", "/etc/gshadow", "/etc/master.passwd"] as const;
+const SENSITIVE_SYSTEM_PATHS = [
+  "/etc/shadow",
+  "/etc/gshadow",
+  "/etc/master.passwd",
+  "/private/etc/shadow",
+  "/private/etc/gshadow",
+  "/private/etc/master.passwd",
+] as const;
 
 /**
  * Serializable single source of truth for sensitive host path policy so

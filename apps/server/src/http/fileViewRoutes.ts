@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - Directory listings use lstat so symlink targets outside the workspace are never followed.
+import * as NodeFSP from "node:fs/promises";
+
 import Mime from "@effect/platform-node/Mime";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts";
 import {
@@ -51,6 +54,12 @@ const FILE_VIEW_DIRECTORY_MAX_ENTRIES = 2_000;
 export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(function* (input: {
   readonly targetPath: string;
   readonly linkForPath?: (absolutePath: string) => string | null;
+  readonly allowedRoots?: ReadonlyArray<string>;
+  readonly sensitiveOptions?: {
+    readonly stateDir?: string | undefined;
+    readonly baseDir?: string | undefined;
+    readonly homeDir?: string | undefined;
+  };
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -70,24 +79,54 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
           .toSorted((a, b) => a.localeCompare(b, undefined, { numeric: true }))
           .slice(0, FILE_VIEW_DIRECTORY_MAX_ENTRIES)
       : names;
+  const allowedRoots =
+    input.allowedRoots && input.allowedRoots.length > 0 ? input.allowedRoots : [input.targetPath];
+  const sensitiveOptions = input.sensitiveOptions ?? {};
   const entries = yield* Effect.forEach(
     boundedNames,
     (name) =>
-      fileSystem.stat(path.join(input.targetPath, name)).pipe(
-        Effect.map(
-          (entryInfo): FileViewDirectoryEntry => ({
+      Effect.gen(function* () {
+        const entryPath = path.join(input.targetPath, name);
+        const linkInfo = yield* Effect.tryPromise(() => NodeFSP.lstat(entryPath)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (linkInfo === null) {
+          return { name, kind: "other", size: null } satisfies FileViewDirectoryEntry;
+        }
+        if (linkInfo.isSymbolicLink()) {
+          const resolved = yield* fileSystem
+            .realPath(entryPath)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            resolved === null ||
+            isHardDeniedSensitiveHostPath(resolved, sensitiveOptions) ||
+            !allowedRoots.some((root) => isPathWithinCanonicalRoot(resolved, root))
+          ) {
+            return { name, kind: "other", size: null } satisfies FileViewDirectoryEntry;
+          }
+          const targetInfo = yield* fileSystem
+            .stat(resolved)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (targetInfo === null) {
+            return { name, kind: "other", size: null } satisfies FileViewDirectoryEntry;
+          }
+          return {
             name,
             kind:
-              entryInfo.type === "Directory"
+              targetInfo.type === "Directory"
                 ? "directory"
-                : entryInfo.type === "File"
+                : targetInfo.type === "File"
                   ? "file"
                   : "other",
-            size: entryInfo.type === "File" ? Number(entryInfo.size) : null,
-          }),
-        ),
-        Effect.orElseSucceed((): FileViewDirectoryEntry => ({ name, kind: "other", size: null })),
-      ),
+            size: targetInfo.type === "File" ? Number(targetInfo.size) : null,
+          } satisfies FileViewDirectoryEntry;
+        }
+        return {
+          name,
+          kind: linkInfo.isDirectory() ? "directory" : linkInfo.isFile() ? "file" : "other",
+          size: linkInfo.isFile() ? Number(linkInfo.size) : null,
+        } satisfies FileViewDirectoryEntry;
+      }),
     { concurrency: 16 },
   );
   return HttpServerResponse.text(
@@ -375,7 +414,11 @@ export const fileViewRouteLayer = HttpRouter.add(
     }
 
     if (info.type === "Directory") {
-      return yield* fileViewDirectoryResponse({ targetPath: canonicalTarget });
+      return yield* fileViewDirectoryResponse({
+        targetPath: canonicalTarget,
+        allowedRoots: canonicalRoots,
+        sensitiveOptions,
+      });
     }
 
     if (info.type !== "File") {

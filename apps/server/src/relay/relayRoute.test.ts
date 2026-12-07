@@ -8,6 +8,8 @@ import {
 import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -43,6 +45,7 @@ import {
   readBoundedRelayBody,
   relayBuffersForCompression,
   relayPathIsPublic,
+  withRelayShareLifetime,
   relayRequestHeaders,
   relayedContentSecurityPolicy,
   relayResponseHeaders,
@@ -1284,6 +1287,81 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
         expect(guard.consumeIssuedWsTicket(windows, "ws-ticket-owned-by-a", now + 50)).toBe(
           sessionA,
         );
+      }),
+  );
+
+  effectIt.effect(
+    "tears down active relayed pipes and revokes tickets when shareConnectedComputers turns off or a machine is unshared",
+    () =>
+      Effect.gen(function* () {
+        const windows = EnvironmentId.make("env-windows");
+        const linux = EnvironmentId.make("env-linux");
+        const sessionA = AuthSessionId.make("session-a");
+        const guard = createRelayGuardState();
+        const now = 10_000;
+
+        guard.recordIssuedWsTicket(windows, "ws-win", now, sessionA);
+        guard.recordIssuedMediaTicket(windows, "media-win", now, sessionA);
+        guard.recordIssuedWsTicket(linux, "ws-lin", now, sessionA);
+
+        guard.revokeEnvironment(windows);
+        expect(guard.consumeIssuedWsTicket(windows, "ws-win", now + 10)).toBeNull();
+        expect(guard.consumeIssuedMediaTicket(windows, "media-win", now + 10)).toBeNull();
+        expect(guard.consumeIssuedWsTicket(linux, "ws-lin", now + 10)).toBe(sessionA);
+
+        const settingsLayer = ServerSettings.layerTest({ shareConnectedComputers: true });
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const relays = yield* RelayedEnvironments.make;
+          yield* relays.publish([
+            {
+              environmentId: windows,
+              label: "Windows",
+              httpBaseUrl: "http://10.0.0.5:3773/",
+              bearerToken: "tok",
+            },
+          ]);
+
+          let cleanedUp = false;
+          const activePipe = Effect.never.pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                cleanedUp = true;
+              }),
+            ),
+          );
+
+          const fiber = yield* withRelayShareLifetime(windows, relays.list, activePipe).pipe(
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          expect(cleanedUp).toBe(false);
+
+          yield* settings.updateSettings({ shareConnectedComputers: false });
+          const exit = yield* Fiber.await(fiber);
+          expect(Exit.isFailure(exit)).toBe(true);
+          expect(cleanedUp).toBe(true);
+
+          yield* settings.updateSettings({ shareConnectedComputers: true });
+          let unsharedCleanedUp = false;
+          const secondPipe = Effect.never.pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                unsharedCleanedUp = true;
+              }),
+            ),
+          );
+          const secondFiber = yield* withRelayShareLifetime(windows, relays.list, secondPipe).pipe(
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          expect(unsharedCleanedUp).toBe(false);
+
+          yield* relays.publish([]);
+          const secondExit = yield* Fiber.await(secondFiber);
+          expect(Exit.isFailure(secondExit)).toBe(true);
+          expect(unsharedCleanedUp).toBe(true);
+        }).pipe(Effect.provide(settingsLayer));
       }),
   );
 });

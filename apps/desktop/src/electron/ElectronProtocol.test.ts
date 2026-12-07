@@ -918,6 +918,35 @@ describe("ElectronProtocol", () => {
       for (const res of responses) {
         assert.equal(res.status, 400);
       }
+
+      // Reject percent-encoded traversal/separator segments in remote asset & artifact targets.
+      const encodedRoot = Buffer.from(
+        "http://192.0.2.10:3773/api/assets/payload.signature/",
+      ).toString("base64url");
+      for (const badAssetTarget of [
+        "http://192.0.2.10:3773/api/assets/tok/%2e%2e/secret",
+        "http://192.0.2.10:3773/api/assets/tok/%2e%2e%2fsecret",
+        "http://192.0.2.10:3773/api/assets/tok/%5csecret",
+      ]) {
+        assert.isNull(
+          ElectronProtocol.resolveRemoteAssetProxyTarget(
+            new URL(
+              `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ASSET_PROXY_PATH}?url=${encodeURIComponent(badAssetTarget)}`,
+            ),
+          ),
+          badAssetTarget,
+        );
+      }
+      for (const badArtifactRel of ["%2e%2e/secret.txt", "sub/%252e%252e/x.txt", "sub%2f..%2fx"]) {
+        assert.isNull(
+          ElectronProtocol.resolveRemoteArtifactProxyTarget(
+            new URL(
+              `sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/${badArtifactRel}`,
+            ),
+          ),
+          badArtifactRel,
+        );
+      }
       assert.equal(netFetchMock.mock.calls.length, 0);
       assert.equal(httpsRequestMock.mock.calls.length, 0);
     }).pipe(Effect.provide(ElectronProtocol.layer)),

@@ -2,18 +2,22 @@ import type { ThreadId } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ThreadArtifactService } from "../../artifacts/ThreadArtifactService.ts";
+import { ServerConfig } from "../../config.ts";
 import {
   listUnfinishedThreadDeletions,
   purgeDeletedThreadPersistence,
 } from "../../persistence/DeletedThreadPersistence.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
+import { removeOversizedTurnInputsForThread } from "../oversizedTurnInputSpill.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import {
@@ -54,6 +58,9 @@ const make = Effect.gen(function* () {
   const providerService = yield* ProviderService;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const threadArtifacts = yield* ThreadArtifactService;
+  const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOption = yield* Effect.serviceOption(Path.Path);
+  const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
 
   const stopProviderSession = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
@@ -76,6 +83,27 @@ const make = Effect.gen(function* () {
       threadId,
     });
 
+  const deleteOversizedTurnInputs = (threadId: ThreadId) => {
+    if (
+      Option.isNone(fileSystemOption) ||
+      Option.isNone(pathOption) ||
+      Option.isNone(serverConfigOption)
+    ) {
+      return Effect.void;
+    }
+    return logCleanupCauseUnlessInterrupted({
+      effect: removeOversizedTurnInputsForThread({
+        stateDir: serverConfigOption.value.stateDir,
+        threadId,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystemOption.value),
+        Effect.provideService(Path.Path, pathOption.value),
+      ),
+      message: "thread deletion cleanup skipped oversized turn input removal",
+      threadId,
+    });
+  };
+
   const purgeThreadPersistence = (threadId: ThreadId) =>
     logCleanupCauseUnlessInterrupted({
       effect: purgeDeletedThreadPersistence(threadId),
@@ -87,6 +115,7 @@ const make = Effect.gen(function* () {
     yield* stopProviderSession(threadId);
     yield* closeThreadTerminals(threadId);
     yield* deleteThreadArtifacts(threadId);
+    yield* deleteOversizedTurnInputs(threadId);
     yield* purgeThreadPersistence(threadId);
   });
 

@@ -24,9 +24,12 @@ import { buildVoiceTranscriptTurnInput } from "../../voiceTranscriptContext.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import { resolveThreadWorkspaceCwd } from "../../../checkpointing/Utils.ts";
+import { writeOversizedTurnInputSpill } from "../../oversizedTurnInputSpill.ts";
 import { boundProviderTurnInput } from "../../providerInputBounding.ts";
 import { ProviderAdapterRequestError } from "../../../provider/Errors.ts";
 import { historyResetReminderBlock } from "../../../provider/contextRecovery.ts";
@@ -117,27 +120,24 @@ export function makeTurnDispatch(
       const fileStem =
         input.messageId === undefined
           ? `turn-${yield* crypto.randomUUIDv4}`
-          : String(input.messageId).replace(/[^a-zA-Z0-9._-]+/g, "-");
-      const target = filePath.join(
-        serverConfig.stateDir,
-        "oversized-turn-inputs",
-        String(input.threadId),
-        `${fileStem}.txt`,
-      );
+          : String(input.messageId);
       // Best effort: losing the spill costs the omitted middle, not the turn.
-      const spillPath = yield* fileSystem
-        .makeDirectory(filePath.dirname(target), { recursive: true })
-        .pipe(
-          Effect.andThen(fileSystem.writeFileString(target, input.text)),
-          Effect.as<string | null>(target),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("provider.turn-input.spill-failed", {
-              threadId: input.threadId,
-              target,
-              cause,
-            }).pipe(Effect.as<string | null>(null)),
-          ),
-        );
+      const spillPath = yield* writeOversizedTurnInputSpill({
+        stateDir: serverConfig.stateDir,
+        threadId: input.threadId,
+        fileStem,
+        text: input.text,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, filePath),
+        Effect.map((writtenPath): string | null => writtenPath),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("provider.turn-input.spill-failed", {
+            threadId: input.threadId,
+            cause,
+          }).pipe(Effect.as<string | null>(null)),
+        ),
+      );
       const bounded = boundProviderTurnInput({ text: input.text, spillPath });
       yield* Effect.logWarning("provider.turn-input.bounded", {
         threadId: input.threadId,

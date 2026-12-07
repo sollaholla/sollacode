@@ -199,14 +199,11 @@ export function fileViewResponseHeaders(
   const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   let csp = FILE_VIEW_RESPONSE_HEADERS["Content-Security-Policy"]!;
   if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-    csp =
-      "default-src 'none'; media-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+    csp = "default-src 'none'; media-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox";
   } else if (mime.startsWith("image/")) {
-    csp =
-      "default-src 'none'; img-src 'self' https: http: blob: data:; style-src 'unsafe-inline'; sandbox";
+    csp = "default-src 'none'; img-src 'self' blob: data:; style-src 'unsafe-inline'; sandbox";
   } else if (mime === "application/pdf") {
-    csp =
-      "default-src 'none'; object-src 'self' https: http: blob: data:; style-src 'unsafe-inline'";
+    csp = "default-src 'none'; object-src 'self' blob: data:; style-src 'unsafe-inline'";
   }
   return {
     ...FILE_VIEW_RESPONSE_HEADERS,
