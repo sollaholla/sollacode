@@ -2,9 +2,12 @@ import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as MediaRelay from "../media/MediaRelay.ts";
 import { makeControllerOperations } from "./broker/controllerOperations.ts";
 import { makeHostConnectionOperations } from "./broker/hostConnection.ts";
@@ -75,6 +78,20 @@ export const make = Effect.gen(function* RemoteControlBrokerMake() {
   const hostConnection = makeHostConnectionOperations(runtime, lifecycle);
   const hostMedia = makeHostMediaOperations(runtime, lifecycle);
   const controller = makeControllerOperations(runtime, lifecycle);
+
+  const sessionsOption = yield* Effect.serviceOption(SessionStore.SessionStore);
+  if (Option.isSome(sessionsOption)) {
+    yield* Effect.forkScoped(
+      sessionsOption.value.streamChanges.pipe(
+        Stream.runForEach((change) =>
+          change.type === "clientRemoved"
+            ? lifecycle.revokeAuthSession(change.sessionId)
+            : Effect.void,
+        ),
+      ),
+      { startImmediately: true },
+    );
+  }
 
   return RemoteControlBroker.of({
     connectHost: hostConnection.connectHost,

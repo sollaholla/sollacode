@@ -244,6 +244,52 @@ export function makeSessionLifecycle(runtime: RemoteControlBrokerRuntime) {
     }
   });
 
+  /**
+   * Immediately terminates every non-terminal remote-control session owned by
+   * a revoked controller auth session (or hosted by a revoked host session),
+   * notifying the host queue and closing the `/ws/media` topic & pending tickets.
+   */
+  const revokeAuthSession = Effect.fn("RemoteControlBroker.revokeAuthSession")(function* (
+    sessionId: AuthSessionId,
+  ) {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const ended = yield* SynchronizedRef.modify(state, (current) => {
+      const revokedHostConnectionId =
+        current.host?.sessionId === sessionId ? current.host.connectionId : null;
+      const matches = [...current.sessions.values()].filter(
+        (record) =>
+          !isTerminalStatus(record.session.status) &&
+          (record.controllerSessionId === sessionId ||
+            (revokedHostConnectionId !== null &&
+              record.hostConnectionId === revokedHostConnectionId)),
+      );
+      if (matches.length === 0) return [[] as RemoteControlSessionRecord[], current] as const;
+      const sessions = new Map(current.sessions);
+      const updated: RemoteControlSessionRecord[] = [];
+      for (const record of matches) {
+        const next: RemoteControlSessionRecord = {
+          ...record,
+          session: {
+            ...record.session,
+            status: "cancelled",
+            updatedAt: nowIso,
+          },
+        };
+        sessions.set(next.session.sessionId, next);
+        updated.push(next);
+      }
+      return [updated, { ...current, sessions }] as const;
+    });
+    for (const record of ended) {
+      yield* Queue.offer(record.hostQueue, {
+        type: "session-ended",
+        connectionId: record.hostConnectionId,
+        session: record.session,
+      }).pipe(Effect.ignore);
+      yield* publishSession(record);
+    }
+  });
+
   return {
     announceVideoDemand,
     publishCursorShapeIfChanged,
@@ -253,6 +299,7 @@ export function makeSessionLifecycle(runtime: RemoteControlBrokerRuntime) {
     pruneTerminalSessions,
     authorizeHostSession,
     requireScreen,
+    revokeAuthSession,
   };
 }
 

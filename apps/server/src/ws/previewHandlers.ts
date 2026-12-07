@@ -514,7 +514,7 @@ export const makePreviewRpcHandlers = (ctx: WsRpcSessionContext, brokers: Previe
           remoteControlBroker.requestAccess(input, {
             sessionId: currentSessionId,
             subject: currentSession.subject,
-            client: {
+            client: currentSession.client ?? {
               label: currentSession.subject,
               deviceType: "unknown",
             },

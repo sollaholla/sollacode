@@ -69,6 +69,10 @@ export const make = Effect.gen(function* () {
   const clock = yield* Effect.clockWith((current) => Effect.succeed(current));
   const core = createMediaRelayCore({ now: () => clock.currentTimeMillisUnsafe() });
   const tickets = yield* Ref.make(new Map<string, StoredTicket>());
+  const activeConnections = new Set<{
+    readonly isActive: () => boolean;
+    readonly terminate: () => void;
+  }>();
   const hasActiveTopics = yield* Latch.make(false);
   const syncTickLatch = () => {
     if (core.stats().topics > 0) {
@@ -82,6 +86,9 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* hasActiveTopics.await;
         yield* Effect.sleep(MEDIA_RELAY_TICK);
+        for (const active of activeConnections) {
+          if (!active.isActive()) active.terminate();
+        }
         core.tick();
         syncTickLatch();
       }),
@@ -148,6 +155,16 @@ export const make = Effect.gen(function* () {
         const drain = Effect.forever(
           Effect.flatMap(Queue.take(outbox), (message) => {
             pendingBytes -= messageSize(message);
+            if (message instanceof Socket.CloseEvent) {
+              return write(message).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    closed = true;
+                    Deferred.doneUnsafe(terminated, Effect.void);
+                  }),
+                ),
+              );
+            }
             return write(message);
           }),
         );
@@ -188,10 +205,19 @@ export const make = Effect.gen(function* () {
             }),
           },
         );
+        const activeEntry = {
+          isActive: grant.isActive,
+          terminate: () => {
+            closed = true;
+            Deferred.doneUnsafe(terminated, Effect.void);
+          },
+        };
+        activeConnections.add(activeEntry);
         yield* Effect.raceFirst(read, Effect.raceFirst(drain, Deferred.await(terminated))).pipe(
           Effect.ignore,
           Effect.ensuring(
             Effect.sync(() => {
+              activeConnections.delete(activeEntry);
               endpoint?.disconnect();
               endpoint = null;
               syncTickLatch();

@@ -10,14 +10,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as FileSystem from "effect/FileSystem";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/unstable/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
+import { readBoundedJson } from "../http/auth.ts";
 import * as HostApprovalBroker from "./HostApprovalBroker.ts";
 
 export const HOST_APPROVAL_ASKPASS_ROUTE_PATH = "/api/internal/host-approval/askpass";
@@ -34,7 +29,6 @@ const AskpassRequestBody = Schema.Struct({
   cwd: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
   command: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
 });
-const decodeAskpassBody = Schema.decodeUnknownEffect(AskpassRequestBody);
 
 /**
  * POSIX SUDO_ASKPASS helper invoked by `sudo -A` (or SSH_ASKPASS).
@@ -182,16 +176,22 @@ export const hostApprovalAskpassRouteLayer = Layer.unwrap(
           return HttpServerResponse.text("Unauthorized", { status: 401 });
         }
 
-        const rawBody = yield* request.json.pipe(
-          Effect.provideService(
-            HttpIncomingMessage.MaxBodySize,
-            FileSystem.Size(ASKPASS_MAX_BODY_BYTES),
-          ),
-          Effect.orElseSucceed(() => ({})),
+        const bodyResult = yield* readBoundedJson(
+          request,
+          AskpassRequestBody,
+          ASKPASS_MAX_BODY_BYTES,
+        ).pipe(
+          Effect.match({
+            onSuccess: (value) => ({ ok: true as const, value }),
+            onFailure: (reason) => ({ ok: false as const, reason }),
+          }),
         );
-        const parsed = yield* decodeAskpassBody(rawBody).pipe(
-          Effect.orElseSucceed(() => ({}) as typeof AskpassRequestBody.Type),
-        );
+        if (!bodyResult.ok) {
+          return bodyResult.reason === "too_large"
+            ? HttpServerResponse.text("Request body is too large.", { status: 413 })
+            : HttpServerResponse.text("Invalid askpass request.", { status: 400 });
+        }
+        const parsed = bodyResult.value;
         const promptText = parsed.prompt?.trim() || "Administrator password required";
         const commandLine = parsed.command?.trim() || undefined;
         const cwd = parsed.cwd?.trim() || undefined;

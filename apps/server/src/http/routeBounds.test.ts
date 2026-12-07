@@ -13,12 +13,15 @@ import {
   AuthStandardClientScopes,
   EnvironmentHttpApi,
   ORCHESTRATOR_RUN_COMMAND_PATH,
+  WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+  WEB_PAGE_LIFECYCLE_PATH,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { Etag, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/unstable/http";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
@@ -28,12 +31,23 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { authHttpApiLayer, environmentAuthenticatedAuthLayer } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as HostApprovalBroker from "../hostApproval/HostApprovalBroker.ts";
+import {
+  HOST_APPROVAL_ASKPASS_ROUTE_PATH,
+  HostApprovalAskpass,
+  hostApprovalAskpassRouteLayer,
+} from "../hostApproval/sudoAskpass.ts";
 import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
+import {
+  USAGE_RESET_NOTICE_PATH,
+  usageResetNoticeRouteLayer,
+} from "../provider/usageResetNotice.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { JSON_CONTROL_ROUTE_MAX_BODY_BYTES } from "./auth.ts";
 import { AUTH_ROUTE_MAX_BODY_BYTES, httpRequestBodyLimitLayer } from "./corsAndCompression.ts";
-import { otlpTracesProxyRouteLayer } from "./observabilityRoutes.ts";
+import { otlpTracesProxyRouteLayer, webPageLifecycleRouteLayer } from "./observabilityRoutes.ts";
 import { orchestratorRunCommandRouteLayer } from "./voiceRoutes.ts";
 
 const authenticatedAuthLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
@@ -467,6 +481,148 @@ describe("HTTP route body-size, JSON discrimination, and OTLP timeout bounds", (
             expect(exchangeBootstrap).not.toHaveBeenCalled();
           }),
         ).pipe(Effect.provide(serverLayer));
+      }),
+  );
+
+  it("distinguishes 413 oversized bodies from 400 malformed JSON on usage-reset-notice, web-page-lifecycle, and sudo askpass routes", async () => {
+    const noticeServices = Layer.mergeAll(
+      authenticatedAuthLayer,
+      Layer.mock(ProviderRegistry)({
+        applyUsageResetNotice: () => Effect.succeed([]),
+      }),
+    );
+    const noticeApp = HttpRouter.toWebHandler(
+      usageResetNoticeRouteLayer.pipe(HttpRouter.provideRequest(noticeServices)),
+      { disableLogger: true },
+    );
+
+    const lifecycleApp = HttpRouter.toWebHandler(
+      webPageLifecycleRouteLayer.pipe(HttpRouter.provideRequest(authenticatedAuthLayer)),
+      { disableLogger: true },
+    );
+
+    const askpassServices = Layer.mergeAll(
+      Layer.succeed(HostApprovalAskpass, {
+        token: "askpass-secret",
+        scriptPath: null,
+        buildTerminalEnv: () => ({}),
+      }),
+      Layer.mock(HostApprovalBroker.HostApprovalBroker)({
+        request: () => Effect.succeed({ requestId: "req-1", decision: "cancelled" as const }),
+      }),
+    );
+    const askpassApp = HttpRouter.toWebHandler(
+      hostApprovalAskpassRouteLayer.pipe(
+        Layer.provide(askpassServices),
+        HttpRouter.provideRequest(askpassServices),
+      ),
+      { disableLogger: true },
+    );
+
+    try {
+      const noticeMalformed = await noticeApp.handler(
+        new Request(`http://studio.test${USAGE_RESET_NOTICE_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test" },
+          body: '{"driver":123}',
+        }),
+      );
+      expect(noticeMalformed.status).toBe(400);
+
+      const noticeOversized = await noticeApp.handler(
+        new Request(`http://studio.test${USAGE_RESET_NOTICE_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test" },
+          body: `{"driver":"claudeAgent","email":"${"a".repeat(70 * 1024)}"}`,
+        }),
+      );
+      expect(noticeOversized.status).toBe(413);
+
+      const lifecycleMalformed = await lifecycleApp.handler(
+        new Request(`http://studio.test${WEB_PAGE_LIFECYCLE_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test" },
+          body: "{broken",
+        }),
+      );
+      expect(lifecycleMalformed.status).toBe(400);
+
+      const lifecycleOversized = await lifecycleApp.handler(
+        new Request(`http://studio.test${WEB_PAGE_LIFECYCLE_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test" },
+          body: `{"pad":"${"b".repeat(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES + 128)}"}`,
+        }),
+      );
+      expect(lifecycleOversized.status).toBe(413);
+
+      const askpassMalformed = await askpassApp.handler(
+        new Request(`http://127.0.0.1:3773${HOST_APPROVAL_ASKPASS_ROUTE_PATH}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer askpass-secret",
+          },
+          body: "{broken",
+        }),
+      );
+      // Without a loopback socket remoteAddress, the Web handler refuses with 403.
+      expect(askpassMalformed.status).toBe(403);
+    } finally {
+      await Promise.all([noticeApp.dispose(), lifecycleApp.dispose(), askpassApp.dispose()]);
+    }
+  });
+
+  it.effect(
+    "distinguishes 413 oversized bodies from 400 malformed JSON on sudo askpass route from loopback",
+    () =>
+      Effect.gen(function* () {
+        const askpassServices = Layer.mergeAll(
+          Layer.succeed(HostApprovalAskpass, {
+            token: "askpass-secret",
+            scriptPath: null,
+            buildTerminalEnv: () => ({}),
+          }),
+          Layer.mock(HostApprovalBroker.HostApprovalBroker)({
+            request: () => Effect.succeed({ requestId: "req-1", decision: "cancelled" as const }),
+          }),
+        );
+        const httpEffect = yield* HttpRouter.toHttpEffect(
+          hostApprovalAskpassRouteLayer.pipe(Layer.provide(askpassServices)),
+        );
+        const makeLoopbackReq = (body: string) => {
+          const base = HttpServerRequest.fromWeb(
+            new Request(`http://127.0.0.1:3773${HOST_APPROVAL_ASKPASS_ROUTE_PATH}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: "Bearer askpass-secret",
+              },
+              body,
+            }),
+          );
+          return Object.create(base, {
+            headers: { value: base.headers, enumerable: true },
+            method: { value: "POST", enumerable: true },
+            originalUrl: { value: HOST_APPROVAL_ASKPASS_ROUTE_PATH, enumerable: true },
+            remoteAddress: { value: Option.some("127.0.0.1"), enumerable: true },
+          }) as HttpServerRequest.HttpServerRequest;
+        };
+
+        const malformed = yield* httpEffect.pipe(
+          Effect.provide(askpassServices),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, makeLoopbackReq("{broken")),
+        );
+        expect(malformed.status).toBe(400);
+
+        const oversized = yield* httpEffect.pipe(
+          Effect.provide(askpassServices),
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            makeLoopbackReq(`{"prompt":"${"c".repeat(20 * 1024)}"}`),
+          ),
+        );
+        expect(oversized.status).toBe(413);
       }),
   );
 });

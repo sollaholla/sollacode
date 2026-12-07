@@ -463,25 +463,43 @@ describe("DesktopWindow", () => {
     );
   });
 
-  it("recognizes only same-origin renderer navigations", () => {
+  it("recognizes only same-origin renderer navigations and blocks opaque-origin custom-scheme bypasses", () => {
     assert.isTrue(
       DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
-        navigationUrl: "t3code://app/settings/connections",
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/settings/connections",
+      }),
+    );
+    assert.isTrue(
+      DesktopWindow.isSameOriginRendererNavigation({
+        applicationUrl: "t3code-dev://app/",
+        navigationUrl: "t3code-dev://app/#/orchestrator-bubble",
       }),
     );
     assert.isFalse(
       DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
+        applicationUrl: "sollacode://app/",
         navigationUrl: "https://accounts.microsoft.com/oauth",
       }),
     );
-    assert.isFalse(
-      DesktopWindow.isSameOriginRendererNavigation({
-        applicationUrl: "t3code://app/",
-        navigationUrl: "not a url",
-      }),
-    );
+    // Opaque-origin schemes (`file:`, `data:`, `javascript:`, foreign custom-scheme hosts)
+    // all serialize `.origin` to `"null"` and MUST NOT match `sollacode://app/`.
+    for (const blocked of [
+      "file:///etc/passwd",
+      "data:text/html,<h1>phish</h1>",
+      "javascript:alert(1)",
+      "sollacode://evil/",
+      "t3code-dev://app/",
+      "not a url",
+    ]) {
+      assert.isFalse(
+        DesktopWindow.isSameOriginRendererNavigation({
+          applicationUrl: "sollacode://app/",
+          navigationUrl: blocked,
+        }),
+        blocked,
+      );
+    }
   });
 
   it.effect("does not open a development window until the backend is ready", () =>

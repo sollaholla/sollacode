@@ -14,9 +14,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Socket from "effect/unstable/socket/Socket";
 
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as MediaRelay from "../media/MediaRelay.ts";
 import * as RemoteControlBroker from "./RemoteControlBroker.ts";
 
@@ -1269,4 +1272,64 @@ it.effect("refuses a copy to a session without keyboard access", () =>
       expect(denied).toBeInstanceOf(RemoteControlCapabilityDeniedError);
     }),
   ),
+);
+
+it.effect(
+  "terminates approved remote-control sessions, active /ws/media streams, and unredeemed tickets when the controller auth session is revoked",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const changesPubSub = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+        const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          subscribeChanges: PubSub.subscribe(changesPubSub),
+          streamChanges: Stream.fromPubSub(changesPubSub),
+        });
+        const { broker, relay } = yield* Effect.gen(function* () {
+          const mediaRelay = yield* MediaRelay.MediaRelay;
+          const remoteBroker = yield* RemoteControlBroker.make;
+          return { broker: remoteBroker, relay: mediaRelay };
+        }).pipe(Effect.provide(Layer.mergeAll(TestServices, sessionStoreLayer)));
+
+        const { hostEvents, sessionId } = yield* approvedSession(broker, ["screen"]);
+        const liveTicket = yield* broker.issueMediaTicket({ sessionId }, controllerSessionId);
+        const pendingTicket = yield* broker.issueMediaTicket({ sessionId }, controllerSessionId);
+
+        const grant = yield* relay.redeemTicket(liveTicket.ticket);
+        expect(grant).not.toBeNull();
+
+        const opened = yield* Deferred.make<void>();
+        const subscriberSocket = Socket.make({
+          writer: Effect.succeed(() => Effect.void),
+          runRaw: (_handler, options) =>
+            Effect.gen(function* () {
+              yield* options?.onOpen ?? Effect.void;
+              yield* Deferred.succeed(opened, undefined);
+              return yield* Effect.never;
+            }),
+        });
+        const serveFiber = yield* Effect.forkScoped(relay.serve(grant!, subscriberSocket));
+        yield* Deferred.await(opened);
+        expect((yield* relay.stats).subscribers).toBe(1);
+
+        // Revoking the controller's auth session must end the remote-control session,
+        // close the active /ws/media socket, notify the host, and void pending tickets.
+        yield* PubSub.publish(changesPubSub, {
+          type: "clientRemoved",
+          sessionId: controllerSessionId,
+        });
+        yield* Fiber.join(serveFiber);
+
+        expect((yield* relay.stats).subscribers).toBe(0);
+        expect(yield* relay.redeemTicket(pendingTicket.ticket)).toBeNull();
+        expect(
+          hostEvents.some(
+            (event) =>
+              event.type === "session-ended" &&
+              event.session.sessionId === sessionId &&
+              event.session.status === "cancelled",
+          ),
+        ).toBe(true);
+      }),
+    ),
 );

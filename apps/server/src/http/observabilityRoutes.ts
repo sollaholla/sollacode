@@ -10,7 +10,6 @@ import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
 import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -18,7 +17,6 @@ import {
   HttpBody,
   HttpClient,
   HttpClientResponse,
-  HttpIncomingMessage,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -31,7 +29,7 @@ import { annotateEnvironmentRequest } from "../auth/http.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
-import { authenticateRawRouteWithScope, readBoundedText } from "./auth.ts";
+import { authenticateRawRouteWithScope, readBoundedJson, readBoundedText } from "./auth.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const OTLP_TRACES_MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -147,7 +145,6 @@ export const otlpTracesProxyRouteLayer = HttpRouter.add(
   ),
 );
 
-const decodeWebPageLifecycleReport = Schema.decodeUnknownEffect(WebPageLifecycleReport);
 const encodeWebPageLifecycleReport = Schema.encodeSync(
   Schema.fromJsonString(WebPageLifecycleReport),
 );
@@ -160,18 +157,22 @@ export const webPageLifecycleRouteLayer = HttpRouter.add(
       requireJsonContentType: true,
     });
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const report = yield* request.json.pipe(
-      Effect.provideService(
-        HttpIncomingMessage.MaxBodySize,
-        FileSystem.Size(WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES),
-      ),
-      Effect.flatMap(decodeWebPageLifecycleReport),
-      Effect.option,
+    const parsed = yield* readBoundedJson(
+      request,
+      WebPageLifecycleReport,
+      WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
+    ).pipe(
+      Effect.match({
+        onSuccess: (value) => ({ ok: true as const, value }),
+        onFailure: (reason) => ({ ok: false as const, reason }),
+      }),
     );
-    if (Option.isNone(report)) return HttpServerResponse.empty({ status: 400 });
+    if (!parsed.ok) {
+      return HttpServerResponse.empty({ status: parsed.reason === "too_large" ? 413 : 400 });
+    }
 
     yield* Effect.annotateCurrentSpan({
-      "web.page_lifecycle": encodeWebPageLifecycleReport(report.value),
+      "web.page_lifecycle": encodeWebPageLifecycleReport(parsed.value),
     });
     return HttpServerResponse.empty({ status: 204 });
   }).pipe(

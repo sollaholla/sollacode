@@ -52,7 +52,6 @@ export function makeControllerOperations(
     // for the same machine is how the owner ends up staring at one they can no
     // longer answer.
     yield* expireStalePendingSessions();
-    yield* expireStalePendingSessions();
     yield* pruneTerminalSessions();
     const host = (yield* SynchronizedRef.get(state)).host;
     if (!host) return yield* new RemoteControlNoHostError();

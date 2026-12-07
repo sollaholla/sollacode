@@ -225,6 +225,38 @@ describe("maskSecrets", () => {
       "--config=vite.config.ts",
     ]);
   });
+
+  it("masks unquoted split Bearer/Authorization header arguments and single-component URL credentials", () => {
+    expect(
+      maskSecrets([
+        "curl",
+        "-H",
+        "Authorization:",
+        "Bearer",
+        "supersecret123",
+        "https://api.example.test",
+        "-H",
+        "Authorization:",
+        "rawtoken456",
+        "redis-cli",
+        "-u",
+        "redis://mysecret@redis:6379",
+      ]),
+    ).toEqual([
+      "curl",
+      "-H",
+      "Authorization:",
+      "Bearer",
+      "•••",
+      "https://api.example.test",
+      "-H",
+      "Authorization:",
+      "•••",
+      "redis-cli",
+      "-u",
+      "redis://•••@redis:6379",
+    ]);
+  });
 });
 
 describe("parsers", () => {

@@ -159,8 +159,8 @@ function webRequestBodyExceedsLimit(webRequest: Request, maxBytes: number): Effe
         reader.releaseLock();
       }
     },
-    catch: () => false,
-  }).pipe(Effect.orElseSucceed(() => false));
+    catch: () => true,
+  }).pipe(Effect.orElseSucceed(() => true));
 }
 
 /**
@@ -188,11 +188,17 @@ export const httpRequestBodyLimitLayer = HttpRouter.middleware(
           return HttpServerResponse.text("Request body is too large.", { status: 413 });
         }
       }
+      // Only pre-check sub-default limits (e.g. 64 KiB auth routes) via
+      // `Request.clone()` on Web/Bun adapters; the default 32 MiB ceiling is
+      // enforced at the transport layer (`Bun.serve({ maxRequestBodySize })`)
+      // and per-route `readBoundedJson` without buffering 32 MiB pre-auth.
       if (
+        maxBytes < DEFAULT_HTTP_MAX_BODY_BYTES &&
         typeof Request !== "undefined" &&
         request.source instanceof Request &&
         (yield* webRequestBodyExceedsLimit(request.source, maxBytes))
       ) {
+        void request.source.body?.cancel().catch(() => undefined);
         return HttpServerResponse.text("Request body is too large.", { status: 413 });
       }
       return yield* httpEffect.pipe(

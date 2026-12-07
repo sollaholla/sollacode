@@ -352,6 +352,18 @@ export interface RelayGuardState {
     ticket: string,
     now: number,
   ) => AuthSessionId | null;
+  /**
+   * Verifies a `/ws` ticket presented alongside an authenticated host session.
+   * Rejects cross-session ticket redemption (`false`) without consuming the true
+   * owner's ticket; consumes matching tickets (enforcing expiry); allows
+   * unrecorded tickets through for authenticated callers so upstream validates.
+   */
+  readonly verifyWsTicketForSession: (
+    environmentId: string,
+    ticket: string,
+    callerSessionId: AuthSessionId,
+    now: number,
+  ) => boolean;
   readonly recordIssuedMediaTicket: (
     environmentId: string,
     ticket: string,
@@ -450,6 +462,20 @@ export function createRelayGuardState(): RelayGuardState {
     return entry.sessionId;
   };
 
+  const verifyWsTicketForSession = (
+    environmentId: string,
+    ticket: string,
+    callerSessionId: AuthSessionId,
+    now: number,
+  ): boolean => {
+    const key = `${environmentId}\0${ticket}`;
+    const entry = issuedRelayWsTickets.get(key);
+    if (entry === undefined) return true;
+    if (entry.sessionId !== callerSessionId) return false;
+    issuedRelayWsTickets.delete(key);
+    return entry.expiresAt > now;
+  };
+
   const recordIssuedMediaTicket = (
     environmentId: string,
     ticket: string,
@@ -503,6 +529,7 @@ export function createRelayGuardState(): RelayGuardState {
   return {
     recordIssuedWsTicket,
     consumeIssuedWsTicket,
+    verifyWsTicketForSession,
     recordIssuedMediaTicket,
     consumeIssuedMediaTicket,
     verifyMediaTicketForSession,
@@ -1069,15 +1096,21 @@ const relayWebSocket = Effect.fn("relay.websocket")(function* (
   const now = clock.currentTimeMillisUnsafe();
   let authorizedSessionId: AuthSessionId | null = null;
   if (Option.isSome(callerSession)) {
-    if (
-      canonicalPath === MEDIA_CHANNEL_PATH &&
-      !guardState.verifyMediaTicketForSession(
-        environmentId,
-        ticket,
-        callerSession.value.sessionId,
-        now,
-      )
-    ) {
+    const ownsTicket =
+      canonicalPath === "/ws"
+        ? guardState.verifyWsTicketForSession(
+            environmentId,
+            ticket,
+            callerSession.value.sessionId,
+            now,
+          )
+        : guardState.verifyMediaTicketForSession(
+            environmentId,
+            ticket,
+            callerSession.value.sessionId,
+            now,
+          );
+    if (!ownsTicket) {
       return HttpServerResponse.text("Relay websocket authorization required.", { status: 401 });
     }
     authorizedSessionId = callerSession.value.sessionId;

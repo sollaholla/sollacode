@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { MediaSubscriberMessage } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Socket from "effect/unstable/socket/Socket";
@@ -159,4 +160,51 @@ it.effect("terminates a connection that sends an inbound frame exceeding the med
       yield* Fiber.interrupt(subFiber);
     }),
   ),
+);
+
+it.effect(
+  "disconnects a revoked subscriber on an idle shared topic during the periodic tick without dropping active peers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* relayEffect;
+        let viewerAActive = true;
+        const openedA = yield* Deferred.make<void>();
+        const openedB = yield* Deferred.make<void>();
+        const makeIdleSocket = (opened: Deferred.Deferred<void>) =>
+          Socket.make({
+            writer: Effect.succeed(() => Effect.void),
+            runRaw: (_handler, options) =>
+              Effect.gen(function* () {
+                yield* options?.onOpen ?? Effect.void;
+                yield* Deferred.succeed(opened, undefined);
+                return yield* Effect.never;
+              }),
+          });
+
+        const fiberA = yield* Effect.forkScoped(
+          relay.serve(
+            { topic: "shared-tab", role: "subscribe", isActive: () => viewerAActive },
+            makeIdleSocket(openedA),
+          ),
+        );
+        const fiberB = yield* Effect.forkScoped(
+          relay.serve(
+            { topic: "shared-tab", role: "subscribe", isActive: () => true },
+            makeIdleSocket(openedB),
+          ),
+        );
+        yield* Deferred.await(openedA);
+        yield* Deferred.await(openedB);
+        expect((yield* relay.stats).subscribers).toBe(2);
+
+        // Revoke Viewer A while the shared topic is completely idle (no frames, no closeTopic).
+        viewerAActive = false;
+        yield* TestClock.adjust("250 millis");
+        yield* Fiber.join(fiberA);
+
+        expect((yield* relay.stats).subscribers).toBe(1);
+        yield* Fiber.interrupt(fiberB);
+      }),
+    ),
 );

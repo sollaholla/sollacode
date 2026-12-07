@@ -132,7 +132,20 @@ export function isSameOriginRendererNavigation(input: {
   readonly navigationUrl: string;
 }): boolean {
   try {
-    return new URL(input.applicationUrl).origin === new URL(input.navigationUrl).origin;
+    const application = new URL(input.applicationUrl);
+    const navigation = new URL(input.navigationUrl);
+    if (application.origin !== "null" && navigation.origin !== "null") {
+      return application.origin === navigation.origin;
+    }
+    // Non-special/custom schemes (e.g. `sollacode://app/`, `t3code-dev://app/`,
+    // `file:`, `data:`, `javascript:`) serialize `.origin` to opaque `"null"`.
+    // Require exact protocol and non-empty host parity so opaque URLs never
+    // equate via `"null" === "null"`.
+    return (
+      application.protocol === navigation.protocol &&
+      application.host.length > 0 &&
+      application.host === navigation.host
+    );
   } catch {
     return false;
   }

@@ -288,11 +288,13 @@ const QUERY_SECRET_PARAM_RE =
   /([?&#])((?:[A-Za-z0-9._-]*?(?:token|secret|passw(?:or)?d|passwd|api[-_]?key|access[-_]?key|auth|credential|cookie|bearer)|key|sig|signature))=([^&#\s]+)/giu;
 const BARE_TOKEN_RE =
   /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
-const INLINE_BEARER_RE = /(\bBearer\s+)[^\s"']+/giu;
+const INLINE_BEARER_RE = /(\b(?:Bearer|Basic)\s+)[^\s"']+/giu;
+const AUTH_SCHEME_WORD = /^(?:bearer|basic|token)$/iu;
+const AUTH_HEADER_WORD = /^authorization:?$/iu;
 
 function redactIpAndEmailLiterals(word: string): string {
   let sanitized = word
-    .replace(/(\w+:\/\/)[^\s/@:]+:[^\s/@]+@/gu, "$1•••@")
+    .replace(/(\w+:\/\/)[^\s/@]+@/gu, "$1•••@")
     .replace(QUERY_SECRET_PARAM_RE, "$1$2=•••")
     .replace(INLINE_BEARER_RE, "$1•••")
     .replace(BARE_TOKEN_RE, "•••")
@@ -318,6 +320,11 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
   let maskNext = false;
   for (const word of words) {
     if (maskNext && !word.startsWith("-")) {
+      // Preserve auth scheme keyword (`Authorization: Bearer <secret>`) and mask the token after it.
+      if (AUTH_SCHEME_WORD.test(word)) {
+        masked.push(word);
+        continue;
+      }
       masked.push("•••");
       maskNext = false;
       continue;
@@ -333,7 +340,13 @@ export function maskSecrets(words: ReadonlyArray<string>): string[] {
       masked.push(`${assignment[1]}=•••`);
       continue;
     }
-    if (/^--?[\w.-]+$/u.test(word) && SECRET_NAME.test(word)) maskNext = true;
+    if (
+      (/^--?[\w.-]+$/u.test(word) && SECRET_NAME.test(word)) ||
+      AUTH_SCHEME_WORD.test(word) ||
+      AUTH_HEADER_WORD.test(word)
+    ) {
+      maskNext = true;
+    }
     masked.push(redactIpAndEmailLiterals(word));
   }
   return masked;

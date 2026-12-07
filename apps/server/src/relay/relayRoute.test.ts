@@ -617,9 +617,17 @@ describe("relay route", () => {
     // and the failed hijack attempt must NOT consume Session A's ticket.
     expect(guard.verifyMediaTicketForSession(env, ticketA, sessionB, now + 100)).toBe(false);
 
-    // Issued WS tickets are also bound strictly to their owning session.
+    // Issued WS tickets are also bound strictly to their owning session: Session B
+    // cannot redeem Session A's WS ticket even with Session B's valid cookie/Bearer,
+    // and the failed attempt must NOT consume Session A's ticket.
     guard.recordIssuedWsTicket(env, "ws-ticket-a", now + 100, sessionA);
     guard.recordIssuedWsTicket(env, "ws-ticket-b", now + 100, sessionB);
+    expect(guard.verifyWsTicketForSession(env, "ws-ticket-a", sessionB, now + 110)).toBe(false);
+    expect(guard.verifyWsTicketForSession(env, "ws-ticket-a", sessionA, now + 115)).toBe(true);
+    // Single-use: already consumed by Session A's authenticated upgrade.
+    expect(guard.consumeIssuedWsTicket(env, "ws-ticket-a", now + 120)).toBeNull();
+    // Re-issue for revocation test below.
+    guard.recordIssuedWsTicket(env, "ws-ticket-a", now + 125, sessionA);
 
     // Revoking Session A evicts ONLY Session A's WS & media tickets; Session B stays intact.
     guard.revokeSession(sessionA);
@@ -1189,6 +1197,75 @@ describe("relayed media upgrade bounds and byte-bounded pipeSockets", () => {
             expect(endB.done).toBe(true);
           }),
           Effect.promise(() => app.dispose()),
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "rejects cross-session relayed /ws upgrade when caller presents Session B bearer with Session A's wsTicket",
+    () =>
+      Effect.gen(function* () {
+        const sessionA = AuthSessionId.make("relay-ws-owner-a");
+        const sessionB = AuthSessionId.make("relay-ws-hijacker-b");
+        const guard = createRelayGuardState();
+        const now = yield* Clock.currentTimeMillis;
+        guard.recordIssuedWsTicket(windows, "ws-ticket-owned-by-a", now, sessionA);
+
+        const relays = Layer.effect(
+          RelayedEnvironments.RelayedEnvironments,
+          Effect.gen(function* () {
+            const service = yield* RelayedEnvironments.make;
+            yield* service.publish([
+              {
+                environmentId: windows,
+                label: "Windows",
+                httpBaseUrl: "http://10.0.0.5:3773/",
+                bearerToken: "host-token",
+              },
+            ]);
+            return service;
+          }),
+        ).pipe(Layer.provide(ServerSettings.layerTest({ shareConnectedComputers: true })));
+
+        const dependencies = Layer.mergeAll(
+          relays,
+          Layer.mock(EnvironmentAuth)({
+            authenticateHttpRequest: () =>
+              Effect.succeed({
+                sessionId: sessionB,
+                subject: "phone-b",
+                method: "bearer-access-token" as const,
+                scopes: [...AuthStandardClientScopes],
+              }),
+          }),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unused")),
+          ),
+        );
+
+        const httpEffect = yield* HttpRouter.toHttpEffect(makeRelayRouteLayer(guard));
+        const upgradeReq = HttpServerRequest.fromWeb(
+          new Request(
+            `http://127.0.0.1:3773/api/relay/${windows}/ws?wsTicket=ws-ticket-owned-by-a`,
+            {
+              method: "GET",
+              headers: {
+                host: "127.0.0.1:3773",
+                upgrade: "websocket",
+                authorization: "Bearer caller-b",
+              },
+            },
+          ),
+        );
+        const res = yield* httpEffect.pipe(
+          Effect.provide(dependencies),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, upgradeReq),
+        );
+        expect(res.status).toBe(401);
+        // Session A's ticket must remain intact for Session A.
+        expect(guard.consumeIssuedWsTicket(windows, "ws-ticket-owned-by-a", now + 50)).toBe(
+          sessionA,
         );
       }),
   );

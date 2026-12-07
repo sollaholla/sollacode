@@ -61,40 +61,42 @@ describe("orchestrator bubble window geometry", () => {
 
 describe("orchestrator bubble webContents security policies", () => {
   it("denies window.open popups, webview attachments, and cross-origin navigations while allowing same-origin navigation", () => {
-    let windowOpenHandler: ((details: unknown) => { action: string }) | undefined;
-    const listeners = new Map<string, (...args: Array<unknown>) => void>();
-    const fakeWebContents = {
-      setWindowOpenHandler: (handler: (details: unknown) => { action: string }) => {
-        windowOpenHandler = handler;
-      },
-      on: (event: string, listener: (...args: Array<unknown>) => void) => {
-        listeners.set(event, listener);
-      },
-    };
+    for (const appUrl of ["http://127.0.0.1:5733/", "sollacode://app/", "t3code-dev://app/"]) {
+      let windowOpenHandler: ((details: unknown) => { action: string }) | undefined;
+      const listeners = new Map<string, (...args: Array<unknown>) => void>();
+      const fakeWebContents = {
+        setWindowOpenHandler: (handler: (details: unknown) => { action: string }) => {
+          windowOpenHandler = handler;
+        },
+        on: (event: string, listener: (...args: Array<unknown>) => void) => {
+          listeners.set(event, listener);
+        },
+      };
 
-    attachOrchestratorBubbleWebContentsPolicies(fakeWebContents as never, "http://127.0.0.1:5733/");
+      attachOrchestratorBubbleWebContentsPolicies(fakeWebContents as never, appUrl);
 
-    expect(windowOpenHandler?.({ url: "https://evil.example" })).toEqual({ action: "deny" });
+      expect(windowOpenHandler?.({ url: "https://evil.example" })).toEqual({ action: "deny" });
 
-    const webviewEvent = { preventDefault: vi.fn() };
-    listeners.get("will-attach-webview")?.(webviewEvent);
-    expect(webviewEvent.preventDefault).toHaveBeenCalledTimes(1);
+      const webviewEvent = { preventDefault: vi.fn() };
+      listeners.get("will-attach-webview")?.(webviewEvent);
+      expect(webviewEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-    const sameOriginEvent = { preventDefault: vi.fn() };
-    listeners.get("will-navigate")?.(
-      sameOriginEvent,
-      "http://127.0.0.1:5733/#/orchestrator-bubble",
-    );
-    expect(sameOriginEvent.preventDefault).not.toHaveBeenCalled();
+      const sameOriginEvent = { preventDefault: vi.fn() };
+      listeners.get("will-navigate")?.(sameOriginEvent, `${appUrl}#/orchestrator-bubble`);
+      expect(sameOriginEvent.preventDefault, appUrl).not.toHaveBeenCalled();
 
-    for (const blockedUrl of [
-      "https://evil.example/phish",
-      "file:///etc/passwd",
-      "javascript:alert(1)",
-    ]) {
-      const blockedEvent = { preventDefault: vi.fn() };
-      listeners.get("will-navigate")?.(blockedEvent, blockedUrl);
-      expect(blockedEvent.preventDefault, blockedUrl).toHaveBeenCalledTimes(1);
+      for (const blockedUrl of [
+        "https://evil.example/phish",
+        "file:///etc/passwd",
+        "data:text/html,<h1>x</h1>",
+        "javascript:alert(1)",
+        "sollacode://evil/",
+        "t3code-dev://evil/",
+      ]) {
+        const blockedEvent = { preventDefault: vi.fn() };
+        listeners.get("will-navigate")?.(blockedEvent, blockedUrl);
+        expect(blockedEvent.preventDefault, `${appUrl} -> ${blockedUrl}`).toHaveBeenCalledTimes(1);
+      }
     }
   });
 });
