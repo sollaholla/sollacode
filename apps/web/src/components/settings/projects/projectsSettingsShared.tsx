@@ -19,6 +19,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { stackedThreadToast, toastManager } from "../../ui/toast";
+import { useSettingsMobileTabs } from "../SettingsMobileTabs";
 
 export const STORAGE_SEGMENT_CLASS: Record<StorageSegmentKey, string> = {
   folder: "bg-gold-700",
@@ -262,10 +263,22 @@ export function RenameForm({
         }}
         className="min-w-0 flex-1"
       />
-      <Button type="submit" size="sm" disabled={saving || title.trim().length === 0}>
+      <Button
+        type="submit"
+        size="sm"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
+        disabled={saving || title.trim().length === 0}
+      >
         Save
       </Button>
-      <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onCancel}>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
+        disabled={saving}
+        onClick={onCancel}
+      >
         Cancel
       </Button>
     </form>
@@ -273,11 +286,14 @@ export function RenameForm({
 }
 
 export function BackLink({ onClick }: { onClick: () => void }) {
+  const usesMobileSettingsHeader = useSettingsMobileTabs();
+  // Portrait mobile already renders `< Projects` in MobileTopBar.
+  if (usesMobileSettingsHeader) return null;
   return (
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex items-center gap-1.5 px-3 text-sm text-muted-foreground transition-colors hover:text-foreground sm:px-4"
+      className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background sm:px-4"
     >
       <ArrowLeftIcon className="size-3.5" />
       All projects

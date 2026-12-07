@@ -120,11 +120,24 @@ describe("MobileTopBar", () => {
     expect(onSection).toContain("empty:-ml-2");
     expect(onSection).not.toContain('aria-label="Open navigation"');
 
-    // Nested detail routes step back to their parent section instead of Settings home.
+    // Nested detail routes step back to their parent section instead of Settings home,
+    // yield the sole <h1> to the detail view, and omit the host vitals chip to avoid truncation.
     pathname = "/settings/projects/env-1/proj-1";
+    routeParams = { environmentId: "env-1", projectId: "proj-1" };
     const onProjectDetail = renderToStaticMarkup(<MobileTopBar />);
     expect(onProjectDetail).toContain('aria-label="Back to Projects"');
+    expect(onProjectDetail).toContain("Project details");
+    expect(onProjectDetail).not.toContain("<h1");
+    expect(onProjectDetail).not.toContain("data-host-vitals-chip");
     expect(onProjectDetail).toContain('aria-label="Close settings"');
+
+    // Unknown settings routes show "Not found" without repeating "Settings" or duplicating <h1>.
+    pathname = "/settings/does-not-exist";
+    routeParams = {};
+    const onUnknown = renderToStaticMarkup(<MobileTopBar />);
+    expect(onUnknown).toContain('aria-label="Back to Settings"');
+    expect(onUnknown).toContain("Not found");
+    expect(onUnknown).not.toContain("<h1");
 
     pathname = "/settings";
     const onMenu = renderToStaticMarkup(<MobileTopBar />);

@@ -22,7 +22,7 @@ export function DiffFileHeaderPrefix(props: {
           <button
             type="button"
             className={cn(
-              "relative inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "relative inline-flex size-6 max-md:size-11 pointer-coarse:size-11 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               getDiffCollapseIconClassName(props.fileDiff),
             )}
             aria-label={props.collapsed ? `Expand ${filePath}` : `Collapse ${filePath}`}
@@ -60,7 +60,7 @@ export function DiffFileHeaderMetadata(props: {
   const previousPath = props.fileDiff.prevName?.trim();
   return (
     <div
-      className="ml-1 inline-flex items-center gap-1 pointer-coarse:gap-5"
+      className="ml-1 inline-flex items-center gap-1 max-md:gap-2 pointer-coarse:gap-2"
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >
@@ -71,7 +71,7 @@ export function DiffFileHeaderMetadata(props: {
               <button
                 type="button"
                 aria-label={`Open ${filePath}`}
-                className="relative inline-flex size-6 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="relative inline-flex size-6 max-md:size-11 pointer-coarse:size-11 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={(event) => {
                   event.stopPropagation();
                   props.onOpenFile(filePath);
@@ -92,7 +92,7 @@ export function DiffFileHeaderMetadata(props: {
                 type="button"
                 aria-label={`Discard changes to ${filePath}`}
                 disabled={props.discardingFilePath === filePath}
-                className="relative inline-flex size-6 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                className="relative inline-flex size-6 max-md:size-11 pointer-coarse:size-11 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                 onClick={(event) => {
                   event.stopPropagation();
                   props.onRequestDiscard({

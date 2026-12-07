@@ -56,10 +56,27 @@ export const MobileTopBar = memo(function MobileTopBar({
   const activeSettingsSection = onSettings
     ? SETTINGS_NAV_ITEMS.find((item) => isSettingsSectionActive(location.pathname, item.to))
     : undefined;
+  const isNestedSettingsSubpage = Boolean(
+    activeSettingsSection &&
+    location.pathname !== activeSettingsSection.to &&
+    location.pathname.startsWith(`${activeSettingsSection.to}/`),
+  );
+  const isUnknownSettingsRoute = onSettings && !onSettingsHome && !activeSettingsSection;
+  const pageOwnsHeading = isNestedSettingsSubpage || isUnknownSettingsRoute;
+  const settingsTitle = onSettingsHome
+    ? "Settings"
+    : isNestedSettingsSubpage
+      ? activeSettingsSection?.to === "/settings/projects"
+        ? "Project details"
+        : (activeSettingsSection?.label ?? "Details")
+      : isUnknownSettingsRoute
+        ? "Not found"
+        : (activeSettingsSection?.label ?? "Settings");
   const SettingsSectionIcon = activeSettingsSection?.icon;
   const backTarget = resolveMobileSettingsBackTarget(location.pathname);
   const setTrailingSlot = useMobileTopBarTrailingSlot((state) => state.setElement);
   const environmentId = useTopBarEnvironmentId();
+  const showHostVitals = Boolean(environmentId) && !onSettings;
 
   return (
     <div
@@ -100,15 +117,21 @@ export const MobileTopBar = memo(function MobileTopBar({
       )}
       {onSettings ? (
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {!onSettingsHome && SettingsSectionIcon ? (
+          {!onSettingsHome && !isNestedSettingsSubpage && SettingsSectionIcon ? (
             <SettingsSectionIcon
               className="size-3.5 shrink-0 text-gold-700 dark:text-gold-400"
               aria-hidden
             />
           ) : null}
-          <h1 className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
-            {onSettingsHome ? "Settings" : (activeSettingsSection?.label ?? "Settings")}
-          </h1>
+          {pageOwnsHeading ? (
+            <span className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+              {settingsTitle}
+            </span>
+          ) : (
+            <h1 className="truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+              {settingsTitle}
+            </h1>
+          )}
         </div>
       ) : (
         <div className="flex shrink-0 items-center gap-0.5">
@@ -136,7 +159,7 @@ export const MobileTopBar = memo(function MobileTopBar({
             aria-label="Close settings"
             className={cn(
               "inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden ring-ring transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 active:bg-surface-hover",
-              !environmentId && "-mr-2.5",
+              !showHostVitals && "-mr-2.5",
             )}
             onClick={closeSettings}
             type="button"
@@ -144,7 +167,7 @@ export const MobileTopBar = memo(function MobileTopBar({
             <XIcon className="size-4" aria-hidden />
           </button>
         ) : null}
-        {environmentId ? <HostVitalsChip environmentId={environmentId} /> : null}
+        {showHostVitals && environmentId ? <HostVitalsChip environmentId={environmentId} /> : null}
         {/* Never `hidden`: the agent fold gesture measures this element to
             steer the avatar, and display:none measures as a 0x0 rect in the
             top-left corner, which made the drag impossible to complete. While
@@ -155,7 +178,7 @@ export const MobileTopBar = memo(function MobileTopBar({
           data-mobile-top-bar-trailing=""
           className={cn(
             "flex shrink-0 items-center gap-2",
-            (Boolean(environmentId) || showCloseSettings) && "empty:-ml-2",
+            (showHostVitals || showCloseSettings) && "empty:-ml-2",
           )}
         />
       </div>

@@ -124,7 +124,7 @@ export function DiffPanelHeader({
       <div className="flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
         <DropdownMenu>
           <DropdownMenuTrigger
-            className="relative inline-flex h-6 max-sm:h-9 pointer-coarse:h-9 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="relative inline-flex h-6 max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             aria-label={`Diff scope: ${selectedScopeLabel}`}
           >
             <span className="truncate">{selectedScopeLabel}</span>
@@ -211,7 +211,7 @@ export function DiffPanelHeader({
               }}
             >
               <ComboboxTrigger
-                className="relative inline-flex min-w-0 max-w-48 items-center gap-1 rounded-md px-1.5 py-1 max-sm:min-h-9 pointer-coarse:min-h-9 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+                className="relative inline-flex min-w-0 max-w-48 items-center gap-1 rounded-md px-1.5 py-1 max-md:min-h-11 pointer-coarse:min-h-11 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                 aria-label={`Change comparison target. Currently ${selectedGitSource.baseRef}`}
               >
                 <span className="min-w-0 truncate">{selectedGitSource.baseRef}</span>
@@ -304,7 +304,7 @@ export function DiffPanelHeader({
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1 max-md:gap-3 pointer-coarse:gap-3 [-webkit-app-region:no-drag]">
+      <div className="flex shrink-0 items-center gap-1 max-md:gap-1.5 pointer-coarse:gap-1.5 [-webkit-app-region:no-drag]">
         {fileCount > 0 && (
           <DiffStatLabel
             additions={diffLineStat.additions}
@@ -319,7 +319,7 @@ export function DiffPanelHeader({
               <TooltipTrigger
                 render={
                   <Toggle
-                    className="max-sm:size-8 pointer-coarse:size-8"
+                    className="max-md:size-11 pointer-coarse:size-11"
                     aria-label={
                       fileRailOpen ? "Hide changed files list" : "Show changed files list"
                     }
@@ -343,7 +343,7 @@ export function DiffPanelHeader({
               <TooltipTrigger
                 render={
                   <Toggle
-                    className="max-sm:size-8 pointer-coarse:size-8"
+                    className="max-md:size-11 pointer-coarse:size-11"
                     aria-label={findOpen ? "Close find in diff" : "Find in diff"}
                     variant="outline"
                     size="xs"
@@ -369,7 +369,7 @@ export function DiffPanelHeader({
                     type="button"
                     size="icon-xs"
                     variant="outline"
-                    className="hidden sm:inline-flex pointer-coarse:size-8"
+                    className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
                     aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
                     onClick={onToggleAllDiffFilesCollapsed}
                   />
@@ -400,14 +400,14 @@ export function DiffPanelHeader({
           }}
         >
           <Toggle
-            className="pointer-coarse:min-w-11 pointer-coarse:h-9"
+            className="pointer-coarse:min-w-11 pointer-coarse:h-11"
             aria-label="Stacked diff view"
             value="stacked"
           >
             <Rows3Icon className="size-3" />
           </Toggle>
           <Toggle
-            className="pointer-coarse:min-w-11 pointer-coarse:h-9"
+            className="pointer-coarse:min-w-11 pointer-coarse:h-11"
             aria-label="Split diff view"
             value="split"
           >
@@ -418,7 +418,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
-                className="hidden sm:inline-flex pointer-coarse:size-8"
+                className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
                 aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"}
                 variant="outline"
                 size="xs"
@@ -439,7 +439,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
-                className="hidden sm:inline-flex pointer-coarse:size-8"
+                className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
                 aria-label={
                   diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"
                 }
@@ -465,7 +465,7 @@ export function DiffPanelHeader({
                 type="button"
                 size="icon-xs"
                 variant="outline"
-                className="sm:hidden pointer-coarse:size-8"
+                className="sm:hidden max-md:size-11 pointer-coarse:size-11"
                 aria-label="Diff display options"
               />
             }

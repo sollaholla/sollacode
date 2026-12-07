@@ -105,6 +105,7 @@ export function ProjectDetailSettingsPanel() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
+                    className="max-md:size-11 pointer-coarse:size-11"
                     aria-label="Rename project"
                     title="Rename"
                     onClick={() => setRenaming(true)}
@@ -119,7 +120,7 @@ export function ProjectDetailSettingsPanel() {
               <Button
                 size="icon-xs"
                 variant="ghost"
-                className="size-6 shrink-0"
+                className="size-6 max-md:size-11 pointer-coarse:size-11 shrink-0"
                 aria-label="Copy project path"
                 title="Copy path"
                 onClick={() =>
@@ -217,7 +218,7 @@ export function ProjectDetailSettingsPanel() {
           {builtIn ? null : (
             <Button
               variant="destructive-outline"
-              className="shrink-0"
+              className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
               onClick={() => setDeleting(entry)}
             >
               <Trash2Icon />

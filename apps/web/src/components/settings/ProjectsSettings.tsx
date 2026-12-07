@@ -18,6 +18,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { FoldersIcon, SearchIcon, XIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
+import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { UsageAnalyticsSection } from "./UsageAnalyticsSection";
 import { DeleteProjectDialog } from "./projects/DeleteProjectDialog";
@@ -127,9 +128,15 @@ export function ProjectsSettingsPanel() {
         {error && !hasStatistics ? (
           <div className="mb-3 rounded-xl border border-[var(--line)] bg-card px-4 py-3 text-sm text-muted-foreground">
             {error} The projects are listed below without their numbers.{" "}
-            <button type="button" className="text-foreground underline" onClick={() => refresh()}>
+            <Button
+              type="button"
+              size="sm"
+              variant="link"
+              className="h-auto px-0 max-md:min-h-11 max-md:px-2 pointer-coarse:min-h-11 pointer-coarse:px-2 font-medium text-foreground underline"
+              onClick={() => refresh()}
+            >
               Try again
-            </button>
+            </Button>
           </div>
         ) : null}
 

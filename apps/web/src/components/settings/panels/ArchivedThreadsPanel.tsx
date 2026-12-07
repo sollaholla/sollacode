@@ -245,6 +245,7 @@ export function ArchivedThreadsPanel() {
           control={
             <Button
               variant="destructive"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               disabled={
                 isDeletingArchive ||
                 isLoadingArchive ||
@@ -331,7 +332,7 @@ export function ArchivedThreadsPanel() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-7 shrink-0 cursor-pointer gap-1.5 px-2.5"
+                    className="h-7 max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11 shrink-0 cursor-pointer gap-1.5 px-2.5"
                     onClick={() => {
                       void (async () => {
                         const result = await unarchiveThread(
