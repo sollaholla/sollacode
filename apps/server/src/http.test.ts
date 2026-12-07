@@ -346,6 +346,8 @@ describe("artifactResponseHeaders", () => {
     expect(headers["Permissions-Policy"]).toContain("camera=()");
     expect(headers["Permissions-Policy"]).toContain("microphone=()");
     expect(headers["Permissions-Policy"]).toContain("display-capture=()");
+    expect(headers["Permissions-Policy"]).toContain("clipboard-read=()");
+    expect(headers["Permissions-Policy"]).toContain("pointer-lock=()");
   });
 
   it("uses the resolved reverse-proxy public origin in CSP capability prefixes", () => {

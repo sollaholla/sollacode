@@ -236,6 +236,37 @@ describe("DesktopIpc", () => {
           isAuxiliarySender: (sender) => sender.id === 77,
         }),
       );
+
+      // Same-origin untrusted workspace file and artifact proxy URLs must never
+      // be authorized to invoke Electron desktop IPC.
+      for (const untrustedUrl of [
+        "t3code://app/api/assets/tok/index.html",
+        "t3code://app/api/view/report.html",
+        "t3code://app/api/relay/env-1/api/assets/tok/index.html",
+        "t3code://app/api/relay/env-1/api/view/doc.html",
+        "t3code://app/__solla/remote-asset?url=http%3A%2F%2F192.0.2.10%3A3773%2Fapi%2Fassets%2Fa",
+        "t3code://app/__solla/remote-artifact/abc/index.html",
+        "t3code://app/%61pi/assets/tok/index.html",
+      ]) {
+        const untrustedFrame = { url: untrustedUrl, top: undefined as unknown };
+        untrustedFrame.top = untrustedFrame;
+        assert.isFalse(
+          DesktopIpc.isAuthorizedDesktopIpcSender({
+            channel: "desktop:open-path",
+            event: {
+              sender: {
+                id: 88,
+                mainFrame: untrustedFrame,
+                getType: () => "window",
+                getURL: () => untrustedUrl,
+              },
+              senderFrame: untrustedFrame,
+            },
+            allowedAppUrls: ["t3code://app/"],
+          }),
+          `expected untrusted IPC sender URL to be rejected: ${untrustedUrl}`,
+        );
+      }
     }),
   );
 

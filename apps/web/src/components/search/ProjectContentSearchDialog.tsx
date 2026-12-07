@@ -64,7 +64,7 @@ function SearchOptionButton(props: {
       aria-pressed={props.active}
       title={props.label}
       className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+        "flex size-8 shrink-0 items-center justify-center rounded-[5px] font-mono text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background max-md:size-11 pointer-coarse:size-11",
         props.active && "bg-accent text-foreground shadow-sm",
       )}
       onClick={props.onClick}

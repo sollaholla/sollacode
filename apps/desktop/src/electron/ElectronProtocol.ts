@@ -128,6 +128,8 @@ export function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrat
 const REMOTE_ASSET_SANDBOX_CSP =
   "default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'unsafe-inline'; sandbox";
 const FALLBACK_SANDBOX_CSP = "default-src 'none'; sandbox";
+export const DESKTOP_SANDBOXED_PERMISSIONS_POLICY =
+  "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=(), clipboard-read=(), pointer-lock=()";
 
 function hasSandboxDirective(csp: string): boolean {
   return /(?:^|;)\s*sandbox(?:\s|;|$)/iu.test(csp);
@@ -169,6 +171,8 @@ function withRemoteAssetSecurityHeaders(response: Response): Response {
   if (!existingCsp || !hasSandboxDirective(existingCsp)) {
     headers.set("Content-Security-Policy", REMOTE_ASSET_SANDBOX_CSP);
   }
+  headers.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+  headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
   return new Response(response.body, {
     status: response.status,
@@ -222,6 +226,28 @@ export function isUntrustedFileProxyPath(pathname: string): boolean {
   return normalized === null || UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(normalized);
 }
 
+/**
+ * Identifies any same-origin desktop path that serves untrusted workspace
+ * files, remote assets, or sandboxed HTML artifacts. Such paths must never be
+ * navigated to as a top-level renderer document, granted privileged IPC, or
+ * treated as a trusted application page for Electron permissions.
+ */
+export function isUntrustedDesktopContentPath(pathname: string): boolean {
+  // Custom-scheme origin strings passed to Electron's permission check handler
+  // (e.g. `sollacode://app`) parse with an empty pathname rather than `"/"`.
+  if (pathname === "") return false;
+  if (/^\/[/\\]/u.test(pathname)) return true;
+  const normalized = normalizeDesktopProxyPath(pathname);
+  if (normalized === null) return true;
+  return (
+    UNTRUSTED_FILE_PROXY_PATH_PATTERN.test(normalized) ||
+    normalized === DESKTOP_REMOTE_ASSET_PROXY_PATH ||
+    normalized.startsWith(`${DESKTOP_REMOTE_ASSET_PROXY_PATH}/`) ||
+    normalized === DESKTOP_REMOTE_ARTIFACT_PROXY_PATH ||
+    normalized.startsWith(`${DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/`)
+  );
+}
+
 function withUntrustedFileSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   const existingCsp = headers.get("Content-Security-Policy");
@@ -230,6 +256,8 @@ function withUntrustedFileSecurityHeaders(response: Response): Response {
   if (!existingCsp || (!isPdf && !hasSandboxDirective(existingCsp))) {
     headers.set("Content-Security-Policy", FALLBACK_SANDBOX_CSP);
   }
+  headers.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+  headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
   return new Response(response.body, {
     status: response.status,
@@ -541,6 +569,8 @@ async function proxyRequest(
       makeDesktopArtifactContentSecurityPolicy(requestUrl),
     );
     const artifactHeaders = new Headers(protectedResponse.headers);
+    artifactHeaders.set("Permissions-Policy", DESKTOP_SANDBOXED_PERMISSIONS_POLICY);
+    artifactHeaders.set("Referrer-Policy", "no-referrer");
     artifactHeaders.set("X-Content-Type-Options", "nosniff");
     return new Response(protectedResponse.body, {
       status: protectedResponse.status,

@@ -590,43 +590,113 @@ describe("DesktopWindow", () => {
         };
 
         const appUrl = "t3code-dev://app/chat";
-        // Dictation and the voice orchestrator both need audio on app pages.
-        assert.isTrue(decide("media", { mediaTypes: ["audio"], requestingUrl: appUrl }));
+        const mainFrameWebContents = { getURL: () => appUrl };
+        // Dictation and the voice orchestrator both need audio on top-level app pages.
+        assert.isTrue(
+          decide("media", { isMainFrame: true, mediaTypes: ["audio"], requestingUrl: appUrl }),
+        );
         // Non-app origins must be denied every permission, including audio & clipboard.
         assert.isFalse(
-          decide("media", { mediaTypes: ["audio"], requestingUrl: "https://example.com/" }),
+          decide("media", {
+            isMainFrame: true,
+            mediaTypes: ["audio"],
+            requestingUrl: "https://example.com/",
+          }),
         );
-        assert.isFalse(decide("clipboard-read", { requestingUrl: "https://example.com/" }));
         assert.isFalse(
-          decide("clipboard-sanitized-write", { requestingUrl: "https://example.com/" }),
+          decide("clipboard-read", { isMainFrame: true, requestingUrl: "https://example.com/" }),
         );
-        assert.isFalse(decide("fullscreen", { requestingUrl: "https://example.com/" }));
-        assert.isFalse(decide("pointerLock", { requestingUrl: "https://example.com/" }));
+        assert.isFalse(
+          decide("clipboard-sanitized-write", {
+            isMainFrame: true,
+            requestingUrl: "https://example.com/",
+          }),
+        );
+        assert.isFalse(
+          decide("fullscreen", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(
+          decide("pointerLock", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        // Opaque srcDoc / subframe / untrusted same-origin file & artifact paths
+        // must fail closed and never inherit the parent WebContents URL.
+        assert.isFalse(
+          decide(
+            "media",
+            { isMainFrame: true, mediaTypes: ["audio"], requestingUrl: "" },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide(
+            "clipboard-read",
+            { isMainFrame: false, requestingUrl: appUrl },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide(
+            "media",
+            { isMainFrame: false, mediaTypes: ["audio"], requestingUrl: appUrl },
+            mainFrameWebContents,
+          ),
+        );
+        assert.isFalse(
+          decide("clipboard-read", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/api/assets/tok/index.html",
+          }),
+        );
+        assert.isFalse(
+          decide("notifications", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/__solla/remote-artifact/abc/index.html",
+          }),
+        );
         // The app never captures video; a video request means something
         // unexpected is asking.
-        assert.isFalse(decide("media", { mediaTypes: ["audio", "video"], requestingUrl: appUrl }));
-        assert.isFalse(decide("media", { mediaTypes: ["video"], requestingUrl: appUrl }));
+        assert.isFalse(
+          decide("media", {
+            isMainFrame: true,
+            mediaTypes: ["audio", "video"],
+            requestingUrl: appUrl,
+          }),
+        );
+        assert.isFalse(
+          decide("media", { isMainFrame: true, mediaTypes: ["video"], requestingUrl: appUrl }),
+        );
         // Electron would otherwise default to granting these.
-        assert.isFalse(decide("geolocation", { requestingUrl: appUrl }));
+        assert.isFalse(decide("geolocation", { isMainFrame: true, requestingUrl: appUrl }));
         // Agent alerts and incoming agent calls notify from the app's own
-        // pages; nothing else in the session may.
-        assert.isTrue(decide("notifications", { requestingUrl: "t3code-dev://app/agents/a/b" }));
-        assert.isFalse(decide("notifications", { requestingUrl: "https://example.com/" }));
-        assert.isFalse(decide("notifications", { requestingUrl: "sollacode://other/" }));
-        assert.isFalse(decide("notifications", {}));
+        // top-level pages; nothing else in the session may.
+        assert.isTrue(
+          decide("notifications", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/agents/a/b",
+          }),
+        );
+        assert.isFalse(
+          decide("notifications", { isMainFrame: true, requestingUrl: "https://example.com/" }),
+        );
+        assert.isFalse(
+          decide("notifications", { isMainFrame: true, requestingUrl: "sollacode://other/" }),
+        );
+        assert.isFalse(decide("notifications", { isMainFrame: true }));
 
         // navigator.clipboard.writeText() is gated on this permission — NOT on
         // "clipboard-write", which is not a valid Electron permission name.
         // Denying it broke every copy button in the app with "Write permission
         // denied".
-        assert.isTrue(decide("clipboard-sanitized-write", { requestingUrl: appUrl }));
-        assert.isTrue(decide("clipboard-read", { requestingUrl: appUrl }));
+        assert.isTrue(
+          decide("clipboard-sanitized-write", { isMainFrame: true, requestingUrl: appUrl }),
+        );
+        assert.isTrue(decide("clipboard-read", { isMainFrame: true, requestingUrl: appUrl }));
 
         // The remote-control viewer needs both: element fullscreen for its
         // fullscreen button, pointer lock for the mouse-look mirror. Denied,
         // each request fails silently and the buttons read as dead clicks.
-        assert.isTrue(decide("fullscreen", { requestingUrl: appUrl }));
-        assert.isTrue(decide("pointerLock", { requestingUrl: appUrl }));
+        assert.isTrue(decide("fullscreen", { isMainFrame: true, requestingUrl: appUrl }));
+        assert.isTrue(decide("pointerLock", { isMainFrame: true, requestingUrl: appUrl }));
 
         // Async clipboard writes consult the check handler as well, so a
         // request handler that allows it on its own is not enough.
@@ -637,18 +707,48 @@ describe("DesktopWindow", () => {
           details: unknown,
         ) => boolean;
         assert.isFunction(check);
-        assert.isTrue(check(null, "clipboard-sanitized-write", "t3code-dev://app", {}));
-        assert.isTrue(check(null, "media", "t3code-dev://app", { mediaType: "audio" }));
-        assert.isFalse(check(null, "media", "t3code-dev://app", { mediaType: "video" }));
+        assert.isTrue(
+          check(null, "clipboard-sanitized-write", "t3code-dev://app", { isMainFrame: true }),
+        );
+        assert.isTrue(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "audio" }),
+        );
+        assert.isFalse(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "video" }),
+        );
         // Chromium runs this check with "unknown" for device enumeration.
         // Answering no there tells the app the microphone is unavailable.
-        assert.isTrue(check(null, "media", "t3code-dev://app", { mediaType: "unknown" }));
-        assert.isTrue(check(null, "media", "t3code-dev://app", {}));
-        assert.isFalse(check(null, "geolocation", "t3code-dev://app", {}));
-        assert.isTrue(check(null, "notifications", "t3code-dev://app", {}));
-        assert.isFalse(check(null, "notifications", "https://example.com", {}));
-        assert.isFalse(check(null, "clipboard-read", "https://example.com", {}));
-        assert.isFalse(check(null, "media", "https://example.com", { mediaType: "audio" }));
+        assert.isTrue(
+          check(null, "media", "t3code-dev://app", { isMainFrame: true, mediaType: "unknown" }),
+        );
+        assert.isTrue(check(null, "media", "t3code-dev://app", { isMainFrame: true }));
+        assert.isFalse(check(null, "geolocation", "t3code-dev://app", { isMainFrame: true }));
+        assert.isTrue(check(null, "notifications", "t3code-dev://app", { isMainFrame: true }));
+        assert.isFalse(check(null, "notifications", "https://example.com", { isMainFrame: true }));
+        assert.isFalse(check(null, "clipboard-read", "https://example.com", { isMainFrame: true }));
+        assert.isFalse(
+          check(null, "media", "https://example.com", { isMainFrame: true, mediaType: "audio" }),
+        );
+        // Empty requestingOrigin, subframes, and untrusted proxy paths must be denied.
+        assert.isFalse(check(mainFrameWebContents, "clipboard-read", "", { isMainFrame: true }));
+        assert.isFalse(
+          check(mainFrameWebContents, "clipboard-read", "t3code-dev://app", {
+            isMainFrame: false,
+          }),
+        );
+        assert.isFalse(
+          check(mainFrameWebContents, "clipboard-read", "t3code-dev://app", {
+            isMainFrame: true,
+            requestingUrl: "t3code-dev://app/api/assets/tok/index.html",
+          }),
+        );
+        assert.isFalse(
+          check(mainFrameWebContents, "media", "t3code-dev://app", {
+            isMainFrame: true,
+            mediaType: "audio",
+            requestingUrl: "t3code-dev://app/__solla/remote-artifact/abc/index.html",
+          }),
+        );
 
         // will-attach-webview must force sandbox=true, nodeIntegration=false, contextIsolation=true
         const attachListener = fakeWindow.webContentsListeners.get("will-attach-webview");
@@ -1468,6 +1568,25 @@ describe("DesktopWindow", () => {
       }),
       false,
     );
+    for (const untrustedNavUrl of [
+      "sollacode://app/api/assets/tok/index.html",
+      "sollacode://app/api/view/report.html",
+      "sollacode://app/api/relay/env-1/api/assets/tok/index.html",
+      "sollacode://app/api/relay/env-1/api/view/doc.html",
+      "sollacode://app/__solla/remote-asset?url=http%3A%2F%2F192.0.2.10%3A3773%2Fapi%2Fassets%2Fa",
+      "sollacode://app/__solla/remote-artifact/abc/index.html",
+      "sollacode://app/%61pi/assets/tok/index.html",
+      "sollacode://app/__solla/%72emote-artifact/abc/index.html",
+    ]) {
+      assert.equal(
+        isSameOriginRendererNavigation({
+          applicationUrl: "sollacode://app/",
+          navigationUrl: untrustedNavUrl,
+        }),
+        false,
+        `expected untrusted content navigation to be blocked: ${untrustedNavUrl}`,
+      );
+    }
     assert.equal(
       isSameOriginRendererNavigation({
         applicationUrl: "sollacode://app/",

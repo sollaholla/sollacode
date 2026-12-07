@@ -258,6 +258,11 @@ describe("ElectronProtocol", () => {
       );
       const policy = entryResponse.headers.get("content-security-policy") ?? "";
       assert.include(policy, "connect-src 'none'");
+      assert.equal(entryResponse.headers.get("referrer-policy"), "no-referrer");
+      const permissionsPolicy = entryResponse.headers.get("permissions-policy") ?? "";
+      assert.include(permissionsPolicy, "microphone=()");
+      assert.include(permissionsPolicy, "clipboard-read=()");
+      assert.include(permissionsPolicy, "pointer-lock=()");
       assert.include(
         policy,
         `style-src sollacode://app${ElectronProtocol.DESKTOP_REMOTE_ARTIFACT_PROXY_PATH}/${encodedRoot}/ 'unsafe-inline'`,

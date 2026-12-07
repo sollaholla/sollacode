@@ -51,7 +51,7 @@ export const discovery = {
   probeTimeoutMs: 20_000,
   parseAuth: parseAzureAuth,
   installHint:
-    "Install the Azure command-line tools (`az`), then enable Azure DevOps support with `az extension add --name azure-devops`.",
+    "Install the Azure command-line tools (az), then enable Azure DevOps support with az extension add --name azure-devops.",
 } satisfies SourceControlCliDiscoverySpec;
 
 function toChangeRequest(summary: {

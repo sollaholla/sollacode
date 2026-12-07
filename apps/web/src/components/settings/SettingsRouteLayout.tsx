@@ -70,6 +70,15 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
   );
   const sectionLabel = activeSection?.label;
   const SectionIcon = activeSection?.icon;
+  const isNestedSettingsSubpage = Boolean(
+    activeSection &&
+    location.pathname !== activeSection.to &&
+    location.pathname.startsWith(`${activeSection.to}/`),
+  );
+  const isUnknownSettingsRoute =
+    location.pathname !== "/settings" && location.pathname !== "/settings/" && !activeSection;
+  const pageOwnsHeading = isNestedSettingsSubpage || isUnknownSettingsRoute;
+  const SectionHeadingTag = pageOwnsHeading ? "span" : "h1";
   const showRestoreDefaults = location.pathname === "/settings/general";
   const handleRestored = () => setRestoreSignal((value) => value + 1);
   const closeSettings = useCloseSettings();
@@ -122,12 +131,12 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
             >
               <div className="flex w-full min-w-0 items-center gap-2">
                 {phoneLayout ? (
-                  <h1 className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+                  <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel ?? "Settings"}</span>
-                  </h1>
+                  </SectionHeadingTag>
                 ) : (
                   <div className="flex min-w-0 items-center gap-1.5 text-sm">
                     <span className="shrink-0 font-medium text-muted-foreground">Settings</span>
@@ -137,12 +146,12 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
                           className="size-3.5 shrink-0 text-muted-foreground"
                           aria-hidden
                         />
-                        <h1 className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                        <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                           {SectionIcon ? (
                             <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                           ) : null}
                           <span className="truncate">{sectionLabel}</span>
-                        </h1>
+                        </SectionHeadingTag>
                         {activeSection?.description ? (
                           <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                             {activeSection.description}
@@ -179,12 +188,12 @@ export function SettingsRouteLayout({ pending = false }: { pending?: boolean }) 
                     className="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden
                   />
-                  <h1 className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
+                  <SectionHeadingTag className="flex min-w-0 items-center gap-1.5 font-semibold tracking-[-0.015em] text-foreground">
                     {SectionIcon ? (
                       <SectionIcon className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
                     ) : null}
                     <span className="truncate">{sectionLabel}</span>
-                  </h1>
+                  </SectionHeadingTag>
                   {activeSection?.description ? (
                     <span className="hidden truncate pl-2 text-xs text-muted-foreground lg:inline">
                       {activeSection.description}

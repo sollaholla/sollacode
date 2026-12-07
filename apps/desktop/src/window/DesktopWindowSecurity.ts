@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type * as ElectronMenu from "../electron/ElectronMenu.ts";
+import { isUntrustedDesktopContentPath } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import { MENU_ACTION_CHANNEL } from "../ipc/channels.ts";
 import type * as PreviewManager from "../preview/Manager.ts";
@@ -134,7 +135,7 @@ export function isSameOriginRendererNavigation(input: {
   try {
     const application = new URL(input.applicationUrl);
     const navigation = new URL(input.navigationUrl);
-    if (/^\/[/\\]/u.test(navigation.pathname)) {
+    if (isUntrustedDesktopContentPath(navigation.pathname)) {
       return false;
     }
     if (application.origin !== "null" && navigation.origin !== "null") {
@@ -321,7 +322,9 @@ export function attachMainWindowWebContentsPolicies(input: {
   });
 
   // Agent alerts and incoming agent calls are renderer notifications. Only
-  // the app's own pages may raise them, never another page in this session.
+  // the app's own top-level pages may request or hold sensitive permissions,
+  // never an embedded iframe, opaque `srcDoc` frame, or same-origin untrusted
+  // file/artifact proxy route.
   // Scheme and host, not `URL.origin`: the app's custom scheme has an opaque
   // origin, which would make every custom-scheme URL look the same.
   const isApplicationPage = (candidate: string | undefined): boolean => {
@@ -329,16 +332,22 @@ export function attachMainWindowWebContentsPolicies(input: {
     try {
       const application = new URL(applicationUrl);
       const page = new URL(candidate);
-      return page.protocol === application.protocol && page.host === application.host;
+      if (isUntrustedDesktopContentPath(page.pathname)) {
+        return false;
+      }
+      return (
+        page.protocol === application.protocol &&
+        page.host.length > 0 &&
+        page.host === application.host
+      );
     } catch {
       return false;
     }
   };
 
   window.webContents.session.setPermissionRequestHandler(
-    (webContents, permission, callback, details) => {
-      const candidateUrl = details.requestingUrl || webContents?.getURL?.();
-      if (!isApplicationPage(candidateUrl)) {
+    (_webContents, permission, callback, details) => {
+      if (details.isMainFrame !== true || !isApplicationPage(details.requestingUrl)) {
         callback(false);
         return;
       }
@@ -347,7 +356,7 @@ export function attachMainWindowWebContentsPolicies(input: {
         return;
       }
       if (permission === "notifications") {
-        callback(isApplicationPage(details.requestingUrl));
+        callback(true);
         return;
       }
       callback(ALLOWED_RENDERER_PERMISSIONS.has(permission));
@@ -355,10 +364,14 @@ export function attachMainWindowWebContentsPolicies(input: {
   );
 
   window.webContents.session.setPermissionCheckHandler(
-    (webContents, permission, requestingOrigin, details) => {
-      const candidateOrigin = requestingOrigin || webContents?.getURL?.();
-      if (!isApplicationPage(candidateOrigin)) return false;
-      if (permission === "notifications") return isApplicationPage(requestingOrigin);
+    (_webContents, permission, requestingOrigin, details) => {
+      if (details?.isMainFrame !== true || !isApplicationPage(requestingOrigin)) {
+        return false;
+      }
+      if (details.requestingUrl && !isApplicationPage(details.requestingUrl)) {
+        return false;
+      }
+      if (permission === "notifications") return true;
       if (permission === "media") {
         // Only an explicit video check is refused. Chromium also runs this
         // check with `mediaType: "unknown"` — device enumeration, label

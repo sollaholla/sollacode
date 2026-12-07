@@ -17,7 +17,7 @@ export function assetCacheControlForUrl(url: URL): string {
 
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const SANDBOXED_ASSET_PERMISSIONS_POLICY =
-  "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=()";
+  "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), bluetooth=(), clipboard-read=(), pointer-lock=()";
 
 function sandboxedHtmlAssetContentSecurityPolicy(url: URL, publicOrigin?: string): string {
   const suffix = url.pathname.slice(`${ASSET_ROUTE_PREFIX}/`.length);

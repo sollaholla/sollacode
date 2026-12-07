@@ -53,7 +53,7 @@ const VCS_PROBES: ReadonlyArray<VcsProbe> = [
     executable: "jj",
     versionArgs: ["--version"],
     implemented: false,
-    installHint: "Install Jujutsu with `brew install jj` or from https://github.com/jj-vcs/jj.",
+    installHint: "Install Jujutsu with brew install jj or from https://github.com/jj-vcs/jj.",
   },
 ];
 

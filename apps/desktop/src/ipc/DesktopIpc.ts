@@ -4,6 +4,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import { isUntrustedDesktopContentPath } from "../electron/ElectronProtocol.ts";
+
 import {
   GET_APP_BRANDING_CHANNEL,
   GET_WINDOW_FULLSCREEN_STATE_CHANNEL,
@@ -64,7 +66,7 @@ function matchesAppOrigin(candidateUrl: string, allowedUrl: string): boolean {
   try {
     const candidate = new URL(candidateUrl);
     const allowed = new URL(allowedUrl);
-    if (/^\/[/\\]/u.test(candidate.pathname)) {
+    if (isUntrustedDesktopContentPath(candidate.pathname)) {
       return false;
     }
     return (

@@ -103,6 +103,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label={replaceOpen ? "Hide replace" : "Show replace"}
                   aria-expanded={replaceOpen}
                   onClick={onToggleReplaceOpen}
@@ -148,7 +149,7 @@ export function FileFindReplaceBar({
                 aria-label="Match case"
                 variant="ghost"
                 size="sm"
-                className="h-7 w-7 shrink-0 px-0"
+                className="size-11 shrink-0 px-0 md:size-7 pointer-coarse:size-11"
               >
                 <CaseSensitive className="size-3.5" />
               </Toggle>
@@ -168,6 +169,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Previous match"
           disabled={matchCount === 0}
           onClick={onPrevious}
@@ -178,6 +180,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Next match"
           disabled={matchCount === 0}
           onClick={onNext}
@@ -188,6 +191,7 @@ export function FileFindReplaceBar({
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="max-md:size-11 pointer-coarse:size-11"
           aria-label="Close find bar"
           onClick={onClose}
         >
@@ -224,6 +228,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label="Replace match"
                   disabled={matchCount === 0}
                   onClick={onReplaceOne}
@@ -241,6 +246,7 @@ export function FileFindReplaceBar({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  className="max-md:size-11 pointer-coarse:size-11"
                   aria-label="Replace all matches"
                   disabled={matchCount === 0}
                   onClick={onReplaceAll}

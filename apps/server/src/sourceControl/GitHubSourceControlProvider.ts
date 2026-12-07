@@ -91,7 +91,7 @@ export const discovery = {
   authArgs: ["auth", "status", "--json", "hosts"],
   parseAuth: parseGitHubAuth,
   installHint:
-    "Install the GitHub command-line tool (`gh`) via https://cli.github.com/ or your package manager (for example `brew install gh`).",
+    "Install the GitHub command-line tool (gh) via https://cli.github.com/ or your package manager (for example brew install gh).",
 } satisfies SourceControlCliDiscoverySpec;
 
 export const make = Effect.gen(function* () {
