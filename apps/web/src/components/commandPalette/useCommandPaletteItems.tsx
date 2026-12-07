@@ -1,5 +1,15 @@
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  canSettle,
+  canSnooze,
+  effectiveSettled,
+  effectiveSnoozed,
+} from "@t3tools/client-runtime/state/thread-settled";
+import {
+  resolveSnoozePresets,
+  snoozeWakeDescription,
+} from "@t3tools/client-runtime/state/thread-snooze";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import type {
   EnvironmentProject,
@@ -15,7 +25,9 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  AlarmClockIcon,
   ArchiveIcon,
+  CheckIcon,
   CircleHelpIcon,
   Code2Icon,
   FileSearchIcon,
@@ -24,6 +36,7 @@ import {
   KeyRoundIcon,
   MessageSquareIcon,
   PaletteIcon,
+  RotateCcwIcon,
   ServerIcon,
   SettingsIcon,
   SmartphoneIcon,
@@ -46,6 +59,10 @@ import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
 } from "../../sidebarProjectGrouping";
+import {
+  readEnvironmentSupportsSettlement,
+  readEnvironmentSupportsSnooze,
+} from "../../state/entities";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useThreadSearch } from "../../state/queries";
 import { COLOR_THEMES, THEME_CHOICE_GROUPS, themeChoiceLabel } from "../../theme/colorThemes";
@@ -137,7 +154,8 @@ export function useCommandPaletteItems({
   const agentRenameItems = useAgentRenamePaletteItems(onRenameAgent);
   const { choice: themeChoice, setChoice: setThemeChoice } = useTheme();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const { unarchiveThread } = useThreadActions();
+  const { settleThread, snoozeThread, unarchiveThread, unsettleThread, unsnoozeThread } =
+    useThreadActions();
 
   const quickChatProject = useMemo(() => {
     const candidates = allProjects.filter((project) => isQuickChatProjectId(project.id));
@@ -595,6 +613,124 @@ export function useCommandPaletteItems({
         addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
         groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
       });
+    }
+  }
+
+  if (activeThread && activeThread.archivedAt === null) {
+    const activeRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    const activeShell =
+      threads.find(
+        (candidate) =>
+          candidate.environmentId === activeThread.environmentId &&
+          candidate.id === activeThread.id,
+      ) ?? null;
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+
+    if (activeShell && readEnvironmentSupportsSettlement(activeThread.environmentId)) {
+      if (
+        effectiveSettled(activeShell, {
+          now: nowIso,
+          autoSettleAfterDays: clientSettings.sidebarAutoSettleAfterDays,
+        })
+      ) {
+        actionItems.push({
+          kind: "action",
+          value: "action:unsettle-active-thread",
+          searchTerms: ["unsettle", "un-settle", "reopen", "active", "thread"],
+          title: "Un-settle thread",
+          icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            const result = await unsettleThread(activeRef);
+            if (result._tag === "Success") {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: "Thread moved back to active",
+                }),
+              );
+            }
+          },
+        });
+      } else if (canSettle(activeShell, { now: nowIso })) {
+        actionItems.push({
+          kind: "action",
+          value: "action:settle-active-thread",
+          searchTerms: ["settle", "done", "finish", "dismiss", "thread"],
+          title: "Settle thread",
+          icon: <CheckIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            const result = await settleThread(activeRef);
+            if (result._tag === "Success") {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: "Thread settled",
+                }),
+              );
+            }
+          },
+        });
+      }
+    }
+
+    if (activeShell && readEnvironmentSupportsSnooze(activeThread.environmentId)) {
+      if (effectiveSnoozed(activeShell, { now: nowIso })) {
+        actionItems.push({
+          kind: "action",
+          value: "action:unsnooze-active-thread",
+          searchTerms: ["unsnooze", "wake", "snooze", "thread"],
+          title: "Wake snoozed thread",
+          icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            const result = await unsnoozeThread(activeRef);
+            if (result._tag === "Success") {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: "Thread woken",
+                }),
+              );
+            }
+          },
+        });
+      } else if (canSnooze(activeShell, { now: nowIso })) {
+        const presets = resolveSnoozePresets(nowDate);
+        actionItems.push({
+          kind: "submenu",
+          value: "action:snooze-active-thread",
+          searchTerms: ["snooze", "remind", "later", "hide", "thread"],
+          title: "Snooze thread...",
+          icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+          addonIcon: <AlarmClockIcon className={ADDON_ICON_CLASS} />,
+          groups: [
+            {
+              value: "snooze-presets",
+              label: "Snooze until",
+              items: presets.map((preset) => ({
+                kind: "action" as const,
+                value: `snooze:${preset.id}`,
+                searchTerms: ["snooze", preset.label.toLowerCase(), preset.whenLabel.toLowerCase()],
+                title: preset.label,
+                description: preset.whenLabel,
+                icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
+                run: async () => {
+                  const result = await snoozeThread(activeRef, preset.snoozedUntil);
+                  if (result._tag === "Success") {
+                    const untilLabel = snoozeWakeDescription(preset.snoozedUntil, new Date());
+                    toastManager.add(
+                      stackedThreadToast({
+                        type: "info",
+                        title: untilLabel ? `Snoozed until ${untilLabel}` : "Thread snoozed",
+                      }),
+                    );
+                  }
+                },
+              })),
+            },
+          ],
+        });
+      }
     }
   }
 

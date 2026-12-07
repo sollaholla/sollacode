@@ -6,13 +6,15 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { settingsRowAnchor } from "./settingsSearchIndex";
 
-/** Re-render every `intervalMs`; return a stable timestamp snapshot for render-time relative labels. */
-export function useRelativeTimeTick(intervalMs = 1_000) {
+/** Re-render every `intervalMs` while enabled; return a stable timestamp snapshot for render-time relative labels. */
+export function useRelativeTimeTick(intervalMs = 1_000, enabled = true) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
+    if (!enabled) return;
+    setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => clearInterval(id);
-  }, [intervalMs]);
+  }, [enabled, intervalMs]);
   return nowMs;
 }
 

@@ -580,7 +580,7 @@ export function ProviderSettingsPanel() {
         id="setting-providers"
         title="Configured providers"
         headerAction={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3 md:gap-2">
             <ProviderLastChecked lastCheckedAt={lastCheckedAt} />
             <Tooltip>
               <TooltipTrigger
@@ -588,7 +588,7 @@ export function ProviderSettingsPanel() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+                    className="size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
                     // Without an environment the refresh has nothing to ask;
                     // it used to look live and silently do nothing.
                     disabled={isRefreshingProviders || !primaryEnvironment}
@@ -596,9 +596,9 @@ export function ProviderSettingsPanel() {
                     aria-label="Refresh provider status"
                   >
                     {isRefreshingProviders ? (
-                      <LoaderIcon className="size-3.5 animate-spin" />
+                      <LoaderIcon className="size-4 animate-spin md:size-3.5" />
                     ) : (
-                      <RefreshCwIcon className="size-3.5" />
+                      <RefreshCwIcon className="size-4 md:size-3.5" />
                     )}
                   </Button>
                 }
@@ -618,7 +618,7 @@ export function ProviderSettingsPanel() {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 gap-1.5 px-2.5 text-xs"
+              className="h-11 gap-1.5 px-3 text-xs md:h-7 md:px-2.5"
               onClick={() => setIsAddInstanceDialogOpen(true)}
               aria-label="Add provider instance"
             >

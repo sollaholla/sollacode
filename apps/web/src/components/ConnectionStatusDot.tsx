@@ -5,12 +5,14 @@ type ConnectionStatusDotProps = {
   tooltipText?: string | null;
   dotClassName: string;
   pingClassName?: string | null;
+  onTooltipOpenChange?: (open: boolean) => void;
 };
 
 export function ConnectionStatusDot({
   tooltipText,
   dotClassName,
   pingClassName,
+  onTooltipOpenChange,
 }: ConnectionStatusDotProps) {
   const dotContent = (
     <>
@@ -46,7 +48,7 @@ export function ConnectionStatusDot({
   );
 
   return (
-    <Tooltip>
+    <Tooltip onOpenChange={onTooltipOpenChange}>
       <TooltipTrigger render={dot} />
       <TooltipPopup side="top" className="max-w-80 whitespace-pre-wrap leading-tight">
         {tooltipText}

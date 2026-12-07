@@ -93,6 +93,7 @@ export function useChatViewTurnLifecycleActions(
     activeEnvironmentUnavailable,
     canQueueLocalMessage,
     activeEnvironmentUnavailableLabel,
+    providerStatuses,
   } = threadState;
   const {
     phase,
@@ -120,10 +121,21 @@ export function useChatViewTurnLifecycleActions(
   } = timelineState;
   const { prepareTimelineForSend } = rightPanel;
 
+  const activeProviderInstanceId =
+    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
+  const activeProviderSupportsRollback =
+    providerStatuses.find((provider) => provider.instanceId === activeProviderInstanceId)
+      ?.runtimeCapabilities?.threadRollback !== false;
+
   const onRevertToTurnCount = useCallback(
     async (turnCount: number) => {
       const localApi = readLocalApi();
       if (!localApi || !activeThread || isRevertingCheckpoint) return;
+
+      if (!activeProviderSupportsRollback) {
+        setThreadError(activeThread.id, "This provider does not support reverting checkpoints.");
+        return;
+      }
 
       if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
         setThreadError(
@@ -166,6 +178,7 @@ export function useChatViewTurnLifecycleActions(
       setIsRevertingCheckpoint(false);
     },
     [
+      activeProviderSupportsRollback,
       activeThread,
       activeEnvironmentUnavailable,
       activeEnvironmentUnavailableLabel,
@@ -415,6 +428,7 @@ export function useChatViewTurnLifecycleActions(
         });
     },
     [
+      activeProviderSupportsRollback,
       activeThread,
       activeEnvironmentUnavailable,
       isWorking,

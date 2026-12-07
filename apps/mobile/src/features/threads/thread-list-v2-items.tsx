@@ -3,7 +3,8 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
-import { formatSnoozeWakePhrase } from "@t3tools/client-runtime/state/thread-settled";
+import { canSnooze, formatSnoozeWakePhrase } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-snooze";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Platform, Pressable, useWindowDimensions, View } from "react-native";
@@ -237,10 +238,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSnoozeThread?: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   /** False on environments whose server predates thread.settle/unsettle:
       swipe + menu fall back to Archive instead of failing on use. */
   readonly settlementSupported: boolean;
+  readonly snoozeSupported?: boolean;
   readonly onSwipeableWillOpen: (methods: SwipeableMethods) => void;
   readonly onSwipeableClose: (methods: SwipeableMethods) => void;
   /** Reports this row's live PR state up so the partition can auto-settle
@@ -263,6 +266,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onSelectThread,
     onDeleteThread,
     onSettleThread,
+    onSnoozeThread,
     onUnsettleThread,
     onArchiveThread,
     onChangeRequestState,
@@ -297,15 +301,44 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleSettle = useCallback(() => onSettleThread(thread), [onSettleThread, thread]);
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
+  const snoozeActionEnabled =
+    props.snoozeSupported === true &&
+    onSnoozeThread !== undefined &&
+    variant === "card" &&
+    canSnooze(thread, { now: new Date().toISOString() });
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
       if (nativeEvent.event === "settle") handleSettle();
       if (nativeEvent.event === "unsettle") handleUnsettle();
+      if (nativeEvent.event.startsWith("snooze:") && onSnoozeThread) {
+        const presetId = nativeEvent.event.slice("snooze:".length);
+        const preset = resolveSnoozePresets(new Date()).find((entry) => entry.id === presetId);
+        if (preset) onSnoozeThread(thread, preset.snoozedUntil);
+      }
       if (nativeEvent.event === "archive") handleArchive();
       if (nativeEvent.event === "delete") handleDelete();
     },
-    [handleArchive, handleDelete, handleSettle, handleUnsettle],
+    [handleArchive, handleDelete, handleSettle, handleUnsettle, onSnoozeThread, thread],
   );
+  const menuActions = useMemo<MenuAction[]>(() => {
+    const base = !props.settlementSupported
+      ? LEGACY_MENU_ACTIONS
+      : variant === "slim"
+        ? SLIM_MENU_ACTIONS
+        : CARD_MENU_ACTIONS;
+    if (!snoozeActionEnabled) return base;
+    const presets = resolveSnoozePresets(new Date());
+    const snoozeSubmenu: MenuAction = {
+      id: "snooze",
+      title: "Snooze",
+      image: "clock",
+      subactions: presets.map((preset) => ({
+        id: `snooze:${preset.id}`,
+        title: `${preset.label} (${preset.whenLabel})`,
+      })),
+    };
+    return [base[0]!, snoozeSubmenu, ...base.slice(1)];
+  }, [props.settlementSupported, snoozeActionEnabled, variant]);
 
   // Swipe: the v2 primary action is the lifecycle transition. Every settled
   // row can un-settle — explicit settles clear the override, auto-settled
@@ -605,13 +638,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       >
         {(close) => (
           <ControlPillMenu
-            actions={
-              !props.settlementSupported
-                ? LEGACY_MENU_ACTIONS
-                : canUnsettle
-                  ? SLIM_MENU_ACTIONS
-                  : CARD_MENU_ACTIONS
-            }
+            actions={menuActions}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
           >

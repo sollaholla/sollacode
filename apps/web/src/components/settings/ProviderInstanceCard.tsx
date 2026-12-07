@@ -453,47 +453,67 @@ export function ProviderInstanceCard({
   );
 
   const authRowNode = (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[13px] leading-[1.45] text-muted-foreground">
+    <p className="min-w-0 text-[13px] leading-[1.45] text-muted-foreground">
       {hasAuthenticatedEmail ? (
         <>
-          <span>Authenticated as</span>
+          <span>Authenticated as </span>
           <ProviderAuthEmail email={authEmail} />
           {sensitiveAuthLabel ? (
-            <RedactedSensitiveText
-              value={sensitiveAuthLabel}
-              ariaLabel="Toggle account label visibility"
-              revealTooltip="Click to reveal account label"
-              hideTooltip="Click to hide account label"
-            />
+            <>
+              {" "}
+              <RedactedSensitiveText
+                value={sensitiveAuthLabel}
+                ariaLabel="Toggle account label visibility"
+                revealTooltip="Click to reveal account label"
+                hideTooltip="Click to hide account label"
+              />
+            </>
           ) : null}
-          {authenticatedDetail ? <span>· {authenticatedDetail}</span> : null}
+          {authenticatedDetail ? (
+            <>
+              {" · "}
+              {authenticatedDetail}
+            </>
+          ) : null}
         </>
       ) : (
         <>
           <span>{summary.headline}</span>
+          {authEmail?.trim() ? " " : null}
           <ProviderAuthEmail email={authEmail} separator prefix="Email" />
           {sensitiveAuthLabel ? (
-            <RedactedSensitiveText
-              value={sensitiveAuthLabel}
-              ariaLabel="Toggle account label visibility"
-              revealTooltip="Click to reveal account label"
-              hideTooltip="Click to hide account label"
-            />
+            <>
+              {" "}
+              <RedactedSensitiveText
+                value={sensitiveAuthLabel}
+                ariaLabel="Toggle account label visibility"
+                revealTooltip="Click to reveal account label"
+                hideTooltip="Click to hide account label"
+              />
+            </>
           ) : null}
         </>
       )}
-      {summary.detail ? <span>· {summary.detail}</span> : null}
+      {summary.detail ? (
+        <>
+          {" · "}
+          {summary.detail}
+        </>
+      ) : null}
       {modelAccessUrl ? (
-        <a
-          href={modelAccessUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-2"
-          onClick={(event) => event.stopPropagation()}
-        >
-          {modelAccessLinkLabel}
-          <ExternalLinkIcon className="size-3" />
-        </a>
+        <>
+          {" "}
+          <a
+            href={modelAccessUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 align-baseline font-medium text-primary underline underline-offset-2"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {modelAccessLinkLabel}
+            <ExternalLinkIcon className="size-3" />
+          </a>
+        </>
       ) : null}
     </p>
   );

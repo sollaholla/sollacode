@@ -122,6 +122,7 @@ export function HomeScreen(props: HomeScreenProps) {
         onDeleteThread={props.onDeleteThread}
         onSettleThread={props.onSettleThread}
         onUnsettleThread={props.onUnsettleThread}
+        onSnoozeThread={props.onSnoozeThread}
         onUnsnoozeThread={props.onUnsnoozeThread}
         onSelectPendingTask={props.onSelectPendingTask}
         onDeletePendingTask={props.onDeletePendingTask}

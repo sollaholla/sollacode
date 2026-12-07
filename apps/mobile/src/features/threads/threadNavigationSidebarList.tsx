@@ -88,6 +88,7 @@ export interface SidebarListItemRenderContext {
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSnoozeThread?: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
   readonly onChangeRequestState: (
     threadKey: string,
     state: "open" | "closed" | "merged" | null,
@@ -163,8 +164,13 @@ export function renderSidebarListItem(
           onDeleteThread={context.onDeleteThread}
           onArchiveThread={context.onArchiveThread}
           settlementSupported={context.settlementEnvironmentIds.has(thread.environmentId)}
+          snoozeSupported={
+            context.serverConfigs.get(thread.environmentId)?.environment.capabilities
+              .threadSnooze === true
+          }
           onSettleThread={context.onSettleThread}
           onUnsettleThread={context.onUnsettleThread}
+          onSnoozeThread={context.onSnoozeThread}
           onChangeRequestState={context.onChangeRequestState}
           projectCwd={context.projectCwdByKey.get(scopeKey) ?? null}
           onSwipeableClose={context.onSwipeableClose}

@@ -61,6 +61,7 @@ interface HomeThreadListV2Props {
   readonly onDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSnoozeThread?: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
   readonly onUnsnoozeThread: (thread: EnvironmentThreadShell) => void;
   readonly onSelectPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
@@ -75,6 +76,7 @@ export function HomeThreadListV2(props: HomeThreadListV2Props) {
     onSelectPendingTask,
     onSelectThread,
     onSettleThread,
+    onSnoozeThread,
     onSwipeableClose,
     onSwipeableWillOpen,
     onUnsettleThread,
@@ -153,8 +155,12 @@ export function HomeThreadListV2(props: HomeThreadListV2Props) {
           onDeleteThread={onDeleteThread}
           onArchiveThread={onArchiveThread}
           settlementSupported={settlementEnvironmentIds.has(thread.environmentId)}
+          snoozeSupported={
+            serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true
+          }
           onSettleThread={handleSettleThread}
           onUnsettleThread={onUnsettleThread}
+          onSnoozeThread={onSnoozeThread}
           onChangeRequestState={onChangeRequestState}
           projectCwd={
             projectCwdByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null
@@ -172,6 +178,7 @@ export function HomeThreadListV2(props: HomeThreadListV2Props) {
       onDeleteThread,
       onSelectPendingTask,
       onSelectThread,
+      onSnoozeThread,
       onSwipeableClose,
       onSwipeableWillOpen,
       onUnsettleThread,

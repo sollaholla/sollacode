@@ -620,8 +620,16 @@ export function useChatViewTimelineState(
     }
     return byMessageId;
   }, [turnDiffSummaries, activeThread?.messages]);
+  const activeProviderInstanceId =
+    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
+  const activeProviderSupportsRollback =
+    providerStatuses.find((provider) => provider.instanceId === activeProviderInstanceId)
+      ?.runtimeCapabilities?.threadRollback !== false;
   const revertTurnCountByUserMessageId = useMemo(() => {
     const byUserMessageId = new Map<MessageId, number>();
+    if (!activeProviderSupportsRollback) {
+      return byUserMessageId;
+    }
     for (let index = 0; index < timelineEntries.length; index += 1) {
       const entry = timelineEntries[index];
       if (!entry || entry.kind !== "message" || entry.message.role !== "user") {
@@ -651,7 +659,12 @@ export function useChatViewTimelineState(
     }
 
     return byUserMessageId;
-  }, [inferredCheckpointTurnCountByTurnId, timelineEntries, turnDiffSummaryByAssistantMessageId]);
+  }, [
+    activeProviderSupportsRollback,
+    inferredCheckpointTurnCountByTurnId,
+    timelineEntries,
+    turnDiffSummaryByAssistantMessageId,
+  ]);
 
   return {
     ...providerStatusAndUsage,

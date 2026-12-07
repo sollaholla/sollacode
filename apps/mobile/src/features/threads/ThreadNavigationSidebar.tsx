@@ -95,8 +95,14 @@ function ThreadNavigationSidebarPane(
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const headerIsOverContentRef = useRef(false);
   const sidebarScrollGesture = useMemo(() => Gesture.Native(), []);
-  const { archiveThread, confirmDeleteThread, settleThread, unsettleThread, unsnoozeThread } =
-    useThreadListActions();
+  const {
+    archiveThread,
+    confirmDeleteThread,
+    settleThread,
+    unsettleThread,
+    snoozeThread,
+    unsnoozeThread,
+  } = useThreadListActions();
   const { openPendingTask, confirmDeletePendingTask } = usePendingTaskListActions();
 
   const {
@@ -235,6 +241,7 @@ function ThreadNavigationSidebarPane(
         onArchiveThread: archiveThread,
         onSettleThread: settleThread,
         onUnsettleThread: unsettleThread,
+        onSnoozeThread: snoozeThread,
         onChangeRequestState: handleChangeRequestState,
         onSelectPendingTask: openPendingTask,
         onDeletePendingTask: confirmDeletePendingTask,
@@ -266,6 +273,7 @@ function ThreadNavigationSidebarPane(
       settlementEnvironmentIds,
       showMoreSettled,
       sidebarScrollGesture,
+      snoozeThread,
       unsettleThread,
       updateGroupDisplay,
     ],

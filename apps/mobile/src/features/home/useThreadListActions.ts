@@ -1,7 +1,7 @@
 import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { canSettle } from "@t3tools/client-runtime/state/thread-settled";
+import { canSettle, canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { useCallback, useRef } from "react";
@@ -31,7 +31,14 @@ function environmentSupportsSnooze(environmentId: EnvironmentThreadShell["enviro
   );
 }
 
-type ThreadListAction = "archive" | "unarchive" | "delete" | "settle" | "unsettle" | "unsnooze";
+type ThreadListAction =
+  | "archive"
+  | "unarchive"
+  | "delete"
+  | "settle"
+  | "unsettle"
+  | "snooze"
+  | "unsnooze";
 
 const ACTION_VERBS: Record<ThreadListAction, string> = {
   archive: "archived",
@@ -39,6 +46,7 @@ const ACTION_VERBS: Record<ThreadListAction, string> = {
   delete: "deleted",
   settle: "settled",
   unsettle: "un-settled",
+  snooze: "snoozed",
   unsnooze: "woken",
 };
 
@@ -59,6 +67,7 @@ function actionFailureTitle(action: ThreadListAction): string {
   if (action === "unarchive") return "Could not unarchive thread";
   if (action === "settle") return "Could not settle thread";
   if (action === "unsettle") return "Could not un-settle thread";
+  if (action === "snooze") return "Could not snooze thread";
   if (action === "unsnooze") return "Could not wake thread";
   return "Could not delete thread";
 }
@@ -72,11 +81,16 @@ function useThreadActionExecutor(
   const deleteMutation = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const settleMutation = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
   const unsettleMutation = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
+  const snoozeMutation = useAtomCommand(threadEnvironment.snooze, { reportFailure: false });
   const unsnoozeMutation = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
   const inFlightThreadKeys = useRef(new Set<string>());
 
   const executeAction = useCallback(
-    async (action: ThreadListAction, thread: EnvironmentThreadShell) => {
+    async (
+      action: ThreadListAction,
+      thread: EnvironmentThreadShell,
+      options?: { readonly snoozedUntil?: string },
+    ) => {
       const key = scopedThreadKey(thread.environmentId, thread.id);
       if (inFlightThreadKeys.current.has(key)) {
         return false;
@@ -95,10 +109,20 @@ function useThreadActionExecutor(
           );
           return false;
         }
-        if (action === "unsnooze" && !environmentSupportsSnooze(thread.environmentId)) {
+        if (
+          (action === "snooze" || action === "unsnooze") &&
+          !environmentSupportsSnooze(thread.environmentId)
+        ) {
           Alert.alert(
             actionFailureTitle(action),
-            "This environment's server does not support snoozing yet. Update the server to wake snoozed threads.",
+            "This environment's server does not support snoozing yet. Update the server to use Snooze.",
+          );
+          return false;
+        }
+        if (action === "snooze" && !canSnooze(thread, { now: new Date().toISOString() })) {
+          Alert.alert(
+            actionFailureTitle(action),
+            "This thread is waiting on you. Respond to the pending request before snoozing it.",
           );
           return false;
         }
@@ -135,23 +159,31 @@ function useThreadActionExecutor(
                 environmentId: thread.environmentId,
                 input: { threadId: thread.id, reason: "user" },
               })
-            : action === "unsnooze"
-              ? await unsnoozeMutation({
+            : action === "snooze"
+              ? await snoozeMutation({
                   environmentId: thread.environmentId,
-                  input: { threadId: thread.id, reason: "user" },
+                  input: {
+                    threadId: thread.id,
+                    snoozedUntil: options?.snoozedUntil ?? new Date().toISOString(),
+                  },
                 })
-              : await (
-                  action === "settle"
-                    ? settleMutation
-                    : action === "archive"
-                      ? archiveMutation
-                      : action === "unarchive"
-                        ? unarchiveMutation
-                        : deleteMutation
-                )({
-                  environmentId: thread.environmentId,
-                  input: { threadId: thread.id },
-                });
+              : action === "unsnooze"
+                ? await unsnoozeMutation({
+                    environmentId: thread.environmentId,
+                    input: { threadId: thread.id, reason: "user" },
+                  })
+                : await (
+                    action === "settle"
+                      ? settleMutation
+                      : action === "archive"
+                        ? archiveMutation
+                        : action === "unarchive"
+                          ? unarchiveMutation
+                          : deleteMutation
+                  )({
+                    environmentId: thread.environmentId,
+                    input: { threadId: thread.id },
+                  });
         if (result._tag === "Failure") {
           Alert.alert(actionFailureTitle(action), actionFailureMessage(action, result.cause));
           return false;
@@ -180,8 +212,10 @@ function useThreadActionExecutor(
       deleteMutation,
       onCompleted,
       settleMutation,
+      snoozeMutation,
       unarchiveMutation,
       unsettleMutation,
+      unsnoozeMutation,
     ],
   );
 
@@ -227,6 +261,7 @@ export function useThreadListActions(): {
   readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly settleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly unsettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly snoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => Promise<boolean>;
   readonly unsnoozeThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
 } {
   const executeAction = useThreadActionExecutor();
@@ -245,6 +280,11 @@ export function useThreadListActions(): {
     async (thread: EnvironmentThreadShell) => (await executeAction("unsettle", thread)) === true,
     [executeAction],
   );
+  const snoozeThread = useCallback(
+    async (thread: EnvironmentThreadShell, snoozedUntil: string) =>
+      (await executeAction("snooze", thread, { snoozedUntil })) === true,
+    [executeAction],
+  );
   const unsnoozeThread = useCallback(
     async (thread: EnvironmentThreadShell) => (await executeAction("unsnooze", thread)) === true,
     [executeAction],
@@ -252,7 +292,14 @@ export function useThreadListActions(): {
 
   const confirmDeleteThread = useConfirmDeleteThread(executeAction);
 
-  return { archiveThread, confirmDeleteThread, settleThread, unsettleThread, unsnoozeThread };
+  return {
+    archiveThread,
+    confirmDeleteThread,
+    settleThread,
+    unsettleThread,
+    snoozeThread,
+    unsnoozeThread,
+  };
 }
 
 export function useArchivedThreadListActions(

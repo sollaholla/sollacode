@@ -518,9 +518,10 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   revokingClientSessionId,
   onRevokeSession,
 }: ConnectedClientListRowProps) {
-  const nowMs = useRelativeTimeTick(1_000);
+  const [statusTooltipOpen, setStatusTooltipOpen] = useState(false);
   const isLive = clientSession.current || clientSession.connected;
   const lastConnectedAt = clientSession.lastConnectedAt;
+  const nowMs = useRelativeTimeTick(1_000, isLive && lastConnectedAt !== null && statusTooltipOpen);
   const statusTooltip = isLive
     ? lastConnectedAt
       ? `Connected for ${formatElapsedDurationLabel(lastConnectedAt, nowMs)}`
@@ -549,6 +550,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
               tooltipText={statusTooltip}
               dotClassName={isLive ? "bg-success" : "bg-muted-foreground/30"}
               pingClassName={isLive ? "bg-success/60 duration-2000" : null}
+              onTooltipOpenChange={setStatusTooltipOpen}
             />
             <RedactedSensitiveText
               value={primaryLabel}
