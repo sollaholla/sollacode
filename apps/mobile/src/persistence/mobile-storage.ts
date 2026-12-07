@@ -1,4 +1,3 @@
-import { EnvironmentId } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -6,10 +5,8 @@ import { pipe } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { type SavedRemoteConnection, toStableSavedRemoteConnection } from "../lib/connection";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 
-const CONNECTIONS_KEY = "t3code.connections";
 // Keep the old secure-storage key so existing installs retain their stable
 // authorized-client identity after the managed cloud feature is removed.
 const MOBILE_CLIENT_ID_KEY = "t3code.agent-awareness.device-id";
@@ -57,22 +54,6 @@ export interface RecentThreadShortcut {
 export class MobileStorage extends Context.Service<
   MobileStorage,
   {
-    readonly loadSavedConnections: Effect.Effect<
-      ReadonlyArray<SavedRemoteConnection>,
-      MobileSecureStorage.MobileSecureStorageError
-    >;
-    readonly saveConnection: (
-      connection: SavedRemoteConnection,
-    ) => Effect.Effect<
-      void,
-      MobileSecureStorage.MobileSecureStorageError | MobileStorageEncodeError
-    >;
-    readonly clearSavedConnection: (
-      environmentId: EnvironmentId,
-    ) => Effect.Effect<
-      void,
-      MobileSecureStorage.MobileSecureStorageError | MobileStorageEncodeError
-    >;
     readonly loadOrCreateClientId: Effect.Effect<
       string,
       MobileSecureStorage.MobileSecureStorageError | MobileDeviceIdGenerationError
@@ -119,44 +100,6 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
     yield* secureStorage.setItem(key, encoded);
   });
 
-  const loadSavedConnections = readJson<{
-    readonly connections?: ReadonlyArray<SavedRemoteConnection>;
-  }>(CONNECTIONS_KEY).pipe(
-    Effect.map((parsed) =>
-      pipe(
-        parsed?.connections ?? [],
-        Arr.filter((connection) => !!connection.environmentId && !!connection.bearerToken?.trim()),
-      ),
-    ),
-  );
-
-  const saveConnection = Effect.fn("MobileStorage.saveConnection")(function* (
-    connection: SavedRemoteConnection,
-  ) {
-    const current = yield* loadSavedConnections;
-    const stableConnection = toStableSavedRemoteConnection(connection);
-    const next = current.some((entry) => entry.environmentId === connection.environmentId)
-      ? pipe(
-          current,
-          Arr.map((entry) =>
-            entry.environmentId === connection.environmentId ? stableConnection : entry,
-          ),
-        )
-      : pipe(current, Arr.append(stableConnection));
-    yield* writeJson(CONNECTIONS_KEY, { connections: next });
-  });
-
-  const clearSavedConnection = Effect.fn("MobileStorage.clearSavedConnection")(function* (
-    environmentId: EnvironmentId,
-  ) {
-    const current = yield* loadSavedConnections;
-    const next = pipe(
-      current,
-      Arr.filter((entry) => entry.environmentId !== environmentId),
-    );
-    yield* writeJson(CONNECTIONS_KEY, { connections: next });
-  });
-
   const loadOrCreateClientId = Effect.gen(function* () {
     const existing = yield* secureStorage.getItem(MOBILE_CLIENT_ID_KEY);
     if (existing?.trim()) return existing;
@@ -189,9 +132,6 @@ export const make = Effect.fn("MobileStorage.make")(function* () {
   );
 
   return MobileStorage.of({
-    loadSavedConnections,
-    saveConnection,
-    clearSavedConnection,
     loadOrCreateClientId,
     loadRecentThreadShortcuts,
     saveRecentThreadShortcuts: (threads) => writeJson(RECENT_THREAD_SHORTCUTS_KEY, { threads }),

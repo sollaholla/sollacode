@@ -10,7 +10,9 @@ import type { GitCommandExecutor } from "./execution.ts";
 import {
   STATUS_UPSTREAM_REFRESH_ENV,
   WORKTREE_ADD_TIMEOUT_MS,
+  assertSafeGitRef,
   deriveLocalBranchNameFromRemoteRef,
+  gitCommandContext,
   parseTrackingBranchByUpstreamRef,
   splitNullSeparatedGitStdoutPaths,
 } from "./parsers.ts";
@@ -33,13 +35,58 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
   const createWorktree: GitVcsDriver.GitVcsDriver["Service"]["createWorktree"] = Effect.fn(
     "createWorktree",
   )(function* (input) {
-    const targetBranch = input.newRefName ?? input.refName;
-    const sanitizedBranch = targetBranch.replace(/\//g, "-");
+    const refName = yield* assertSafeGitRef(
+      "GitVcsDriver.createWorktree",
+      input.cwd,
+      input.refName,
+      "refName",
+    );
+    const newRefName =
+      input.newRefName !== undefined
+        ? yield* assertSafeGitRef(
+            "GitVcsDriver.createWorktree",
+            input.cwd,
+            input.newRefName,
+            "newRefName",
+          )
+        : undefined;
+    const baseRefName =
+      input.baseRefName !== undefined
+        ? yield* assertSafeGitRef(
+            "GitVcsDriver.createWorktree",
+            input.cwd,
+            input.baseRefName,
+            "baseRefName",
+          )
+        : undefined;
+
+    const targetBranch = newRefName ?? refName;
+    const sanitizedBranch = targetBranch.replace(/[/\\]+/g, "-").replace(/^\.+/, "") || "worktree";
     const repoName = path.basename(input.cwd);
-    const worktreePath = input.path ?? path.join(worktreesDir, repoName, sanitizedBranch);
-    const args = input.newRefName
-      ? ["worktree", "add", "-b", input.newRefName, worktreePath, input.refName]
-      : ["worktree", "add", worktreePath, input.refName];
+    const worktreePath = yield* Effect.gen(function* () {
+      if (input.path !== null) {
+        return input.path;
+      }
+      const repoWorktreesRoot = path.resolve(worktreesDir, repoName);
+      const candidatePath = path.resolve(repoWorktreesRoot, sanitizedBranch);
+      if (
+        candidatePath === repoWorktreesRoot ||
+        !isWithinCanonicalDirectory(candidatePath, repoWorktreesRoot)
+      ) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({
+            operation: "GitVcsDriver.createWorktree",
+            cwd: input.cwd,
+            args: [],
+          }),
+          detail: `Derived worktree path '${candidatePath}' escapes the managed worktrees directory.`,
+        });
+      }
+      return candidatePath;
+    });
+    const args = newRefName
+      ? ["worktree", "add", "-b", newRefName, "--", worktreePath, refName]
+      : ["worktree", "add", "--", worktreePath, refName];
 
     yield* executeGit("GitVcsDriver.createWorktree", input.cwd, args, {
       fallbackErrorDetail: "git worktree add failed",
@@ -70,16 +117,22 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
       );
     }
 
-    if (input.newRefName && input.baseRefName) {
+    if (newRefName && baseRefName) {
       const remoteNames = yield* listRemoteNames(input.cwd).pipe(Effect.orElseSucceed(() => []));
       const parsedBaseRef = parseRemoteRefWithRemoteNames(
-        input.baseRefName,
+        baseRefName,
         remoteNames.toSorted((left, right) => right.length - left.length),
       );
-      const baseBranch = parsedBaseRef?.branchName ?? input.baseRefName;
+      const baseBranch = yield* assertSafeGitRef(
+        "GitVcsDriver.createWorktree.configureBaseRef",
+        input.cwd,
+        parsedBaseRef?.branchName ?? baseRefName,
+        "baseBranch",
+      );
       yield* runGit("GitVcsDriver.createWorktree.configureBaseRef", input.cwd, [
         "config",
-        `branch.${input.newRefName}.gh-merge-base`,
+        "--",
+        `branch.${newRefName}.gh-merge-base`,
         baseBranch,
       ]);
     }
@@ -94,7 +147,18 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
 
   const fetchPullRequestBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchPullRequestBranch"] =
     Effect.fn("fetchPullRequestBranch")(function* (input) {
-      const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
+      const branch = yield* assertSafeGitRef(
+        "GitVcsDriver.fetchPullRequestBranch",
+        input.cwd,
+        input.branch,
+        "branch",
+      );
+      const remoteName = yield* assertSafeGitRef(
+        "GitVcsDriver.fetchPullRequestBranch",
+        input.cwd,
+        yield* resolvePrimaryRemoteName(input.cwd),
+        "remoteName",
+      );
       yield* executeGit(
         "GitVcsDriver.fetchPullRequestBranch",
         input.cwd,
@@ -102,8 +166,9 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
           "fetch",
           "--quiet",
           "--no-tags",
+          "--",
           remoteName,
-          `+refs/pull/${input.prNumber}/head:refs/heads/${input.branch}`,
+          `+refs/pull/${input.prNumber}/head:refs/heads/${branch}`,
         ],
         {
           fallbackErrorDetail: "git fetch pull request branch failed",
@@ -113,13 +178,19 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
 
   const fetchRemote: GitVcsDriver.GitVcsDriver["Service"]["fetchRemote"] = Effect.fn("fetchRemote")(
     function* (input) {
+      const remoteName = yield* assertSafeGitRef(
+        "GitVcsDriver.fetchRemote",
+        input.cwd,
+        input.remoteName,
+        "remoteName",
+      );
       yield* executeGit(
         "GitVcsDriver.fetchRemote",
         input.cwd,
-        ["fetch", "--quiet", input.remoteName],
+        ["fetch", "--quiet", "--", remoteName],
         {
           env: STATUS_UPSTREAM_REFRESH_ENV,
-          fallbackErrorDetail: `git fetch ${input.remoteName} failed`,
+          fallbackErrorDetail: `git fetch ${remoteName} failed`,
         },
       );
     },
@@ -146,43 +217,96 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
   const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
     "fetchRemoteBranch",
   )(function* (input) {
+    const remoteName = yield* assertSafeGitRef(
+      "GitVcsDriver.fetchRemoteBranch",
+      input.cwd,
+      input.remoteName,
+      "remoteName",
+    );
+    const remoteBranch = yield* assertSafeGitRef(
+      "GitVcsDriver.fetchRemoteBranch",
+      input.cwd,
+      input.remoteBranch,
+      "remoteBranch",
+    );
+    const localBranch = yield* assertSafeGitRef(
+      "GitVcsDriver.fetchRemoteBranch",
+      input.cwd,
+      input.localBranch,
+      "localBranch",
+    );
     yield* runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
       "fetch",
       "--quiet",
       "--no-tags",
-      input.remoteName,
-      `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
+      "--",
+      remoteName,
+      `+refs/heads/${remoteBranch}:refs/remotes/${remoteName}/${remoteBranch}`,
     ]);
 
-    const localBranchAlreadyExists = yield* branchExists(input.cwd, input.localBranch);
-    const targetRef = `${input.remoteName}/${input.remoteBranch}`;
+    const localBranchAlreadyExists = yield* branchExists(input.cwd, localBranch);
+    const targetRef = `${remoteName}/${remoteBranch}`;
     yield* runGit(
       "GitVcsDriver.fetchRemoteBranch.materialize",
       input.cwd,
       localBranchAlreadyExists
-        ? ["branch", "--force", input.localBranch, targetRef]
-        : ["branch", input.localBranch, targetRef],
+        ? ["branch", "--force", "--", localBranch, targetRef]
+        : ["branch", "--", localBranch, targetRef],
     );
   });
 
   const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =
     Effect.fn("fetchRemoteTrackingBranch")(function* (input) {
+      const remoteName = yield* assertSafeGitRef(
+        "GitVcsDriver.fetchRemoteTrackingBranch",
+        input.cwd,
+        input.remoteName,
+        "remoteName",
+      );
+      const remoteBranch = yield* assertSafeGitRef(
+        "GitVcsDriver.fetchRemoteTrackingBranch",
+        input.cwd,
+        input.remoteBranch,
+        "remoteBranch",
+      );
       yield* runGit("GitVcsDriver.fetchRemoteTrackingBranch", input.cwd, [
         "fetch",
         "--quiet",
         "--no-tags",
-        input.remoteName,
-        `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
+        "--",
+        remoteName,
+        `+refs/heads/${remoteBranch}:refs/remotes/${remoteName}/${remoteBranch}`,
       ]);
     });
 
-  const setBranchUpstream: GitVcsDriver.GitVcsDriver["Service"]["setBranchUpstream"] = (input) =>
-    runGit("GitVcsDriver.setBranchUpstream", input.cwd, [
-      "branch",
-      "--set-upstream-to",
-      `${input.remoteName}/${input.remoteBranch}`,
+  const setBranchUpstream: GitVcsDriver.GitVcsDriver["Service"]["setBranchUpstream"] = Effect.fn(
+    "setBranchUpstream",
+  )(function* (input) {
+    const remoteName = yield* assertSafeGitRef(
+      "GitVcsDriver.setBranchUpstream",
+      input.cwd,
+      input.remoteName,
+      "remoteName",
+    );
+    const remoteBranch = yield* assertSafeGitRef(
+      "GitVcsDriver.setBranchUpstream",
+      input.cwd,
+      input.remoteBranch,
+      "remoteBranch",
+    );
+    const branch = yield* assertSafeGitRef(
+      "GitVcsDriver.setBranchUpstream",
+      input.cwd,
       input.branch,
+      "branch",
+    );
+    yield* runGit("GitVcsDriver.setBranchUpstream", input.cwd, [
+      "branch",
+      `--set-upstream-to=${remoteName}/${remoteBranch}`,
+      "--",
+      branch,
     ]);
+  });
 
   const removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"] = Effect.fn(
     "removeWorktree",
@@ -191,7 +315,7 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
     if (input.force) {
       args.push("--force");
     }
-    args.push(input.path);
+    args.push("--", input.path);
     yield* executeGit("GitVcsDriver.removeWorktree", input.cwd, args, {
       timeoutMs: 15_000,
       fallbackErrorDetail: "git worktree remove failed",
@@ -201,15 +325,27 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
   const renameBranch: GitVcsDriver.GitVcsDriver["Service"]["renameBranch"] = Effect.fn(
     "renameBranch",
   )(function* (input) {
-    if (input.oldBranch === input.newBranch) {
-      return { branch: input.newBranch };
+    const oldBranch = yield* assertSafeGitRef(
+      "GitVcsDriver.renameBranch",
+      input.cwd,
+      input.oldBranch,
+      "oldBranch",
+    );
+    const newBranch = yield* assertSafeGitRef(
+      "GitVcsDriver.renameBranch",
+      input.cwd,
+      input.newBranch,
+      "newBranch",
+    );
+    if (oldBranch === newBranch) {
+      return { branch: newBranch };
     }
-    const targetBranch = yield* resolveAvailableBranchName(input.cwd, input.newBranch);
+    const targetBranch = yield* resolveAvailableBranchName(input.cwd, newBranch);
 
     yield* executeGit(
       "GitVcsDriver.renameBranch",
       input.cwd,
-      ["branch", "-m", "--", input.oldBranch, targetBranch],
+      ["branch", "-m", "--", oldBranch, targetBranch],
       {
         timeoutMs: 10_000,
         fallbackErrorDetail: "git branch rename failed",
@@ -221,12 +357,18 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
 
   const switchRef: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
     function* (input) {
+      const requestedRef = yield* assertSafeGitRef(
+        "GitVcsDriver.switchRef",
+        input.cwd,
+        input.refName,
+        "refName",
+      );
       const [localInputExists, remoteExists] = yield* Effect.all(
         [
           executeGit(
             "GitVcsDriver.switchRef.localInputExists",
             input.cwd,
-            ["show-ref", "--verify", "--quiet", `refs/heads/${input.refName}`],
+            ["show-ref", "--verify", "--quiet", `refs/heads/${requestedRef}`],
             {
               timeoutMs: 5_000,
               allowNonZeroExit: true,
@@ -235,7 +377,7 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
           executeGit(
             "GitVcsDriver.switchRef.remoteExists",
             input.cwd,
-            ["show-ref", "--verify", "--quiet", `refs/remotes/${input.refName}`],
+            ["show-ref", "--verify", "--quiet", `refs/remotes/${requestedRef}`],
             {
               timeoutMs: 5_000,
               allowNonZeroExit: true,
@@ -245,7 +387,7 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
         { concurrency: "unbounded" },
       );
 
-      const localTrackingBranch = remoteExists
+      const rawLocalTrackingBranch = remoteExists
         ? yield* executeGit(
             "GitVcsDriver.switchRef.localTrackingBranch",
             input.cwd,
@@ -257,13 +399,22 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
           ).pipe(
             Effect.map((result) =>
               result.exitCode === 0
-                ? parseTrackingBranchByUpstreamRef(result.stdout, input.refName)
+                ? parseTrackingBranchByUpstreamRef(result.stdout, requestedRef)
                 : null,
             ),
           )
         : null;
+      const localTrackingBranch =
+        rawLocalTrackingBranch !== null
+          ? yield* assertSafeGitRef(
+              "GitVcsDriver.switchRef",
+              input.cwd,
+              rawLocalTrackingBranch,
+              "localTrackingBranch",
+            )
+          : null;
 
-      const localTrackedBranchCandidate = deriveLocalBranchNameFromRemoteRef(input.refName);
+      const localTrackedBranchCandidate = deriveLocalBranchNameFromRemoteRef(requestedRef);
       const localTrackedBranchTargetExists =
         remoteExists && localTrackedBranchCandidate
           ? yield* executeGit(
@@ -278,14 +429,14 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
           : false;
 
       const checkoutArgs = localInputExists
-        ? ["checkout", input.refName]
+        ? ["checkout", requestedRef]
         : remoteExists && !localTrackingBranch && localTrackedBranchTargetExists
-          ? ["checkout", input.refName]
+          ? ["checkout", requestedRef]
           : remoteExists && !localTrackingBranch
-            ? ["checkout", "--track", input.refName]
+            ? ["checkout", "--track", requestedRef]
             : remoteExists && localTrackingBranch
               ? ["checkout", localTrackingBranch]
-              : ["checkout", input.refName];
+              : ["checkout", requestedRef];
 
       // A stale ref must not turn into a path checkout that discards local edits.
       yield* executeGit("GitVcsDriver.switchRef.checkout", input.cwd, [...checkoutArgs, "--"], {
@@ -304,15 +455,21 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
 
   const createRef: GitVcsDriver.GitVcsDriver["Service"]["createRef"] = Effect.fn("createRef")(
     function* (input) {
-      yield* executeGit("GitVcsDriver.createRef", input.cwd, ["branch", input.refName], {
+      const refName = yield* assertSafeGitRef(
+        "GitVcsDriver.createRef",
+        input.cwd,
+        input.refName,
+        "refName",
+      );
+      yield* executeGit("GitVcsDriver.createRef", input.cwd, ["branch", "--", refName], {
         timeoutMs: 10_000,
         fallbackErrorDetail: "git branch create failed",
       });
       if (input.switchRef) {
-        yield* switchRef({ cwd: input.cwd, refName: input.refName });
+        yield* switchRef({ cwd: input.cwd, refName });
       }
 
-      return { refName: input.refName };
+      return { refName };
     },
   );
 

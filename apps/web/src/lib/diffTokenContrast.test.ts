@@ -173,3 +173,67 @@ it("adjusts low-contrast inline Shiki HTML tokens to at least 4.5:1 while preser
     expect(contrastRatio(color, "#151517")).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+it("immediately recalculates shadow-DOM token contrast when the root theme class flips", async () => {
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML =
+    '<div data-diff><div data-line data-line-type="context"><span style="color:#e6edf3">const x = 1;</span></div></div>';
+  document.documentElement.className = "dark";
+  document.body.append(host);
+
+  const computedStyle = vi.spyOn(window, "getComputedStyle").mockImplementation(() => {
+    const isDark = document.documentElement.classList.contains("dark");
+    return {
+      backgroundColor: isDark ? "rgb(21, 21, 23)" : "rgb(255, 255, 255)",
+    } as CSSStyleDeclaration;
+  });
+  let pixel = "#000000";
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    fillStyle: "",
+    fillRect(this: { fillStyle: string }) {
+      const color = this.fillStyle;
+      const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+      pixel = rgb
+        ? `#${rgb
+            .slice(1)
+            .map((channel) => Number(channel).toString(16).padStart(2, "0"))
+            .join("")}`
+        : color;
+    },
+    clearRect() {},
+    getImageData() {
+      const suffix = Number.parseInt(pixel.slice(1), 16);
+      return { data: [suffix >> 16, (suffix >> 8) & 255, suffix & 255, 255] };
+    },
+  } as unknown as CanvasRenderingContext2D);
+  const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0);
+    return 1;
+  });
+
+  try {
+    syncDiffTokenContrast(host, null, "mount");
+    // In dark mode, #e6edf3 on #151517 already exceeds 4.5:1 -> no override needed.
+    expect(shadow.querySelector("style[data-diff-token-contrast]")).toBeNull();
+
+    // Flip root theme from dark to light before Shiki finishes re-highlighting.
+    document.documentElement.className = "";
+    await Promise.resolve();
+
+    const style = shadow.querySelector("style[data-diff-token-contrast]");
+    expect(style?.textContent).toContain("color:");
+    const match = /color:(#[0-9a-f]{6})!important/.exec(style?.textContent ?? "");
+    expect(match).not.toBeNull();
+    expect(contrastRatio(match![1]!, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+
+    syncDiffTokenContrast(host, null, "unmount");
+    expect(shadow.querySelector("style[data-diff-token-contrast]")).toBeNull();
+  } finally {
+    requestFrame.mockRestore();
+    computedStyle.mockRestore();
+    canvas.mockRestore();
+    document.documentElement.className = "";
+    host.remove();
+  }
+});

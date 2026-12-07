@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ChevronDownIcon, FileCodeIcon, Maximize2Icon } from "lucide-react";
 import { lazy, memo, Suspense, useMemo, useState } from "react";
 
+import { SHARED_DIFF_CONTRAST_UNSAFE_CSS } from "~/components/diffPanel/styles";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { formatWorkspaceRelativePath, resolveWorkspaceRelativeFilePath } from "~/filePathDisplay";
@@ -29,6 +30,7 @@ const FileDiff = lazy(() =>
 );
 
 const INLINE_WORK_DIFF_UNSAFE_CSS = `
+${SHARED_DIFF_CONTRAST_UNSAFE_CSS}
 [data-diff] {
   font-size: 11px;
   --diffs-font-size: 11px;

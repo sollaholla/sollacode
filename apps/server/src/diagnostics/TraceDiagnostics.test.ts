@@ -7,6 +7,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as References from "effect/References";
+import * as Stream from "effect/Stream";
 
 import * as TraceDiagnostics from "./TraceDiagnostics.ts";
 
@@ -192,22 +193,25 @@ describe("TraceDiagnostics", () => {
       const readFailure = PlatformError.systemError({
         _tag: "PermissionDenied",
         module: "FileSystem",
-        method: "readFileString",
+        method: "stream",
         description: "permission denied",
         pathOrDescriptor: `${traceFilePath}.1`,
       });
+      const encoder = new TextEncoder();
       const fileSystemLayer = FileSystem.layerNoop({
-        readFileString: (path) =>
+        stream: (path) =>
           path === `${traceFilePath}.1`
-            ? Effect.fail(readFailure)
-            : Effect.succeed(
-                record({
-                  name: "server.getConfig",
-                  traceId: "trace-a",
-                  spanId: "span-a",
-                  startMs: 1_000,
-                  durationMs: 50,
-                }),
+            ? Stream.fail(readFailure)
+            : Stream.make(
+                encoder.encode(
+                  record({
+                    name: "server.getConfig",
+                    traceId: "trace-a",
+                    spanId: "span-a",
+                    startMs: 1_000,
+                    durationMs: 50,
+                  }),
+                ),
               ),
       });
       const logAnnotations: Array<Record<string, unknown>> = [];
@@ -279,5 +283,77 @@ describe("TraceDiagnostics", () => {
         [24, 23, 22, 21, 20, 19, 18, 17, 16, 15],
       );
     }),
+  );
+
+  it.effect(
+    "streams rotated trace files sequentially and keeps only the latest 20 failures and logs",
+    () =>
+      Effect.gen(function* () {
+        const traceFilePath = "/tmp/server.trace.ndjson";
+        const encoder = new TextEncoder();
+        const openedPaths: Array<string> = [];
+        let activeStreams = 0;
+        let maxConcurrentStreams = 0;
+
+        const makeChunkedRecordStream = (startIndex: number, count: number) =>
+          Stream.suspend(() => {
+            activeStreams += 1;
+            maxConcurrentStreams = Math.max(maxConcurrentStreams, activeStreams);
+            const payload = Array.from({ length: count }, (_, offset) => {
+              const index = startIndex + offset;
+              return record({
+                name: "orchestration.dispatch",
+                traceId: `trace-${index}`,
+                spanId: `span-${index}`,
+                startMs: index * 1_000,
+                durationMs: 10,
+                exit: { _tag: "Failure", cause: `error-${index}` },
+                events: [
+                  {
+                    name: `warn-${index}`,
+                    timeUnixNano: ns(index * 1_000 + 5),
+                    attributes: { "effect.logLevel": "Warning" },
+                  },
+                ],
+              });
+            }).join("\n");
+            const bytes = encoder.encode(payload);
+            const midpoint = Math.floor(bytes.length / 2);
+            return Stream.make(bytes.subarray(0, midpoint), bytes.subarray(midpoint)).pipe(
+              Stream.ensuring(
+                Effect.sync(() => {
+                  activeStreams -= 1;
+                }),
+              ),
+            );
+          });
+
+        const fileSystemLayer = FileSystem.layerNoop({
+          stream: (path) => {
+            openedPaths.push(path);
+            if (path === `${traceFilePath}.1`) {
+              return makeChunkedRecordStream(0, 30);
+            }
+            return makeChunkedRecordStream(30, 30);
+          },
+        });
+
+        const diagnostics = yield* TraceDiagnostics.readTraceDiagnostics({
+          traceFilePath,
+          maxFiles: 1,
+          readAt: DateTime.makeUnsafe("2026-05-05T10:00:00.000Z"),
+        }).pipe(Effect.provide(TraceDiagnostics.layer.pipe(Layer.provide(fileSystemLayer))));
+
+        assert.deepStrictEqual(openedPaths, [`${traceFilePath}.1`, traceFilePath]);
+        assert.equal(maxConcurrentStreams, 1);
+        assert.equal(diagnostics.recordCount, 60);
+        assert.equal(diagnostics.failureCount, 60);
+        assert.equal(diagnostics.latestFailures.length, 20);
+        assert.equal(diagnostics.latestFailures[0]?.traceId, "trace-59");
+        assert.equal(diagnostics.latestFailures[19]?.traceId, "trace-40");
+        assert.equal(diagnostics.latestWarningAndErrorLogs.length, 20);
+        assert.equal(diagnostics.latestWarningAndErrorLogs[0]?.message, "warn-59");
+        assert.equal(diagnostics.latestWarningAndErrorLogs[19]?.message, "warn-40");
+      }),
   );
 });

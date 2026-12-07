@@ -6,6 +6,30 @@ import { VcsDriverKind } from "./vcs.ts";
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 const GIT_LIST_BRANCHES_MAX_LIMIT = 200;
 
+// Rejects leading dashes (Git CLI option injection), range syntax (`..`),
+// reflog syntax (`@{`), backslashes, whitespace, and ASCII control characters.
+function isUnsafeGitRef(value: string): boolean {
+  if (value.startsWith("-") || value.includes("..") || value.includes("@{")) {
+    return true;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c || /\s/.test(value[index]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const SafeGitRefName = TrimmedNonEmptyStringSchema.check(
+  Schema.makeFilter(
+    (value) =>
+      !isUnsafeGitRef(value) ||
+      "Git ref must not start with '-' or contain whitespace, control characters, '\\', '..', or '@{'.",
+  ),
+);
+export type SafeGitRefName = typeof SafeGitRefName.Type;
+
 // Domain Types
 
 export const GitStackedAction = Schema.Literals([
@@ -143,9 +167,9 @@ export type VcsListRefsInput = typeof VcsListRefsInput.Type;
 
 export const VcsCreateWorktreeInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
-  refName: TrimmedNonEmptyStringSchema,
-  newRefName: Schema.optional(TrimmedNonEmptyStringSchema),
-  baseRefName: Schema.optional(TrimmedNonEmptyStringSchema),
+  refName: SafeGitRefName,
+  newRefName: Schema.optional(SafeGitRefName),
+  baseRefName: Schema.optional(SafeGitRefName),
   path: Schema.NullOr(TrimmedNonEmptyStringSchema),
 });
 export type VcsCreateWorktreeInput = typeof VcsCreateWorktreeInput.Type;
@@ -173,7 +197,7 @@ export type VcsRemoveWorktreeInput = typeof VcsRemoveWorktreeInput.Type;
 
 export const VcsCreateRefInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
-  refName: TrimmedNonEmptyStringSchema,
+  refName: SafeGitRefName,
   switchRef: Schema.optional(Schema.Boolean),
 });
 export type VcsCreateRefInput = typeof VcsCreateRefInput.Type;
@@ -185,7 +209,7 @@ export type VcsCreateRefResult = typeof VcsCreateRefResult.Type;
 
 export const VcsSwitchRefInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
-  refName: TrimmedNonEmptyStringSchema,
+  refName: SafeGitRefName,
 });
 export type VcsSwitchRefInput = typeof VcsSwitchRefInput.Type;
 

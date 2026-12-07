@@ -85,6 +85,68 @@ export function adjustShikiHtmlContrast(html: string, backgroundHex: string): st
 
 const colorContexts = new WeakMap<Document, CanvasRenderingContext2D | null>();
 const pendingFrames = new WeakMap<HTMLElement, number>();
+const trackedDiffHosts = new WeakMap<Document, Set<HTMLElement>>();
+const trackedFileHosts = new WeakMap<Document, Set<HTMLElement>>();
+const themeObservers = new WeakMap<Document, MutationObserver>();
+
+function getTrackedSet(
+  map: WeakMap<Document, Set<HTMLElement>>,
+  document: Document,
+): Set<HTMLElement> {
+  let set = map.get(document);
+  if (!set) {
+    set = new Set();
+    map.set(document, set);
+  }
+  return set;
+}
+
+function ensureThemeObserver(document: Document): void {
+  if (themeObservers.has(document)) return;
+  const view = document.defaultView;
+  const root = document.documentElement;
+  if (!view || !root || typeof view.MutationObserver !== "function") return;
+
+  // Re-evaluate Shadow DOM syntax token contrast immediately when the root theme
+  // flips so dark-mode inline tokens never flash white-on-white while Shiki's
+  // worker re-highlights asynchronously.
+  const observer = new view.MutationObserver(() => {
+    const diffHosts = trackedDiffHosts.get(document);
+    if (diffHosts) {
+      for (const host of diffHosts) {
+        if (!host.isConnected) {
+          diffHosts.delete(host);
+          continue;
+        }
+        updateDiffTokenContrast(host, view);
+      }
+    }
+    const fileHosts = trackedFileHosts.get(document);
+    if (fileHosts) {
+      for (const host of fileHosts) {
+        if (!host.isConnected) {
+          fileHosts.delete(host);
+          continue;
+        }
+        updateFileTokenContrast(host, view);
+      }
+    }
+  });
+  observer.observe(root, {
+    attributes: true,
+    attributeFilter: ["class", "style", "data-theme"],
+  });
+  themeObservers.set(document, observer);
+}
+
+function maybeDisconnectThemeObserver(document: Document): void {
+  const diffCount = trackedDiffHosts.get(document)?.size ?? 0;
+  const fileCount = trackedFileHosts.get(document)?.size ?? 0;
+  if (diffCount === 0 && fileCount === 0) {
+    themeObservers.get(document)?.disconnect();
+    themeObservers.delete(document);
+  }
+}
 
 const WORD_HIGHLIGHT = "[data-diff-span]";
 const WORD_HIGHLIGHT_CONTENT = `${WORD_HIGHLIGHT}, ${WORD_HIGHLIGHT} *`;
@@ -187,22 +249,29 @@ export function syncDiffTokenContrast(
   _diff: unknown,
   phase: "mount" | "update" | "unmount",
 ): void {
-  const view = host.ownerDocument.defaultView;
+  const document = host.ownerDocument;
+  const view = document.defaultView;
   if (!view) return;
 
   const pending = pendingFrames.get(host);
   if (phase === "unmount") {
     if (pending !== undefined) view.cancelAnimationFrame(pending);
     pendingFrames.delete(host);
+    trackedDiffHosts.get(document)?.delete(host);
+    maybeDisconnectThemeObserver(document);
     host.shadowRoot?.querySelector(CONTRAST_STYLE)?.remove();
-  } else if (pending === undefined) {
-    pendingFrames.set(
-      host,
-      view.requestAnimationFrame(() => {
-        pendingFrames.delete(host);
-        if (host.isConnected) updateDiffTokenContrast(host, view);
-      }),
-    );
+  } else {
+    getTrackedSet(trackedDiffHosts, document).add(host);
+    ensureThemeObserver(document);
+    if (pending === undefined) {
+      pendingFrames.set(
+        host,
+        view.requestAnimationFrame(() => {
+          pendingFrames.delete(host);
+          if (host.isConnected) updateDiffTokenContrast(host, view);
+        }),
+      );
+    }
   }
 }
 
@@ -262,21 +331,28 @@ export function syncFileTokenContrast(
   _file: unknown,
   phase: "mount" | "update" | "unmount",
 ): void {
-  const view = host.ownerDocument.defaultView;
+  const document = host.ownerDocument;
+  const view = document.defaultView;
   if (!view) return;
 
   const pending = pendingFrames.get(host);
   if (phase === "unmount") {
     if (pending !== undefined) view.cancelAnimationFrame(pending);
     pendingFrames.delete(host);
+    trackedFileHosts.get(document)?.delete(host);
+    maybeDisconnectThemeObserver(document);
     host.shadowRoot?.querySelector(CONTRAST_STYLE)?.remove();
-  } else if (pending === undefined) {
-    pendingFrames.set(
-      host,
-      view.requestAnimationFrame(() => {
-        pendingFrames.delete(host);
-        if (host.isConnected) updateFileTokenContrast(host, view);
-      }),
-    );
+  } else {
+    getTrackedSet(trackedFileHosts, document).add(host);
+    ensureThemeObserver(document);
+    if (pending === undefined) {
+      pendingFrames.set(
+        host,
+        view.requestAnimationFrame(() => {
+          pendingFrames.delete(host);
+          if (host.isConnected) updateFileTokenContrast(host, view);
+        }),
+      );
+    }
   }
 }

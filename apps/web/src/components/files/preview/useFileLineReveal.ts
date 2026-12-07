@@ -7,6 +7,12 @@ import { resolveCenteredFileLineScrollTop } from "../fileLineReveal";
 const FILE_LINK_REVEAL_ATTRIBUTE = "data-file-link-reveal";
 
 export const FILE_LINK_REVEAL_UNSAFE_CSS = `
+  :host,
+  [data-file] {
+    --diffs-fg-number: var(--muted-foreground) !important;
+    --diffs-fg-number-override: var(--muted-foreground) !important;
+  }
+
   [${FILE_LINK_REVEAL_ATTRIBUTE}][data-line] {
     background-color: light-dark(
       color-mix(

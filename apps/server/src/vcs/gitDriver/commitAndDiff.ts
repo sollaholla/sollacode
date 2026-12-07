@@ -23,6 +23,7 @@ import {
   REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES,
   REVIEW_UNTRACKED_DIFF_MAX_OUTPUT_BYTES,
   WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+  assertSafeGitRef,
   gitCommandContext,
   splitNullSeparatedGitStdoutPaths,
 } from "./parsers.ts";
@@ -441,15 +442,21 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
   const readRangeContext: GitVcsDriver.GitVcsDriver["Service"]["readRangeContext"] = Effect.fn(
     "readRangeContext",
   )(function* (cwd, baseRef) {
-    const commitRange = `${baseRef}..HEAD`;
+    const safeBaseRef = yield* assertSafeGitRef(
+      "GitVcsDriver.readRangeContext",
+      cwd,
+      baseRef,
+      "baseRef",
+    );
+    const commitRange = `${safeBaseRef}..HEAD`;
     // PR diffs start at the common ancestor when the base branch has advanced.
-    const diffRange = `${baseRef}...HEAD`;
+    const diffRange = `${safeBaseRef}...HEAD`;
     const [commitSummary, diffSummary, diffPatch] = yield* Effect.all(
       [
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.log",
           cwd,
-          ["log", "--oneline", commitRange],
+          ["log", "--oneline", commitRange, "--"],
           {
             maxOutputBytes: RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,
@@ -458,7 +465,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.diffStat",
           cwd,
-          ["diff", "--stat", diffRange],
+          ["diff", "--stat", diffRange, "--"],
           {
             maxOutputBytes: RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,
@@ -467,7 +474,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.diffPatch",
           cwd,
-          ["diff", "--no-ext-diff", "--patch", "--minimal", diffRange],
+          ["diff", "--no-ext-diff", "--patch", "--minimal", diffRange, "--"],
           {
             maxOutputBytes: RANGE_DIFF_PATCH_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,
@@ -546,6 +553,15 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
   const getReviewDiffPreview = Effect.fn("getReviewDiffPreview")(function* (
     input: ReviewDiffPreviewInput,
   ) {
+    const requestedBaseRef =
+      input.baseRef !== undefined
+        ? yield* assertSafeGitRef(
+            "GitVcsDriver.getReviewDiffPreview",
+            input.cwd,
+            input.baseRef,
+            "baseRef",
+          )
+        : undefined;
     const details = yield* statusDetailsLocal(input.cwd);
     if (!details.isRepo) {
       return {
@@ -556,13 +572,22 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
     }
 
     const branch = details.branch;
-    const baseRef =
-      input.baseRef ??
+    const resolvedBaseRef =
+      requestedBaseRef ??
       (branch
         ? yield* resolveBaseBranchForNoUpstream(input.cwd, branch).pipe(
             Effect.orElseSucceed(() => null),
           )
         : null);
+    const baseRef =
+      resolvedBaseRef !== null
+        ? yield* assertSafeGitRef(
+            "GitVcsDriver.getReviewDiffPreview",
+            input.cwd,
+            resolvedBaseRef,
+            "baseRef",
+          )
+        : null;
 
     const dirtyTrackedResult = yield* executeGit(
       "GitVcsDriver.getReviewDiffPreview.dirtyTracked",
@@ -614,6 +639,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
               "--minimal",
               ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
               `${baseRef}...HEAD`,
+              "--",
             ],
             {
               maxOutputBytes: REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES,

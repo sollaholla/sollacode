@@ -704,35 +704,39 @@ export function ThreadProviderAssignments() {
                     </AssignmentSelect>
                   </TableCell>
                   <TableCell>
-                    <AssignmentSelect
-                      label={`Account for ${labels.chat}`}
-                      selectedLabel={labels.account}
-                      value={current?.instanceId ?? ""}
-                      disabled={saving || !current}
-                      onValueChange={(value) => {
-                        const target = available.find((provider) => provider.instanceId === value);
-                        if (target) saveRow(assignProvider(selection, target));
-                      }}
-                    >
-                      {accounts
-                        .filter(
-                          (provider) =>
-                            provider === current ||
-                            available.some((item) => item.instanceId === provider.instanceId),
-                        )
-                        .map((provider) => (
-                          <SelectItem key={provider.instanceId} value={provider.instanceId}>
-                            {accountName(provider, accounts)}
-                          </SelectItem>
-                        ))}
-                    </AssignmentSelect>
-                    <RedactedSensitiveText
-                      value={current?.auth.email ?? current?.auth.label}
-                      ariaLabel="Reveal account identity"
-                      revealTooltip="Reveal account identity"
-                      hideTooltip="Hide account identity"
-                      className="mt-0.5 max-w-full"
-                    />
+                    <div className="flex min-w-0 flex-col">
+                      <AssignmentSelect
+                        label={`Account for ${labels.chat}`}
+                        selectedLabel={labels.account}
+                        value={current?.instanceId ?? ""}
+                        disabled={saving || !current}
+                        onValueChange={(value) => {
+                          const target = available.find(
+                            (provider) => provider.instanceId === value,
+                          );
+                          if (target) saveRow(assignProvider(selection, target));
+                        }}
+                      >
+                        {accounts
+                          .filter(
+                            (provider) =>
+                              provider === current ||
+                              available.some((item) => item.instanceId === provider.instanceId),
+                          )
+                          .map((provider) => (
+                            <SelectItem key={provider.instanceId} value={provider.instanceId}>
+                              {accountName(provider, accounts)}
+                            </SelectItem>
+                          ))}
+                      </AssignmentSelect>
+                      <RedactedSensitiveText
+                        value={current?.auth.email ?? current?.auth.label}
+                        ariaLabel="Reveal account identity"
+                        revealTooltip="Reveal account identity"
+                        hideTooltip="Hide account identity"
+                        className="mt-0.5 max-w-full self-start"
+                      />
+                    </div>
                   </TableCell>
                   <TableCell>
                     <AssignmentSelect

@@ -32,19 +32,37 @@ export type PendingScrollTarget =
       readonly nonce: number;
     };
 
-export const DIFF_PANEL_UNSAFE_CSS = `
+/**
+ * Shared WCAG AA foreground and tinted row overrides for every Pierre Shadow
+ * DOM diff surface (DiffPanel, inline work diffs, and review-comment diffs).
+ * Keeps addition/deletion stats (`[data-additions-count]`, `[data-deletions-count]`)
+ * and gutter line numbers (`[data-line-number-content]`) at >= 4.5:1 across
+ * light and dark themes.
+ */
+export const SHARED_DIFF_CONTRAST_UNSAFE_CSS = `
+:host,
 [data-diffs-header],
 [data-diff],
 [data-file],
 [data-error-wrapper],
 [data-virtualizer-buffer] {
-  --diffs-header-font-family: var(--font-sans) !important;
-  --diffs-font-family: var(--font-mono) !important;
+  --diffs-fg: var(--foreground) !important;
+  --diffs-light: var(--foreground) !important;
+  --diffs-dark: var(--foreground) !important;
   --diffs-bg: color-mix(in srgb, var(--card) 90%, var(--background)) !important;
   --diffs-light-bg: color-mix(in srgb, var(--card) 90%, var(--background)) !important;
   --diffs-dark-bg: color-mix(in srgb, var(--card) 90%, var(--background)) !important;
   --diffs-token-light-bg: transparent;
   --diffs-token-dark-bg: transparent;
+
+  --diffs-fg-number: var(--muted-foreground) !important;
+  --diffs-fg-number-override: var(--muted-foreground) !important;
+  --diffs-addition-base: var(--success-foreground) !important;
+  --diffs-deletion-base: var(--destructive-foreground) !important;
+  --diffs-addition-color-override: var(--success-foreground) !important;
+  --diffs-deletion-color-override: var(--destructive-foreground) !important;
+  --diffs-fg-number-addition-override: var(--success-foreground) !important;
+  --diffs-fg-number-deletion-override: var(--destructive-foreground) !important;
 
   --diffs-bg-context-override: color-mix(in srgb, var(--background) 97%, var(--foreground));
   --diffs-bg-hover-override: color-mix(in srgb, var(--background) 94%, var(--foreground));
@@ -52,19 +70,38 @@ export const DIFF_PANEL_UNSAFE_CSS = `
   --diffs-bg-buffer-override: color-mix(in srgb, var(--background) 90%, var(--foreground));
 
   --diffs-bg-addition-override: color-mix(in srgb, var(--background) 92%, var(--success));
-  --diffs-bg-addition-number-override: color-mix(in srgb, var(--background) 88%, var(--success));
+  --diffs-bg-addition-number-override: color-mix(in srgb, var(--background) 90%, var(--success));
   --diffs-bg-addition-hover-override: color-mix(in srgb, var(--background) 85%, var(--success));
   --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--background) 80%, var(--success));
 
   --diffs-bg-deletion-override: color-mix(in srgb, var(--background) 92%, var(--destructive));
-  --diffs-bg-deletion-number-override: color-mix(in srgb, var(--background) 88%, var(--destructive));
+  --diffs-bg-deletion-number-override: color-mix(in srgb, var(--background) 90%, var(--destructive));
   --diffs-bg-deletion-hover-override: color-mix(in srgb, var(--background) 85%, var(--destructive));
   --diffs-bg-deletion-emphasis-override: color-mix(
     in srgb,
     var(--background) 80%,
     var(--destructive)
   );
+}
 
+[data-diffs-header] [data-additions-count] {
+  color: var(--success-foreground) !important;
+}
+
+[data-diffs-header] [data-deletions-count] {
+  color: var(--destructive-foreground) !important;
+}
+`;
+
+export const DIFF_PANEL_UNSAFE_CSS = `
+${SHARED_DIFF_CONTRAST_UNSAFE_CSS}
+[data-diffs-header],
+[data-diff],
+[data-file],
+[data-error-wrapper],
+[data-virtualizer-buffer] {
+  --diffs-header-font-family: var(--font-sans) !important;
+  --diffs-font-family: var(--font-mono) !important;
   background-color: var(--diffs-bg) !important;
 }
 

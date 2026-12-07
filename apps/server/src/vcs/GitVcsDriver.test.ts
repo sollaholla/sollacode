@@ -4,7 +4,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { assert, it } from "@effect/vitest";
 
 import { GitCommandError } from "@t3tools/contracts";
@@ -131,6 +133,109 @@ it("leaves a folder that simply is not a repository alone", () => {
     GitVcsDriver.gitOwnershipRefusal(
       "fatal: not a git repository (or any of the parent directories): .git",
       "/tmp/x",
+    ),
+  );
+});
+
+const makeRecordingSpawner = (spawnedArgs: Array<ReadonlyArray<string>>) =>
+  ChildProcessSpawner.make((command) => {
+    if (ChildProcess.isStandardCommand(command)) {
+      spawnedArgs.push(command.args);
+    }
+    return Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        isRunning: Effect.succeed(false),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stdout: Stream.empty,
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+      }),
+    );
+  });
+
+it.effect("rejects option-injection refs before spawning git", () => {
+  const spawnedArgs: Array<ReadonlyArray<string>> = [];
+
+  return Effect.gen(function* () {
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+
+    const previewErr = yield* driver
+      .getReviewDiffPreview({ cwd: "/repo", baseRef: "--output=/tmp/injected" })
+      .pipe(Effect.flip);
+    assert.strictEqual(previewErr._tag, "GitCommandError");
+
+    const rangeErr = yield* driver
+      .readRangeContext("/repo", "--output=/tmp/injected")
+      .pipe(Effect.flip);
+    assert.strictEqual(rangeErr._tag, "GitCommandError");
+
+    const switchErr = yield* driver
+      .switchRef({ cwd: "/repo", refName: "--force" })
+      .pipe(Effect.flip);
+    assert.strictEqual(switchErr._tag, "GitCommandError");
+
+    const createRefErr = yield* driver
+      .createRef({ cwd: "/repo", refName: "--unset-upstream" })
+      .pipe(Effect.flip);
+    assert.strictEqual(createRefErr._tag, "GitCommandError");
+
+    const worktreeOptionErr = yield* driver
+      .createWorktree({ cwd: "/repo", refName: "main", newRefName: "--force", path: null })
+      .pipe(Effect.flip);
+    assert.strictEqual(worktreeOptionErr._tag, "GitCommandError");
+
+    const worktreeTraversalErr = yield* driver
+      .createWorktree({ cwd: "/repo", refName: "main", newRefName: "..\\escape", path: null })
+      .pipe(Effect.flip);
+    assert.strictEqual(worktreeTraversalErr._tag, "GitCommandError");
+
+    const mutatingOrQueryCalls = spawnedArgs.filter(
+      (args) => args[0] !== "rev-parse" && args[0] !== "symbolic-ref",
+    );
+    assert.deepStrictEqual(mutatingOrQueryCalls, []);
+  }).pipe(
+    Effect.provide(
+      GitVcsDriver.layer.pipe(
+        Layer.provide(ServerConfigLayer),
+        Layer.provide(
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, makeRecordingSpawner(spawnedArgs)),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  );
+});
+
+it.effect("passes end-of-options '--' before paths in worktree remove", () => {
+  const spawnedArgs: Array<ReadonlyArray<string>> = [];
+
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const repoCwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-git-remove-wt-" });
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    yield* driver.removeWorktree({ cwd: repoCwd, path: "-leading-dash-worktree", force: true });
+    assert.deepStrictEqual(spawnedArgs[0], [
+      "worktree",
+      "remove",
+      "--force",
+      "--",
+      "-leading-dash-worktree",
+    ]);
+  }).pipe(
+    Effect.provide(
+      GitVcsDriver.layer.pipe(
+        Layer.provide(ServerConfigLayer),
+        Layer.provide(
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, makeRecordingSpawner(spawnedArgs)),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+      ),
     ),
   );
 });

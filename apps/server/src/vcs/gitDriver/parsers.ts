@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
 
 import { GitCommandError, type VcsRef } from "@t3tools/contracts";
@@ -383,6 +384,42 @@ export function gitCommandContext(
     cwd: input.cwd,
     argumentCount: input.args.length,
   } as const;
+}
+
+function isUnsafeGitRef(value: string): boolean {
+  if (value.startsWith("-") || value.includes("..") || value.includes("@{")) {
+    return true;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c || /\s/.test(value[index]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Defense-in-depth validation for Git ref/remote arguments before passing them
+ * to `git`, rejecting option-injection prefixes (`-`), range syntax (`..`),
+ * reflog syntax (`@{`), backslashes, whitespace, and control characters.
+ */
+export function assertSafeGitRef(
+  operation: string,
+  cwd: string,
+  value: string,
+  label: string,
+): Effect.Effect<string, GitCommandError> {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || isUnsafeGitRef(trimmed)) {
+    return Effect.fail(
+      new GitCommandError({
+        ...gitCommandContext({ operation, cwd, args: [] }),
+        detail: `Invalid Git ${label}: must not be empty, start with '-', or contain whitespace, control characters, '\\', '..', or '@{'.`,
+      }),
+    );
+  }
+  return Effect.succeed(trimmed);
 }
 
 export function parseDefaultBranchFromRemoteHeadRef(

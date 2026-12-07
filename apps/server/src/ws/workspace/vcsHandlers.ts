@@ -213,32 +213,38 @@ export const makeVcsWorkspaceHandlers = (
             "rpc.aggregate": "vcs",
           },
         ),
-      [WS_METHODS.vcsCreateWorktree]: (input) =>
-        observeRpcEffect(
+      [WS_METHODS.vcsCreateWorktree]: (input) => {
+        const resolvedPath = input.path ? path.resolve(input.cwd, input.path) : null;
+        return observeRpcEffect(
           WS_METHODS.vcsCreateWorktree,
           requireGitWorkspace("vcs.createWorktree", input.cwd).pipe(
-            Effect.andThen(
-              input.path
-                ? requireGitWorkspace("vcs.createWorktree", path.resolve(input.cwd, input.path))
-                : Effect.void,
+            Effect.andThen(() =>
+              resolvedPath ? requireGitWorkspace("vcs.createWorktree", resolvedPath) : Effect.void,
             ),
-            Effect.andThen(
-              gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            Effect.andThen(() =>
+              gitWorkflow
+                .createWorktree(resolvedPath ? { ...input, path: resolvedPath } : input)
+                .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
             ),
           ),
           { "rpc.aggregate": "vcs" },
-        ),
-      [WS_METHODS.vcsRemoveWorktree]: (input) =>
-        observeRpcEffect(
+        );
+      },
+      [WS_METHODS.vcsRemoveWorktree]: (input) => {
+        const resolvedPath = path.resolve(input.cwd, input.path);
+        return observeRpcEffect(
           WS_METHODS.vcsRemoveWorktree,
           requireGitWorkspace("vcs.removeWorktree", input.cwd).pipe(
-            Effect.andThen(requireGitWorkspace("vcs.removeWorktree", input.path)),
-            Effect.andThen(
-              gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+            Effect.andThen(() => requireGitWorkspace("vcs.removeWorktree", resolvedPath)),
+            Effect.andThen(() =>
+              gitWorkflow
+                .removeWorktree({ ...input, path: resolvedPath })
+                .pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
             ),
           ),
           { "rpc.aggregate": "vcs" },
-        ),
+        );
+      },
       [WS_METHODS.vcsCreateRef]: (input) =>
         observeRpcEffect(
           WS_METHODS.vcsCreateRef,

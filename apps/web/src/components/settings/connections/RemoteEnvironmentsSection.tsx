@@ -284,7 +284,7 @@ function SavedBackendListRow({
               ariaLabel="Toggle remote address visibility"
               revealTooltip="Click to reveal remote address"
               hideTooltip="Click to hide remote address"
-              className="font-sans text-xs leading-normal"
+              className="max-w-full font-sans text-xs leading-normal"
             />
           ) : null}
           {versionMismatch ? (
@@ -417,7 +417,7 @@ const DesktopSshHostRow = memo(function DesktopSshHostRow({
   return (
     <div className="rounded-xl px-3 py-3 sm:px-4">
       <div className={ITEM_ROW_INNER_CLASSNAME}>
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col items-start">
           <RedactedSensitiveText
             value={target.alias}
             ariaLabel="Toggle SSH host visibility"

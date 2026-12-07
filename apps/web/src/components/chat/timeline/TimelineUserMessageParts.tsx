@@ -17,6 +17,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { SHARED_DIFF_CONTRAST_UNSAFE_CSS } from "../../diffPanel/styles";
 import { getRenderablePatch, resolveFileDiffPath } from "../../../lib/diffRendering";
 import { syncDiffTokenContrast } from "../../../lib/diffTokenContrast";
 import ChatMarkdown from "../../ChatMarkdown";
@@ -743,6 +744,8 @@ export function UserMessageReviewCommentCard({ comment }: { comment: ReviewComme
                 collapsed: false,
                 diffStyle: "unified",
                 theme: ctx.diffThemeName,
+                themeType: ctx.resolvedTheme,
+                unsafeCSS: SHARED_DIFF_CONTRAST_UNSAFE_CSS,
                 onPostRender: syncDiffTokenContrast,
               }}
             />
